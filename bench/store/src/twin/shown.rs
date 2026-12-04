@@ -30,6 +30,14 @@ use super::history::Random;
 const NOTES: &str = "notes";
 /// The note's held text, which no case but `row held` writes (docs/spec/fields/merge.yaml, Holds).
 pub(super) const TITLE: &str = "title";
+/// The note's held set, map, list and count, which only `row held`'s based case writes
+/// (docs/spec/fields/merge.yaml, Holds): each field, its kind and its shape's kind.
+pub(super) const HELD: [(&str, MergeFieldKind, Option<&str>); 4] = [
+    ("tags", MergeFieldKind::Set, None),
+    ("props", MergeFieldKind::Object, None),
+    ("entries", MergeFieldKind::List, Some("list")),
+    ("tally", MergeFieldKind::Count, None),
+];
 const REVISIONS: &str = "__e_revisions";
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
@@ -63,6 +71,14 @@ fn schema() -> StoreSchema {
                         shape: None,
                         member: None,
                     }])
+                    .chain(HELD.iter().map(|(field, kind, shape)| MergeFieldDef {
+                        field: (*field).to_owned(),
+                        kind: *kind,
+                        optional: true,
+                        validator: None,
+                        shape: shape.map(|kind| value::Encoded::from(&shaped(kind, Vec::new()))),
+                        member: None,
+                    }))
                     .collect(),
                 document: None,
                 indexes: Vec::new(),
@@ -413,9 +429,15 @@ impl Note {
     /// The note's row as a page answer shows it with its held title `title`, before any of its
     /// fields lands.
     pub(super) fn titled(&self, title: &str) -> Out<()> {
+        self.paged_with(TITLE, Value::String(title.to_owned()))
+    }
+
+    /// The note's row as a page answer shows it with its field `field` `value`, before any of its
+    /// logged fields lands.
+    pub(super) fn paged_with(&self, field: &str, value: Value) -> Out<()> {
         let mut row = Object::new();
         row.insert("_creationTime", Value::Float64(1.0));
-        row.insert(TITLE, Value::String(title.to_owned()));
+        row.insert(field, value);
         self.store
             .remote()
             .page()
@@ -485,8 +507,13 @@ impl Note {
 
     /// What the note's row shows of `shape`'s field.
     pub(super) fn value_of(&self, shape: Shape) -> Out<Value> {
+        self.field_of(shape.field())
+    }
+
+    /// What the note's row shows of its field `field`.
+    pub(super) fn field_of(&self, field: &str) -> Out<Value> {
         match self.store.doc().image(NOTES, &self.id).map_err(held)? {
-            Some(Value::Object(row)) => Ok(row.get(shape.field()).cloned().unwrap_or(Value::Null)),
+            Some(Value::Object(row)) => Ok(row.get(field).cloned().unwrap_or(Value::Null)),
             _ => Err("shown: the note is gone".to_owned()),
         }
     }
@@ -529,7 +556,37 @@ impl Note {
         self.patched(&shapes, vec![patch])
     }
 
+    /// A record writing the note's held field `field` `value`, its push queued
+    /// (docs/spec/fields/merge.yaml, Holds).
+    pub(super) fn put_held(&mut self, field: &str, value: Value) -> Out<()> {
+        self.queued_patch(vec![Object::from([(field.to_owned(), value)])])
+            .map(drop)
+    }
+
     fn patched(&mut self, shapes: &[Shape], patches: Vec<Object>) -> Out<Vec<Sent>> {
+        let (mutation, push) = self.queued_patch(patches)?;
+        let mut sent = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let row = push
+                .fields
+                .iter()
+                .find(|field| field.field == shape.field())
+                .map(|field| Row::decode(&field.row))
+                .transpose()
+                .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
+            sent.push(Sent {
+                mutation: mutation.clone(),
+                seq: push.commit_seq,
+                dot: push.counter + 1,
+                row,
+                shown: self.value_of(*shape)?,
+            });
+        }
+        Ok(sent)
+    }
+
+    /// One record of `patches`, run and queued: its mutation and push.
+    fn queued_patch(&mut self, patches: Vec<Object>) -> Out<(String, storage::push::Push)> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store
@@ -587,24 +644,7 @@ impl Note {
             .ok_or_else(|| format!("shown: {mutation} is not queued"))?;
         let push = queued.push;
         self.previous = Some((push.commit_seq, push.mutation_id.clone()));
-        let mut sent = Vec::with_capacity(shapes.len());
-        for shape in shapes {
-            let row = push
-                .fields
-                .iter()
-                .find(|field| field.field == shape.field())
-                .map(|field| Row::decode(&field.row))
-                .transpose()
-                .map_err(|_| format!("shown: {mutation}'s row does not decode"))?;
-            sent.push(Sent {
-                mutation: mutation.clone(),
-                seq: push.commit_seq,
-                dot: push.counter + 1,
-                row,
-                shown: self.value_of(*shape)?,
-            });
-        }
-        Ok(sent)
+        Ok((mutation, push))
     }
 
     fn settle(&self, sent: &Sent, outcome: RemoteSettlementOutcome, rows: SettledRows) -> Out<()> {

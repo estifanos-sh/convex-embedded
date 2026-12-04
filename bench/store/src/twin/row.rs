@@ -49,7 +49,9 @@ use value::{Object, Value};
 use super::Out;
 use super::history::Random;
 use super::paged::holds;
-use super::shown::{Answered, Note, Sent, Shape, TITLE, committed, engine, rich, texted, unstated};
+use super::shown::{
+    Answered, HELD, Note, Sent, Shape, TITLE, committed, engine, rich, texted, unstated,
+};
 
 /// The other writer's marks, one a record; no write of the device's holds a capital.
 const MARKS: [&str; 10] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
@@ -1323,6 +1325,10 @@ pub(super) struct Held {
     pub withheld: u64,
     pub pinned: u64,
     pub closed: u64,
+    /// The based cases, by the held field's kind in `HELD`, and those writing over a record of
+    /// the device's own still pending.
+    pub based: [u64; 4],
+    pub based_pending: u64,
 }
 
 impl Held {
@@ -1335,11 +1341,15 @@ impl Held {
         self.withheld += other.withheld;
         self.pinned += other.pinned;
         self.closed += other.closed;
+        for (based, other) in self.based.iter_mut().zip(other.based) {
+            *based += other;
+        }
+        self.based_pending += other.based_pending;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once) (merge.yaml, Holds; log.yaml, Unrendered)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device)",
             self.cases,
             self.reads,
             self.rounds,
@@ -1347,7 +1357,13 @@ impl Held {
             self.taken,
             self.withheld,
             self.pinned,
-            self.closed
+            self.closed,
+            self.based.iter().sum::<u64>(),
+            self.based[0],
+            self.based[1],
+            self.based[2],
+            self.based[3],
+            self.based_pending
         )
     }
 }
@@ -1549,10 +1565,242 @@ pub(super) fn held(seed: u32) -> (Held, Option<String>) {
         .join(format!("twin-held-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     let mut counted = Held::default();
-    if let Err(error) = std::fs::create_dir_all(&dir) {
+    let based = dir.join("based");
+    if let Err(error) = std::fs::create_dir_all(&based) {
         return (counted, Some(format!("row held: threw {error}")));
     }
-    let failed = held_case(&dir, seed, &mut counted).err();
+    let failed = held_case(&dir, seed, &mut counted)
+        .and_then(|()| based_case(&based, seed, &mut counted))
+        .err();
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
+}
+
+/// The member the other writer's transition adds, which the row keeps filed unrendered.
+const THEIRS: &str = "b";
+/// The member the device's record pending before that transition adds.
+const PENDING: &str = "p";
+/// The member the device's write from the document adds.
+const MINE: &str = "c";
+
+/// The held field of `HELD` at `which`: its kind as the store holds it.
+fn held_kind(which: usize) -> sequence::Kind {
+    use sequence::Kind;
+    match which {
+        0 => Kind::Set,
+        1 => Kind::Map(Vec::new()),
+        2 => Kind::List(Box::new(Kind::Value)),
+        _ => Kind::Count,
+    }
+}
+
+/// `value` of the held field at `which` with `member` put in: a set's or a list's member, a map's
+/// key, or a count's increment (`b` two, any other one).
+fn held_added(which: usize, value: &Value, member: &str) -> Value {
+    match (which, value) {
+        (0 | 2, Value::Array(members)) => {
+            let mut members = members.clone();
+            members.push(Value::String(member.to_owned()));
+            Value::Array(members)
+        }
+        (1, Value::Object(keys)) => {
+            let mut keys = keys.clone();
+            keys.insert(member.to_owned(), Value::String(member.to_owned()));
+            Value::Object(keys)
+        }
+        (_, Value::Float64(count)) => {
+            Value::Float64(count + if member == THEIRS { 2.0 } else { 1.0 })
+        }
+        _ => held_added(which, &held_first(which), member),
+    }
+}
+
+/// The held field's first value, the row's as its page carries it: a set, map or list of `a`, a
+/// count of one.
+fn held_first(which: usize) -> Value {
+    match which {
+        1 => Value::Object(Object::from([(
+            "a".to_owned(),
+            Value::String("a".to_owned()),
+        )])),
+        3 => Value::Float64(1.0),
+        _ => Value::Array(vec![Value::String("a".to_owned())]),
+    }
+}
+
+/// Whether `value` holds `members` and no other: a count, the first one with each one's
+/// increment.
+fn held_holds(which: usize, value: &Value, members: &[&str]) -> bool {
+    let mut want: Vec<String> = std::iter::once("a")
+        .chain(members.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    want.sort_unstable();
+    let mut got: Vec<String> = match value {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect(),
+        Value::Object(keys) => keys.iter().map(|(key, _)| key.to_owned()).collect(),
+        Value::Float64(count) => {
+            let expected = members.iter().fold(1.0, |sum, member| {
+                sum + if *member == THEIRS { 2.0 } else { 1.0 }
+            });
+            return which == 3 && (*count - expected).abs() < f64::EPSILON;
+        }
+        _ => return false,
+    };
+    got.sort_unstable();
+    got == want
+}
+
+/// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Device: a note whose row
+/// waits at a bound, its held set, map, list or count (drawn from a stream of its own) moved by
+/// another writer's transition adding a member, which the row files unrendered; the device then
+/// writes the field from the document it reads, half the time over a record of its own still
+/// pending. The write is diffed at what the document shows, so the member stays in the view, the
+/// document shows the row's one state (the device's write without that member) while the row
+/// waits, and every member once the row renders.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case's landings, filing, write and checks, in the order they run"
+)]
+fn based_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x6261_7365);
+    let which = random.below(HELD.len()) % HELD.len();
+    let pending = random.next() < 0.5;
+    let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
+    let mut note = Note::new(dir, seed, a)?;
+    let (field, ..) = HELD[which];
+    note.paged_with(field, held_first(which))?;
+    let mut world = World {
+        shapes: [a, b],
+        models: [a, b].map(|shape| Fold::new(shape.kind(), Fold::TOP)),
+        logs: [Vec::new(), Vec::new()],
+        bases: [Bases::default(), Bases::default()],
+        behind: [false, false],
+        pages: [1, 1],
+        wrote: Vec::new(),
+        stamps: Vec::new(),
+        now: 0,
+        tails: 0,
+        logged: 0,
+        waits: false,
+        filed: [false; 2],
+        peer: None,
+        going: None,
+    };
+    land(&mut world, &mut note, &mut random, 0)?;
+    land(&mut world, &mut note, &mut random, 1)?;
+    world.read(&mut note, &mut random, true)?;
+    let (table, row, _) = note.place();
+    let name = storage::reference(&table, &row, field);
+    let fields = note.store.fields();
+    fields
+        .held(std::slice::from_ref(&name), |holds| {
+            let mut held =
+                storage::held::Field::seed(&held_kind(which), Some(&held_first(which)), &name)?;
+            held.started();
+            holds.fields.insert(name.clone(), held);
+            holds.places.insert(
+                name.clone(),
+                storage::HeldPlace {
+                    table: table.clone(),
+                    row: row.clone(),
+                    name: field.to_owned(),
+                },
+            );
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    let mut members = Vec::new();
+    if pending {
+        note.put_held(field, held_added(which, &note.field_of(field)?, PENDING))?;
+        members.push(PENDING);
+    }
+    for _ in 0..3 {
+        world.commit(&mut random, true)?;
+    }
+    if !world.read(&mut note, &mut random, true)? {
+        return Err("row held: the based case's note waits at no bound".to_owned());
+    }
+    let shown = note.field_of(field)?;
+    note.store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            let held = holds
+                .fields
+                .get_mut(&name)
+                .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?;
+            let theirs = held_added(which, &held.read()?, THEIRS);
+            let sequence = held.sequence();
+            let record = held.write(
+                &theirs,
+                sequence,
+                (7, storage::held::Mutation::default()),
+                &mut || Ok(true),
+            )?;
+            if let Some(record) = record {
+                held.fold(record)?;
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    if note.field_of(field)? != shown {
+        return Err(format!(
+            "row held: `{field}` shows the other writer's transition while the row waits: {:?}",
+            note.field_of(field)?
+        ));
+    }
+    let written = held_added(which, &shown, MINE);
+    note.put_held(field, written)?;
+    members.push(MINE);
+    let document = note.field_of(field)?;
+    if !held_holds(which, &document, &members) {
+        return Err(format!(
+            "row held: `{field}` shows {document:?} after the device's write while the row waits: \
+             not one state, the write's members {members:?} without the unrendered transition's"
+        ));
+    }
+    members.push(THEIRS);
+    let (view, _) = note
+        .store
+        .fields()
+        .held(&[], |holds| {
+            holds
+                .fields
+                .get_mut(&name)
+                .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?
+                .read()
+        })
+        .map_err(|error| error.to_string())?;
+    if !held_holds(which, &view, &members) {
+        return Err(format!(
+            "row held: `{field}`'s view is {view:?} after the device's write from a document whose \
+             view waited filed unrendered: it should hold {members:?}, the other writer's member \
+             lost (principles.NoLoss; log.yaml, Unrendered)"
+        ));
+    }
+    for _ in 0..READS {
+        let waits = world.read(&mut note, &mut random, false)?;
+        if !waits && world.settled(&note)? {
+            let document = note.field_of(field)?;
+            if !held_holds(which, &document, &members) {
+                return Err(format!(
+                    "row held: `{field}` shows {document:?} once the row rendered: it should hold \
+                     {members:?}"
+                ));
+            }
+            counted.based[which] += 1;
+            counted.based_pending += u64::from(pending);
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "row held: the based case's note did not settle in {READS} reads"
+    ))
 }

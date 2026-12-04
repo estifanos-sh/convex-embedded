@@ -188,6 +188,13 @@ impl Containers {
         fold::render(&self.kind, &self.shown(&self.view)).map_err(crate::fields::engine)
     }
 
+    /// The field's plain value as `client`'s base at `version` shows it ([`Containers::base`]).
+    pub fn based(&mut self, version: u64, client: u32) -> Result<Value, StorageError> {
+        self.fresh()?;
+        let windowed = self.base(version, client)?;
+        fold::render(&self.kind, &self.under(windowed)).map_err(crate::fields::engine)
+    }
+
     /// The field's value as the deployment last answered it.
     pub fn head_value(&self) -> Result<Value, StorageError> {
         fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)

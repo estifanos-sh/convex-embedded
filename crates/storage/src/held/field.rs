@@ -528,6 +528,24 @@ impl Field {
         Ok(self.shown(value, self.keyed()))
     }
 
+    /// The field's plain value as its document shows it: its view, or with `at`, the sequence
+    /// its row still shows while the view waits filed unrendered, its base at `at` with the
+    /// device's own records, which the view's later landings and placed records stay out of
+    /// (docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Device).
+    pub fn view(&mut self, at: Option<u64>) -> Result<Value, StorageError> {
+        let Some(at) = at else {
+            return self.read();
+        };
+        if let Some(raw) = self.raw() {
+            return Ok(raw.clone());
+        }
+        let value = match self {
+            Self::Text(chars) => Value::String(chars.base(at, 0)),
+            Self::Kinds(containers) => containers.based(at, 0)?,
+        };
+        Ok(self.shown(value, self.keyed()))
+    }
+
     /// `value` as a view whose key `keyed` states shows it: `null` for the kind's empty value on a
     /// view holding no key.
     fn shown(&self, value: Value, keyed: Option<bool>) -> Value {
@@ -545,26 +563,32 @@ impl Field {
     /// tree items with or without the `_id`s the head names them by, as the deployment's read
     /// renders it. None on a seed no started answer laid, where the row holds another value,
     /// which the head trails until its chunks land, or where it holds none: the row's value
-    /// stands.
-    pub fn shows(&mut self, row: Option<&Value>) -> Result<Option<Value>, StorageError> {
+    /// stands. `at` is the sequence its document shows while its view waits filed unrendered
+    /// ([`Self::view`]).
+    pub fn shows(
+        &mut self,
+        row: Option<&Value>,
+        at: Option<u64>,
+    ) -> Result<Option<Value>, StorageError> {
         if self.pending() {
-            let view = self.read()?;
+            let view = self.view(at)?;
             let unkeyed = row.is_none() && self.keyed().is_none() && view == self.empty();
             return Ok(Some(if unkeyed { Value::Null } else { view }));
         }
         let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
             return Ok(None);
         };
-        let view = self.read()?;
+        let view = self.view(at)?;
         Ok((view != *row && alike(&view, row)).then_some(view))
     }
 
     /// docs/spec/fields/base.yaml, Trailing: whether the row's value, which `row` reads only
     /// where no pending record shows the view, stands where its head trails it: a head a started
-    /// answer laid, and a value not alike its render ([`Self::shows`] answering none).
+    /// answer laid, and a value not alike its render at `at` ([`Self::shows`] answering none).
     pub fn trails(
         &mut self,
         row: &mut dyn FnMut() -> Result<Option<Value>, StorageError>,
+        at: Option<u64>,
     ) -> Result<bool, StorageError> {
         if self.pending() || self.origin().is_some() {
             return Ok(false);
@@ -572,7 +596,7 @@ impl Field {
         let Some(row) = row()? else {
             return Ok(false);
         };
-        let view = self.read()?;
+        let view = self.view(at)?;
         Ok(view != row && !alike(&view, &row))
     }
 
