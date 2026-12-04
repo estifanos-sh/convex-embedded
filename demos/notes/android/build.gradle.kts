@@ -29,6 +29,7 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "DEPLOYMENT_URL", "\"${deploymentUrl.get()}\"")
+        providers.gradleProperty("applicationIdSuffix").orNull?.let { applicationIdSuffix = it }
     }
 
     // The release build is what the demo is judged by: Compose runs unoptimized in a debuggable

@@ -1,7 +1,7 @@
 import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
-import { ReplicaId } from "../component/replicaid";
+import { ReplicaWriter } from "../component/replicawriter";
 import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
 import { Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
@@ -10,7 +10,7 @@ import { Handed } from "../component/sequenced/handed";
 import type { Refused } from "../component/sequenced/answers";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../contract/wire";
 import { Hex } from "../lib/digest";
-import { hostedError, replicaRefused } from "../lib/error";
+import { hostedError } from "../lib/error";
 import { Digests } from "./digests";
 import { Same } from "./same";
 import { Packed } from "./packed";
@@ -1528,10 +1528,11 @@ export class Call {
     return answered as Replayed;
   }
 
-  /** `Held::carry` names each writer once, and a writer is a replica. */
+  /** `Held::carry` names each writer once, and a writer is a replica's. */
   static #members(this: void, members: readonly string[]): void {
     if (new Set(members).size !== members.length)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held members repeat a writer");
-    if (members.some((member) => ReplicaId.decode(member) === undefined)) throw replicaRefused();
+    if (members.some((member) => ReplicaWriter.decode(member) === undefined))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held member is no replica's writer");
   }
 }

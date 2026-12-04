@@ -26,6 +26,7 @@ import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
 import { pairValidator, versionValidator } from "../component/chunked/version";
+import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Held, Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
@@ -522,7 +523,8 @@ const preparedValidator = () =>
     from: v.optional(v.array(v.object({ field: v.string(), value: v.optional(v.any()) }))),
   });
 
-/** A held field's chunks as `embedded:pull` answers them once its control started. */
+/** A held field's chunks as `embedded:pull` answers them once its control started, and as a push
+ * answers them with each held member's status ({@link Indexed}). */
 export const startedValidator = () =>
   v.object({
     kind: v.literal("started"),
@@ -541,7 +543,19 @@ export const startedValidator = () =>
     chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
     maps: v.array(v.bytes()),
     own: v.optional(v.number()),
-    status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+    members: v.optional(
+      v.array(
+        v.object({
+          writer: v.string(),
+          status: v.union(v.null(), statusValidator()),
+          ready: v.optional(v.number()),
+          index: v.optional(v.number()),
+          next: v.optional(nextValidator()),
+          sealed: v.optional(v.literal(true)),
+        }),
+      ),
+    ),
+    status: v.union(v.null(), statusValidator()),
     raw: v.optional(v.any()),
   });
 

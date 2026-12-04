@@ -817,13 +817,28 @@ impl Handlers {
         })
     }
 
-    /// Whether `name` declares a sealed argument, whose plaintext only the device's own run may
-    /// see (docs/spec/fields/sealed.yaml, Pending).
-    pub(crate) fn seals(&self, name: &str) -> bool {
-        self.registry
+    /// Whether the call of `name` with `args` carries a sealed argument, whose plaintext only the
+    /// device's own run may see (docs/spec/fields/sealed.yaml, Pending): an optional sealed
+    /// argument the call leaves out carries none. Arguments that do not decode as an object are
+    /// taken as carrying one.
+    pub(crate) fn seals(&self, name: &str, args: &[u8]) -> bool {
+        let Some(declared) = self
+            .registry
             .get(canonical(name))
             .and_then(|function| self.registry.declared(function).ok())
-            .is_some_and(|declared| !declared.sealed.is_empty())
+        else {
+            return false;
+        };
+        if declared.sealed.is_empty() {
+            return false;
+        }
+        let Ok(Value::Object(object)) = Value::decode(args) else {
+            return true;
+        };
+        declared
+            .sealed
+            .iter()
+            .any(|arg| object.get(&arg.name).is_some())
     }
 
     pub(crate) fn local(&self, name: &str) -> bool {

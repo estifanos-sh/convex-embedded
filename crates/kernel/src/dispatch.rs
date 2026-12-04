@@ -195,7 +195,7 @@ impl Core {
             && !request.internal
             && request.job.is_none()
             && self.handlers.as_ref().is_some_and(|handlers| {
-                handlers.replicated(&request.name) && !handlers.seals(&request.name)
+                handlers.replicated(&request.name) && !handlers.seals(&request.name, &request.args)
             })
     }
 

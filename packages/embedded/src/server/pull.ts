@@ -12,7 +12,7 @@ import {
   wireContractId,
   selectWireContractId,
 } from "../contract/wire";
-import { ReplicaId } from "../component/replicaid";
+import { ReplicaWriter } from "../component/replicawriter";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
@@ -291,11 +291,8 @@ export class Pull {
     }
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status") {
-      if (ReplicaId.decode(args.writer) === undefined)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "Replica ID must be a nonzero lowercase 32-hex value.",
-        );
+      if (ReplicaWriter.decode(args.writer) === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");
       return await ctx.runQuery(component.chunks.status, {
         writer: args.writer,
         field: args.field,
