@@ -5,13 +5,22 @@
  * Each is one call of its application function: the push calls `check` then `log`, the settle
  * `driving` then `fold`.
  */
-import { ConvexError, type Infer, v } from "convex/values";
+import { ConvexError, type Infer, type ObjectType, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, inadmissible } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
-import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
+import {
+  type Id,
+  internalMutation,
+  internalQuery,
+  mutation,
+  type MutationCtx,
+  query,
+  type QueryCtx,
+} from "./server";
+import { Trial } from "./chunked/trial";
 import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
@@ -24,6 +33,7 @@ import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
+import { Records } from "./chunked/records";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
@@ -36,6 +46,9 @@ import { Meter } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Stamp } from "./stamp";
+import { Controls } from "./sequenced/controls";
+import { Log as Logged, ORIGIN } from "./sequenced/log";
+import { ROWS } from "./chunked/fold";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
   Adopted,
@@ -43,8 +56,10 @@ import type {
   Holding,
   Hosted as HostedLaw,
   Isolated,
+  Owed,
   Settled,
   Slice,
+  Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
@@ -391,6 +406,58 @@ export const fold = mutation({
   },
 });
 
+const holdArgs = () => ({
+  fields: pagedValidator(
+    v.object({
+      ...askedValidator(),
+      stood: v.optional(v.number()),
+      level: v.optional(v.number()),
+      adoption: v.optional(adoptionValidator()),
+      unstarted: v.optional(v.literal(true)),
+      named: v.optional(
+        v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
+      ),
+      read: v.optional(v.any()),
+      left: v.optional(v.string()),
+      framed: v.optional(
+        v.object({
+          row: v.string(),
+          base: v.number(),
+          stored: v.number(),
+          absent: v.optional(v.literal(true)),
+        }),
+      ),
+      logged: v.number(),
+      cuts: v.optional(v.array(v.number())),
+    }),
+  ),
+  keep: v.object({ bytes: v.number(), documents: v.number() }),
+  /** A trial: the hold thrown out whole with what it found ({@link Trial}). */
+  trial: v.optional(v.literal(true)),
+  /** A run's trial: the records it committed, each field keeping its own records' first
+   * `cuts[through - 1]`. */
+  through: v.optional(v.number()),
+  marks: v.object({
+    writer: v.string(),
+    rows: pagedValidator(
+      v.object({
+        field: v.string(),
+        rowId: v.string(),
+        last: v.number(),
+        stood: v.optional(v.number()),
+        level: v.optional(v.number()),
+        adoption: v.optional(adoptionValidator()),
+      }),
+    ),
+    forget: pagedValidator(v.id("chunkMarkers")),
+    deployed: v.optional(v.number()),
+    held: v.optional(v.number()),
+    trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
+    verdicts: verdictsValidator(),
+  }),
+});
+type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
+
 /** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
  * the fields of a row read together, each with the push's own rows of it, which its log writes
  * only where the fold did not apply them, and the adoption its view derived past the window's
@@ -407,50 +474,7 @@ export const fold = mutation({
  * and not in another, so a row's held fields hold a record all or none (fields/merge.yaml, Cut). */
 export const hold = mutation({
   get args() {
-    return {
-      fields: pagedValidator(
-        v.object({
-          ...askedValidator(),
-          stood: v.optional(v.number()),
-          level: v.optional(v.number()),
-          adoption: v.optional(adoptionValidator()),
-          unstarted: v.optional(v.literal(true)),
-          named: v.optional(
-            v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
-          ),
-          read: v.optional(v.any()),
-          left: v.optional(v.string()),
-          framed: v.optional(
-            v.object({
-              row: v.string(),
-              base: v.number(),
-              stored: v.number(),
-              absent: v.optional(v.literal(true)),
-            }),
-          ),
-          logged: v.number(),
-        }),
-      ),
-      keep: v.object({ bytes: v.number(), documents: v.number() }),
-      marks: v.object({
-        writer: v.string(),
-        rows: pagedValidator(
-          v.object({
-            field: v.string(),
-            rowId: v.string(),
-            last: v.number(),
-            stood: v.optional(v.number()),
-            level: v.optional(v.number()),
-            adoption: v.optional(adoptionValidator()),
-          }),
-        ),
-        forget: pagedValidator(v.id("chunkMarkers")),
-        deployed: v.optional(v.number()),
-        held: v.optional(v.number()),
-        trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-        verdicts: verdictsValidator(),
-      }),
-    };
+    return holdArgs();
   },
   get returns() {
     return pagedValidator(
@@ -460,81 +484,170 @@ export const hold = mutation({
       }),
     );
   },
-  handler: async (ctx, { fields: pages, keep, marks: { verdicts, rows, forget, ...marks } }) => {
-    await new Receipts(ctx.db, marks.writer).hold(Paged.decode(verdicts));
-    const stood =
-      marks.trusted === undefined || (await new Stamp(ctx.db).since(marks.trusted.stamp));
-    await new Log(new ConvexStore(ctx)).mark(
-      { ...marks, rows: Paged.decode(rows), forget: Paged.decode(forget) },
-      stood,
+  handler: async (ctx, { trial, through, ...args }) => {
+    if (trial !== true) return await held(ctx, args);
+    const tried: { held: boolean; thrown?: unknown } = await held(ctx, args, through).then(
+      (answers) => ({ held: Paged.decode(answers).every(({ held }) => held) }),
+      (error: unknown) => {
+        if (Reflect.get(Object(error instanceof ConvexError ? error.data : null), "embeddedUnread"))
+          throw error;
+        return { held: false, thrown: error };
+      },
     );
-    const fields = Paged.decode(pages);
-    const answers = [];
-    const patched = new Patched();
-    const left = { bytes: 0, documents: 0 };
-    const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
-    const adoptions = new Adoptions(store);
-    const holds = new Map<string, { held: boolean; left: boolean }>();
-    for (const {
-      stood,
-      level,
-      adoption,
-      unstarted,
-      left: seated,
-      framed,
-      logged,
-      ...asked
-    } of fields) {
-      if (
-        adoption !== undefined &&
-        (stood === undefined ||
-          !(await adoptions.log(
-            { field: asked.field, rowId: asked.rowId },
-            stood,
-            (level ?? 1) - 1,
-            adoption,
-          )))
-      )
-        throw new ConvexError({ embeddedUnread: true });
-      const kind = ensureKind(asked.kind);
-      const folding = new Folding(store);
-      const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
-      const held = folding.held;
-      const row = holds.get(asked.rowId) ?? { held: false, left: false };
-      holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
-      const told: Held =
-        folded.kind === "folded" &&
-        folded.shown &&
-        folding.control?.digest === (seated ?? folding.handed)
-          ? Folding.kept(folded)
-          : folded;
-      if (framed !== undefined)
-        patched.add(
-          {
-            name: asked.name,
-            kind,
-            value: asked.value,
-            entry: asked.entry,
-            restored: seated !== undefined,
-            framed,
-          },
-          told,
-        );
-      if (!held) {
-        left.bytes += logged;
-        left.documents += 1;
-      }
-      answers.push({ folded: told, held });
+    throw Trial.encode(tried.held, tried.thrown);
+  },
+});
+
+/** {@link hold}'s fold of every field it is handed, answered per field. */
+const held = async (
+  ctx: MutationCtx,
+  {
+    fields: pages,
+    keep,
+    marks: { verdicts, rows, forget, ...marks },
+  }: Omit<HoldArgs, "trial" | "through">,
+  through?: number,
+) => {
+  await new Receipts(ctx.db, marks.writer).hold(Paged.decode(verdicts));
+  const stood = marks.trusted === undefined || (await new Stamp(ctx.db).since(marks.trusted.stamp));
+  await new Log(new ConvexStore(ctx)).mark(
+    { ...marks, rows: Paged.decode(rows), forget: Paged.decode(forget) },
+    stood,
+  );
+  const fields = Paged.decode(pages);
+  const answers = [];
+  const patched = new Patched();
+  const left = { bytes: 0, documents: 0 };
+  const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
+  const adoptions = new Adoptions(store);
+  const holds = new Map<string, { held: boolean; left: boolean }>();
+  for (const {
+    stood,
+    level,
+    adoption,
+    unstarted,
+    left: seated,
+    framed,
+    logged,
+    cuts,
+    ...field
+  } of fields) {
+    const cut = through === undefined ? undefined : cuts?.[through - 1];
+    const asked =
+      cut === undefined
+        ? field
+        : {
+            ...field,
+            own: field.own?.map((own) => ({
+              ...own,
+              records: stored(
+                new Records(Records.decode(own.records, own.writer).records.slice(0, cut)).encode(
+                  own.writer,
+                ),
+              ),
+            })),
+          };
+    if (
+      adoption !== undefined &&
+      (stood === undefined ||
+        !(await adoptions.log(
+          { field: asked.field, rowId: asked.rowId },
+          stood,
+          (level ?? 1) - 1,
+          adoption,
+        )))
+    )
+      throw new ConvexError({ embeddedUnread: true });
+    const kind = ensureKind(asked.kind);
+    const folding = new Folding(store);
+    const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
+    const held = folding.held;
+    const row = holds.get(asked.rowId) ?? { held: false, left: false };
+    holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
+    const told: Held =
+      folded.kind === "folded" &&
+      folded.shown &&
+      folding.control?.digest === (seated ?? folding.handed)
+        ? Folding.kept(folded)
+        : folded;
+    if (framed !== undefined)
+      patched.add(
+        {
+          name: asked.name,
+          kind,
+          value: asked.value,
+          entry: asked.entry,
+          restored: seated !== undefined,
+          framed,
+        },
+        told,
+      );
+    if (!held) {
+      left.bytes += logged;
+      left.documents += 1;
     }
-    if ([...holds.values()].some((row) => row.held && row.left))
-      throw new ConvexError({ embeddedUnheld: true });
-    const crossed = DocumentSize.refusal(patched.largest);
-    if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-    await new Meter(ctx).hold({
-      bytesWritten: patched.bytes + left.bytes + keep.bytes,
-      documentsWritten: patched.documents + left.documents + keep.documents,
-    });
-    return Paged.encode(answers);
+    answers.push({ folded: told, held });
+  }
+  if ([...holds.values()].some((row) => row.held && row.left))
+    throw new ConvexError({ embeddedUnheld: true });
+  const crossed = DocumentSize.refusal(patched.largest);
+  if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+  await new Meter(ctx).hold({
+    bytesWritten: patched.bytes + left.bytes + keep.bytes,
+    documentsWritten: patched.documents + left.documents + keep.documents,
+  });
+  return Paged.encode(answers);
+};
+
+/** {@link Holding}: a row's held backlog on the caller's snapshot: the key of the last chunk row
+ * its log holds, or its control's `through` where it holds none, and how many rows past `through`
+ * it holds, counted to one past a slice ({@link Slice}). */
+export const backlog = query({
+  get args() {
+    return { table: v.string(), rowId: v.string() };
+  },
+  get returns() {
+    return v.object({ ts: v.int64(), seq: v.number(), rows: v.number() });
+  },
+  handler: async (ctx, { table, rowId }) => {
+    const control = await new Controls(ctx.db).row(table, rowId);
+    const through = control === null ? ORIGIN : Controls.through(control);
+    const last = await ctx.db
+      .query("chunkRows")
+      .withIndex("by_row", (q) => q.eq("rowId", rowId))
+      .order("desc")
+      .first();
+    const past = await ctx.db
+      .query("chunkRows")
+      .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("ts", through.ts))
+      .take(ROWS + 1);
+    const rows = past.filter((row) => Logged.order(Logged.past(row), through) > 0).length;
+    return { ...(last === null ? through : Logged.past(last)), rows };
+  },
+});
+
+/** {@link Owed}, {@link Wedged}: whether a row's settle passed `(ts, seq)` and narrows no slice,
+ * which a push's hold would not fold into ({@link Holding}): its control's `through` at or past
+ * it or its log holding no row at or below it (a flip of a narrowed slice's record deletes its
+ * rows and leaves `through`); or the row's control records a failure; none while it has not. */
+export const passed = query({
+  get args() {
+    return { table: v.string(), rowId: v.string(), ts: v.int64(), seq: v.number() };
+  },
+  get returns() {
+    return v.union(v.literal("through"), v.literal("wedged"), v.null());
+  },
+  handler: async (ctx, { table, rowId, ts, seq }) => {
+    const control = await new Controls(ctx.db).row(table, rowId);
+    if (control?.failure !== undefined) return "wedged";
+    if (control?.narrowed !== undefined) return null;
+    if (control !== null && Logged.order(Controls.through(control), { ts, seq }) >= 0)
+      return "through";
+    const first = await ctx.db
+      .query("chunkRows")
+      .withIndex("by_row", (q) => q.eq("rowId", rowId).lte("ts", ts))
+      .first();
+    return first === null || Logged.order(Logged.past(first), { ts, seq }) > 0 ? "through" : null;
   },
 });
 

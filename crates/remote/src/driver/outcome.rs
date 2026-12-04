@@ -35,6 +35,9 @@ pub enum Answer {
     Unbound,
     /// Its counter holds another record, of another seed (docs/spec/sync/reclaim.yaml, Taken).
     Taken,
+    /// Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
+    /// it, until the row's settle passes the answer's bound (docs/spec/fields/log.yaml, Holding).
+    Held,
 }
 
 /// What a receipt holds as a settled record's outcome.
@@ -91,6 +94,12 @@ pub enum Event {
     Past,
     Admit(Admit),
     Ran(Ran),
+    /// The deployment's trial of its rows' hold did not hold them, refused none of its own, and
+    /// their backlog is smaller than its last `held` answer's: answered unrun, its counter
+    /// unspent (docs/spec/fields/log.yaml, Holding).
+    Hold,
+    /// Its row's owed key is answered (docs/spec/fields/log.yaml, Owed).
+    Pass,
     /// `gap`: the record stands at its call's front and the answer's `readyThrough` is more than
     /// one below its counter.
     Deliver {
@@ -134,6 +143,8 @@ pub enum State {
     Refused(RejectionCode),
     Forgotten,
     Ended,
+    /// Held unsent, and every record after it, on its row's owed key.
+    Waiting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +186,8 @@ pub enum Effect {
     End,
     Replayed,
     Renamed,
+    /// It and every record after it wait unsent, its row's key added to the owed watch.
+    Owe,
 }
 
 /// A step's effects: at most two, in order.
@@ -229,7 +242,8 @@ impl State {
             | Self::Applied(_)
             | Self::Refused(_)
             | Self::Forgotten
-            | Self::Ended => None,
+            | Self::Ended
+            | Self::Waiting => None,
         }
     }
 
@@ -257,6 +271,10 @@ impl State {
                 Self::Wire(entry, Wire::Answered(ran.answer())),
                 Effects::one(Effect::Receipt),
             ),
+            (Self::Wire(entry, Wire::Running), Event::Hold) => (
+                Self::Wire(entry, Wire::Answered(Answer::Held)),
+                Effects::one(Effect::Answer(Answer::Held)),
+            ),
             (Self::Wire(entry, Wire::Answered(answer)), Event::Deliver { gap }) => {
                 delivered(entry, answer, gap)
             }
@@ -274,11 +292,17 @@ impl State {
                 (Self::Queued, Effects::one(Effect::Halve))
             }
             (Self::Wire(_, _), Event::Close { alone: true }) => (Self::Queued, Effects::default()),
+            (Self::Waiting, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
-                Self::Queued | Self::Stub | Self::Wire(..) | Self::Forgotten | Self::Ended,
+                Self::Queued
+                | Self::Stub
+                | Self::Wire(..)
+                | Self::Forgotten
+                | Self::Ended
+                | Self::Waiting,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (Self::Queued | Self::Stub | Self::Ended, Event::Rotate) => {
+            (Self::Queued | Self::Stub | Self::Ended | Self::Waiting, Event::Rotate) => {
                 (Self::Queued, Effects::one(Effect::Renamed))
             }
             (
@@ -288,12 +312,15 @@ impl State {
                 | Self::Applied(_)
                 | Self::Refused(_)
                 | Self::Forgotten
-                | Self::Ended,
+                | Self::Ended
+                | Self::Waiting,
                 Event::Send
                 | Event::Ask
                 | Event::Past
                 | Event::Admit(_)
                 | Event::Ran(_)
+                | Event::Hold
+                | Event::Pass
                 | Event::Deliver { .. }
                 | Event::Lose
                 | Event::Fail { .. }
@@ -381,5 +408,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Clock, _) => (State::Queued, Effects::two(Effect::Reclock, Effect::Resend)),
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
         (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
+        (_, Answer::Held, _) => (State::Waiting, Effects::one(Effect::Owe)),
     }
 }

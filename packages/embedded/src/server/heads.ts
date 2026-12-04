@@ -8,7 +8,7 @@
  * of its settle.
  */
 import type { Value } from "convex/values";
-import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import type { FunctionArgs, GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
 import { Lineage } from "../component/sequenced/lineage";
@@ -49,6 +49,7 @@ import { Transport } from "./transport";
 import { Unminted } from "./unminted";
 import { Respelled as Spelling } from "./respelled";
 import { Paged } from "./paged";
+import type { EmbeddedComponent } from "./define";
 import type { Installation } from "./installation";
 import type {
   Adopted,
@@ -1477,34 +1478,7 @@ export class Heads {
       deployed = Math.max(deployed ?? 0, holding.head.counter);
       const kept =
         holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
-      const { field } = holding.head;
-      const fresh = holding.started ? field.fresh : undefined;
-      const level = field.chain.length;
-      const row = {
-        field: holding.place.field,
-        rowId: holding.place.rowId,
-        name: holding.place.name,
-        records: stored(new Records(holding.logged).encode(this.call.writer)),
-        last: last.counter,
-        seq: first.record + 1,
-        ...(identity === undefined ? {} : { principal: identity }),
-        ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-        ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
-        ...(kept === undefined ? {} : { kept }),
-        ...(holding.started && field.adopting
-          ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
-          : {}),
-        ...(fresh === undefined
-          ? {}
-          : {
-              adoption: {
-                index: fresh.index,
-                writer: fresh.writer.hex,
-                digest: fresh.digest,
-                value: fresh.value,
-              },
-            }),
-      };
+      const row = this.#line(holding, holding.logged, identity, kept);
       logged.push({ holding, last: last.counter, row });
     }
     const handed = new Set(
@@ -1535,42 +1509,9 @@ export class Heads {
     const folded = await Folds.hold(
       this.ctx,
       this.installation,
-      logged.flatMap(({ holding, row }) => {
-        const { place, kind } = holding;
-        if (!handed.has(holding)) return [];
-        const { records, seed, principal, stood, level, adoption } = row;
-        const { seat } = holding;
-        return [
-          {
-            place,
-            kind,
-            ...(seat === undefined
-              ? {}
-              : {
-                  seat: {
-                    base: holding.checked.value,
-                    digest: seat.digest,
-                    ...(seat.row === undefined ? {} : { row: seat.row }),
-                  },
-                }),
-            own: {
-              writer: this.call.writer,
-              records,
-              ...(seed === undefined ? {} : { seed }),
-              ...(principal === undefined ? {} : { principal }),
-            },
-            ...(stood === undefined ? {} : { stood }),
-            ...(level === undefined ? {} : { level }),
-            ...(adoption === undefined ? {} : { adoption }),
-            ...(holding.started ? {} : { unstarted: true as const }),
-            ...(holding.started && holding.head.indexed !== undefined
-              ? { named: { writer: this.call.writer, ...holding.head.indexed } }
-              : {}),
-            read: holding.checked.value,
-            logged: Log.bytes(writer, row),
-          },
-        ];
-      }),
+      logged.flatMap(({ holding, row }) =>
+        handed.has(holding) ? [this.#holds(holding, row)] : [],
+      ),
       {
         writer,
         rows: Paged.encode(
@@ -1640,6 +1581,131 @@ export class Heads {
         throw (await new Meter(this.ctx).refuse(error)) ?? error;
       });
     return landed;
+  }
+
+  /** The log's row of `holding`'s `logged` records. */
+  #line(
+    holding: Held,
+    logged: Held["logged"],
+    identity: string | undefined,
+    kept?: Held["head"]["kept"],
+  ): Omit<Line, "wake"> {
+    const { field } = holding.head;
+    const fresh = holding.started ? field.fresh : undefined;
+    const level = field.chain.length;
+    return {
+      field: holding.place.field,
+      rowId: holding.place.rowId,
+      name: holding.place.name,
+      records: stored(new Records(logged).encode(this.call.writer)),
+      last: logged[logged.length - 1]?.counter ?? 0,
+      seq: (logged[0]?.record ?? 0) + 1,
+      ...(identity === undefined ? {} : { principal: identity }),
+      ...(holding.pair === undefined ? {} : { pair: holding.pair }),
+      ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
+      ...(kept === undefined ? {} : { kept }),
+      ...(holding.started && field.adopting
+        ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
+        : {}),
+      ...(fresh === undefined
+        ? {}
+        : {
+            adoption: {
+              index: fresh.index,
+              writer: fresh.writer.hex,
+              digest: fresh.digest,
+              value: fresh.value,
+            },
+          }),
+    };
+  }
+
+  /** `holding` as {@link Folds.hold} folds it, its own records `row`'s. */
+  #holds(holding: Held, row: Omit<Line, "wake">) {
+    const { place, kind, seat } = holding;
+    const { records, seed, principal, stood, level, adoption } = row;
+    return {
+      place,
+      kind,
+      ...(seat === undefined
+        ? {}
+        : {
+            seat: {
+              base: holding.checked.value,
+              digest: seat.digest,
+              ...(seat.row === undefined ? {} : { row: seat.row }),
+            },
+          }),
+      own: {
+        writer: this.call.writer,
+        records,
+        ...(seed === undefined ? {} : { seed }),
+        ...(principal === undefined ? {} : { principal }),
+      },
+      ...(stood === undefined ? {} : { stood }),
+      ...(level === undefined ? {} : { level }),
+      ...(adoption === undefined ? {} : { adoption }),
+      ...(holding.started ? {} : { unstarted: true as const }),
+      ...(holding.started && holding.head.indexed !== undefined
+        ? { named: { writer: this.call.writer, ...holding.head.indexed } }
+        : {}),
+      read: holding.checked.value,
+      logged: Log.bytes(this.call.writer, row),
+    };
+  }
+
+  /** {@link Holding}, {@link Deferred}: the trial of the hold of `rows`, the rows of a run's records
+   * prepared and not yet run that the call tries: every held field of each row with the call's
+   * records of it and the run's own as authored, each field keeping, at `k`, those of the run's
+   * first `k + 1` records, for the run to try with the records it commits; none where no field of
+   * them stands. A row the call's records insert is bare and holds nothing ({@link Born}). */
+  async trial(
+    records: readonly Pushed[],
+    rows: ReadonlySet<string>,
+    identity?: string,
+  ): Promise<FunctionArgs<EmbeddedComponent["chunks"]["hold"]> | undefined> {
+    const run = new Map(records.map((record, at) => [record.counter, { record, at }] as const));
+    const fields = [];
+    for (const holding of this.#fields.values()) {
+      const { place } = holding;
+      if (!rows.has(`${place.table}\u0000${place.rowId}`) || this.#born(place)) continue;
+      const kept = Array.from({ length: records.length }, () => 0);
+      const own = holding.pending.flatMap(({ record: pushed, counter, ops }) => {
+        const ran = run.get(pushed);
+        if (ran === undefined) return [];
+        const { record } = ran;
+        for (let k = ran.at; k < kept.length; k += 1) kept[k] = (kept[k] ?? 0) + 1;
+        const stamp = record.held?.find(({ field }) => field === place.field)?.stamp;
+        return [
+          {
+            record: pushed,
+            counter,
+            ops,
+            ...(stamp === undefined
+              ? {}
+              : {
+                  stamp,
+                  ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
+                }),
+          },
+        ];
+      });
+      const logged = [...holding.logged, ...own];
+      if (logged.length === 0) continue;
+      fields.push({
+        ...this.#holds(holding, this.#line(holding, logged, identity)),
+        cuts: kept.map((count) => holding.logged.length + count),
+      });
+    }
+    return fields.length === 0 ? undefined : await Folds.trial(this.ctx, fields, this.call.writer);
+  }
+
+  /** {@link Holding}: what the trial `args` found, every field held or not, and what it would
+   * refuse of the call's own records. */
+  async tried(
+    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+  ): Promise<{ held: boolean; refused?: Refused }> {
+    return await Folds.try(this.ctx, this.installation, args);
   }
 
   /** What each record's receipt keeps of the call: its held verdicts, and each field the call

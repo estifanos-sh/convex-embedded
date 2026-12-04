@@ -1285,7 +1285,7 @@ export const driving = query({
       ...(typeof held.bound === "bigint" ? { bound: held.bound } : {}),
       ...(held.failure === undefined ? {} : { failure: held.failure.message }),
       ...(held.failure?.digest === undefined ? {} : { wedge: held.failure.digest }),
-      stepping: (held.moved?.length ?? 0) > 0,
+      stepping: (held.moved?.length ?? 0) > 0 || held.narrowed !== undefined,
       ...(first === null
         ? {}
         : {

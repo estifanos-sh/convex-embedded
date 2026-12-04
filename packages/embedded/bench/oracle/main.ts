@@ -22,7 +22,11 @@
  * ids of a list's and a tree's items its argument names in another table, held to plain Convex's
  * (docs/spec/fields/lineage.yaml, Row); `reads [seed]` the `reads` shape ({@link Replay.reads}), a replayed record reading two
  * rich texts of one row that another device's settled record moved, drawn once a run
- * (docs/spec/fields/log.yaml, Reads); `seeks` what a
+ * (docs/spec/fields/log.yaml, Reads); `whole [seed]` the `whole` shape ({@link Replay.whole}), a
+ * record inserting a row and writing a held text whose hold the other device's unfolded rows push
+ * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Holding); `wait` the
+ * `wait` shape ({@link Replay.wait}), a record held on its row's backlog and sent again, run once a
+ * run; `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks}).
  */
 import { performance } from "node:perf_hooks";
@@ -833,6 +837,23 @@ const lagged = async (): Promise<boolean> => {
   return ran.failure === undefined;
 };
 
+/** `wait`: a record whose row's backlog no push folds, answered `held`, waiting on its row's owed
+ * key, then applied, refused for a backlog that did not shrink, or meeting its row gone
+ * ({@link Replay.wait}). */
+const wait = async (): Promise<boolean> => {
+  const replay = new Replay(1);
+  const ran = await replay.wait();
+  for (const { name, answers, passes, spent } of ran.cases)
+    process.stdout.write(
+      `wait ${name}: answered ${answers.join(", then ")}; its row's key ${passes.join(", ") || "unanswered"}; ${spent}\n`,
+    );
+  process.stdout.write(
+    `wait: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+  );
+  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return ran.failure === undefined;
+};
+
 /** `planted [device] [blocks]`: a tree a hosted run inserts, its parents named by index, read
  * back by `_id` and written under by a device ({@link Replay.planted}); `device`, the device
  * inserting it; `blocks`, a list the field log holds, read back by `_id`. */
@@ -888,7 +909,7 @@ class Tears {
   readonly failed = new Map<string, number[]>();
 
   constructor(
-    private readonly name: "torn" | "cut" | "pair" | "beyond" | "reads" | "pins" = "torn",
+    private readonly name: "torn" | "cut" | "pair" | "beyond" | "reads" | "pins" | "whole" = "torn",
   ) {}
 
   add(seed: number, ran: Torn): void {
@@ -964,6 +985,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "child") return (await child()) ? 0 : 1;
   if (args[0] === "found") return (await asFound()) ? 0 : 1;
   if (args[0] === "lagged") return (await lagged()) ? 0 : 1;
+  if (args[0] === "wait") return (await wait()) ? 0 : 1;
   if (args[0] === "faulted") return (await faulted()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
@@ -1019,7 +1041,8 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "pair" ||
     args[0] === "beyond" ||
     args[0] === "reads" ||
-    args[0] === "pins"
+    args[0] === "pins" ||
+    args[0] === "whole"
   ) {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
@@ -1034,7 +1057,9 @@ const main = async (args: readonly string[]): Promise<number> => {
               ? await replay.reads()
               : args[0] === "pins"
                 ? await replay.pins()
-                : await replay.torn();
+                : args[0] === "whole"
+                  ? await replay.whole()
+                  : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1105,6 +1130,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   read.add(from, await new Replay(from).reads());
   const pinning = new Tears("pins");
   pinning.add(from, await new Replay(from).pins());
+  const wholes = new Tears("whole");
+  wholes.add(from, await new Replay(from).whole());
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1167,6 +1194,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...beyonds.lines,
     ...read.lines,
     ...pinning.lines,
+    ...wholes.lines,
   ])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
@@ -1186,6 +1214,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const skip = await asFound();
   const children = await child();
   const lags = await lagged();
+  const waits = await wait();
   const faults = await faulted();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
@@ -1197,6 +1226,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !beyonds.red &&
     !read.red &&
     !pinning.red &&
+    !wholes.red &&
     carried &&
     rerun &&
     behinds &&
@@ -1210,6 +1240,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     skip &&
     children &&
     lags &&
+    waits &&
     faults &&
     grown
     ? 0

@@ -111,9 +111,9 @@ Deferred:
     field of the row (fields/merge.yaml, Cut), so whole. Any other record renders every row it
     writes in its own transaction, so every limit its rows meet is judged in its push and a failure
     refuses the record whole, as Convex refuses a mutation, and no settle refuses a record whose
-    push committed another effect (principles.NoLoss); the one exception is a held field's hold
-    that cannot finish in the push, which leaves its rows to the settle (Holding). Convex conflicts
-    such a push with every later write of the rows it renders, which plain Convex's mutation meets
+    push committed another effect (principles.NoLoss): a held field's hold of such a record is
+    tried before the record commits, and one that would not finish keeps the record out of its
+    push whole (Holding). Convex conflicts such a push with every later write of the rows it renders, which plain Convex's mutation meets
     alike. A record whose transaction holds its row renders there for a second reason: Convex
     conflicts a read with every later write of a document it read or whose index key lies in a
     range it read, and a patch of an unindexed field writes the row's key under every index, so the
@@ -814,7 +814,45 @@ Holding:
     transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). While
     the row's settle narrows a failed fold or has failed whole, its control says so, and a push
     folds none of its own records into a held field of that row, logging them for the settle, until
-    a fold of the row passes. The push writes the row's value and version
+    a fold of the row passes. A record whose run renders a row of a held field it names, a row no
+    record of the call inserts (Deferred), commits only on a hold that holds it, and so does every
+    later record of the call that writes a row the call so tried, whose hold at the call's end
+    folds it too: a row's hold is no monotone function of its records (one may grow the row past a
+    document's bytes and a later one shrink it, one may flip on what an earlier one left), so each
+    such record's rows are tried with exactly the records the call commits to them
+    (`lean/Embedded/Snapshot.lean`, `call_holds`, `rendered_tried`; untried, `untried_torn`;
+    tried with more than commit, `parted_torn`). The trial is the hold of each such row, every
+    held field of it with the call's records of it and the run's own as authored, in a nested call
+    that throws what it found so it rolls back whole. A run of several records makes it once, after
+    its records ran and before it ends, with the records it commits, and a trial that does not
+    hold throws the run back whole, the call running half as many again; so a call's records share
+    its runs and its trials, one a run (`per_run_applies`; a trial a record, re-folding the call's
+    earlier records of the row each time, is quadratic in them, `per_record_applies`). A record
+    run alone is tried before its run: first where it inserts a row or names two rows, and
+    otherwise once its run, rendering, throws to ask for it, rolled back with every write it made.
+    A trial that holds runs the record, told so; one that does not ends the call before the
+    record, which its device sends first in its next call. As the call's first, a record whose own
+    rows the fold refused is refused whole as the fold refused them (`EMBEDDED_INADMISSIBLE`
+    `limitExceeded` past a document's bytes), as Convex refuses a mutation that writes too much;
+    and one whose backlog
+    does not fold in a push (its rows past one slice, a row of another writer the fold would flip, a
+    row held apart by its settle's narrowing) is answered `held`, unrun, its counter unspent and no
+    receipt written: the call ends, and the answer names the row of the greatest backlog, the key
+    `B`, `(ts, seq)`, of that row's log's last chunk row on the call's snapshot (its control's
+    `through` where it holds none), and the backlog `b`, the rows past each control's `through` of
+    every row the record holds, counted to one past a slice a row. The device keeps the record and,
+    by sync/push.yaml, Serial, every record after it unsent in its outbox, and watches the key
+    `(row, B)` (Owed); once it is answered the record goes again stating `b`, and a resend whose
+    backlog is not smaller than `b` is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` and kept as a
+    `rejected` revision (principles.NoLoss), so the rounds end within `b` resends under any load:
+    each round's backlog is only what other writers logged since the last, and a row written
+    faster than its settle folds refuses the record, a refusal plain Convex does not make, which the
+    common case (a backlog within one slice and no narrowing) never takes. The device holds the
+    wait in memory: a driver restarted sends the record at once and is answered `held` afresh. Two
+    gaps stand: the trial holds back none of what the record's run writes after it (`keep` 0), so
+    the hold at the call's end, holding that back, can find less room than the trial did and log
+    the record's rows for the settle; and a record whose judge corrects it folds at the end other
+    ops than the trial folded. The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the
     row holds, the value the hold was handed or, for a seat, the digest of what the call's runs left
@@ -1395,8 +1433,28 @@ Owed:
     (Wedged). A
     row shown stays shown (Unshown), so no later answer undoes one, and nothing grows with
     history: a key lives from a push answer to its tail or its first answer of shown; a row
-    collected or reclaimed ends it by that answer, for the log no longer holds it.
-  from: [Shown, Unshown, Deferred, Flipped, Collected, Wedged, principles.Cost, principles.Events]
+    collected or reclaimed ends it by that answer, for the log no longer holds it. A `held`
+    record's key `(row, B)` (Holding), which `owed` takes beside the rows, whatever barrier holds,
+    is answered `gone` where the application no longer holds the row (collected or about to be,
+    Collected), `wedged` where the row's control records a failure, and `through` once the control
+    records no narrowing and its `through` stands at or past `B` or the row's log holds no chunk
+    row at or below `B` (a flip deletes its record's rows and leaves `through`): a read of the
+    application row, the control and the first chunk row of the row, one each, which a fold of the
+    row writes, so the watch reruns on each fold and reads nothing between them, and a key
+    discloses no value. The device sends the record again on any of the three; a gone row's resend
+    meets the row as Convex's run would.
+  from:
+    [
+      Shown,
+      Unshown,
+      Deferred,
+      Flipped,
+      Collected,
+      Wedged,
+      Holding,
+      principles.Cost,
+      principles.Events,
+    ]
 
 Reread:
   rule: >-
@@ -1527,10 +1585,10 @@ Control:
 
 Idle:
   rule: >-
-    A link with no row past its cursor at or below its bound, and no key moving or pages to bury,
-    exits from its stale query (Exit): it reads nothing in its transaction, writes nothing and hands
-    no successor. A fold that finds no row in its slice and no step commits without a successor and
-    writes nothing, the owner it leaves named in the control being no longer live. No settle reads the
+    A link with no row past its cursor at or below its bound, no key moving or pages to bury and no
+    narrowing, exits from its stale query (Exit): it reads nothing in its transaction, writes nothing
+    and hands no successor. A fold that finds no row in its slice and no step commits without a
+    successor and writes nothing but the end of a narrowing (Slice), the owner it leaves named in the control being no longer live. No settle reads the
     log past its snapshot: a row a later push logs is folded by that push's wake or by a link whose
     bound covers it, so no push meets a settle that found nothing.
   from: [Control]
@@ -1559,8 +1617,10 @@ Exit:
     A settle reads the row's control document and the row's oldest line past its `through`, a seek
     of the index `["table", "rowId", "ts", "seq"]` over every field-log field and one of
     `["rowId", "ts", "seq"]` over its held fields' chunk rows (Cursor), with
-    `useStaleSnapshot`, and the jobs they name; a step the control names holds as an unfolded row
-    does, and the decision is the row's, as below for a field's. A row of a field its own fold
+    `useStaleSnapshot`, and the jobs they name; a step the control names, and a narrowing it
+    records (Slice), holds as an unfolded row does, and the decision is the row's, as below for a
+    field's: a link whose narrowed slice's rows ran out runs its fold, which finds no row and ends
+    the narrowing, for a push folds none of its own records into a narrowed row (Holding). A row of a field its own fold
     passed, a born field's (Born), reads as unfolded here and is passed by the next fold's walk. The owner, the link the control names, trusts a snapshot at or past its
     bound; any other job one that holds its own scheduled function, so at or past the commit that
     scheduled it and logged its rows. On a snapshot it trusts, a job exits when no row is unfolded,

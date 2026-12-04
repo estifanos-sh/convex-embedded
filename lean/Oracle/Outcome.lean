@@ -18,7 +18,8 @@ The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `[
 `["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `taken`, `past`, `behind`,
 `stale`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
 `["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
-`["lose", r]`, `["fail", r, alone]`, `["close", r, alone]`, `["replay", r]` or `["rotate", r]`.
+`["hold", r]`, `["pass", r]`, `["lose", r]`, `["fail", r, alone]`, `["close", r, alone]`,
+`["replay", r]` or `["rotate", r]`.
 -/
 
 open Lean Embedded.Outcome
@@ -43,6 +44,7 @@ def answerJson : Answer → Json
   | .clock => "clock"
   | .unbound => "unbound"
   | .taken => "taken"
+  | .held => "held"
 
 def entryJson : Entry → Json
   | .pushed => "pushed"
@@ -60,6 +62,7 @@ def stateJson : State → Json
   | .refused c => Json.arr #["refused", codeJson c]
   | .forgotten => "forgotten"
   | .ended => "ended"
+  | .waiting => "waiting"
 
 def effectJson : Effect → Json
   | .answer a => Json.arr #["answer", answerJson a]
@@ -86,6 +89,7 @@ def effectJson : Effect → Json
   | .end_ => "end"
   | .replayed => "replay"
   | .renamed => "rename"
+  | .owe => "owe"
 
 def admitName : Admit → String
   | .unbound => "unbound"
@@ -143,6 +147,8 @@ def opJson (r : Nat) : Event → Json
   | .past => Json.arr #["past", toJson r]
   | .admit a => Json.arr #["admit", toJson r, Json.str (admitName a)]
   | .ran x => Json.arr #["ran", toJson r, Json.str (ranName x)]
+  | .hold => Json.arr #["hold", toJson r]
+  | .pass => Json.arr #["pass", toJson r]
   | .deliver g => Json.arr #["deliver", toJson r, toJson g]
   | .lose => Json.arr #["lose", toJson r]
   | .fail alone => Json.arr #["fail", toJson r, toJson alone]
@@ -162,6 +168,8 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "past" => pure Event.past
     | "admit" => do let x ← admitOf (← (at_ 2).getStr?); pure (Event.admit x)
     | "ran" => do let x ← ranOf (← (at_ 2).getStr?); pure (Event.ran x)
+    | "hold" => pure Event.hold
+    | "pass" => pure Event.pass
     | "deliver" => do let g ← flag 2; pure (Event.deliver g)
     | "lose" => pure Event.lose
     | "fail" => do let x ← flag 2; pure (Event.fail x)
@@ -209,7 +217,7 @@ def Gen.admit (g : Gen) : Gen × Event :=
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (d, k) := g.d.next 11
+  let (d, k) := g.d.next 13
   let g := { g with d }
   let (g, b) := g.bool 50
   match k with
@@ -223,6 +231,8 @@ def Gen.any (g : Gen) : Gen × Event :=
   | 7 => (g, .fail b)
   | 8 => (g, .close b)
   | 9 => (g, .replay)
+  | 10 => (g, .hold)
+  | 11 => (g, .pass)
   | _ => (g, .rotate)
 
 /-- An event drawn for `s`, now and then one it does not take. -/
@@ -242,7 +252,8 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 97 then let (g, a) := g.bool 50; (g, .close a)
     else (g, .replay)
   | .wire _ .running =>
-    if r < 88 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
+    if r < 80 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
+    else if r < 88 then (g, .hold)
     else if r < 94 then let (g, a) := g.bool 50; (g, .fail a)
     else let (g, a) := g.bool 50; (g, .close a)
   | .wire _ (.answered _) =>
@@ -251,6 +262,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 96 then let (g, a) := g.bool 50; (g, .close a)
     else let (g, a) := g.bool 50; (g, .fail a)
   | .forgotten | .ended => (g, .replay)
+  | .waiting => if r < 88 then (g, .pass) else if r < 96 then (g, .replay) else (g, .rotate)
   | .applied _ | .refused _ => g.any
 
 def Gen.run (g : Gen) (r : Nat) (e : Event) : Gen :=

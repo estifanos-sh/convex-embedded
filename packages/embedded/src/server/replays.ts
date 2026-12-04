@@ -45,6 +45,7 @@ import { Lineage } from "../component/sequenced/lineage";
 import { Stands } from "./stands";
 import { Missed } from "./missed";
 import { Overtaken } from "./overtaken";
+import { Unjudged } from "./unjudged";
 import { Packed } from "./packed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
@@ -481,6 +482,8 @@ export class Replays {
       this.#rendering(capture, verdicts, replay.heads ?? [], run, joined) ||
       unheld.length > 0 ||
       starts.length > 0;
+    if (rendering && replay.judged !== true && (replay.heads?.length ?? 0) > 0)
+      throw Unjudged.encode(0);
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);

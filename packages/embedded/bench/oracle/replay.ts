@@ -115,6 +115,11 @@ const ADDED = 500_000;
  * record's append over it. */
 const SPANNED = 300_000;
 const LAGGED = 200_000;
+/** The `wait` shape's two other devices' appends, each on {@link GROWN} characters, which fit a
+ * document one at a time and not together. */
+const POISON = 300_000;
+/** A third device, beside {@link OTHER}, of the `wait` shape. */
+const THIRD = "f3".repeat(16);
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 /** Past {@link JOBS}, the most job runs a settle takes a row its pushes left logged: its row's
@@ -164,7 +169,8 @@ interface Sent {
     | "twain"
     | "pin"
     | "lay"
-    | "block";
+    | "block"
+    | "tag";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -439,6 +445,19 @@ export interface Planted {
 
 /** What the `torn` shape read ({@link Replay.torn}): the reads, and those whose rich text is not
  * its text by class, with the first of each. */
+/** What the `wait` shape saw ({@link Replay.wait}): each case's answers to its `tag` record in
+ * order, held first, what `embedded:pull` `owed` answered its row's key, and what its push and
+ * resend spent. */
+export interface Waited {
+  readonly failure?: Failure;
+  readonly cases: readonly {
+    readonly name: string;
+    readonly answers: readonly string[];
+    readonly passes: readonly string[];
+    readonly spent: string;
+  }[];
+}
+
 export interface Torn {
   readonly failure?: Failure;
   readonly reads: number;
@@ -491,9 +510,20 @@ export class Replay {
   readonly #unfolded = new Map<string, Set<string>>();
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
+  /** docs/spec/fields/log.yaml, Holding: the backlog each record's last `held` answer named, by
+   * replica and counter, which its resend states. */
+  readonly #waited = new Map<string, number>();
+  /** What `embedded:pull` `owed` answered each `held` record's row key, in order. */
+  readonly #passes: string[] = [];
   readonly #flipped = new Set<number>();
+  /** docs/spec/fields/log.yaml, Holding: run once as the next `held` record's wait begins, and
+   * once its row's key is answered, before it goes again ({@link wait}). */
+  #onHeld: (() => Promise<void>) | undefined;
+  #onPassed: (() => Promise<void>) | undefined;
   /** The other device's last counter ({@link lagged}). */
   #others = -1;
+  /** The third device's last counter ({@link wait}). */
+  #thirds = -1;
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
@@ -4191,6 +4221,272 @@ export class Replay {
     return fold;
   }
 
+  /**
+   * The `wait` shape (docs/spec/fields/log.yaml, Holding, Owed; docs/spec/principles.yaml, NoLoss,
+   * Convex): a `tag` record inserts a `parents` row and appends to a row's held `body`, settled at
+   * {@link GROWN} characters, while another device's {@link POISON} characters of `body` are logged
+   * unfolded, a backlog no push folds (its fold would pass a document's bytes, which only the
+   * settle's isolated fold flips). The record is answered `held`, its counter unspent, and waits
+   * until `embedded:pull` `owed` answers its row's key; then, in case `applied`, its resend is
+   * applied; in `shrunk`, the other device logs as much again before the resend, which is refused
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` for its backlog did not shrink; in `gone`, a plain
+   * delete of the row before the wait answers the key `gone`, and the resend meets the deleted row
+   * as plain Convex's run would, refused `EMBEDDED_REJECTED`. In every case the inserted row and
+   * the append are in the store together or not at all.
+   */
+  async wait(): Promise<Waited> {
+    return await this.#quiet(async () => {
+      const cases: Waited["cases"][number][] = [];
+      try {
+        for (const name of ["applied", "shrunk", "gone"] as const)
+          await this.#guard(async () => {
+            const key = this.#key();
+            const inserted = this.#key();
+            const local = this.#local();
+            this.#counter += 1;
+            await this.#push([
+              this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+                rows.set(key, { ...EMPTY, key });
+              }),
+            ]);
+            await this.#settle();
+            await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+            await this.#settle();
+            const id = this.#ids.get(key);
+            if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+            const poison = async (size: number): Promise<void> => {
+              for (const [replica, typed] of [
+                [OTHER, "c"],
+                [THIRD, "d"],
+              ] as const) {
+                const other = await this.#view(key, "body", new Map(), new Map(), replica);
+                const lagging = `${Values.text(await other.field.render())}${typed.repeat(size)}`;
+                const counter = replica === OTHER ? (this.#others += 1) : (this.#thirds += 1);
+                await this.#push(
+                  [
+                    this.#sent(
+                      "jot",
+                      { id, body: lagging },
+                      counter,
+                      key,
+                      false,
+                      [
+                        {
+                          ...(await this.#held(other, "body", lagging, counter)),
+                          argument: "body",
+                        },
+                      ],
+                      undefined,
+                      () => undefined,
+                    ),
+                  ],
+                  replica,
+                );
+              }
+            };
+            await poison(POISON);
+            const viewed = await this.#view(key, "body", new Map(), new Map());
+            const value = `${Values.text(await viewed.field.render())}b`;
+            const parent = this.#local(App.PARENTS);
+            this.#counter += 1;
+            const counter = this.#counter;
+            const record = this.#sent(
+              "tag",
+              { key: inserted, id, body: value },
+              counter,
+              inserted,
+              false,
+              [{ ...(await this.#held(viewed, "body", value, counter)), argument: "body" }],
+              parent,
+              (rows) => {
+                const row = rows.get(key);
+                if (row !== undefined) rows.set(key, { ...row, body: value });
+              },
+            );
+            if (name === "shrunk") this.#onPassed = () => poison(POISON / 3);
+            if (name === "gone")
+              this.#onHeld = async () => {
+                await this.#registry.mutation("notes:remove", { key });
+                this.#model.delete(key);
+              };
+            const passes = this.#passes.length;
+            const at = { ...this.#store.metered };
+            try {
+              await this.#push([record]);
+            } catch (error) {
+              if (!(error instanceof Stop) || error.failure.check !== "refused") throw error;
+            }
+            const now = this.#store.metered;
+            const answers = [
+              ...(this.#waited.has(`${REPLICA}:${counter}`) ? ["held"] : []),
+              this.#answers.get(counter) ?? "none",
+            ];
+            const spent = `${now.ranges - at.ranges} index ranges, ${now.read - at.read + now.gets - at.gets} documents read, ${now.written - at.written} written`;
+            cases.push({ name, answers, passes: this.#passes.slice(passes), spent });
+            this.#say(`${name}: tag #${counter} answered ${answers.join(", then ")}; ${spent}`);
+            const { failed } = await this.#registry.drain(JOBS);
+            if (failed.length > 0)
+              this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
+            const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+            // The other devices' appends interleave with the record's as the engine merges them,
+            // which the plain model does not: it takes the row's text as the settle left it.
+            const modeled = this.#model.get(key);
+            if (doc !== undefined && modeled !== undefined)
+              this.#model.set(key, {
+                ...modeled,
+                body: Values.text(Registry.value(doc.body ?? "")),
+              });
+            const there = [
+              this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
+              doc !== undefined && Values.text(Registry.value(doc.body ?? "")).includes("b"),
+            ];
+            if (there[0] !== there[1])
+              this.#fail(
+                "lost",
+                `${name}: tag #${counter} torn: inserted ${there[0]}, its append ${there[1]}`,
+              );
+            const expected =
+              name === "applied"
+                ? ["held", "merge"]
+                : name === "shrunk"
+                  ? ["held", "limitExceeded EMBEDDED_INADMISSIBLE limitExceeded"]
+                  : ["held", "rejected EMBEDDED_REJECTED"];
+            const pass = name === "gone" ? "gone" : "through";
+            if (answers.join("|") !== expected.join("|") || cases.at(-1)?.passes[0] !== pass)
+              this.#fail(
+                "refused",
+                `${name}: tag #${counter} answered ${answers.join(", then ")} (its row ${cases.at(-1)?.passes.join(", ") ?? ""}), not ${expected.join(", then ")} (its row ${pass})`,
+              );
+          });
+        return { cases };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, cases };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `whole` shape (docs/spec/fields/log.yaml, Deferred, Holding; docs/spec/principles.yaml,
+   * NoLoss): a `tag` record inserts a `parents` row and appends {@link LAGGED} characters to a
+   * row's held `body`, by its id unread, over `body` grown and settled to {@link GROWN} characters
+   * and another device's {@link SPANNED} characters of `body` its push logged and no settle folded:
+   * the record's run, on the settled row, fits a document's bytes, and the row's hold, folding the
+   * other device's rows before the record's own, does not. Whether its push applies it or refuses
+   * it, the record is in both rows or in neither. Both are read after the push and after every
+   * settle job; a read where the inserted row and the append are not both there or both absent
+   * counts under its class.
+   */
+  async whole(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const [key, inserted] = [this.#key(), this.#key()];
+      const read = (where: string): void => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the whole row ${key} is gone`);
+        const there = [
+          this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
+          Values.text(Registry.value(doc.body ?? "")).includes("b"),
+        ];
+        reads += 1;
+        if (there[0] === there[1]) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(where, `inserted ${there[0]}, the held text's append ${there[1]}`);
+      };
+      const settle = async (): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the whole row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          read(`deployment after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const other = await this.#view(key, "body", new Map(), new Map(), OTHER);
+          const lagging = `${Values.text(await other.field.render())}${"c".repeat(SPANNED)}`;
+          await this.#push(
+            [
+              this.#sent(
+                "jot",
+                { id, body: lagging },
+                0,
+                key,
+                false,
+                [{ ...(await this.#held(other, "body", lagging, 0)), argument: "body" }],
+                undefined,
+                () => undefined,
+              ),
+            ],
+            OTHER,
+          );
+          read("deployment after the other device's push");
+          const viewed = await this.#view(key, "body", new Map(), new Map());
+          const value = `${Values.text(await viewed.field.render())}${"b".repeat(LAGGED)}`;
+          const parent = this.#local(App.PARENTS);
+          this.#counter += 1;
+          const counter = this.#counter;
+          const record = this.#sent(
+            "tag",
+            { key: inserted, id, body: value },
+            counter,
+            inserted,
+            false,
+            [{ ...(await this.#held(viewed, "body", value, counter)), argument: "body" }],
+            parent,
+            (rows) => {
+              const row = rows.get(key);
+              if (row !== undefined) rows.set(key, { ...row, body: value });
+            },
+          );
+          const at = { ...this.#store.metered };
+          try {
+            await this.#push([record]);
+          } catch (error) {
+            if (!(error instanceof Stop) || error.failure.check !== "refused") throw error;
+            this.#say(error.failure.message.slice(0, 600));
+          }
+          const now = this.#store.metered;
+          this.#say(
+            `tag #${counter} answered ${this.#answers.get(counter) ?? "none"}; its push ${now.ranges - at.ranges} index ranges, ${now.read - at.read + now.gets - at.gets} documents read, ${now.written - at.written} written`,
+          );
+          read("deployment after push");
+          await settle();
+          read("deployment settled");
+          const held = Values.text(
+            Registry.value(
+              this.#store.docs(App.TABLE).find((each) => each.key === key)?.body ?? "",
+            ),
+          );
+          this.#say(
+            `settled: body holds ${held.length} characters, the other device's ${held.includes("c") ? "applied" : "refused"}`,
+          );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
    * viewed as the deployment settled it. */
   async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
@@ -4652,8 +4948,14 @@ export class Replay {
       (record) => record.held.length > 0 || this.#read(record).b !== undefined,
     );
     const writer = Hex.encode(Writer.replica(replica).bytes);
+    const front = records[0];
+    const waited =
+      front === undefined ? undefined : this.#waited.get(`${replica}:${front.counter}`);
     const request = {
       kind: "batch",
+      ...(front === undefined || waited === undefined
+        ? {}
+        : { waited: { counter: front.counter, rows: waited } }),
       contract: CURRENT_WIRE_CONTRACT_ID,
       replicaId: replica,
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -4693,6 +4995,13 @@ export class Replay {
     for (const [at, each] of answers.entries()) {
       const record = records[at];
       if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
+      if (Values.text(Values.get(each, "outcome")) === "held") {
+        if (at !== answers.length - 1)
+          this.#fail("threw", `held record #${record.counter} is not its call's last answer`);
+        await this.#wait(record, each, replica);
+        const again = await this.#push(records.slice(at), replica);
+        return { answered: at + again.answered, unstarted: again.unstarted };
+      }
       this.#judge(record, each, replica);
     }
     const unstarted = new Map<string, string>();
@@ -4727,6 +5036,7 @@ export class Replay {
       record.name === "twin" ||
       record.name === "jot" ||
       record.name === "span" ||
+      record.name === "tag" ||
       record.name === "parent" ||
       record.name === "pin" ||
       record.name === "lay"
@@ -4767,6 +5077,53 @@ export class Replay {
       ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }),
       ...(unfolded.length === 0 ? {} : { b: Paged.encode(unfolded) }),
     };
+  }
+
+  /** docs/spec/fields/log.yaml, Holding, Owed: a record answered `held` waits, as its device does,
+   * until `embedded:pull` `owed` answers its row's key, the settle's jobs running one at a time
+   * meanwhile; its resend, and every record after it, states the backlog it was held at. */
+  async #wait(record: Sent, answer: Value, replica: string): Promise<void> {
+    const wait = Values.get(answer, "wait");
+    const backlog = Values.get(wait, "backlog");
+    if (wait === undefined || typeof backlog !== "number")
+      this.#fail("threw", `held record #${record.counter} answered no row to wait on`);
+    const row = {
+      table: Values.text(Values.get(wait, "table")),
+      rowId: Values.text(Values.get(wait, "rowId")),
+      ts: Values.get(wait, "ts"),
+      seq: Values.get(wait, "seq"),
+    };
+    this.#outcomes.held = (this.#outcomes.held ?? 0) + 1;
+    this.#waited.set(`${replica}:${record.counter}`, backlog);
+    this.#say(
+      `#${record.counter} ${record.name} ${record.key}: held at ${row.table} ${row.rowId}, a backlog of ${backlog} row(s)`,
+    );
+    const held = this.#onHeld;
+    this.#onHeld = undefined;
+    await held?.();
+    for (let jobs = 0; ; jobs += 1) {
+      const owed = Registry.value(
+        await this.#registry.query("embedded:pull", {
+          request: { kind: "owed", rows: [], row },
+        }),
+      );
+      const passed = Values.text(Values.get(owed, "row"));
+      if (passed !== "") {
+        this.#passes.push(passed);
+        this.#say(`#${record.counter}'s row answered ${passed} after ${jobs} job(s)`);
+        const after = this.#onPassed;
+        this.#onPassed = undefined;
+        await after?.();
+        return;
+      }
+      if (jobs >= JOBS)
+        this.#fail("threw", `held record #${record.counter}'s row passed no bound in ${JOBS} jobs`);
+      const before = this.#registry.job;
+      const failed = await this.#registry.step();
+      if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+      if (this.#registry.job === before)
+        this.#fail("threw", `held record #${record.counter}'s row waits on no job`);
+    }
   }
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */

@@ -32,9 +32,12 @@ import {
   runValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
+import { Folds } from "./folds";
 import { Inserts } from "./inserts";
 import { Mutation } from "./mutation";
 import { Overtaken } from "./overtaken";
+import { Unjudged } from "./unjudged";
+import { Untried } from "./untried";
 import { type Logging, type Logs, Replays } from "./replays";
 import { Stands } from "./stands";
 import { Transport } from "./transport";
@@ -94,9 +97,10 @@ export class Runs {
     rows,
     chain: carried,
     first: lone,
+    trial,
     ...common
   }: RunRequest): Promise<Ran> {
-    const room = common.room;
+    const room = common.room === undefined || trial === undefined ? common.room : common.room - 1;
     const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
@@ -283,6 +287,7 @@ export class Runs {
             seq: record.seq,
             pushed: record.pushed,
             ...(record.heads === undefined ? {} : { heads: record.heads }),
+            ...(record.judged === undefined ? {} : { judged: record.judged }),
             ...(record.shown === undefined ? {} : { shown: record.shown }),
             stood,
             tails: refs.flatMap((field) => {
@@ -380,6 +385,7 @@ export class Runs {
         }
       } catch (error) {
         if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
+        if (Unjudged.decode(error) !== undefined) throw Unjudged.encode(at);
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
         const after = Runs.#writes(await meter.metrics());
@@ -406,6 +412,18 @@ export class Runs {
         [Transport.RUN]: { at: refused?.at ?? ran - 1, error: Runs.limited(short), limit: short },
       });
     await log();
+    if (trial !== undefined && ran > 0 && first !== undefined) {
+      const tried = Folds.tried(
+        await guarded
+          .runMutation(first.installation.component.chunks.hold, { ...trial, through: ran })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          ),
+      );
+      Transport.why("tried", ran, tried.held ? "held" : "unheld");
+      if (!tried.held) throw Untried.encode(ran);
+    }
     marks.add("run", began);
     marks.line("timed", "run", ran);
     return {

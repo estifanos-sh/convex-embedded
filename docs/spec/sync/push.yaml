@@ -55,7 +55,9 @@ Serial:
     landing), so no other input decides when a call goes or what it carries. A
     merged record whose entries are yet to come through the feed holds no call: its rows are logged,
     so a later record naming one stands or falls with it (fields/log.yaml, Flipped), and a field no
-    page watches brings its entry only once followed again (Settles).
+    page watches brings its entry only once followed again (Settles). A record answered `held`
+    holds the lane, it and every record after it unsent, until its row's key is answered
+    (fields/log.yaml, Holding, Owed), the event that frees it.
   from: [Judged, principles.Events, principles.Cost]
 
 Waiting:

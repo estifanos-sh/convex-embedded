@@ -37,7 +37,9 @@
  * `seen` as the run read them (the `reads` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
  * patched by its id with its argument, and a `parents` row inserted holding the `_id`, `ref` and
  * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
- * another table, and `lay`: one of them patched by its id unread (the `pins` shape). Each
+ * another table, and `lay`: one of them patched by its id unread (the `pins` shape), and `tag`: a
+ * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
+ * row with a held field (the `whole` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -166,6 +168,7 @@ const NAMES = [
   "twain",
   "pin",
   "lay",
+  "tag",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -449,6 +452,14 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  tag: replicated.mutation({
+    args: { key: v.string(), id: v.id("notes"), body: v.string() },
+    handler: async (ctx, { key, id, body }) => {
+      await ctx.db.insert("parents", { key, n: 0 });
+      await ctx.db.patch("notes", id, { body });
       return null;
     },
   }),

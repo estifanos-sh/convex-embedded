@@ -64,6 +64,8 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
         "admit" => Event::Admit(admit_of(text(2)?)?),
         "ran" if plain => Event::Ran(Ran::Wrote(Verdict::Merge)),
         "ran" => Event::Ran(ran_of(text(2)?)?),
+        "hold" => Event::Hold,
+        "pass" => Event::Pass,
         "deliver" => Event::Deliver { gap: flag(2)? },
         "lose" => Event::Lose,
         "fail" => Event::Fail { alone: flag(2)? },
@@ -99,6 +101,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Clock => json!("clock"),
         Answer::Unbound => json!("unbound"),
         Answer::Taken => json!("taken"),
+        Answer::Held => json!("held"),
     }
 }
 
@@ -124,6 +127,7 @@ fn state_json(state: State) -> Json {
         State::Refused(code) => json!(["refused", code_json(code)]),
         State::Forgotten => json!("forgotten"),
         State::Ended => json!("ended"),
+        State::Waiting => json!("waiting"),
     }
 }
 
@@ -153,6 +157,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::End => json!("end"),
         Effect::Replayed => json!("replay"),
         Effect::Renamed => json!("rename"),
+        Effect::Owe => json!("owe"),
     }
 }
 

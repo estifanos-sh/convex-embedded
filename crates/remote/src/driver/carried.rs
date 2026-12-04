@@ -193,6 +193,7 @@ impl Carries {
             held: None,
             asked: None,
             records,
+            waited: None,
         };
         let frame = batch(Vec::new()).measure();
         let space = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);

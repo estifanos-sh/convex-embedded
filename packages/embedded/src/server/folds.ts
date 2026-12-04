@@ -30,6 +30,8 @@ import type { Snap } from "../component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../component/chunked/version";
 import type { Doc } from "../component/server";
 import { hostedError } from "../lib/error";
+import { Trial } from "../component/chunked/trial";
+import type { Refused } from "../component/sequenced/answers";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { record as recordOf } from "../lib/record";
@@ -48,6 +50,36 @@ import type { Replay, Room, Viewed } from "../../../../docs/spec/runtime/limits/
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
+
+/** A field a hold folds: its place and kind, the call's own rows of it, and what the call read. */
+interface Holds {
+  place: Place;
+  kind: Kind;
+  own: Owned;
+  stood?: number;
+  level?: number;
+  adoption?: Adoption;
+  unstarted?: true;
+  named?: { writer: string; index: number; version: Version };
+  read: Value;
+  seat?: Seated;
+  logged: number;
+  /** For a trial of a run, the own records it keeps where the run commits its first `k + 1`
+   * records, at `k`: the call's logged records and the run's records' through it. */
+  cuts?: number[];
+}
+
+/** A field of {@link Holds} whose row stands, as the hold reads it. */
+interface Reading extends Omit<Holds, "seat"> {
+  id: GenericId<string>;
+  value: Value;
+  entries: Value | undefined;
+  rest: number;
+  seated?: { bytes: number };
+  present: boolean;
+  restore?: Value;
+  left?: string;
+}
 
 type Query = GenericQueryCtx<GenericDataModel>;
 
@@ -503,112 +535,19 @@ export class Folds {
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
-    fields: readonly {
-      place: Place;
-      kind: Kind;
-      own: Owned;
-      stood?: number;
-      level?: number;
-      adoption?: Adoption;
-      unstarted?: true;
-      named?: { writer: string; index: number; version: Version };
-      read: Value;
-      seat?: Seated;
-      logged: number;
-    }[],
+    fields: readonly Holds[],
     marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
   ): Promise<{ held: ReadonlySet<string>; marked: boolean }> {
     const out = { held: new Set<string>(), marked: false };
-    const holding = [];
-    const read = new Map<string, GenericDocument | null>();
-    const kept = { ...keep };
-    for (const { place, seat, ...rest } of fields) {
-      const id = ctx.db.normalizeId(place.table, place.rowId);
-      if (id === null) {
-        kept.bytes += rest.logged;
-        kept.documents += 1;
-        continue;
-      }
-      if (seat?.row !== undefined) {
-        holding.push({
-          ...rest,
-          place,
-          id,
-          value: seat.base,
-          entries: seat.row.entries,
-          rest: seat.row.rest,
-          seated: { bytes: seat.row.bytes },
-          present: true,
-          restore: seat.base,
-          left: seat.digest,
-        });
-        continue;
-      }
-      const key = `${place.table}\u0000${place.rowId}`;
-      const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
-      read.set(key, row);
-      if (row === null) {
-        kept.bytes += rest.logged;
-        kept.documents += 1;
-        continue;
-      }
-      const value = valueOf(row, place.name, rest.kind);
-      const seated = seat !== undefined && digest(value) === seat.digest;
-      holding.push({
-        ...rest,
-        place,
-        id,
-        value: seated ? seat.base : value,
-        entries: row.embedded,
-        rest: Folds.rest(row, place.name),
-        present: row[place.name] !== undefined,
-        ...(seated ? { restore: seat.base, left: seat.digest } : {}),
-      });
-    }
+    const { holding, read, kept } = await Folds.#read(ctx, fields, keep);
     if (holding.length === 0) return out;
     const framed = Folds.#frames(holding, read);
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
         keep: kept,
         marks,
-        fields: Paged.encode(
-          holding.map((each) => {
-            const {
-              place,
-              kind,
-              own,
-              stood,
-              level,
-              adoption,
-              unstarted,
-              named,
-              read: judged,
-              value,
-              rest,
-              entries,
-              left,
-            } = each;
-            const entry = entryOf(entries === undefined ? null : { embedded: entries }, place.name);
-            return {
-              ...place,
-              kind,
-              value,
-              ...(judged === value || digest(judged) === digest(value) ? {} : { read: judged }),
-              rest,
-              ...(entry === undefined ? {} : { entry }),
-              own: [own],
-              ...(stood === undefined ? {} : { stood }),
-              ...(level === undefined ? {} : { level }),
-              ...(adoption === undefined ? {} : { adoption }),
-              ...(unstarted === undefined ? {} : { unstarted }),
-              ...(named === undefined ? {} : { named }),
-              ...(left === undefined ? {} : { left }),
-              framed: framed(each),
-              logged: each.logged,
-            };
-          }),
-        ),
+        fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
       })
       .catch((error: unknown) => {
         if (Folds.unread(error)) throw error;
@@ -667,6 +606,155 @@ export class Folds {
     }
     for (const [id, { table, patch }] of patches) await ctx.db.patch(table, id, patch);
     return out;
+  }
+
+  /** {@link Holding}: of `fields`, those whose row stands, each with what the hold reads of its
+   * row, the rows it read, and `keep` with the log of each field whose row is gone. */
+  static async #read(
+    ctx: Mutation,
+    fields: readonly Holds[],
+    keep: { bytes: number; documents: number },
+  ): Promise<{
+    holding: Reading[];
+    read: Map<string, GenericDocument | null>;
+    kept: { bytes: number; documents: number };
+  }> {
+    const holding: Reading[] = [];
+    const read = new Map<string, GenericDocument | null>();
+    const kept = { ...keep };
+    for (const { place, seat, ...rest } of fields) {
+      const id = ctx.db.normalizeId(place.table, place.rowId);
+      if (id === null) {
+        kept.bytes += rest.logged;
+        kept.documents += 1;
+        continue;
+      }
+      if (seat?.row !== undefined) {
+        holding.push({
+          ...rest,
+          place,
+          id,
+          value: seat.base,
+          entries: seat.row.entries,
+          rest: seat.row.rest,
+          seated: { bytes: seat.row.bytes },
+          present: true,
+          restore: seat.base,
+          left: seat.digest,
+        });
+        continue;
+      }
+      const key = `${place.table}\u0000${place.rowId}`;
+      const row = read.has(key) ? (read.get(key) ?? null) : await ctx.db.get(place.table, id);
+      read.set(key, row);
+      if (row === null) {
+        kept.bytes += rest.logged;
+        kept.documents += 1;
+        continue;
+      }
+      const value = valueOf(row, place.name, rest.kind);
+      const seated = seat !== undefined && digest(value) === seat.digest;
+      holding.push({
+        ...rest,
+        place,
+        id,
+        value: seated ? seat.base : value,
+        entries: row.embedded,
+        rest: Folds.rest(row, place.name),
+        present: row[place.name] !== undefined,
+        ...(seated ? { restore: seat.base, left: seat.digest } : {}),
+      });
+    }
+    return { holding, read, kept };
+  }
+
+  /** One field as `chunks.hold` takes it. */
+  static #asked(
+    this: void,
+    each: Reading,
+    framed: (each: { place: Place; present: boolean }) => Framed,
+  ) {
+    const {
+      place,
+      kind,
+      own,
+      stood,
+      level,
+      adoption,
+      unstarted,
+      named,
+      read: judged,
+      value,
+      rest,
+      entries,
+      left,
+      cuts,
+    } = each;
+    const entry = entryOf(entries === undefined ? null : { embedded: entries }, place.name);
+    return {
+      ...place,
+      kind,
+      value,
+      ...(judged === value || digest(judged) === digest(value) ? {} : { read: judged }),
+      rest,
+      ...(entry === undefined ? {} : { entry }),
+      own: [own],
+      ...(stood === undefined ? {} : { stood }),
+      ...(level === undefined ? {} : { level }),
+      ...(adoption === undefined ? {} : { adoption }),
+      ...(unstarted === undefined ? {} : { unstarted }),
+      ...(named === undefined ? {} : { named }),
+      ...(left === undefined ? {} : { left }),
+      framed: framed(each),
+      logged: each.logged,
+      ...(cuts === undefined ? {} : { cuts }),
+    };
+  }
+
+  /** {@link Holding}: the trial of a hold of `fields`: `chunks.hold` thrown out whole with what it
+   * found, before a record whose run renders their rows commits anything (fields/log.yaml,
+   * Deferred); none where no field's row stands. A run's trial keeps of each field's own records
+   * those of the records it commits (`cuts`, the hold's `through`). */
+  static async trial(
+    ctx: Mutation,
+    fields: readonly Holds[],
+    writer: string,
+  ): Promise<FunctionArgs<EmbeddedComponent["chunks"]["hold"]> | undefined> {
+    const { holding, read, kept } = await Folds.#read(ctx, fields, { bytes: 0, documents: 0 });
+    if (holding.length === 0) return undefined;
+    const framed = Folds.#frames(holding, read);
+    return {
+      trial: true,
+      keep: kept,
+      marks: { writer, rows: [], forget: [], verdicts: [] },
+      fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
+    };
+  }
+
+  /** {@link Holding}: the trial `args` made, and what it found ({@link Folds.tried}). */
+  static async try(
+    ctx: Mutation,
+    installation: Pick<Installation, "component">,
+    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+  ): Promise<{ held: boolean; refused?: Refused }> {
+    return Folds.tried(
+      await ctx.runMutation(installation.component.chunks.hold, args).then(
+        () => undefined,
+        (error: unknown) => error,
+      ),
+    );
+  }
+
+  /** {@link Holding}: what a trial found, from what `chunks.hold` threw: every field held, or not,
+   * and what it would refuse of the call's own records. */
+  static tried(this: void, thrown: unknown): { held: boolean; refused?: Refused } {
+    if (Folds.unread(thrown)) throw thrown;
+    const tried = Trial.decode(thrown);
+    if (tried === undefined)
+      throw thrown instanceof Error
+        ? thrown
+        : hostedError("EMBEDDED_INVARIANT", "a held field's trial answered no trial");
+    return tried;
   }
 
   /** {@link Replay}: how each of `holding`'s rows stands before the push patches it

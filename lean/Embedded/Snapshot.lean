@@ -1292,4 +1292,169 @@ theorem chained_names :
 
 end Chained
 
+/-! ## One trial a run, the run whole (lane wheldwait3)
+
+`fields/log.yaml, Holding`: a record whose run renders a row of a held field commits only on a
+hold that holds it, for the call's hold at its end folds the row with every record of the call
+that wrote it and a hold that rolls back would leave a committed record's rows to the settle. A
+row's hold is any function of the records folded into it (`hold`): nothing makes it monotone, for
+a record may grow the row past a document's bytes and a later one shrink it, and a record may flip
+on what an earlier one left.
+
+A call runs records in runs. A run, after its records ran and before it ends, tries the hold of
+every row a record it commits renders or the call tried before, every row of such a record
+(`Run.tried`), each with the records the call committed to it and the run's own it commits, and
+ends only on a trial that holds; one that does not throws, rolled back whole, and the call runs a
+shorter one (a run committing a prefix is a step whose run is that prefix). Then every
+row the call tried holds with exactly the records committed to it (`call_holds`), so the hold at
+the call's end, which folds each row on its own, holds every tried row, and every rendering
+record's rows are tried rows (`rendered_tried`): no record commits whose hold rolls back.
+
+- `untried_torn`: a record of a row the call tried, run untried (candidate b, a trial only for a
+  row the call has not judged), leaves the row's hold failing under a committed record.
+- `parted_torn`: a run that commits fewer records than its trial held leaves it failing too.
+- `per_record_applies`, `per_run_applies`: a trial for each record of a row re-folds the call's
+  earlier records of it, `n (n + 1) / 2` applies for `n` (candidate a, 36 at 8 records, 3240 at
+  80); a trial a run folds each record once a run it rides in.
+-/
+
+section Trial
+
+variable {Row : Type} [DecidableEq Row]
+
+/-- A record: its counter and the rows of held fields it writes. -/
+structure Pushed (Row : Type) where
+  id : Nat
+  rows : List Row
+  renders : Bool
+
+/-- The records of `done` that wrote `r`, in order: what the call's hold folds into `r`. -/
+def logged (done : List (Pushed Row)) (r : Row) : List Nat :=
+  (done.filter (fun p => decide (r ∈ p.rows))).map (·.id)
+
+/-- A call part way: the records committed, the rows tried. -/
+structure Call (Row : Type) where
+  done : List (Pushed Row)
+  tried : List Row
+
+/-- Whether the call tries `p`'s rows before its run (`Call.#judging`): it renders, or it writes a
+row the call tried before. -/
+def Pushed.judging (c : Call Row) (p : Pushed Row) : Bool :=
+  p.renders || p.rows.any (fun r => decide (r ∈ c.tried))
+
+/-- The rows a run's trial folds: every row of each record the call tries. -/
+def Run.tried (c : Call Row) (run : List (Pushed Row)) : List Row :=
+  run.flatMap (fun p => if p.judging c then p.rows else [])
+
+/-- One run: committed whole where its trial holds every row it folds, else not at all. -/
+def Call.step (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row)) :
+    Call Row :=
+  if (Run.tried c run).all (fun r => hold r (logged (c.done ++ run) r)) then
+    ⟨c.done ++ run, Run.tried c run ++ c.tried⟩
+  else c
+
+/-- Every row the call tried holds with the records committed to it. -/
+def Holds (hold : Row → List Nat → Bool) (c : Call Row) : Prop :=
+  ∀ r ∈ c.tried, hold r (logged c.done r) = true
+
+theorem logged_untouched (done run : List (Pushed Row)) (r : Row)
+    (h : ∀ p ∈ run, r ∉ p.rows) : logged (done ++ run) r = logged done r := by
+  unfold logged
+  rw [List.filter_append, List.map_append]
+  have : run.filter (fun p => decide (r ∈ p.rows)) = [] :=
+    List.filter_eq_nil_iff.mpr (fun p hp => by simpa using h p hp)
+  simp [this]
+
+theorem step_holds (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row))
+    (h : Holds hold c) : Holds hold (c.step hold run) := by
+  unfold Call.step
+  split
+  · rename_i trial
+    intro r hr
+    rcases List.mem_append.mp hr with ht | ht
+    · exact List.all_eq_true.mp trial r ht
+    · by_cases touched : ∃ p ∈ run, r ∈ p.rows
+      · obtain ⟨p, hp, hr'⟩ := touched
+        have judging : p.judging c = true := by
+          simp only [Pushed.judging, Bool.or_eq_true, List.any_eq_true, decide_eq_true_eq]
+          exact Or.inr ⟨r, hr', ht⟩
+        have : r ∈ Run.tried c run := List.mem_flatMap.mpr ⟨p, hp, by simp [judging, hr']⟩
+        exact List.all_eq_true.mp trial r this
+      · have untouched : ∀ p ∈ run, r ∉ p.rows := fun p hp hr' => touched ⟨p, hp, hr'⟩
+        show hold r (logged (c.done ++ run) r) = true
+        rw [logged_untouched c.done run r untouched]
+        exact h r ht
+  · exact h
+
+/-- A call of any runs, from none committed: every row it tried holds with exactly the records
+committed to it. -/
+theorem call_holds (hold : Row → List Nat → Bool) (runs : List (List (Pushed Row))) :
+    Holds hold (runs.foldl (Call.step hold) ⟨[], []⟩) := by
+  suffices ∀ (c : Call Row), Holds hold c → Holds hold (runs.foldl (Call.step hold) c) from
+    this _ (fun _ h => absurd h List.not_mem_nil)
+  induction runs with
+  | nil => intro c h; exact h
+  | cons run rest ih => intro c h; exact ih _ (step_holds hold c run h)
+
+theorem step_rendered (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row))
+    (h : ∀ p ∈ c.done, p.renders = true → ∀ r ∈ p.rows, r ∈ c.tried) :
+    ∀ p ∈ (c.step hold run).done, p.renders = true → ∀ r ∈ p.rows, r ∈ (c.step hold run).tried := by
+  unfold Call.step
+  split
+  · intro p hp hr r hrow
+    rcases List.mem_append.mp hp with hd | hn
+    · exact List.mem_append_right _ (h p hd hr r hrow)
+    · have judging : p.judging c = true := by simp [Pushed.judging, hr]
+      exact List.mem_append_left _ (List.mem_flatMap.mpr ⟨p, hn, by simp [judging, hrow]⟩)
+  · exact h
+
+/-- Every committed record that renders has its rows among the tried, so by `call_holds` its
+hold holds at the call's end. -/
+theorem rendered_tried (hold : Row → List Nat → Bool) (runs : List (List (Pushed Row))) :
+    ∀ p ∈ (runs.foldl (Call.step hold) ⟨[], []⟩).done, p.renders = true →
+      ∀ r ∈ p.rows, r ∈ (runs.foldl (Call.step hold) ⟨[], []⟩).tried := by
+  suffices ∀ (c : Call Row), (∀ p ∈ c.done, p.renders = true → ∀ r ∈ p.rows, r ∈ c.tried) →
+      ∀ p ∈ (runs.foldl (Call.step hold) c).done, p.renders = true →
+        ∀ r ∈ p.rows, r ∈ (runs.foldl (Call.step hold) c).tried from
+    this _ (fun _ h => absurd h List.not_mem_nil)
+  induction runs with
+  | nil => intro c h; exact h
+  | cons run rest ih => intro c h; exact ih _ (step_rendered hold c run h)
+
+/-- A row whose hold holds one record and not two: the second grows it past a document's bytes. -/
+def grows : Nat → List Nat → Bool := fun _ ids => ids.length < 2
+
+/-- Candidate (b): the second record of a row the first one's trial judged runs untried, and the
+row's hold fails under both committed. -/
+theorem untried_torn :
+    grows 0 [1] = true ∧ grows 0 (logged [⟨1, [0], true⟩, ⟨2, [0], false⟩] 0) = false := by
+  decide
+
+/-- A run that commits a prefix of what its trial held: the trial held both records, and the row
+fails under the first alone. -/
+def shrinks : Nat → List Nat → Bool := fun _ ids => ids.length != 1
+
+theorem parted_torn :
+    shrinks 0 (logged [⟨1, [0], true⟩, ⟨2, [0], true⟩] 0) = true ∧
+      shrinks 0 (logged [⟨1, [0], true⟩] 0) = false := by
+  decide
+
+/-- The records a call's trials fold when each record of a row is tried with the call's earlier
+ones (candidate a): `1 + 2 + ... + n`. -/
+def perRecord : Nat → Nat
+  | 0 => 0
+  | n + 1 => perRecord n + (n + 1)
+
+theorem per_record_applies : perRecord 8 = 36 ∧ perRecord 80 = 3240 := by decide
+
+/-- A trial a run, runs of `k` records: each trial folds the call's records so far, so a call of
+`n = k * m` records in `m` runs folds `k * m (m + 1) / 2`; one run, `n`. -/
+def perRun (k : Nat) : Nat → Nat
+  | 0 => 0
+  | m + 1 => perRun k m + k * (m + 1)
+
+theorem per_run_applies : perRun 8 1 = 8 ∧ perRun 80 1 = 80 ∧ perRun 8 10 = 440 := by decide
+
+end Trial
+
 end Embedded.Snapshot

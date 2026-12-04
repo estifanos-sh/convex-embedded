@@ -123,6 +123,7 @@ export const answerValidator = () =>
       v.literal("clock"),
       v.literal("unbound"),
       v.literal("taken"),
+      v.literal("held"),
     ),
     readyThrough: v.number(),
     clock: v.optional(v.number()),
@@ -131,6 +132,18 @@ export const answerValidator = () =>
     error: v.optional(errorValidator()),
     fields: v.optional(v.array(committedValidator())),
     held: v.optional(judgedValidator()),
+    /** A `held` record's row, the key `(ts, seq)` of its log's last row on the call's snapshot,
+     * which the row's settle passes before the record goes again, and the backlog of every row it
+     * holds, in rows past each control's `through` (docs/spec/fields/log.yaml, Holding, Owed). */
+    wait: v.optional(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        ts: v.int64(),
+        seq: v.number(),
+        backlog: v.number(),
+      }),
+    ),
     /** {@link Resent}: the push call gathers these into its answer's chunks. */
     bare: v.optional(pagedValidator(bareValidator())),
   });

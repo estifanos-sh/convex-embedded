@@ -710,6 +710,9 @@ pub(crate) struct Batch<'a> {
     /// an empty list measures what a call that asks will carry.
     pub asked: Option<Vec<Json<'a>>>,
     pub records: Vec<Json<'a>>,
+    /// docs/spec/fields/log.yaml, Holding: the counter of the record its call goes first and the
+    /// backlog its last `held` answer named, which its resend's backlog must fall below.
+    pub waited: Option<(u64, u64)>,
 }
 
 impl<'a> Batch<'a> {
@@ -756,6 +759,17 @@ impl<'a> Batch<'a> {
                         .iter()
                         .map(|retired| Json::Owned(Value::String(value::Hex::encode(retired))))
                         .collect(),
+                ),
+            ));
+        }
+        if let Some((counter, rows)) = self.waited {
+            request.push((
+                "waited",
+                Json::Owned(
+                    crate::codec::Object::default()
+                        .value("counter", count(counter))
+                        .value("rows", count(rows))
+                        .finish(),
                 ),
             ));
         }
@@ -1036,6 +1050,36 @@ pub struct RecordAnswer {
     /// The verdict of each held field the record wrote, in the record's order
     /// (`arch/writers/wcutover-wire.md`, Push, the answer).
     pub held: Vec<crate::held::Verdict>,
+    /// docs/spec/fields/log.yaml, Holding: a `held` record's row and bound.
+    pub wait: Option<Wait>,
+}
+
+/// docs/spec/fields/log.yaml, Holding, Owed: the row a `held` record waits on, the key `(ts, seq)`
+/// of its log's last row on the call's snapshot, and the backlog the call counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wait {
+    pub table: String,
+    pub row_id: String,
+    pub ts: i64,
+    pub seq: i64,
+    pub backlog: u64,
+}
+
+impl Wait {
+    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let wait = Spans::exact(
+            bytes,
+            "held wait",
+            &["table", "rowId", "ts", "seq", "backlog"],
+        )?;
+        Ok(Self {
+            table: wait.string("table")?,
+            row_id: wait.string("rowId")?,
+            ts: wait.integer("ts")?,
+            seq: wait.integer("seq")?,
+            backlog: wait.count("backlog")?,
+        })
+    }
 }
 
 impl RecordAnswer {
@@ -1097,6 +1141,7 @@ impl RecordAnswer {
                 "held",
                 "rows",
                 "same",
+                "wait",
             ],
         )?;
         let outcome = wire.string("outcome")?;
@@ -1154,6 +1199,7 @@ impl RecordAnswer {
             stamp,
             refused,
             held,
+            wait: wire.present("wait").map(Wait::decode).transpose()?,
         };
         if let Some(effects) = wire.present("effects") {
             answer.effects(effects, record)?;
@@ -1168,6 +1214,7 @@ impl RecordAnswer {
             ("clock", None) if answer.clock.is_some() => Answer::Clock,
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             ("taken", None) => Answer::Taken,
+            ("held", None) if answer.wait.is_some() => Answer::Held,
             (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
                 answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
                 answer.refused(outcome, &code, refusal.as_deref(), data)?

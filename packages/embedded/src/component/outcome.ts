@@ -20,6 +20,7 @@ import type {
 import type { Forgotten } from "../../../../docs/spec/sync/reset.md";
 import type { Reconcile } from "../../../../docs/spec/storage/outbox.md";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Holding, Owed } from "../../../../docs/spec/fields/log.yaml";
 
 /** How an applied record's run wrote its collaborative fields. */
 export type Verdict = "merge" | "head" | "none";
@@ -40,7 +41,8 @@ export type Answer =
   | "out-of-order"
   | "clock"
   | "unbound"
-  | "taken";
+  | "taken"
+  | "held";
 
 /** What holds a receipted record's outcome: a receipt, or in the model its outcome alone. */
 export interface Receipted {
@@ -75,8 +77,13 @@ export type Ran =
   | { readonly kind: "wrote"; readonly verdict: Verdict }
   | { readonly kind: "threw" | "oversized" | "limit" };
 
+/** `hold`: the trial of a record's rows' hold did not hold them, refused none of its own, and their
+ * backlog is smaller than its last `held` answer's ({@link Holding}); `pass`: its row's owed key is
+ * answered ({@link Owed}). */
 export type Event<R extends Receipted = Receipted> =
-  | { readonly kind: "send" | "ask" | "past" | "lose" | "replay" | "rotate" }
+  | {
+      readonly kind: "send" | "ask" | "past" | "lose" | "replay" | "rotate" | "hold" | "pass";
+    }
   | { readonly kind: "admit"; readonly admit: Admit<R> }
   | { readonly kind: "ran"; readonly ran: Ran }
   | { readonly kind: "deliver"; readonly gap: boolean }
@@ -89,8 +96,9 @@ export type Wire =
   | { readonly kind: "sent" | "running" }
   | { readonly kind: "answered"; readonly answer: Answer };
 
+/** `waiting`: held unsent, and every record after it, on its row's owed key ({@link Holding}). */
 export type State =
-  | { readonly kind: "queued" | "stub" | "forgotten" | "ended" }
+  | { readonly kind: "queued" | "stub" | "forgotten" | "ended" | "waiting" }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
   | { readonly kind: "refused"; readonly code: Code };
@@ -126,7 +134,8 @@ export type Effect<R extends Receipted = Receipted> =
         | "halve"
         | "end"
         | "replay"
-        | "rename";
+        | "rename"
+        | "owe";
     };
 
 /** A step: the state it leads to and its effects, in order. */
@@ -252,6 +261,8 @@ export class Outcome {
         }
       case "ended":
         return this.#rest(event);
+      case "waiting":
+        return event.kind === "pass" ? Outcome.#to(QUEUED, "resend") : this.#rest(event);
       case "applied":
       case "refused":
         return this.#same();
@@ -311,6 +322,11 @@ export class Outcome {
               { kind: "wire", entry, wire: { kind: "answered", answer: Outcome.ran(event.ran) } },
               "receipt",
             );
+          case "hold":
+            return {
+              state: { kind: "wire", entry, wire: { kind: "answered", answer: "held" } },
+              effects: [{ kind: "answer", answer: "held" }],
+            };
           default:
             return this.#same();
         }
@@ -488,6 +504,8 @@ export class Outcome {
         return again("unbind");
       case "taken":
         return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
+      case "held":
+        return { state: { kind: "waiting" }, effects: [{ kind: "owe" }] };
       default:
         return Outcome.#never(answer);
     }

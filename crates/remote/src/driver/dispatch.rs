@@ -654,9 +654,46 @@ pub(crate) struct PushLane {
     /// counted not lagging since the device no longer held their row; a refusal putting the row
     /// back counts each again.
     gone: BTreeSet<String>,
+    /// docs/spec/fields/log.yaml, Holding: the record answered `held`, which with every record
+    /// after it waits unsent until its row's owed key is answered (`passed`).
+    waiting: Option<Waiting>,
+}
+
+/// docs/spec/fields/log.yaml, Holding: a `held` record's counter and the row it waits on.
+struct Waiting {
+    counter: u64,
+    wait: crate::push::Wait,
+    passed: bool,
 }
 
 impl PushLane {
+    /// docs/spec/fields/log.yaml, Owed: the row a `held` record waits on, until its key is
+    /// answered.
+    pub(crate) fn waits(&self) -> Option<&crate::push::Wait> {
+        self.waiting
+            .as_ref()
+            .filter(|waiting| !waiting.passed)
+            .map(|waiting| &waiting.wait)
+    }
+
+    /// docs/spec/fields/log.yaml, Holding: the counter and backlog a call states whose first record
+    /// is the one last answered `held` (`front`, none to measure the most a call states).
+    fn waited(&self, front: Option<u64>) -> Option<(u64, u64)> {
+        self.waiting
+            .as_ref()
+            .filter(|waiting| front.is_none_or(|front| front == waiting.counter))
+            .map(|waiting| (waiting.counter, waiting.wait.backlog))
+    }
+
+    /// docs/spec/fields/log.yaml, Holding: the `held` record's row key is answered, so it goes
+    /// again, with every record after it.
+    pub(crate) fn pass(&mut self) {
+        if let Some(waiting) = self.waiting.as_mut() {
+            waiting.passed = true;
+            self.remainder = true;
+        }
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields counted lagging, each field whose
     /// held state moved since the last count, whose row a commit deleted, or whose row a refusal
     /// put back after it counted gone, counted again, its row read only then. A field whose page
@@ -1251,6 +1288,7 @@ impl PushLane {
             // deployment holds no admission of records it answered.
             let gap = first
                 && i64::try_from(wire).is_ok_and(|counter| counter > answer.ready_through + 1);
+            self.waiting.take_if(|waiting| waiting.counter == wire);
             let (_, effects) =
                 State::Wire(entry, Wire::Answered(answer.outcome)).step(Event::Deliver { gap });
             for effect in effects.iter() {
@@ -1294,6 +1332,20 @@ impl PushLane {
                         break 'answers;
                     }
                     Effect::Forget => return Err(RemoteError::Epoch),
+                    // docs/spec/fields/log.yaml, Holding: it and every record after it wait
+                    // unsent on its row's owed key.
+                    Effect::Owe => {
+                        if let Some(wait) = answer.wait {
+                            self.waiting = Some(Waiting {
+                                counter: wire,
+                                wait,
+                                passed: false,
+                            });
+                        }
+                        self.crossed = None;
+                        stopped = true;
+                        break 'answers;
+                    }
                     _ => continue,
                 };
                 let watch = &mut self.watch;
@@ -1679,9 +1731,13 @@ impl PushLane {
         Ok(true)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one call's frame measured, its records chosen and its arguments sent in one turn"
+    )]
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.call.is_some() || self.unbound || session.refused() {
+        if self.call.is_some() || self.unbound || session.refused() || self.waits().is_some() {
             return Ok(tick);
         }
         // A push names the epoch its store replicated, which the session's first identity read
@@ -1708,6 +1764,7 @@ impl PushLane {
         let carries = self.window.map_or(carries, |window| carries.min(window));
         let limit = self.limit(&failed, carries, retired);
         let batch = Writer::replica(replica.as_str());
+        let waited = self.waited(None);
         let (held, bound) = Self::held_of(
             (&mut self.held, &mut self.watch, &mut self.carried),
             session,
@@ -1727,6 +1784,7 @@ impl PushLane {
             held: Some(&bound),
             asked: Some(Vec::new()),
             records: Vec::new(),
+            waited,
         }
         .measure();
         let (ready, cut, member) = match session.store.write(|store| {
@@ -1772,6 +1830,7 @@ impl PushLane {
             held: member.as_ref(),
             asked: asked.then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
+            waited: self.waited(ready.first().map(|ready| ready.envelope.counter)),
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;

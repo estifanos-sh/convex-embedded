@@ -3,6 +3,7 @@
 use storage::Unshown;
 use value::Limits;
 
+use crate::push::Wait;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::Wedged;
 use crate::{RemoteResult, fields::Spans};
@@ -20,6 +21,8 @@ pub(crate) struct Owed {
     watch: Option<Watch>,
     /// The rows the store held unshown at its count of changes, read while a barrier holds.
     read: Option<(u64, Vec<Unshown>)>,
+    /// docs/spec/fields/log.yaml, Holding: the watch of a `held` record's row key.
+    row: Option<(SubscriberId, Wait)>,
 }
 
 struct Watch {
@@ -96,6 +99,40 @@ impl Owed {
             Some(None) => {}
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Owed, Holding: whether the row key `wait` names is answered,
+    /// its row's settle past the bound, the row gone or wedged; the watch follows the key the
+    /// push lane waits on, and ends with it.
+    pub(crate) fn passed(
+        &mut self,
+        session: &mut Session,
+        wait: Option<&Wait>,
+    ) -> RemoteResult<bool> {
+        if self.row.as_ref().map(|(_, held)| held) != wait {
+            if let Some((id, _)) = self.row.take() {
+                session.base.unsubscribe(id);
+            }
+            let Some(wait) = wait else {
+                return Ok(false);
+            };
+            let id = session.pull(crate::protocol::owed_row_args(wait))?;
+            self.row = Some((id, wait.clone()));
+            session.need()?;
+        }
+        let Some((id, _)) = &self.row else {
+            return Ok(false);
+        };
+        let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(id) else {
+            return Ok(false);
+        };
+        let passed = Spans::open(answer.bytes(), "owed answer")?
+            .present("row")
+            .is_some();
+        if passed && let Some((id, _)) = self.row.take() {
+            session.base.unsubscribe(id);
+        }
+        Ok(passed)
     }
 
     /// Reported only while a barrier holds, so a deferred write or a tail with no call waiting

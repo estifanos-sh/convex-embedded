@@ -379,6 +379,9 @@ const batchValidator = () =>
     records: v.array(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
+    /** {@link Holding}: the backlog the last `held` answer of the record of `counter` named,
+     * which a resend's backlog must fall below. */
+    waited: v.optional(v.object({ counter: v.number(), rows: v.number() })),
   });
 export type Batch = Infer<ReturnType<typeof batchValidator>>;
 
@@ -616,6 +619,9 @@ export const replayValidator = () =>
     room: v.optional(v.number()),
     run: v.optional(preparedValidator()),
     heads: v.optional(v.array(headValidator())),
+    /** The call tried the hold of the rows of `heads` and it holds them, so a run that renders
+     * them commits (docs/spec/fields/log.yaml, Deferred). */
+    judged: v.optional(v.literal(true)),
     stood: v.optional(v.array(stoodValidator())),
     /** {@link Reads}: for a record replayed alone, the tables holding a field a record before it
      * named and the rows it was handed besides its own, a read of any other row of those tables
@@ -669,6 +675,10 @@ export const runValidator = () =>
   v.object({
     ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need", "shown").fields,
     first: v.optional(v.literal(true)),
+    /** `chunks.hold`'s trial of the rows the run's records render or its call tried, which the run
+     * makes with the records it commits before it ends, thrown out whole where it does not hold
+     * (docs/spec/fields/log.yaml, Holding). The component checks it. */
+    trial: v.optional(v.any()),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,
     chain: preparedValidator().fields.from,
@@ -682,6 +692,7 @@ export const runValidator = () =>
         rows: usageValidator(),
         seen: preparedValidator().fields.seen,
         heads: v.optional(v.array(headValidator())),
+        judged: v.optional(v.literal(true)),
         stood: v.optional(v.array(stoodValidator())),
         shown: v.optional(v.array(usageValidator())),
       }),
