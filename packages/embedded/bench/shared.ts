@@ -86,8 +86,11 @@ function token(answer: unknown): Tokens {
  *    sent and received.
  * 3. `both`: B, still cut off, types `operations` keystrokes, each awaited at A as in `peer`; B's
  *    records wait for its own lane ({@link Return}).
- * 4. `land`: B's socket comes back; once both are idle the deployment's name holds every
- *    keystroke of both, once, and each device's name is the deployment's: 0 writes lost.
+ * 4. `land`: once A is idle, every push of its keystrokes answered, B's socket comes back; once B
+ *    is idle the deployment's name holds every keystroke of both, once, and each device's name is
+ *    the deployment's: 0 writes lost. A's writes return before their pushes land, so a push of A's
+ *    still on the wire as B returns commits after B's and leaves A's last name, as plain Convex's
+ *    last commit does (`bench/core/src/scale/shared.rs`, `lazy`), not a write lost.
  *
  * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with no
  * session: no link, and a keystroke is awaited only on its own device, so its pushes and write
@@ -247,10 +250,11 @@ export class SharedCheck {
     console.error(`shared: ${stage}`);
     const beforeLandA = await peered(a);
     const beforeLandB = await peered(b);
+    await bounded(`${stage}: a idle`, a.idle());
     b.network.raise();
     const landing = performance.now();
-    await bounded(`${stage}: a idle`, a.idle());
     await bounded(`${stage}: b idle`, b.idle());
+    await bounded(`${stage}: a idle again`, a.idle());
     const landed = performance.now() - landing;
     const deployed = named(await hosted.query(snapshot, { run }));
     const heldA = named(await a.query(snapshot, { run }));

@@ -27,7 +27,7 @@ const STEPS: u32 = 24;
 const WRITES: [&str; 7] = ["add", "add", "move", "type", "type", "retitle", "remove"];
 /// The device's watches: the sheet held whole, and its snapshot.
 const HELD: u32 = 1;
-const SNAPSHOT: u32 = 2;
+pub(super) const SNAPSHOT: u32 = 2;
 /// The deployment's session that reads its own snapshot, apart from every device's.
 const READER: u32 = 1_000;
 
@@ -51,7 +51,7 @@ enum Step {
     Write(&'static str, Vec<(&'static str, Value)>),
 }
 
-fn object(run: &str, fields: &[(&'static str, Value)]) -> Value {
+pub(super) fn object(run: &str, fields: &[(&'static str, Value)]) -> Value {
     let mut object = Object::new();
     object.insert("run", Value::String(run.to_owned()));
     for (name, value) in fields {
@@ -111,25 +111,25 @@ fn hosted(value: &serde_json::Value) -> String {
 }
 
 /// One device: its core, and whether it replicates.
-struct Device {
-    driven: Driven,
-    online: bool,
+pub(super) struct Device {
+    pub(super) driven: Driven,
+    pub(super) online: bool,
 }
 
-struct Case<'a> {
-    socket: Socket,
-    devices: Vec<Device>,
-    run: String,
-    log: &'a mut Vec<String>,
+pub(super) struct Case<'a> {
+    pub(super) socket: Socket,
+    pub(super) devices: Vec<Device>,
+    pub(super) run: String,
+    pub(super) log: &'a mut Vec<String>,
     /// Whether a device's call that settles on the device leaves its push unanswered until a
     /// later step answers its socket, as a live device's write returns before its push lands.
-    lazy: bool,
+    pub(super) lazy: bool,
 }
 
 impl Case<'_> {
     /// Answers device `at`'s socket until it asks for nothing, then hands every other online
     /// device the commits since its last transition, until none asks for anything.
-    fn quiet(&mut self, at: usize) -> Result<(), String> {
+    pub(super) fn quiet(&mut self, at: usize) -> Result<(), String> {
         let Some(device) = self.devices.get_mut(at) else {
             return Ok(());
         };
@@ -150,7 +150,7 @@ impl Case<'_> {
     }
 
     /// Opens device `at`'s watches, as the check's device watches the sheet while online.
-    fn watch(&mut self, at: usize) -> Result<(), String> {
+    pub(super) fn watch(&mut self, at: usize) -> Result<(), String> {
         let run = self.run.clone();
         let Some(device) = self.devices.get_mut(at) else {
             return Ok(());
@@ -173,7 +173,7 @@ impl Case<'_> {
         self.quiet(at)
     }
 
-    fn relaunch(&mut self, at: usize, online: bool) -> Result<(), String> {
+    pub(super) fn relaunch(&mut self, at: usize, online: bool) -> Result<(), String> {
         let Some(device) = self.devices.get_mut(at) else {
             return Ok(());
         };
@@ -186,7 +186,7 @@ impl Case<'_> {
     }
 
     /// Runs `name` on device `at`, answering its socket until the call settles while online.
-    fn write(&mut self, at: usize, name: &str, args: &Value) -> Result<(), String> {
+    pub(super) fn write(&mut self, at: usize, name: &str, args: &Value) -> Result<(), String> {
         let Some(device) = self.devices.get_mut(at) else {
             return Ok(());
         };
