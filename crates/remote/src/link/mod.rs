@@ -123,7 +123,8 @@ pub struct Counts {
     pub admit_visits: u64,
     /// The standing records an answer looked at again (Principle 7).
     pub answer_visits: u64,
-    /// The rows filed pending since the last link opened that an open asked of the log.
+    /// The rows filed pending since the last ask that a link's open, or an author's leaving the
+    /// link set, asked of the log.
     pub reask_visits: u64,
     /// docs/spec/sync/peers.yaml, Keyrings: the tips messages and key records sent, and their
     /// bytes.
@@ -1538,6 +1539,7 @@ impl Links {
             self.verdict(store, verdict, Some(from))?;
         }
         if !rose.is_empty() {
+            self.counts.reask_visits += store.fields().reask()? as u64;
             let bytes = Message::Holds(rose.into_iter().collect()).encode();
             for other in self.tree.clone() {
                 if Some(other) != link {
@@ -2356,7 +2358,9 @@ impl Links {
                 self.toward.entry(open.peer).or_insert(*link);
             }
         }
-        self.tell(before.as_ref(), &was);
+        if self.tell(before.as_ref(), &was) {
+            self.counts.reask_visits += store.fields().reask()? as u64;
+        }
         self.push();
         self.rechoose();
         self.flush_all(store)
@@ -2365,8 +2369,11 @@ impl Links {
     /// Tells each tree neighbour what this end holds of each author who left the link set: of
     /// those who left since `hops` was walked, every neighbour, and of all of them, each link that
     /// joined the tree since `tree`, so an end choosing where to take a left author's frames knows
-    /// what each neighbour holds of it.
-    fn tell(&mut self, hops: Option<&BTreeMap<Key, Key>>, tree: &BTreeSet<u32>) {
+    /// what each neighbour holds of it. Answers whether an author whose frames this end holds left
+    /// since `hops` was walked: its verdicts now reach this end only from the deployment, so the
+    /// rows of other members it filed since the last ask are asked of the log
+    /// (docs/spec/fields/log.yaml, Spent).
+    fn tell(&mut self, hops: Option<&BTreeMap<Key, Key>>, tree: &BTreeSet<u32>) -> bool {
         let left = |key: Option<&Key>| key.is_none_or(|key| !self.reaches(key));
         let reached =
             |key: &Key| *key == self.key || hops.is_some_and(|hops| hops.contains_key(key));
@@ -2388,6 +2395,7 @@ impl Links {
                 self.send(link, Message::Holds(told.clone()).encode());
             }
         }
+        !since.is_empty()
     }
 
     /// docs/spec/sync/peers.yaml, Link: moves each author's upstream to the one `choose` names, a

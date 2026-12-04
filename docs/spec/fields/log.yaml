@@ -1015,11 +1015,14 @@ Spent:
     rows and its replica's `readyThrough` moving in one transaction
     (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
     answers the row refused as a feed's refusal does. The question is kept in the store by the row's dot until the row is answered, so a
-    restart asks it again; and as a link opens the member asks it of every row of another writer it
-    filed since the last open, for a verdict may have gone round while it was away
-    (sync/peers.Released), each row kept asked until its answer, so an open costs the rows filed
-    since the one before and nothing at rest. A verdict or a link's open is only the event that
-    asks: a forged verdict opens one query the deployment answers, and moves nothing. The log
+    restart asks it again; and as a link opens, or an author whose frames the member holds leaves
+    the link set or reaches it only after leaving (sync/peers.Return), the member asks it of every
+    row of another writer it filed since the last ask, for a verdict may have gone round while it
+    was away (sync/peers.Released), and an author that left, or reopened with no session, tells it
+    none: the deployment's answer alone ends the row, so no member keeps a row the log will never
+    land. Each row is kept asked until its answer, so an ask costs the rows filed since the one
+    before and nothing at rest. A verdict, a link's open or an author's leaving is only the event
+    that asks: a forged verdict opens one query the deployment answers, and moves nothing. The log
     answers only rows whose writer's replica stands in the asking device's partition
     (principles.Authorization); another's are answered nothing, so a device learns nothing of
     another principal's writers.
@@ -2006,8 +2009,11 @@ Unrendered:
 
 Followed:
   rule: >-
-    A device follows a field from its first local write, or a run's read of a field it holds no
-    value of, for as long as it holds the row, reading nothing while the row's pages have left
+    A device follows a field from its first local write, a run's read of a field it holds no
+    value of, or a member's frame placed into a field it has not landed (sync/peers.Placed), the
+    placement itself the event that starts the follow, so a member that only watches the row
+    shows the frame once its feed lands the log, never waiting for a write of its own, for as long
+    as it holds the row, reading nothing while the row's pages have left
     (sync/pages.yaml, Closing); a list's read never folds. Pages never overwrite a
     landed field or one with unlanded writes: the row's value is what its fold renders, or what
     those writes showed.

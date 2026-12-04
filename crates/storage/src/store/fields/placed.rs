@@ -404,11 +404,12 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Spent: a link opened, so each row of another member this
-    /// member holds unanswered is asked of the deployment's log, for a verdict on its record may
-    /// have gone round while this member was away; a row the log holds or will hold answers
-    /// nothing until its feed does. A row stays asked until its answer, so an open asks only the
-    /// rows filed since the last one.
+    /// docs/spec/fields/log.yaml, Spent: a link opened, or an author left the link set, so each
+    /// row of another member this member holds unanswered is asked of the deployment's log, for a
+    /// verdict on its record may have gone round while this member was away, or may now reach it
+    /// from the deployment alone; a row the log holds or will hold answers nothing until its feed
+    /// does. A row stays asked until its answer, so an ask takes only the rows filed since the
+    /// last one.
     pub(in crate::store) fn fields_reasked(&self) -> Result<usize, StorageError> {
         let identity = self.fields_identity();
         self.driver.keys(&mut |keys| {

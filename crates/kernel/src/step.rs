@@ -99,6 +99,13 @@ impl Core {
         }
         client.resolve(now, self.peers.resolving(&mut self.outbox));
         client.placed(now, self.peers.pending(&mut self.outbox));
+        match self.store.fields().wanting() {
+            Ok(true) => client.wanted(now),
+            Ok(false) => {}
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
         let (reads, appends, reloaded) = self.outbox.sealer.wanted();
         client.keyrings(now, reads, appends, reloaded);
         client.run(now, &mut self.outbox, &mut self.watches, frames);

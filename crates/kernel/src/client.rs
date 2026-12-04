@@ -183,6 +183,11 @@ impl Client {
         self.driver.placed(now, held);
     }
 
+    /// docs/spec/fields/log.yaml, Followed
+    pub(crate) fn wanted(&mut self, now: Time) {
+        self.driver.wanted(now);
+    }
+
     /// docs/spec/sync/peers.yaml, Return
     pub(crate) fn share(&mut self, now: Time, below: Option<u64>, asked: Option<u64>) {
         self.driver.share(now, below, asked);

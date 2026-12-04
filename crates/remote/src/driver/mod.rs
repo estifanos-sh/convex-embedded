@@ -496,6 +496,12 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Followed: a member's frame placed into a field this device does
+    /// not follow waits on its landing, which only the driver's turn starts.
+    pub fn wanted(&mut self, now: value::Time) {
+        self.event(now, Event::Listed);
+    }
+
     /// docs/spec/sync/peers.yaml, Return: no record of this device's at or past `below` is pushed
     /// while an open session holds it back, and one below `asked`, which it heard a carrier's push
     /// admit, goes by its counter and seed (docs/spec/mutations/admission.yaml, Asked).

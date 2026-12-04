@@ -1808,6 +1808,12 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether a write, or a member's frame placed, waits on a field the device follows from the
+    /// driver's next turn (docs/spec/fields/log.yaml, Followed).
+    pub(crate) fn fields_wanting(&self) -> bool {
+        !self.store().fields.lock().wanted.is_empty()
+    }
+
     /// The fields a write waits on, each followed from here on.
     pub(crate) fn fields_follow_wanted(&self) -> Result<(), StorageError> {
         let wanted: Vec<FieldPlace> = {

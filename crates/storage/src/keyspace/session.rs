@@ -30,8 +30,9 @@
 //!   that this member placed and no pair files yet, so the rows a resolve names are read alone
 //!   (docs/spec/sync/pages.yaml, Echo);
 //! - unasked: `[SessionUnasked][identity][table][row][field][writer][counter]` → nothing: another
-//!   writer's row filed pending since the last link opened, asked of the log at the next, so an
-//!   open costs the rows placed since the one before (Principle 7).
+//!   writer's row filed pending since the last ask, asked of the log at the next link's open or
+//!   author's leaving the link set, so an ask costs the rows placed since the one before
+//!   (Principle 7).
 //! - landed: `[SessionLanded][identity][field]` → nothing: a held field whose chunks landed in a
 //!   query set at or past the store's registration, so its gate stays open across a close and a
 //!   reopen (docs/spec/fields/conflicts.yaml, Front).

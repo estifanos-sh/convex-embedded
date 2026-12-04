@@ -78,6 +78,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_followed())
     }
 
+    /// docs/spec/fields/log.yaml, Followed: whether a write, or a member's frame placed, waits on
+    /// a field the device follows from the driver's next turn.
+    pub fn wanting(&self) -> Result<bool, StorageError> {
+        self.store.read(|txn| Ok(txn.fields_wanting()))
+    }
+
     /// The followed fields that moved since the last call, the fields a write waits on among them.
     pub fn changed(&self) -> Result<Vec<Follow>, StorageError> {
         self.store.read(|txn| {
@@ -145,8 +151,8 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_resting(held))
     }
 
-    /// docs/spec/fields/log.yaml, Spent: a link opened; answers how many rows of other members
-    /// it asks the deployment's log of.
+    /// docs/spec/fields/log.yaml, Spent: a link opened, or an author left the link set; answers
+    /// how many rows of other members it asks the deployment's log of.
     pub fn reask(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.fields_reasked()))
     }
