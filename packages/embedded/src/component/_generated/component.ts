@@ -169,14 +169,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 value: any;
                 writer: string;
               };
-              answer?: {
-                cap?: string;
-                identity?: string;
-                members: Array<string>;
-                upTo?: bigint;
-                version?: { counter: number; nonce: string };
-                writer: string;
-              };
               entry?: { counter: number; nonce: string };
               field: string;
               framed?: {
@@ -251,41 +243,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Array<
           Array<{
-            chunks?: {
-              chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-              control: { counter: number; nonce: string };
-              directory?: ArrayBuffer;
-              kind: "started";
-              maps: Array<ArrayBuffer>;
-              members?: Array<{
-                index?: number;
-                next?: {
-                  from: number;
-                  index?: number;
-                  ready?: number;
-                  status: null | { counter: number; through?: number };
-                  writer: string;
-                };
-                ready?: number;
-                sealed?: true;
-                status: null | { counter: number; through?: number };
-                writer: string;
-              }>;
-              nested: Array<{
-                address: Array<string>;
-                directory?: ArrayBuffer;
-                router: ArrayBuffer;
-              }>;
-              own?: number;
-              raw?: any;
-              router: ArrayBuffer;
-              row: {
-                digest: string;
-                version?: { counter: number; nonce: string };
-              };
-              seed: string;
-              status: null | { counter: number; through?: number };
-            };
             folded:
               | { kind: "idle" }
               | {
