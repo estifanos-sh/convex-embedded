@@ -665,13 +665,18 @@ Return:
     standing on a field-log row that record's frame placed here, is pushed once that record is
     admitted, or once its author has left the link set with no record of it here; an own record
     whose field rows stand on such a row waits too while the member holds the row unanswered, for
-    only the member's own answer lowers it (fields/log.Lowered). That wait holds whether or not
-    the link machine runs, before the directory names the member's index and after a restart with
-    no handle open again, for the store's session and its placed rows outlive both: the driver
-    pushes none of the member's records from the first that stands on such a row, and the wait
-    ends only on the store's answer to the row (the feed's row, the log's answer that none will
-    land, its writer sealed) or on the session's close, which lowers the record's rows (Closed),
-    never on a refusal of the record. An own held record waits as
+    only the member's own answer lowers it (fields/log.Lowered). An own record written before its
+    field's log landed (fields/log.Unlanded) carries no row yet, and the landing makes its write a
+    row on the frontier its value stood on, which may name such a row: it waits on the landing,
+    and the landing, or the field let go, is the event that judges it again, by its rows as they
+    then stand. That wait holds whether or not the link machine runs, before the directory names
+    the member's index and after a restart with no handle open again, for the store's session and
+    its placed rows outlive both: a restart, the member's or another's, is not leaving and ends no
+    wait. The driver pushes none of the member's records from the first that waits so, and the
+    wait ends only on the store's answer to the row (the feed's row, the log's answer that none
+    will land, its writer sealed) or on the session's close (`Session.close()`), which lowers the
+    record's rows (Closed), never on a refusal of the record or on elapsed time. One rule judges
+    the wait, the link machine's and the driver's alike. An own held record waits as
     Waited says, and every later own record with it. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
     end that holds it and reaches no member, is answered from its receipt beside it, writing nothing
@@ -689,8 +694,10 @@ Return:
       Tree,
       Waited,
       fields/log.Lowered,
+      fields/log.Unlanded,
       mutations/admission.Carried,
       mutations/admission.Verdict,
+      principles.Events,
       principles.NoLoss,
     ]
 

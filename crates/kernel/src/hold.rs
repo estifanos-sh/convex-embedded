@@ -1,25 +1,26 @@
 //! This member's own records the driver pushes none of while no link machine runs over the store's
 //! session: before the directory names this device's author index, or after a restart with no
-//! session handle open again (docs/spec/sync/peers.yaml, Return). The first queued record whose
-//! field rows stand on another member's row the store holds unanswered holds back itself and every
-//! later one, as the machine holds them while it runs; the deployment would refuse it
-//! (docs/spec/fields/log.yaml, Stated). The wait ends only on the store's events: its answer to
-//! the row (the feed's row, the log's answer that none will land, the writer sealed), or the
-//! session's close, which lowers the record's rows (docs/spec/sync/peers.yaml, Closed).
+//! session handle open again (docs/spec/sync/peers.yaml, Return). The first queued record that
+//! stands on something ([`Stands`]: a field whose log has yet to land, or another member's row the
+//! store holds unanswered) holds back itself and every later one, as the machine holds them while
+//! it runs, judged by the one rule the machine judges by; the deployment would refuse a record
+//! pushed on such a row (docs/spec/fields/log.yaml, Stated). The wait ends only on the store's
+//! events: the field's landing, or its answer to the row (the feed's row, the log's answer that
+//! none will land, the writer sealed), or the session's close, which lowers the record's rows
+//! (docs/spec/sync/peers.yaml, Closed). A restart is not one.
 
-use storage::{EmbeddedStore, StorageError, Turn};
+use storage::{EmbeddedStore, Stands, StorageError};
 
-/// The first queued record that stands on a row: its key in the queue, and the other member's
-/// row, `(author, turn)`, it waits on.
+/// The first queued record that stands on something: its key in the queue, and what it waits on.
 struct Held {
     key: (i64, String),
-    on: (u32, Turn),
+    on: Stands,
 }
 
 #[derive(Default)]
 pub(crate) struct Hold {
-    /// The last queued push found standing on no row: a row placed after a record was written is
-    /// never in its frontier, so a record found standing on none never comes to.
+    /// The last queued push found standing on nothing: a row placed after a record's write landed
+    /// is never in its frontier, so a record found standing on nothing never comes to.
     cursor: Option<(i64, String)>,
     held: Option<Held>,
 }
@@ -44,22 +45,25 @@ impl Hold {
         let queue = store.remote().envelope();
         if let Some(held) = &self.held {
             let front = queue.after(self.cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?;
-            match front {
-                Some(front)
-                    if !answered.contains(&held.on)
-                        && (front.push.commit_seq, front.push.mutation_id.as_str())
-                            == (held.key.0, held.key.1.as_str()) =>
-                {
+            if let Some(front) = front
+                && (front.push.commit_seq, front.push.mutation_id.as_str())
+                    == (held.key.0, held.key.1.as_str())
+            {
+                let waits = match held.on {
+                    Stands::Row(author, turn) => !answered.contains(&(author, turn)),
+                    Stands::Landing => store.fields().landing(&front.push)?,
+                };
+                if waits {
                     return Ok(Some(front.push.counter));
                 }
-                _ => self.held = None,
             }
+            self.held = None;
         }
         while let Some(queued) =
             queue.after(self.cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
         {
             let push = queued.push;
-            if let Some(on) = store.fields().needs(&push.fields)? {
+            if let Some(on) = store.fields().stands(&push)? {
                 let counter = push.counter;
                 self.held = Some(Held {
                     key: (push.commit_seq, push.mutation_id),

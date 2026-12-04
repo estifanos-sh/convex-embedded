@@ -6,6 +6,17 @@ use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
+/// What an own record waits on (docs/spec/sync/peers.yaml, Return).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// A field it wrote whose log has yet to land (docs/spec/fields/log.yaml, Unlanded): it
+    /// carries no row of it yet, and the landing makes its write one, on whatever frontier.
+    Landing,
+    /// The least other member's row, `(author, turn)`, its field rows stand on that this store
+    /// holds unanswered.
+    Row(u32, crate::Turn),
+}
+
 scoped! {
     /// The device's field logs (`crate::fields`): what the driver follows and applies. Each call
     /// is one store transaction.
@@ -130,6 +141,22 @@ impl Fields<'_> {
     ) -> Result<Option<(u32, crate::Turn)>, StorageError> {
         self.store
             .read(|txn| Ok(txn.fields_needs(fields)?.into_iter().min()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: what this member's queued `push` waits on before the
+    /// deployment may take it, none where it waits on nothing: the one rule the link machine and
+    /// the driver's hold both judge by.
+    pub fn stands(&self, push: &crate::push::Push) -> Result<Option<Stands>, StorageError> {
+        self.store.read(|txn| {
+            if txn.fields_landing(push)? {
+                return Ok(Some(Stands::Landing));
+            }
+            Ok(txn
+                .fields_needs(&push.fields)?
+                .into_iter()
+                .min()
+                .map(|(author, turn)| Stands::Row(author, turn)))
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Return: the rows of other members, `(author, turn)`, this

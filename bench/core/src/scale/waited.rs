@@ -30,9 +30,12 @@
 //!   without writing the field itself; the deployment's text once A returns; B's store operations
 //!   from placing on, linear in `k`.
 //! - `unlanded`: as `watched`, but B types `k` letters on A's placed frames before the field lands
-//!   (docs/spec/fields/log.yaml, Unlanded): once it lands, each record's row stands on A's row,
-//!   unlogged while A is offline. Judged: none refused `Stated`, and B's text the deployment's,
-//!   holding A's letter and B's `k`.
+//!   (docs/spec/fields/log.yaml, Unlanded), each record carrying no row of the field until the
+//!   landing makes its write one: a link machine over B's store holds each on the landing and
+//!   judges it again there (docs/spec/sync/peers.yaml, Return). A's frames wait on the landing,
+//!   so B wrote on the log's value, holding none of A's text, and its rows stand on no row of A's.
+//!   Judged: the machine released none of B's records before the landing and every one after it,
+//!   none refused `Stated`, and B's text the deployment's, holding A's letter and B's `k`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -308,7 +311,10 @@ fn waited(pack: &str, program: &str, dir: &Path, k: u64) -> Result<Waited, Strin
         b.core
             .store_held(&mut |store| {
                 if let Some(front) = store.remote().envelope().after(None)? {
-                    stood = store.fields().needs(&front.push.fields)?.is_some();
+                    stood = matches!(
+                        store.fields().stands(&front.push)?,
+                        Some(storage::Stands::Row(..))
+                    );
                 }
                 Ok(())
             })
@@ -835,9 +841,13 @@ struct Unlanded {
     /// The field rows B left waiting on the field's landing, the records the deployment refused
     /// `Stated`, B's text and the deployment's.
     waits: usize,
-    /// B's records a link machine over B's store released before A returned: each stands on A's
-    /// row, so none may go (docs/spec/sync/peers.yaml, Return).
+    /// B's records a link machine over B's store released while the field had yet to land, none
+    /// of which may go, and by the time the landing was judged, every one of which may: none
+    /// stands on A's row (docs/spec/sync/peers.yaml, Return). B's pushes the deployment took
+    /// before A returned.
+    typing: u64,
     released: u64,
+    early: u64,
     refused: usize,
     shown: String,
     text: String,
@@ -848,7 +858,8 @@ impl Unlanded {
     fn pass(&self) -> bool {
         let letters = usize::try_from(self.k).unwrap_or(0);
         self.waits > 0
-            && self.released == 0
+            && self.typing == 0
+            && self.released == self.k
             && self.refused == 0
             && self.text.chars().filter(|letter| *letter == 'b').count() == letters
             && self.text.contains('a')
@@ -858,8 +869,8 @@ impl Unlanded {
 
 /// `unlanded`: B, watching only, places A's offline frames, which wait on the field's landing,
 /// and types `k` letters before it lands, each a write on the value the row showed
-/// (docs/spec/fields/log.yaml, Unlanded); once it lands, each record's row stands on A's row,
-/// which the deployment has not logged (docs/spec/sync/peers.yaml, Return).
+/// (docs/spec/fields/log.yaml, Unlanded), which holds none of A's text: each record waits on
+/// the landing and is judged again there (docs/spec/sync/peers.yaml, Return).
 fn unlanded(pack: &str, program: &str, dir: &Path, k: u64) -> Result<Unlanded, String> {
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Unlanded, String> {
@@ -876,17 +887,20 @@ fn unlanded(pack: &str, program: &str, dir: &Path, k: u64) -> Result<Unlanded, S
         let mut machine = Machine::open(&b, 2, true)?;
         socket.seat(B);
         let refusals = socket.failed.len();
+        let before = pushes(&socket);
         socket.heard = Some(Vec::new());
         for at in 0..k {
             typed(&mut b, note, 1 + at, "b", None)?;
             machine.offer(&b)?;
             machine.sends();
         }
+        let typing = machine.released;
         quiet(&mut b, &mut socket, B)?;
         quiet(&mut b, &mut socket, B)?;
         machine.offer(&b)?;
         machine.sends();
         let released = machine.released;
+        let early = pushes(&socket) - before;
         network(&mut a, &mut socket, A, true)?;
         quiet(&mut a, &mut socket, A)?;
         quiet(&mut b, &mut socket, B)?;
@@ -906,7 +920,9 @@ fn unlanded(pack: &str, program: &str, dir: &Path, k: u64) -> Result<Unlanded, S
         Ok(Unlanded {
             k,
             waits,
+            typing,
             released,
+            early,
             refused,
             shown,
             text,
@@ -926,7 +942,9 @@ fn unlanded_row(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             serde_json::json!({
                 "k": unlanded.k,
                 "waits": unlanded.waits,
+                "typing": unlanded.typing,
                 "released": unlanded.released,
+                "early": unlanded.early,
                 "refused": unlanded.refused,
                 "shown": unlanded.shown,
                 "text": unlanded.text,

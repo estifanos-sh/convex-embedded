@@ -313,6 +313,11 @@ impl Envelope<'_> {
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
+    /// The queued push `mutation_id`, as [`Self::after`] reads it; none once it left the queue.
+    pub fn push(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {
+        self.store.read(|txn| txn.queued_push_sent(mutation_id))
+    }
+
     /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store

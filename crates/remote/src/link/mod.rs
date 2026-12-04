@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use endpoint::peer::{Event, Fault, Hello};
 use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
-use storage::{Decided, EmbeddedStore, Given, Prior, Signature, StorageError, Turn};
+use storage::{Decided, EmbeddedStore, Given, Prior, Signature, Stands, StorageError, Turn};
 
 use self::tree::Key;
 use self::wire::{Entry, Message, Note, Proof, Records, Replica, Tip, Verdict};
@@ -139,11 +139,12 @@ pub struct Counts {
     pub copied: u64,
 }
 
-/// What an own record stands on: the least other member's row of its fields the store holds
-/// unanswered, and the least placed record one of its held records rests on.
+/// What an own record stands on: a field it wrote whose log has yet to land, or the least other
+/// member's row of its fields the store holds unanswered ([`Stands`]), and the least placed record
+/// one of its held records rests on.
 #[derive(Clone, Copy, Debug, Default)]
 struct Stood {
-    row: Option<(u32, Turn)>,
+    on: Option<Stands>,
     rest: Option<(u32, Turn)>,
 }
 
@@ -464,6 +465,10 @@ pub struct Links {
     /// (docs/spec/principles.yaml, Cost).
     rows: BTreeSet<((u32, Turn), Turn)>,
     rests: BTreeSet<((u32, Turn), Turn)>,
+    /// The standing records written before their field's log landed: each carries no row of it
+    /// until the landing, which is judged from the least, since a record that waits holds back
+    /// every later one of this member's (docs/spec/sync/peers.yaml, Return).
+    landing: BTreeSet<Turn>,
     waiting: BTreeMap<Turn, Stood>,
     /// Whether an end or a removal may have dropped rows a standing record stands on outside
     /// any admission, so the next answer looks at every standing record once.
@@ -556,6 +561,7 @@ impl Links {
             standing: BTreeSet::new(),
             rows: BTreeSet::new(),
             rests: BTreeSet::new(),
+            landing: BTreeSet::new(),
             waiting: BTreeMap::new(),
             restand: false,
             solo: BTreeSet::new(),
@@ -947,22 +953,12 @@ impl Links {
             self.epoch += 1;
         }
         self.forward(store, &frame, None)?;
-        let needs = if frame.needs.is_empty() {
-            None
-        } else {
-            store.fields().needs(&push.fields)?
-        };
-        if needs.is_some() {
+        let on = store.fields().stands(&push)?;
+        if on.is_some() {
             self.solo.insert(counter);
         }
-        let rests = store.fields().held_resting(&push.held)?;
-        self.stand(
-            counter,
-            Stood {
-                row: needs,
-                rest: rests,
-            },
-        );
+        let rest = store.fields().held_resting(&push.held)?;
+        self.stand(counter, Stood { on, rest });
         if !travels(&push) || push.fields.iter().any(|field| field.expected.is_some()) {
             self.solo.insert(counter);
         }
@@ -979,10 +975,12 @@ impl Links {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, so each own
-    /// record that stood on one it no longer holds unanswered may go.
+    /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, or landed
+    /// the field an own record was written before, so each own record that stood on one may go,
+    /// or stands on the rows its landing made.
     pub fn answered(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let answers = store.fields().answers()?;
+        let landed = self.landed(store)?;
         let due: BTreeSet<Turn> = if std::mem::take(&mut self.restand) {
             self.standing.clone()
         } else {
@@ -1004,6 +1002,7 @@ impl Links {
                         .map(|(_, counter)| *counter),
                 );
             }
+            due.extend(landed);
             due
         };
         let mut freed = false;
@@ -1011,13 +1010,13 @@ impl Links {
             self.counts.answer_visits += 1;
             let on = match self.records.get(&(self.me, counter)) {
                 Some(record) => Stood {
-                    row: store.fields().needs(&record.push.fields)?,
+                    on: store.fields().stands(&record.push)?,
                     rest: store.fields().held_resting(&record.push.held)?,
                 },
                 None => Stood::default(),
             };
             self.unstand(counter);
-            freed |= on.row.is_none() && on.rest.is_none();
+            freed |= on.on.is_none() && on.rest.is_none();
             self.stand(counter, on);
         }
         if freed {
@@ -1026,19 +1025,50 @@ impl Links {
         Ok(())
     }
 
-    /// Own record `counter` stands on what `on` names, or on nothing.
-    fn stand(&mut self, counter: Turn, on: Stood) {
-        if on.row.is_none() && on.rest.is_none() {
+    /// The own records standing on their field's landing whose field landed, or was let go,
+    /// from the least on, each holding the push its landing rewrote (docs/spec/fields/log.yaml,
+    /// Unlanded): a landing is looked at only for the least such record, which holds back every
+    /// later one, so an input costs one look while it waits (docs/spec/principles.yaml, Cost).
+    fn landed(&mut self, store: &EmbeddedStore) -> Result<Vec<Turn>, StorageError> {
+        let mut landed = Vec::new();
+        while let Some(&counter) = self.landing.first() {
+            self.counts.answer_visits += 1;
+            let Some(record) = self.records.get_mut(&(self.me, counter)) else {
+                self.unstand(counter);
+                self.landing.remove(&counter);
+                continue;
+            };
+            if store.fields().landing(&record.push)? {
+                break;
+            }
+            if let Some(push) = store.remote().envelope().push(&record.push.mutation_id)? {
+                record.push = push;
+            }
+            self.landing.remove(&counter);
+            landed.push(counter);
+        }
+        Ok(landed)
+    }
+
+    /// Own record `counter` stands on what `stood` names, or on nothing.
+    fn stand(&mut self, counter: Turn, stood: Stood) {
+        if stood.on.is_none() && stood.rest.is_none() {
             return;
         }
         self.standing.insert(counter);
-        if let Some(row) = on.row {
-            self.rows.insert((row, counter));
+        match stood.on {
+            Some(Stands::Row(author, turn)) => {
+                self.rows.insert(((author, turn), counter));
+            }
+            Some(Stands::Landing) => {
+                self.landing.insert(counter);
+            }
+            None => {}
         }
-        if let Some(rest) = on.rest {
+        if let Some(rest) = stood.rest {
             self.rests.insert((rest, counter));
         }
-        self.waiting.insert(counter, on);
+        self.waiting.insert(counter, stood);
     }
 
     /// Own record `counter` stands on nothing.
@@ -1048,13 +1078,19 @@ impl Links {
     }
 
     fn unwait(&mut self, counter: Turn) {
-        let Some(on) = self.waiting.remove(&counter) else {
+        let Some(stood) = self.waiting.remove(&counter) else {
             return;
         };
-        if let Some(row) = on.row {
-            self.rows.remove(&(row, counter));
+        match stood.on {
+            Some(Stands::Row(author, turn)) => {
+                self.rows.remove(&((author, turn), counter));
+            }
+            Some(Stands::Landing) => {
+                self.landing.remove(&counter);
+            }
+            None => {}
         }
-        if let Some(rest) = on.rest {
+        if let Some(rest) = stood.rest {
             self.rests.remove(&(rest, counter));
         }
     }
