@@ -15,6 +15,7 @@ export const icons = {
   locked: { sf: "lock.fill", material: "lock" },
   shared: { sf: "person.2", material: "group" },
   new: { sf: "plus", material: "add" },
+  compose: { sf: "square.and.pencil", material: "edit_note" },
   search: { sf: "magnifyingglass", material: "search" },
   history: { sf: "clock.arrow.circlepath", material: "history" },
   trash: { sf: "trash", material: "delete" },

@@ -142,10 +142,19 @@ export function Banner({
 }
 
 /** A section's name, sentence case in caption, and its trailing action. */
-export function Section({ title, children }: { title: string; children?: ReactNode }) {
+export function Section({
+  title,
+  leading,
+  children,
+}: {
+  title: string;
+  leading?: ReactNode;
+  children?: ReactNode;
+}) {
   const styles = sheets[useScheme()];
   return (
     <View style={styles.section}>
+      {leading === undefined ? null : <View style={styles.sectionLeading}>{leading}</View>}
       <Text accessibilityRole="header" style={styles.sectionTitle}>
         {title}
       </Text>
@@ -418,6 +427,7 @@ function sheet(colors: Palette) {
       fontWeight: "500",
       color: colors.content.tertiary,
     },
+    sectionLeading: { marginRight: space.xs + 2 },
     sectionActions: { flexDirection: "row", alignItems: "center", gap: space.xs },
     iconButton: {
       width: 32,

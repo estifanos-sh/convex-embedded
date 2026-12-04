@@ -59,59 +59,43 @@ func links(_ state: SessionState) -> Int {
   if case .open(let links, _) = state { links } else { 0 }
 }
 
-/// The status pill: the link's phase, and once a peer links, "Linked to 1 device" beside a
-/// `status.peer` dot. A tap opens what stands behind it. Offline, a footnote counts the writes
-/// still to send.
-struct StatusPill: View {
+/// Where this device's writes stand, as one glyph in the phase's tone beside the account, with a
+/// `status.peer` dot once a peer links. A tap opens what stands behind it; its words are the
+/// glyph's accessibility label.
+struct StatusGlyph: View {
   let connection: Connection
   let session: SessionState
-  var compact = false
   @State private var shown = false
 
   var body: some View {
     let phase = Phase.of(connection)
     let linked = links(session)
-    VStack(alignment: .leading, spacing: Theme.spaceXs) {
-      Button {
-        shown = true
-      } label: {
-        HStack(spacing: 6) {
-          Image(systemName: phase.symbol)
-            .foregroundStyle(phase.tone)
-            .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
-          if !(compact && phase == .synced && linked == 0) {
-            Text(phase.label).foregroundStyle(Theme.contentSecondary)
-          }
-          if linked > 0 {
-            Circle().fill(Theme.statusPeer).frame(width: 6, height: 6)
-            Text(Self.linked(linked)).foregroundStyle(Theme.contentSecondary)
-          }
+    Button {
+      shown = true
+    } label: {
+      HStack(spacing: 3) {
+        Image(systemName: phase.symbol)
+          .font(.system(size: 15, weight: .medium))
+          .foregroundStyle(phase.tone)
+          .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
+          .contentTransition(.symbolEffect(.replace))
+        if linked > 0 {
+          Circle().fill(Theme.statusPeer).frame(width: 6, height: 6)
         }
-        .font(.figtree(Theme.sizeCaption, .medium))
-        .padding(.horizontal, 10)
-        .frame(minHeight: 26)
-        .background(background(phase, linked), in: Capsule())
-        .contentTransition(.opacity)
-        .animation(.easeOut(duration: Theme.motionQuick), value: phase)
-        .animation(.easeOut(duration: Theme.motionQuick), value: linked)
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel(linked > 0 ? "\(phase.label), \(Self.linked(linked))" : phase.label)
-      .popover(isPresented: $shown) {
-        StatusDetail(connection: connection, session: session)
-          .presentationCompactAdaptation(.popover)
-      }
-      if phase == .offline, !compact {
-        Text(Self.unsent(connection.unsent))
-          .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentTertiary)
-      }
+      .animation(.easeOut(duration: Theme.motionQuick), value: phase)
+      .animation(.easeOut(duration: Theme.motionQuick), value: linked)
+    }
+    .accessibilityLabel(Self.spoken(phase, linked: linked, unsent: connection.unsent))
+    .popover(isPresented: $shown) {
+      StatusDetail(connection: connection, session: session)
+        .presentationCompactAdaptation(.popover)
     }
   }
 
-  private func background(_ phase: Phase, _ linked: Int) -> Color {
-    if phase == .offline { return Theme.statusBackgroundOffline }
-    if phase == .outdated { return Theme.statusBackgroundRejected }
-    return linked > 0 ? Theme.statusBackgroundPeer : Theme.backgroundInset
+  static func spoken(_ phase: Phase, linked: Int, unsent: Int) -> String {
+    [phase.label, linked > 0 ? Self.linked(linked) : nil, phase == .offline ? Self.unsent(unsent) : nil]
+      .compactMap { $0 }.joined(separator: ", ")
   }
 
   static func linked(_ count: Int) -> String {
@@ -123,7 +107,7 @@ struct StatusPill: View {
   }
 }
 
-/// What stands behind the pill: the deployment's link, the writes to send, and the session.
+/// What stands behind the status glyph: the deployment's link, the writes to send, and the session.
 private struct StatusDetail: View {
   let connection: Connection
   let session: SessionState
@@ -142,7 +126,7 @@ private struct StatusDetail: View {
         .fixedSize(horizontal: false, vertical: true)
       Divider()
       Label {
-        Text(linked > 0 ? StatusPill.linked(linked) : "No other device linked")
+        Text(linked > 0 ? StatusGlyph.linked(linked) : "No other device linked")
           .font(.figtree(Theme.sizeLabel, .medium))
       } icon: {
         Image(.nearby).foregroundStyle(linked > 0 ? Theme.statusPeer : Theme.contentTertiary)
@@ -157,7 +141,7 @@ private struct StatusDetail: View {
 
   private static func explain(_ phase: Phase, unsent: Int) -> String {
     switch phase {
-    case .offline: "\(StatusPill.unsent(unsent)). Edits continue and sync when the connection returns."
+    case .offline: "\(StatusGlyph.unsent(unsent)). Edits continue and sync when the connection returns."
     case .syncing: "Sending \(unsent == 1 ? "1 edit" : "\(unsent) edits") to the deployment."
     case .synced: "Every edit on this device has reached the deployment."
     case .connecting: "Reaching the deployment."

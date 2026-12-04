@@ -6,6 +6,7 @@ enum Icon: String {
   case locked
   case shared
   case new
+  case compose
   case search
   case history
   case trash
@@ -69,6 +70,7 @@ enum Icon: String {
     case .locked: "lock.fill"
     case .shared: "person.2"
     case .new: "plus"
+    case .compose: "square.and.pencil"
     case .search: "magnifyingglass"
     case .history: "clock.arrow.circlepath"
     case .trash: "trash"

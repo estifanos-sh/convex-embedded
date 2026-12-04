@@ -50,8 +50,6 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
     if (initial !== "") bar.current?.setText(initial);
     bar.current?.focus();
   }, [initial]);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const asked = query.trim();
   return (
     <Pushed
       screen={screen}
@@ -74,23 +72,29 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
         </ScreenStackHeaderSearchBarView>
       }
     >
-      {asked === "" ? (
-        <Empty
-          body="Titles and the text of every block, in every space you belong to."
-          glyph="search"
-          title="Search your workspace"
-        />
-      ) : spaces.status === "LoadingFirstPage" ? (
-        <Loading />
-      ) : (
-        spaces.results.map((space) => (
-          <SpaceBoundary key={space.space._id} sealed={null}>
-            <SpaceResults query={asked} space={space} />
-          </SpaceBoundary>
-        ))
-      )}
+      <SearchResults query={query} />
     </Pushed>
   );
+}
+
+/** What `query` finds in every space, as the search screen and iOS's home search list it. */
+export function SearchResults({ query }: { query: string }) {
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const asked = query.trim();
+  if (asked === "")
+    return (
+      <Empty
+        body="Titles and the text of every block, in every space you belong to."
+        glyph="search"
+        title="Search your workspace"
+      />
+    );
+  if (spaces.status === "LoadingFirstPage") return <Loading />;
+  return spaces.results.map((space) => (
+    <SpaceBoundary key={space.space._id} sealed={null}>
+      <SpaceResults query={asked} space={space} />
+    </SpaceBoundary>
+  ));
 }
 
 function SpaceResults({ space, query }: { space: Space; query: string }) {

@@ -25,7 +25,12 @@ export interface Question {
 
 /** What the Android host draws: a menu sheet or a question dialog. */
 export type Shown =
-  | { readonly kind: "menu"; readonly title?: string; readonly choices: readonly Choice[] }
+  | {
+      readonly kind: "menu";
+      readonly title?: string;
+      readonly message?: string;
+      readonly choices: readonly Choice[];
+    }
   | { readonly kind: "question"; readonly question: Question };
 
 /**
@@ -35,15 +40,16 @@ export type Shown =
 export class Menus {
   readonly shown = new Signal<Shown | null>(null);
 
-  show(title: string | undefined, choices: readonly Choice[]): void {
+  show(title: string | undefined, choices: readonly Choice[], message?: string): void {
     if (!ios) {
-      this.shown.write({ kind: "menu", title, choices });
+      this.shown.write({ kind: "menu", title, message, choices });
       return;
     }
     const destructive = choices.flatMap((choice, at) => (choice.destructive === true ? [at] : []));
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title,
+        message,
         options: [...choices.map((choice) => choice.label), "Cancel"],
         cancelButtonIndex: choices.length,
         destructiveButtonIndex: destructive,

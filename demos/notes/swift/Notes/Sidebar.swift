@@ -1,31 +1,58 @@
 import ConvexMobile
 import SwiftUI
 
-/// The workspace's sidebar (arch/demo-workspace.md §8.2): the account and status, search, this
-/// device's favorites and recent pages, each space with its page tree, then Trash and Settings. On
-/// a phone it is the stack's root list.
+/// The workspace's sidebar (arch/demo-workspace.md §8.2): this device's favorites and recent
+/// pages, each space with its page tree, then Trash and Settings. Its bar has no title: the account
+/// and the status glyph lead, compose trails, and the search field below them replaces the list
+/// with what it finds. On a phone it is the stack's root list.
 struct Sidebar: View {
   let app: AppModel
   let workspace: Workspace
   let wide: Bool
+  @State private var search: Search?
 
   var body: some View {
-    List {
-      Section {
-        AccountRow(app: app, workspace: workspace)
-          .modifier(SidebarRow(wide: wide))
-        StatusPill(connection: app.connection, session: app.session)
-          .listRowSeparator(.hidden)
-          .modifier(SidebarRow(wide: wide))
-        if workspace.lock == .locked {
-          LockedRow { workspace.show(.devices) }
-        }
-        if let failure = workspace.failure {
-          ErrorBanner(message: failure) { workspace.failure = nil }
-            .listRowSeparator(.hidden)
-        }
+    Group {
+      if let search, !search.query.trimmingCharacters(in: .whitespaces).isEmpty {
+        SearchResults(workspace: workspace, search: search, field: false) {}
+      } else {
+        list
       }
-      .listRowBackground(Color.clear)
+    }
+    .searchable(
+      text: Binding(get: { search?.query ?? "" }, set: { search?.query = $0 }),
+      placement: .navigationBarDrawer(displayMode: .always), prompt: "Search"
+    )
+    .navigationTitle("")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItemGroup(placement: .topBarLeading) {
+        AccountMenu(app: app, workspace: workspace)
+        StatusGlyph(connection: app.connection, session: app.session)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        ComposeMenu(workspace: workspace)
+      }
+    }
+    .onAppear {
+      if search == nil { search = Search(workspace: workspace) }
+    }
+  }
+
+  private var list: some View {
+    List {
+      if workspace.lock == .locked || workspace.failure != nil {
+        Section {
+          if workspace.lock == .locked {
+            LockedRow { workspace.show(.devices) }
+          }
+          if let failure = workspace.failure {
+            ErrorBanner(message: failure) { workspace.failure = nil }
+              .listRowSeparator(.hidden)
+          }
+        }
+        .listRowBackground(Color.clear)
+      }
       if !workspace.pins.results.isEmpty {
         Section {
           ForEach(workspace.pins.results) { page in
@@ -69,13 +96,6 @@ struct Sidebar: View {
     .modifier(ListLook(wide: wide))
     .scrollContentBackground(.hidden)
     .background(Theme.backgroundPrimary)
-    .navigationTitle(wide ? "" : "Workspace")
-    .toolbar {
-      ToolbarItem(placement: .primaryAction) {
-        Button("Search", systemImage: Icon.search.symbol) { workspace.sheet = .search("") }
-          .keyboardShortcut("k", modifiers: .command)
-      }
-    }
   }
 
   @ViewBuilder private var spaces: some View {
@@ -148,31 +168,43 @@ struct SectionTitle: View {
   }
 }
 
-private struct AccountRow: View {
+/// The bar's account: its avatar, a menu of Settings, Devices and Sign out.
+private struct AccountMenu: View {
   let app: AppModel
   let workspace: Workspace
 
   var body: some View {
     Menu {
-      Button("Settings", systemImage: Icon.settings.symbol) { workspace.show(.settings) }
-      Button("Devices", systemImage: Icon.devices.symbol) { workspace.show(.devices) }
-      Divider()
-      Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+      Section(workspace.name) {
+        Button("Settings", systemImage: Icon.settings.symbol) { workspace.show(.settings) }
+        Button("Devices", systemImage: Icon.devices.symbol) { workspace.show(.devices) }
+      }
+      Button("Sign out", systemImage: Icon.signOut.symbol, role: .destructive) {
         Task { await app.signOut() }
       }
     } label: {
-      HStack(spacing: Theme.spaceSm) {
-        Avatar(name: workspace.name, size: 24)
-        Text(workspace.name)
-          .font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.contentPrimary)
-        Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.contentTertiary)
-        Spacer(minLength: 0)
-      }
-      .contentShape(Rectangle())
+      Avatar(name: workspace.name, size: 28)
     }
-    .buttonStyle(.plain)
     .accessibilityLabel("Account, \(workspace.name)")
+  }
+}
+
+/// The bar's compose: a new page in a space this account edits, or a new space.
+private struct ComposeMenu: View {
+  let workspace: Workspace
+
+  var body: some View {
+    Menu {
+      ForEach(workspace.ordered.filter(\.editable)) { space in
+        Button("Page in \(space.name)", systemImage: Icon.page.symbol) {
+          Task { await workspace.create(in: space, under: nil) }
+        }
+      }
+      Button("Space", systemImage: Icon.space.symbol) { workspace.sheet = .newSpace }
+    } label: {
+      Image(.compose)
+    }
+    .accessibilityLabel("New")
   }
 }
 

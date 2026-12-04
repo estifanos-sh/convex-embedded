@@ -9,7 +9,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { account, client, menus, navigator } from "./client";
 import { said } from "./failure";
 import { Icon } from "./icon";
-import { StatusPill, Unsent } from "./pill";
+import { spoken, StatusGlyph, useStanding, type Standing } from "./pill";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import {
   icon,
@@ -121,55 +121,33 @@ function askName(kind: "shared" | "private"): void {
   });
 }
 
+/** The account's menu: its name, where its writes stand in words, Settings and Sign out. */
+export function openAccount(name: string, state: Standing): void {
+  menus.show(
+    name,
+    [
+      { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
+      { label: "Sign out", destructive: true, run: () => account.signOut() },
+    ],
+    spoken(state),
+  );
+}
+
 /**
- * The workspace's index (§8.2 Sidebar): the account and the pill, search, this device's favorites
- * and recent pages, each space with its page tree, then Trash and Settings. On a wide window it
- * stands beside the page; on a phone it is the stack's root.
+ * The workspace's index (§8.2 Sidebar): this device's favorites and recent pages, each space with
+ * its page tree, then Trash and Settings. On a phone it is the stack's root under the home bar,
+ * which holds the account, its standing and search; on a wide window it stands beside the page
+ * and carries them itself.
  */
 export function Sidebar() {
   const colors = usePalette();
-  const styles = sheets[useScheme()];
   const wide = useWide();
-  const name = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
   const beside = useSyncExternalStore(navigator.beside.subscribe, navigator.beside.get);
+  const styles = sheets[useScheme()];
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   return (
     <View style={styles.sidebar}>
-      <Pressable
-        accessibilityHint="Opens your account's menu"
-        accessibilityRole="button"
-        android_ripple={{ color: colors.background.hover }}
-        onPress={() =>
-          menus.show(name, [
-            {
-              label: "Settings",
-              glyph: "settings",
-              run: () => navigator.push({ kind: "settings" }),
-            },
-            { label: "Sign out", destructive: true, run: () => account.signOut() },
-          ])
-        }
-        style={({ pressed }) => [styles.account, ios && pressed && styles.pressed]}
-      >
-        <Avatar name={name} />
-        <Text numberOfLines={1} style={styles.accountName}>
-          {name}
-        </Text>
-        <Icon color={colors.content.tertiary} name="disclosure" size={icon.sm} />
-      </Pressable>
-      <View style={styles.pill}>
-        <StatusPill />
-        <Unsent />
-      </View>
-      <Pressable
-        accessibilityRole="search"
-        android_ripple={{ color: colors.background.hover }}
-        onPress={() => navigator.push({ kind: "search", query: "" })}
-        style={styles.search}
-      >
-        <Icon color={colors.content.tertiary} name="search" size={icon.md} />
-        <Text style={styles.searchHint}>Search</Text>
-      </Pressable>
+      {wide ? <Head /> : null}
       <Favorites selected={beside?.page} />
       <Recent selected={beside?.page} />
       {spaces.status === "LoadingFirstPage" ? (
@@ -197,14 +175,50 @@ export function Sidebar() {
   );
 }
 
+/** A wide sidebar's head: the account with its standing's glyph, then search. */
+function Head() {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const name = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+  const state = useStanding();
+  return (
+    <>
+      <Pressable
+        accessibilityHint="Opens your account's menu"
+        accessibilityLabel={`${name}, ${spoken(state)}`}
+        accessibilityRole="button"
+        android_ripple={{ color: colors.background.hover }}
+        onPress={() => openAccount(name, state)}
+        style={({ pressed }) => [styles.account, ios && pressed && styles.pressed]}
+      >
+        <Avatar name={name} />
+        <Text numberOfLines={1} style={styles.accountName}>
+          {name}
+        </Text>
+        <StatusGlyph />
+      </Pressable>
+      <Pressable
+        accessibilityRole="search"
+        android_ripple={{ color: colors.background.hover }}
+        onPress={() => navigator.push({ kind: "search", query: "" })}
+        style={styles.search}
+      >
+        <Icon color={colors.content.tertiary} name="search" size={icon.md} />
+        <Text style={styles.searchHint}>Search</Text>
+      </Pressable>
+    </>
+  );
+}
+
 /** A private space this device cannot open yet: its name and pages are sealed. */
 function SealedSpace() {
   const colors = usePalette();
   return (
     <>
-      <Section title="Private space">
-        <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
-      </Section>
+      <Section
+        leading={<Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />}
+        title="Private space"
+      />
       <Row
         glyph="sealed"
         tint={colors.content.tertiary}
@@ -350,10 +364,16 @@ const SpaceSection = memo(function SpaceSection({
   };
   return (
     <>
-      <Section title={name ?? ""}>
-        {space.space.kind === "private" ? (
-          <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
-        ) : null}
+      <Section
+        leading={
+          space.space.kind === "private" ? (
+            <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
+          ) : (
+            <Icon color={colors.content.tertiary} name="space" size={icon.sm - 2} />
+          )
+        }
+        title={name ?? ""}
+      >
         {editor ? (
           <IconButton
             glyph="new"
@@ -449,7 +469,6 @@ function sheet(colors: Palette) {
       fontWeight: "500",
       color: colors.content.primary,
     },
-    pill: { paddingHorizontal: space.lg, paddingBottom: space.sm },
     search: {
       minHeight: 36,
       marginHorizontal: space.lg,

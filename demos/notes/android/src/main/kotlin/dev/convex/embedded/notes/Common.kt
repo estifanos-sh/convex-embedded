@@ -61,6 +61,7 @@ val Icon.drawable: Int
         Icon.locked -> R.drawable.ic_lock
         Icon.shared -> R.drawable.ic_group
         Icon.new -> R.drawable.ic_add
+        Icon.compose -> R.drawable.ic_edit_note
         Icon.search -> R.drawable.ic_search
         Icon.history -> R.drawable.ic_history
         Icon.trash -> R.drawable.ic_delete
@@ -160,50 +161,41 @@ fun Phase.tone(): Color =
 /** The links the peer session holds, 0 while closed. */
 fun links(session: SessionState): Int = (session as? SessionState.Open)?.links ?: 0
 
-/**
- * The status pill: the link's phase, a peer dot and "Linked to N devices" while the session links
- * any, and under it offline how many writes wait (§8.7: Offline, Syncing, Linked). Its color
- * crossfades between states; [compact] is the icon alone, as a navigation bar shows it.
- */
-@Composable
-fun StatusPill(connection: Connection, session: SessionState, modifier: Modifier = Modifier, compact: Boolean = false) {
+/** Where the writes stand in words: the phase, the devices linked, and offline what waits to send. */
+fun spoken(connection: Connection, session: SessionState): String {
     val shown = phase(connection)
     val linked = links(session)
-    val label = buildString {
-        append(shown.label)
-        if (linked > 0) append(" · Linked to $linked device${if (linked == 1) "" else "s"}")
-    }
-    Column(modifier.semantics(mergeDescendants = true) { contentDescription = label }) {
-        Crossfade(shown, animationSpec = tween(Theme.motionQuick), label = "pill") { phase ->
-            val fill = when (phase) {
-                Phase.Offline -> palette.statusBackgroundOffline
-                Phase.Outdated -> palette.statusBackgroundRejected
-                else -> if (linked > 0) palette.statusBackgroundPeer else palette.backgroundHover
-            }
-            Surface(color = fill, shape = RoundedCornerShape(Theme.radiusPill)) {
-                Row(
-                    Modifier.padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(phase.icon, size = Theme.iconSm, tint = phase.tone())
-                    if (linked > 0) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(6.dp).background(palette.statusPeer, CircleShape))
-                    }
-                    if (!compact) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(label, style = Type.caption, color = palette.contentSecondary, maxLines = 1)
-                    }
-                }
-            }
+    return buildList {
+        add(shown.label)
+        if (linked > 0) add("Linked to $linked device${if (linked == 1) "" else "s"}")
+        if (shown == Phase.Offline) add(if (connection.unsent > 0) "Saved on this device · ${connection.unsent} to send" else "Saved on this device")
+    }.joinToString(" · ")
+}
+
+/**
+ * The status as one glyph in its phase's tone beside the account, and a `status.peer` dot while
+ * the session links any device (§8.7: Offline, Syncing, Linked). Its words are the account menu's.
+ */
+@Composable
+fun StatusGlyph(connection: Connection, session: SessionState, modifier: Modifier = Modifier) {
+    val linked = links(session)
+    Row(modifier.semantics(mergeDescendants = true) { contentDescription = spoken(connection, session) }, verticalAlignment = Alignment.CenterVertically) {
+        Crossfade(phase(connection), animationSpec = tween(Theme.motionQuick), label = "status") { phase ->
+            Glyph(phase.icon, size = Theme.iconSm, tint = phase.tone())
         }
-        if (!compact && shown == Phase.Offline) {
-            Text(
-                if (connection.unsent > 0) "Saved on this device · ${connection.unsent} to send" else "Saved on this device",
-                style = Type.footnote,
-                color = palette.contentTertiary,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-            )
+        if (linked > 0) {
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.size(6.dp).background(palette.statusPeer, CircleShape))
+        }
+    }
+}
+
+/** The status glyph as a badge on the avatar, ringed in the search bar's fill. */
+@Composable
+fun StatusBadge(connection: Connection, modifier: Modifier = Modifier) {
+    Box(modifier.size(18.dp).background(palette.backgroundInset, CircleShape), contentAlignment = Alignment.Center) {
+        Crossfade(phase(connection), animationSpec = tween(Theme.motionQuick), label = "badge") { phase ->
+            Glyph(phase.icon, size = 12.dp, tint = phase.tone())
         }
     }
 }

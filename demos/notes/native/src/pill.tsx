@@ -95,18 +95,52 @@ export function StatusPill({ compact = false }: { compact?: boolean }) {
   );
 }
 
+/** What the standing says in words: its label, the devices linked, and offline what waits to send. */
+export function spoken(state: Standing): string {
+  return [
+    state.label,
+    state.links === 0 ? null : `Linked to ${state.links} device${state.links === 1 ? "" : "s"}`,
+    state.unsent === null ? null : kept(state.unsent),
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+}
+
+function kept(count: number): string {
+  return count === 0 ? "Saved on this device" : `Saved on this device · ${count} to send`;
+}
+
+/**
+ * The standing as one glyph in its tone, as the home bar sets it beside the account: a peer dot
+ * while the session links a device. `badge` rings it in the bar's fill to sit on the avatar.
+ */
+export function StatusGlyph({ badge = false }: { badge?: boolean }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const state = useStanding();
+  const ink = state.tone === "quiet" ? colors.content.tertiary : colors.status[state.tone];
+  return (
+    <View
+      accessibilityLabel={spoken(state)}
+      accessibilityLiveRegion="polite"
+      accessibilityRole="text"
+      accessible
+      style={badge ? styles.badge : styles.glyph}
+    >
+      <Icon color={ink} medium name={state.glyph} size={badge ? 12 : icon.sm} />
+      {state.links === 0 || badge ? null : (
+        <View style={[styles.dot, { backgroundColor: colors.status.peer }]} />
+      )}
+    </View>
+  );
+}
+
 /** Under the pill while offline: the writes kept here until the deployment answers them. */
 export function Unsent() {
   const styles = sheets[useScheme()];
   const state = useStanding();
   if (state.unsent === null) return null;
-  return (
-    <Text style={styles.unsent}>
-      {state.unsent === 0
-        ? "Saved on this device"
-        : `Saved on this device · ${state.unsent} to send`}
-    </Text>
-  );
+  return <Text style={styles.unsent}>{kept(state.unsent)}</Text>;
 }
 
 function sheet(colors: Palette) {
@@ -126,6 +160,18 @@ function sheet(colors: Palette) {
       fontWeight: "500",
     },
     dot: { width: 6, height: 6, borderRadius: 3 },
+    glyph: { flexDirection: "row", alignItems: "center", gap: space.xs },
+    badge: {
+      position: "absolute",
+      right: -3,
+      bottom: -3,
+      width: 18,
+      height: 18,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: 9,
+      backgroundColor: colors.background.inset,
+    },
     linked: {
       fontFamily: type.family,
       fontSize: type.size.caption,

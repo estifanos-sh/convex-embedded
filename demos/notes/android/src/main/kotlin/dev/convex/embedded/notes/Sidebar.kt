@@ -7,6 +7,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,9 +56,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * The sidebar (§8.2): the account and the status pill, search, this device's favorites and recent
- * pages, each space with its page tree, then Trash and Settings. [compact] is the phone's root list,
- * the same content full width.
+ * The sidebar (§8.2): search, this device's favorites and recent pages, each space with its page
+ * tree, then Trash and Settings. [compact] is the phone's root list, the same content full width
+ * under Material's top search bar, which holds the account and its status, with compose as a
+ * floating action button; wide, the account row and a search field head the list.
  */
 @Composable
 fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolean = false) {
@@ -58,69 +67,82 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
     var creating by remember { mutableStateOf(false) }
     val route = workspace.route
     val open = (route as? Route.Page)?.id
-    Column(modifier.background(palette.backgroundPrimary)) {
-        Account(workspace, compact)
-        LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            item(key = "search") {
-                Surface(
-                    color = palette.backgroundHover,
-                    shape = RoundedCornerShape(Theme.radiusPill),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = Theme.spaceSm).clip(RoundedCornerShape(Theme.radiusPill)).clickable { workspace.go(Route.Search) },
-                ) {
-                    Row(Modifier.height(44.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Glyph(Icon.search, size = Theme.iconMd, tint = palette.contentTertiary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Search", style = Type.body, color = palette.contentTertiary)
+    Box(modifier.background(palette.backgroundPrimary)) {
+        Column(Modifier.fillMaxSize()) {
+            if (compact) HomeBar(workspace) else Account(workspace, compact)
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                if (!compact) item(key = "search") {
+                    Surface(
+                        color = palette.backgroundHover,
+                        shape = RoundedCornerShape(Theme.radiusPill),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = Theme.spaceSm).clip(RoundedCornerShape(Theme.radiusPill)).clickable { workspace.go(Route.Search) },
+                    ) {
+                        Row(Modifier.height(44.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(Icon.search, size = Theme.iconMd, tint = palette.contentTertiary)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Search", style = Type.body, color = palette.contentTertiary)
+                        }
+                    }
+                }
+                if (workspace.locked) {
+                    item(key = "locked") {
+                        Line(Icon.sealed, "This device is locked", selected = route == Route.Locked, tint = palette.statusSealed) { workspace.go(Route.Locked) }
+                    }
+                }
+                val pins = workspace.pins.results.filter { it.trashedAt == null }
+                if (pins.isNotEmpty()) {
+                    item(key = "favorites") { Section("Favorites") }
+                    items(pins, key = { "pin:" + it.id }) { page ->
+                        PageLine(page, depth = 0, selected = page.id == open) { workspace.go(Route.Page(page.id, page.space), replace = !compact) }
+                    }
+                }
+                val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
+                if (recent.isNotEmpty()) {
+                    item(key = "recent") { Section("Recent") }
+                    items(recent, key = { "recent:" + it.page.id }) { visit ->
+                        PageLine(visit.page, depth = 0, selected = false) { workspace.go(Route.Page(visit.page.id, visit.page.space), replace = !compact) }
+                    }
+                }
+                for (entry in workspace.spaces.results) {
+                    val space = workspace.space(entry.space.id)
+                    item(key = "space:" + entry.space.id) {
+                        SpaceHeader(workspace, entry, compact)
+                    }
+                    val tree = space.tree(entry)
+                    items(tree.rows.filter { it.page != entry.space.home && it.row != null }, key = { "page:" + it.page }) { row ->
+                        TreeLine(workspace, entry, space, row, selected = row.page == open, compact = compact)
+                    }
+                }
+                item(key = "spaces") {
+                    when {
+                        workspace.spaces.status == Pages.Status.LoadingFirstPage -> Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+                        workspace.spaces.results.isEmpty() -> Column(Modifier.padding(12.dp)) {
+                            Text("No spaces yet", style = Type.headline, color = palette.contentPrimary)
+                            Spacer(Modifier.height(Theme.spaceXs))
+                            Text("A space holds pages. Make one for yourself, or share it.", style = Type.body, color = palette.contentSecondary)
+                        }
+                        else -> Unit
+                    }
+                    Line(Icon.new, "New space", tint = palette.contentTertiary) { creating = true }
+                }
+                if (compact) {
+                    item(key = "end") {
+                        Spacer(Modifier.height(Theme.spaceLg))
+                        Line(Icon.trash, "Trash") { workspace.go(Route.Trash, replace = false) }
+                        Line(Icon.settings, "Settings") { workspace.go(Route.Settings, replace = false) }
+                        Spacer(Modifier.height(fabRoom))
                     }
                 }
             }
-            if (workspace.locked) {
-                item(key = "locked") {
-                    Line(Icon.sealed, "This device is locked", selected = route == Route.Locked, tint = palette.statusSealed) { workspace.go(Route.Locked) }
+            if (!compact) {
+                HorizontalDivider(color = palette.lineWhisper)
+                Column(Modifier.padding(8.dp)) {
+                    Line(Icon.trash, "Trash", selected = route == Route.Trash) { workspace.go(Route.Trash, replace = true) }
+                    Line(Icon.settings, "Settings", selected = route == Route.Settings) { workspace.go(Route.Settings, replace = true) }
                 }
-            }
-            val pins = workspace.pins.results.filter { it.trashedAt == null }
-            if (pins.isNotEmpty()) {
-                item(key = "favorites") { Section("Favorites") }
-                items(pins, key = { "pin:" + it.id }) { page ->
-                    PageLine(page, depth = 0, selected = page.id == open) { workspace.go(Route.Page(page.id, page.space), replace = !compact) }
-                }
-            }
-            val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
-            if (recent.isNotEmpty()) {
-                item(key = "recent") { Section("Recent") }
-                items(recent, key = { "recent:" + it.page.id }) { visit ->
-                    PageLine(visit.page, depth = 0, selected = false) { workspace.go(Route.Page(visit.page.id, visit.page.space), replace = !compact) }
-                }
-            }
-            for (entry in workspace.spaces.results) {
-                val space = workspace.space(entry.space.id)
-                item(key = "space:" + entry.space.id) {
-                    SpaceHeader(workspace, entry, compact)
-                }
-                val tree = space.tree(entry)
-                items(tree.rows.filter { it.page != entry.space.home && it.row != null }, key = { "page:" + it.page }) { row ->
-                    TreeLine(workspace, entry, space, row, selected = row.page == open, compact = compact)
-                }
-            }
-            item(key = "spaces") {
-                when {
-                    workspace.spaces.status == Pages.Status.LoadingFirstPage -> Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
-                    workspace.spaces.results.isEmpty() -> Column(Modifier.padding(12.dp)) {
-                        Text("No spaces yet", style = Type.headline, color = palette.contentPrimary)
-                        Spacer(Modifier.height(Theme.spaceXs))
-                        Text("A space holds pages. Make one for yourself, or share it.", style = Type.body, color = palette.contentSecondary)
-                    }
-                    else -> Unit
-                }
-                Line(Icon.new, "New space", tint = palette.contentTertiary) { creating = true }
             }
         }
-        HorizontalDivider(color = palette.lineWhisper)
-        Column(Modifier.padding(8.dp)) {
-            Line(Icon.trash, "Trash", selected = route == Route.Trash) { workspace.go(Route.Trash, replace = !compact) }
-            Line(Icon.settings, "Settings", selected = route == Route.Settings) { workspace.go(Route.Settings, replace = !compact) }
-        }
+        if (compact) Compose(workspace, Modifier.align(Alignment.BottomEnd)) { creating = true }
     }
     if (creating) {
         NewSpace(workspace, close = { creating = false }) { private, title ->
@@ -132,36 +154,119 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
     }
 }
 
-/** The account row and the status pill. */
+/** A wide sidebar's account row: the avatar, the name, the status glyph, and the account's menu. */
 @Composable
 private fun Account(workspace: Workspace, compact: Boolean) {
-    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
-        Box {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall)).clickable { menu = true }.height(Theme.layoutTouchAndroid).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Avatar(workspace.name, 24.dp)
-                Spacer(Modifier.width(Theme.spaceSm))
-                Text(workspace.name, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Glyph(Icon.expand, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
-                DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Glyph(Icon.settings) }, onClick = {
-                    menu = false
-                    workspace.go(Route.Settings, replace = !compact)
-                })
-                DropdownMenuItem(text = { Text("Sign out") }, leadingIcon = { Glyph(Icon.signOut) }, onClick = {
-                    menu = false
-                    scope.launch { workspace.app.signOut() }
-                })
-            }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall)).clickable { menu = true }.height(Theme.layoutTouchAndroid).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(workspace.name, 24.dp)
+            Spacer(Modifier.width(Theme.spaceSm))
+            Text(workspace.name, style = Type.label, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(Theme.spaceSm))
+            StatusGlyph(workspace.app.connection, workspace.app.session)
+            Spacer(Modifier.weight(1f))
+            Glyph(Icon.expand, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.padding(start = 4.dp))
         }
-        StatusPill(workspace.app.connection, workspace.app.session, Modifier.padding(start = 8.dp, top = 4.dp))
+        AccountMenu(workspace, menu, compact) { menu = false }
     }
 }
+
+/**
+ * Material 3's top search bar, the phone's home header: one field that opens search, the account's
+ * avatar trailing inside it with the status glyph as its badge, as Google's own apps set it.
+ */
+@Composable
+private fun HomeBar(workspace: Workspace) {
+    var menu by remember { mutableStateOf(false) }
+    val connection = workspace.app.connection
+    val session = workspace.app.session
+    Surface(
+        color = palette.backgroundInset,
+        shape = RoundedCornerShape(Theme.radiusPill),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp).height(56.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).fillMaxHeight().clickable { workspace.go(Route.Search) }.semantics { role = Role.Button }.padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Icon.search, size = Theme.iconXl, tint = palette.contentSecondary)
+                Spacer(Modifier.width(16.dp))
+                Text("Search your pages", style = Type.text, color = palette.contentSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.padding(end = 4.dp)) {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp).semantics { contentDescription = "${workspace.name}, ${spoken(connection, session)}" }) {
+                    Box {
+                        Avatar(workspace.name, 32.dp)
+                        StatusBadge(connection, Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp))
+                    }
+                }
+                AccountMenu(workspace, menu, compact = true) { menu = false }
+            }
+        }
+    }
+}
+
+/** The account's menu: its name and where its writes stand in words, then Settings and Sign out. */
+@Composable
+private fun AccountMenu(workspace: Workspace, expanded: Boolean, compact: Boolean, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    DropdownMenu(expanded = expanded, onDismissRequest = close, shape = RoundedCornerShape(Theme.radiusSmall)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(workspace.name, style = Type.label, color = palette.contentPrimary)
+            Text(spoken(workspace.app.connection, workspace.app.session), style = Type.footnote, color = palette.contentSecondary)
+        }
+        HorizontalDivider(color = palette.lineWhisper)
+        DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Glyph(Icon.settings) }, onClick = {
+            close()
+            workspace.go(Route.Settings, replace = !compact)
+        })
+        DropdownMenuItem(text = { Text("Sign out") }, leadingIcon = { Glyph(Icon.signOut) }, onClick = {
+            close()
+            scope.launch { workspace.app.signOut() }
+        })
+    }
+}
+
+/** The phone's compose: a floating action button whose menu makes a page in a space, or a space. */
+@Composable
+private fun Compose(workspace: Workspace, modifier: Modifier, space: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    Box(modifier.padding(16.dp)) {
+        FloatingActionButton(
+            onClick = { menu = true },
+            containerColor = palette.accentBase,
+            contentColor = palette.contentOnAccent,
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Glyph(Icon.compose, size = Theme.iconXl, description = "New")
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
+            for (entry in workspace.spaces.results.filter { it.member.role != "viewer" }) {
+                DropdownMenuItem(
+                    text = { Text("Page in ${workspace.name(entry).ifEmpty { if (entry.space.private) "Private space" else "Untitled space" }}") },
+                    leadingIcon = { Glyph(Icon.page) },
+                    onClick = {
+                        menu = false
+                        scope.launch { workspace.createPage(entry.space.id, null, replace = false) }
+                    },
+                )
+            }
+            DropdownMenuItem(text = { Text("Space") }, leadingIcon = { Glyph(Icon.space) }, onClick = {
+                menu = false
+                space()
+            })
+        }
+    }
+}
+
+/** Room under the phone's list for the floating action button. */
+private val fabRoom = 88.dp
 
 /** One space's header: its kind's glyph, its name, a lock when private, and a new page. */
 @Composable

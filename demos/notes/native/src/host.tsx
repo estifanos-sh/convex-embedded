@@ -32,6 +32,7 @@ export function MenuHost() {
         <View style={[styles.sheet, { paddingBottom: insets.bottom + space.sm }]}>
           <View style={styles.handle} />
           {shown.title === undefined ? null : <Text style={styles.heading}>{shown.title}</Text>}
+          {shown.message === undefined ? null : <Text style={styles.message}>{shown.message}</Text>}
           {shown.choices.map((choice) => (
             <Row
               glyph={choice.glyph}
@@ -120,6 +121,14 @@ function sheet(colors: Palette) {
       fontFamily: type.family,
       fontSize: type.size.footnote,
       color: colors.content.tertiary,
+    },
+    message: {
+      marginTop: -space.xs,
+      paddingHorizontal: space.lg,
+      paddingBottom: space.sm,
+      fontFamily: type.family,
+      fontSize: type.size.footnote,
+      color: colors.content.secondary,
     },
     center: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
     dialog: {

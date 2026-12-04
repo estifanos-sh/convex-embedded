@@ -128,9 +128,12 @@ struct SearchScreen: View {
   }
 }
 
-private struct SearchResults: View {
+/// What the search finds, grouped Pages and In pages: the search sheet's list, and the sidebar's
+/// while its bar's field holds a query. `field` gives the list a search field of its own.
+struct SearchResults: View {
   let workspace: Workspace
   @Bindable var search: Search
+  var field = true
   let close: () -> Void
 
   var body: some View {
@@ -190,12 +193,25 @@ private struct SearchResults: View {
       }
     }
     .onChange(of: workspace.ordered.map(\.id)) { search.reopen() }
-    .searchable(text: $search.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search pages")
+    .modifier(SearchField(search: search, shown: field))
   }
 
   private func open(_ page: String) {
     close()
     workspace.show(.page(page))
+  }
+}
+
+private struct SearchField: ViewModifier {
+  @Bindable var search: Search
+  let shown: Bool
+
+  func body(content: Content) -> some View {
+    if shown {
+      content.searchable(text: $search.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search pages")
+    } else {
+      content
+    }
   }
 }
 

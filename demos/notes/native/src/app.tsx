@@ -4,10 +4,17 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ScreenStack, ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
+import {
+  ScreenStack,
+  ScreenStackHeaderLeftView,
+  ScreenStackHeaderRightView,
+  ScreenStackHeaderSearchBarView,
+  ScreenStackItem,
+  SearchBar,
+} from "react-native-screens";
 
 import { QueryBoundary } from "./boundary";
-import { account, client, menus, navigator } from "./client";
+import { account, client, navigator } from "./client";
 import { CommentsSheet } from "./comments";
 import { said } from "./failure";
 import { HistorySheet } from "./history";
@@ -17,7 +24,8 @@ import { Links } from "./links";
 import { LockedScreen } from "./locked";
 import type { Screen } from "./navigator";
 import { PageScreen } from "./page";
-import { SearchScreen } from "./search";
+import { AccountButton, ComposeButton, ComposeFab, fabRoom, HomeBar } from "./home";
+import { SearchResults, SearchScreen } from "./search";
 import { DevicesScreen, SettingsScreen } from "./settings";
 import { ShareSheet } from "./share";
 import { createPage, createSpace, Sidebar } from "./sidebar";
@@ -34,9 +42,7 @@ import {
   useWide,
   type Palette,
 } from "./theme";
-import { Banner, Button, Empty, IconButton } from "./ui";
-
-import { spaceName } from "../../lib/workspace";
+import { Banner, Button, Empty } from "./ui";
 
 export function App() {
   return (
@@ -71,8 +77,10 @@ function Signed() {
 
 /**
  * The workspace as one native stack: on a phone the sidebar is its root and a page pushes over it;
- * on a wide window the sidebar stands beside the page (§8.2 Shell). Settings, Search and Trash push;
- * Share, History and Comments are sheets.
+ * on a wide window the sidebar stands beside the page (§8.2 Shell). A phone's root has no title:
+ * iOS's bar holds the account, compose and the search field, whose results replace the list;
+ * Android's is Material's top search bar over the list and a compose button floating below.
+ * Settings, Search and Trash push; Share, History and Comments are sheets.
  */
 function Shell() {
   const colors = usePalette();
@@ -81,6 +89,7 @@ function Shell() {
   const insets = useSafeAreaInsets();
   const screens = useSyncExternalStore(navigator.screens.subscribe, navigator.screens.get);
   const beside = useSyncExternalStore(navigator.beside.subscribe, navigator.beside.get);
+  const [query, setQuery] = useState("");
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (navigator.screens.get().length === 0) return false;
@@ -97,23 +106,37 @@ function Shell() {
         <ScreenStackItem
           contentStyle={styles.ground}
           headerConfig={{
-            hidden: wide,
-            title: "Notes",
-            largeTitle: ios,
-            largeTitleFontFamily: type.family,
-            largeTitleColor: colors.content.primary,
-            largeTitleBackgroundColor: colors.background.primary,
-            largeTitleHideShadow: true,
+            hidden: wide || !ios,
+            title: "",
             backgroundColor: colors.background.primary,
             color: colors.content.primary,
             titleColor: colors.content.primary,
             titleFontFamily: type.family,
             hideShadow: true,
-            children: (
-              <ScreenStackHeaderRightView>
-                <NewButton />
-              </ScreenStackHeaderRightView>
-            ),
+            children: ios ? (
+              <>
+                <ScreenStackHeaderLeftView>
+                  <AccountButton />
+                </ScreenStackHeaderLeftView>
+                <ScreenStackHeaderRightView>
+                  <ComposeButton wide={wide} />
+                </ScreenStackHeaderRightView>
+                <ScreenStackHeaderSearchBarView>
+                  <SearchBar
+                    autoCapitalize="none"
+                    hideNavigationBar={false}
+                    hideWhenScrolling={false}
+                    obscureBackground={false}
+                    onCancelButtonPress={() => setQuery("")}
+                    onChangeText={(event) => setQuery(event.nativeEvent.text)}
+                    placeholder="Search"
+                    placement="stacked"
+                    textColor={colors.content.primary}
+                    tintColor={colors.accent.base}
+                  />
+                </ScreenStackHeaderSearchBarView>
+              </>
+            ) : undefined,
           }}
           screenId="workspace"
         >
@@ -144,10 +167,25 @@ function Shell() {
                 )}
               </View>
             </View>
-          ) : (
-            <ScrollView contentInsetAdjustmentBehavior="automatic" style={styles.ground}>
-              <Sidebar />
+          ) : ios ? (
+            <ScrollView
+              contentInsetAdjustmentBehavior="automatic"
+              keyboardShouldPersistTaps="handled"
+              style={styles.ground}
+            >
+              {query.trim() === "" ? <Sidebar /> : <SearchResults query={query} />}
             </ScrollView>
+          ) : (
+            <View style={styles.ground}>
+              <HomeBar />
+              <ScrollView
+                contentContainerStyle={{ paddingBottom: insets.bottom + fabRoom }}
+                style={styles.ground}
+              >
+                <Sidebar />
+              </ScrollView>
+              <ComposeFab />
+            </View>
           )}
         </ScreenStackItem>
         {shown.map((screen) => (
@@ -178,29 +216,6 @@ function Routed({ screen }: { screen: Screen }) {
     case "comments":
       return <CommentsSheet page={route.page} screen={key} space={route.space} />;
   }
-}
-
-/** The root bar's new: a page in one of the spaces, or a new space. */
-function NewButton() {
-  const wide = useWide();
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const editable = spaces.results.filter((each) => each.member.role !== "viewer");
-  return (
-    <IconButton
-      glyph="new"
-      label="New"
-      onPress={() =>
-        menus.show("New", [
-          ...editable.map((each) => ({
-            label: `Page in ${spaceName(each) ?? "your private space"}`,
-            glyph: "page" as const,
-            run: () => void createPage(each, null, wide),
-          })),
-          { label: "Space", glyph: "space" as const, run: createSpace },
-        ])
-      }
-    />
-  );
 }
 
 function NewPage() {

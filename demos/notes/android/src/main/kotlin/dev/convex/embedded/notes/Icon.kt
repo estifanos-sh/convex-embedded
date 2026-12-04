@@ -8,6 +8,7 @@ enum class Icon(val symbol: String, val fill: Boolean) {
     `locked`("lock", false),
     `shared`("group", false),
     `new`("add", false),
+    `compose`("edit_note", false),
     `search`("search", false),
     `history`("history", false),
     `trash`("delete", false),
