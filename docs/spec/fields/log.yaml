@@ -2000,12 +2000,18 @@ Unrendered:
   rule: >-
     A feed answer read in pages files each page's rows as it comes and renders the field's row only
     with the page that answers no more: a page before it renders nothing, nor does an answer to a
-    push of the field meanwhile, and that rows wait unrendered stands in the field's state, so a
-    reopen between pages renders them with the last. No row renders part of a tail the log answered
-    whole. Each page's answer names the cursor its rows end at, and the device reads past it at
-    once, the answer that files a page being the event that asks the next, so a field reads to its
+    push of the field meanwhile, and that rows wait unrendered stands in the field's state, with the
+    frontier the document last rendered, so a reopen between pages renders them with the last. No
+    row renders part of a tail the log answered whole. A local write meanwhile is positioned at that
+    frontier with the device's own rows, the state its handler read, never at the fold's head: a
+    diff against rows the document does not show would author ops undoing them, another writer's
+    write lost (principles.NoLoss). Its own read shows that frontier with the write on top, and the
+    last page renders the head over it. The frontier is one stored a field, kept from the page that
+    left the field unrendered, and a write reads no filed row back from the store for it
+    (principles.Cost). Each page's answer names the cursor its rows end at, and the device reads
+    past it at once, the answer that files a page being the event that asks the next, so a field reads to its
     last page whatever else moves or leaves.
-  from: [Feed, Rendered, principles.Deterministic]
+  from: [Feed, Rendered, principles.Deterministic, principles.NoLoss, principles.Cost]
 
 Followed:
   rule: >-

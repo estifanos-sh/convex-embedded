@@ -7,7 +7,9 @@
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
 //! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
 //! held record's archive, `twin/archived.rs`; `twin shown [from] [count]`: each seed's drawn
-//! field-log case alone, `twin/shown.rs`, which every history also runs; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! field-log case alone, `twin/shown.rs`, which every history also runs; `twin paged [from] [count]`:
+//! each seed's field landing over several feed pages with local writes between them alone,
+//! `twin/paged.rs`, which every history also runs; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
@@ -58,6 +60,7 @@ mod history;
 mod ids;
 mod inserts;
 mod model;
+mod paged;
 mod pairs;
 mod read;
 mod removed;
@@ -2822,6 +2825,26 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("paged") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 1));
+        let mut counted = paged::Paged::default();
+        let mut failed = 0;
+        for seed in from..from.saturating_add(count) {
+            let (case, failure) = paged::paged(seed);
+            counted.add(&case);
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!("paged: {}; {failed} failed", counted.line());
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("shown") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
@@ -2977,6 +3000,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut frames = [0u64; 13];
     let mut logged = shown::Shown::default();
     let mut rekeyed = inserts::Rekeyed::default();
+    let mut landed = paged::Paged::default();
     let Some(listed) = Classes::decode(growth::REDS) else {
         println!("twin: RED bench/oracle/reds.json does not decode");
         return ExitCode::FAILURE;
@@ -3022,7 +3046,14 @@ pub fn run(args: &[String]) -> ExitCode {
             check: "rekeyed",
             message,
         });
-        let Some(failure) = ran.failure.or(failed).or(cut) else {
+        let (counted, lost) = paged::paged(seed);
+        landed.add(&counted);
+        let lost = lost.map(|message| Failure {
+            step: 0,
+            check: "paged",
+            message,
+        });
+        let Some(failure) = ran.failure.or(failed).or(cut).or(lost) else {
             continue;
         };
         let key = failure.shape(history.unstarted);
@@ -3101,6 +3132,7 @@ pub fn run(args: &[String]) -> ExitCode {
     );
     println!("twin: {}", logged.line());
     println!("twin: {}", rekeyed.line());
+    println!("twin: {}", landed.line());
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(

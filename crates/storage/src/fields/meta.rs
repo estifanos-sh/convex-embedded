@@ -36,8 +36,9 @@ pub(crate) struct Meta {
     pub(crate) known: Frontier,
     pub(crate) landed: bool,
     pub(crate) unlanded: Option<Unlanded>,
-    /// docs/spec/fields/log.yaml, Unrendered
-    pub(crate) unrendered: bool,
+    /// docs/spec/fields/log.yaml, Unrendered: while rows wait unrendered, the frontier the
+    /// document last rendered.
+    pub(crate) rendered: Option<Frontier>,
     /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
     /// showed what the fold renders.
     pub(crate) shown: u64,
@@ -103,6 +104,11 @@ impl Typed {
 }
 
 impl Meta {
+    /// docs/spec/fields/log.yaml, Unrendered
+    pub(crate) const fn unrendered(&self) -> bool {
+        self.rendered.is_some()
+    }
+
     /// docs/spec/sync/reclaim.yaml, Filed
     pub(crate) fn stood(&self, writer: &Writer) -> Option<u64> {
         self.stood
@@ -175,7 +181,9 @@ impl Meta {
             out.u64(unlanded.next);
             out.bool(unlanded.opened);
         });
-        out.bool(self.unrendered);
+        out.option(self.rendered.as_ref(), &mut |out, rendered| {
+            write_frontier(out, rendered);
+        });
         out.u64(self.shown);
         out.count(self.stood.len());
         for (writer, counter) in &self.stood {
@@ -226,7 +234,7 @@ impl Meta {
                 opened: reader.bool()?,
             })
         })?;
-        let unrendered = reader.bool()?;
+        let rendered = reader.option(&mut read_frontier)?;
         let shown = reader.u64()?;
         let count = reader.count()?;
         let mut stood = Vec::with_capacity(count.min(16));
@@ -261,7 +269,7 @@ impl Meta {
             known,
             landed,
             unlanded,
-            unrendered,
+            rendered,
             shown,
             stood,
             passed,

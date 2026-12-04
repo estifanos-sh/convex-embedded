@@ -86,7 +86,7 @@ fn rich(text: &str) -> Value {
 /// store (`store/held.rs`, `holds`): a rich text, an object of plain keys (cells) beside a rich
 /// `note`, or a list of objects each a `text` beside plain keys (docs/spec/fields/kinds.yaml).
 #[derive(Clone, Copy)]
-enum Shape {
+pub(super) enum Shape {
     Rich,
     Object,
     Items,
@@ -106,7 +106,7 @@ fn keyed(key: &str, kind: &str) -> Value {
 }
 
 impl Shape {
-    const ALL: [Self; 3] = [Self::Rich, Self::Object, Self::Items];
+    pub(super) const ALL: [Self; 3] = [Self::Rich, Self::Object, Self::Items];
     const KEYS: [&str; 3] = ["a", "b", "c"];
     /// The object's rich key, and a list item's text key.
     const NOTE: &str = "note";
@@ -148,7 +148,7 @@ impl Shape {
         }
     }
 
-    fn kind(self) -> Kind {
+    pub(super) fn kind(self) -> Kind {
         match self {
             Self::Rich => Kind::Rich,
             Self::Object => Kind::Map(vec![(Self::NOTE.to_owned(), Kind::Rich)]),
@@ -159,7 +159,7 @@ impl Shape {
         }
     }
 
-    fn empty(self) -> Value {
+    pub(super) fn empty(self) -> Value {
         match self {
             Self::Rich => rich(""),
             Self::Object => Value::Object(Object::new()),
@@ -168,7 +168,7 @@ impl Shape {
     }
 
     /// `value` with one drawn edit: a char, a key or an item put in, taken out or changed.
-    fn edited(self, random: &mut Random, value: &Value) -> Value {
+    pub(super) fn edited(self, random: &mut Random, value: &Value) -> Value {
         match (self, value) {
             (Self::Rich, _) => rich(&edited(random, &texted(value))),
             (Self::Object, Value::Object(keys)) => {
@@ -217,7 +217,7 @@ impl Shape {
 
     /// `value` with a mark no drawn edit writes: what the deployment's run or another writer
     /// wrote over it.
-    fn marked(self, value: &Value, mark: &str) -> Value {
+    pub(super) fn marked(self, value: &Value, mark: &str) -> Value {
         match (self, value) {
             (Self::Rich, _) => rich(&format!("{}{mark}", texted(value))),
             (Self::Object, Value::Object(keys)) => {
@@ -239,7 +239,7 @@ impl Shape {
 
     /// `value` as two views of it compare: a list's item `_id`s aside, which a writer's
     /// dictionary renames (docs/spec/sync/peers.yaml, Indexed).
-    fn compared(self, value: &Value) -> Value {
+    pub(super) fn compared(self, value: &Value) -> Value {
         match (self, value) {
             (Self::Items, Value::Array(items)) => Value::Array(
                 items
@@ -306,15 +306,15 @@ impl Shown {
 
 /// One queued record: its mutation, commit sequence, the dot its row is written at, and what
 /// its write showed.
-struct Sent {
+pub(super) struct Sent {
     mutation: String,
     seq: i64,
-    dot: u64,
-    row: Option<Row>,
-    shown: Value,
+    pub(super) dot: u64,
+    pub(super) row: Option<Row>,
+    pub(super) shown: Value,
 }
 
-struct Note {
+pub(super) struct Note {
     store: EmbeddedStore,
     shape: Shape,
     db: String,
@@ -335,7 +335,7 @@ impl Note {
         Ok(store)
     }
 
-    fn new(dir: &Path, seed: u32, shape: Shape) -> Out<Self> {
+    pub(super) fn new(dir: &Path, seed: u32, shape: Shape) -> Out<Self> {
         let db = dir
             .join(format!("shown-{seed}.db"))
             .to_string_lossy()
@@ -413,7 +413,7 @@ impl Note {
         )
     }
 
-    fn value(&self) -> Out<Value> {
+    pub(super) fn value(&self) -> Out<Value> {
         match self.store.doc().image(NOTES, &self.id).map_err(held)? {
             Some(Value::Object(row)) => {
                 Ok(row.get(self.shape.field()).cloned().unwrap_or(Value::Null))
@@ -422,7 +422,7 @@ impl Note {
         }
     }
 
-    fn writer(&self) -> Out<Writer> {
+    pub(super) fn writer(&self) -> Out<Writer> {
         self.store
             .fields()
             .writer()
@@ -431,7 +431,7 @@ impl Note {
     }
 
     /// A record writing the note's field `value`, its row queued.
-    fn put(&mut self, value: Value) -> Out<Sent> {
+    pub(super) fn put(&mut self, value: Value) -> Out<Sent> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store
@@ -531,13 +531,13 @@ impl Note {
         }
     }
 
-    /// The deployment ran `sent` as the device did.
-    fn merged(&self, sent: &Sent) -> Out<()> {
+    /// The deployment ran `sent` as the device did, its row logged at `stamp`.
+    pub(super) fn merged(&self, sent: &Sent, stamp: u64) -> Out<()> {
         self.settle(
             sent,
             Self::applied(),
             SettledRows::Stamped {
-                stamp: 1,
+                stamp,
                 named: Vec::new(),
                 archives: false,
             },
@@ -583,7 +583,9 @@ impl Note {
         )
     }
 
-    fn feed(&mut self, rows: &[&Row]) -> Out<()> {
+    /// A feed page of `rows`, the last of its answer unless `more`
+    /// (docs/spec/fields/log.yaml, Unrendered).
+    pub(super) fn feed(&mut self, rows: &[&Row], more: bool) -> Out<()> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
@@ -598,7 +600,7 @@ impl Note {
                 ts: self.cursor,
                 seq: 0,
             }),
-            more: false,
+            more,
         };
         self.store
             .fields()
@@ -659,7 +661,7 @@ fn edited(random: &mut Random, text: &str) -> String {
 }
 
 /// A rich body's text.
-fn texted(body: &Value) -> String {
+pub(super) fn texted(body: &Value) -> String {
     match body {
         Value::Object(body) => match body.get("text") {
             Some(Value::String(text)) => text.clone(),
@@ -669,12 +671,12 @@ fn texted(body: &Value) -> String {
     }
 }
 
-fn engine(error: &sequence::Error) -> String {
+pub(super) fn engine(error: &sequence::Error) -> String {
     format!("shown: the model: {error}")
 }
 
 /// A row `model` commits at `stamp`: `writer`'s `counter`, writing `value`.
-fn committed(
+pub(super) fn committed(
     model: &mut Fold,
     (writer, counter): (&Writer, u64),
     mint: u64,
@@ -710,7 +712,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
         value = shape.edited(&mut random, &value);
     }
     let first = note.put(value)?;
-    note.merged(&first)?;
+    note.merged(&first, 1)?;
     let writer = note.writer()?;
     let Some(row) = &first.row else {
         return Err("shown: the first write carried no row".to_owned());
@@ -720,7 +722,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
         ..row.clone()
     };
     model.apply(&base).map_err(|error| engine(&error))?;
-    note.feed(&[&base])?;
+    note.feed(&[&base], false)?;
     let answered = note.put(shape.edited(&mut random, &first.shown))?;
     let mut later = Vec::with_capacity(2);
     later.push(note.put(shape.edited(&mut random, &answered.shown))?);
@@ -737,7 +739,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
         let head = model.value(None).map_err(|error| engine(&error))?;
         let theirs = committed(&mut model, (&other, 1), 1, &shape.marked(&head, "o"), stamp)?;
         stamp += 1;
-        note.feed(&[&theirs])?;
+        note.feed(&[&theirs], false)?;
         counted.landed += 1;
     }
     if replaced {
@@ -765,7 +767,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
     }
     let rows: Vec<&Row> = fed.iter().collect();
     if !rows.is_empty() {
-        note.feed(&rows)?;
+        note.feed(&rows, false)?;
     }
     let want = model.value(None).map_err(|error| engine(&error))?;
     let read = note.value()?;

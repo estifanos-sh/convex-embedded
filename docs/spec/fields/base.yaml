@@ -25,7 +25,9 @@ Device:
     is kept, and a whole value replaces exactly what its client was handed, a blind write included:
     every row of its writer is in that, for no client is handed an answer of a turn before the
     core took a call it made (queries/watches.yaml, Taken). A call naming no landing, a value the handler made, or a field with
-    no row filed after `V`, is diffed against the field as it stands. A base folds again only
+    no row filed after `V`, is diffed against the field as its document shows it: the fold's head,
+    or, while rows wait unrendered, the frontier it last rendered with the device's own rows
+    (fields/log.yaml, Unrendered). A base folds again only
     its window: each container a landing past `V` changed, or a record a landing past `V` folded
     or the call did not see edits, closed under the records the call saw that edit one, over the
     head with those landings taken back; every other container is the view's, which a fold of
@@ -45,7 +47,14 @@ Device:
     call is not needed to settle it: a caller resumed on the main thread runs after the block and
     names its landing, while one resumed off it may run first and name the landing before it, a
     base short of what it read, whose rows filed in between its write inserts again.
-  from: [principles.Convex, principles.Deterministic, principles.NoLoss, principles.Cost]
+  from:
+    [
+      fields/log.Unrendered,
+      principles.Convex,
+      principles.Deterministic,
+      principles.NoLoss,
+      principles.Cost,
+    ]
 
 Trailing:
   rule: >-
