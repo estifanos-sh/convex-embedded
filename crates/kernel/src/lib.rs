@@ -22,6 +22,7 @@ mod fan;
 mod few;
 mod files;
 mod handlers;
+mod hold;
 mod hosted;
 mod identity;
 mod journal;

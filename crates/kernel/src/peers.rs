@@ -16,6 +16,7 @@ use storage::{EmbeddedStore, Member, Rank, StorageError};
 use value::Time;
 
 use crate::client::Client;
+use crate::hold::Hold;
 use crate::outbox::Outbox;
 use crate::session::Session;
 use crate::slot::Slot;
@@ -60,6 +61,8 @@ pub(crate) struct Peers {
     /// [`Rank::UNASSIGNED`] until the directory names this device's.
     framing: Option<([u8; 32], u32)>,
     session: Option<Session>,
+    /// This device's records held back while no session's link machine runs.
+    hold: Hold,
     /// The lane to the deployment is up.
     lane: bool,
     /// A wanted member may now be dialed: it joined the set or its directory row moved its home
@@ -282,11 +285,15 @@ impl Peers {
     }
 
     /// The record counter the driver pushes none of this device's records at or past
-    /// (docs/spec/sync/peers.yaml, Return), none while no session holds one back.
-    pub(crate) fn below(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
-        self.session
-            .as_ref()
-            .map_or(Ok(None), |session| session.below(store))
+    /// (docs/spec/sync/peers.yaml, Return): the link machine's while it runs, else the hold's.
+    pub(crate) fn below(&mut self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
+        match &self.session {
+            Some(session) => {
+                self.hold.restart();
+                session.below(store)
+            }
+            None => self.hold.below(store),
+        }
     }
 
     pub(crate) fn asked(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
@@ -365,6 +372,7 @@ impl Peers {
             if self.framing.is_some() && !assigned {
                 store.session().close()?;
                 self.closed = true;
+                self.hold.restart();
             }
             if let Some((_, index)) = framing {
                 store.session().open(index)?;
