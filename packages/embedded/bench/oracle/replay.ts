@@ -72,6 +72,7 @@ import {
   type Held,
   NOTE,
   type Viewable,
+  mirrored,
   column,
   more,
   stamped,
@@ -136,7 +137,8 @@ interface Sent {
     | "blind"
     | "parent"
     | "rank"
-    | "child";
+    | "child"
+    | "mirror";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -395,6 +397,15 @@ export interface Holds {
 export interface Planted {
   readonly failure?: Failure;
   readonly nodes: Value;
+}
+
+/** What the `torn` shape read ({@link Replay.torn}): the reads, and those whose rich text is not
+ * its text by class, with the first of each. */
+export interface Torn {
+  readonly failure?: Failure;
+  readonly reads: number;
+  readonly torn: ReadonlyMap<string, number>;
+  readonly first: ReadonlyMap<string, string>;
 }
 
 export class Replay {
@@ -3171,6 +3182,170 @@ export class Replay {
     });
   }
 
+  /**
+   * The `torn` shape (docs/spec/fields/merge.yaml, Cut): one row whose rich text mirrors its text,
+   * each write typing into the text and writing the rich text as the text it leaves (`mirror`), so
+   * plain Convex's every read of the row finds the two alike. Each round the device builds one or
+   * two calls of one to three records over its views, the second over the first's records pending;
+   * a call's first record now and then writes the text unnamed (its device's run named no held
+   * write of it) before one naming it (docs/spec/fields/log.yaml, Holding). Between the calls'
+   * pushes another client types into the row as often as not, the row settled first, as plain
+   * Convex runs it between them. Every push, hosted write and settle job commits one at a time and
+   * the row is read after each: the deployment's row as every query answers it, and the device's
+   * row as it lands both fields: the text's chunks as the deployment holds them (a push answers
+   * them at its commit, docs/spec/fields/log.yaml, Holding; a feed read at its snapshot) beside the
+   * rich text the deployment renders there, at every push and after a drawn half of the other
+   * commits. The TypeScript oracle holds no device fold of the field log, so the rich text a
+   * device lands is taken at its best, the deployment's at that commit, and a torn device read is
+   * one the deployment's own two fields hand it. Each read whose rich text is not its text counts
+   * under its class; every settled row is held to plain Convex's run besides.
+   */
+  async torn(rounds = 8): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const kind = this.#kind("body");
+      const read = (where: string, body: string, rich: string): void => {
+        reads += 1;
+        if (rich === body) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(
+            where,
+            `round ${this.#step}: text ${JSON.stringify(body)}, rich ${JSON.stringify(rich)}`,
+          );
+      };
+      const row = (): { body: string; rich: string } => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the torn row ${key} is gone`);
+        return {
+          body: Values.text(Registry.value(doc.body ?? "")),
+          rich: Values.text(Values.get(Registry.value(doc.rich ?? null), "text")),
+        };
+      };
+      const landed = async (where: string): Promise<void> => {
+        const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", "body");
+        const opened = await this.#store.read(
+          this.#store.now,
+          async (ctx) => await Field.open(queried(ctx), ref, kind),
+        );
+        const { body, rich } = row();
+        read(where, opened === undefined ? body : Values.text(await opened.render()), rich);
+      };
+      const committed = async (label: string): Promise<void> => {
+        const { body, rich } = row();
+        read(`deployment after ${label}`, body, rich);
+        if (this.#random.next() < 0.5) await landed(`device feed after ${label}`);
+      };
+      const settle = async (): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the torn row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          await committed(`job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+        await this.#settle();
+        const { body, rich } = row();
+        read("deployment settled", body, rich);
+        await landed("device feed settled");
+      };
+      const hosted = async (): Promise<void> => {
+        await settle();
+        const was = this.#model.get(key);
+        if (was === undefined) return;
+        const body = Values.text(was.body);
+        const pos = this.#random.below(body.length + 1);
+        const text = String.fromCharCode(0x41 + this.#random.below(26));
+        await this.#registry.mutation("notes:mirror", { key, pos, text });
+        const now = typed(body, pos, text);
+        this.#model.set(key, { ...was, body: now, rich: mirrored(now) });
+        this.#say(`outside mirror ${key} at ${pos}: ${text}`);
+        this.#settled = false;
+        await committed("hosted");
+      };
+      const call = async (views: Map<string, Viewed>): Promise<Sent[]> => {
+        const sent: Sent[] = [];
+        const count = 1 + this.#random.below(3);
+        const unnamed = count > 1 && this.#random.next() < 0.3;
+        for (let at = 0; at < count; at += 1) {
+          const viewed = await this.#view(key, "body", new Map(), views);
+          const view = Values.text(await viewed.field.render());
+          const pos = this.#random.below(view.length + 1);
+          const text = String.fromCharCode(0x61 + this.#random.below(26));
+          this.#counter += 1;
+          const held =
+            unnamed && at === 0
+              ? []
+              : [await this.#held(viewed, "body", typed(view, pos, text), this.#counter, true)];
+          if (held.length === 0) this.#say(`#${this.#counter} writes ${key}'s text unnamed`);
+          sent.push(
+            this.#sent(
+              "mirror",
+              { key, pos, text },
+              this.#counter,
+              key,
+              false,
+              held,
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was === undefined) return;
+                const body = typed(Values.text(was.body), pos, text);
+                rows.set(key, { ...was, body, rich: mirrored(body) });
+              },
+            ),
+          );
+        }
+        return sent;
+      };
+      const push = async (sent: readonly Sent[]): Promise<void> => {
+        let left = sent;
+        for (let pushes = 0; left.length > 0; pushes += 1) {
+          if (pushes >= 8) this.#fail("threw", `a call's ${left.length} records never answered`);
+          const { answered, unstarted } = await this.#push(left);
+          this.#settled = false;
+          const { body, rich } = row();
+          read("deployment after push", body, rich);
+          await landed("device after push answer");
+          left = await this.#rekey(left.slice(answered), unstarted);
+        }
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await settle();
+          for (; this.#step < rounds; this.#step += 1) {
+            if (!this.#settled) await settle();
+            const views = new Map<string, Viewed>();
+            const calls = [await call(views)];
+            if (this.#random.next() < 0.5) calls.push(await call(views));
+            for (const [at, sent] of calls.entries()) {
+              const roll = this.#random.next();
+              if (roll < 0.5) await hosted();
+              else if (at > 0 && roll < 0.75) await settle();
+              await push(sent);
+            }
+          }
+          await settle();
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
   /** `body` under the entropy its seed starts, what the deployment's functions log kept as its
    * lines under `ORACLE_DEBUG` alone, as Convex keeps a function's logs apart. */
   async #quiet<T>(body: () => Promise<T>): Promise<T> {
@@ -3377,7 +3552,7 @@ export class Replay {
         if (
           !unstarted.has(each.field) ||
           field === undefined ||
-          (value === undefined && record.name !== "type")
+          (value === undefined && record.name !== "type" && record.name !== "mirror")
         ) {
           held.push(each);
           continue;

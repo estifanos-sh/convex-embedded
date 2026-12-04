@@ -9,7 +9,11 @@
  * one round behind the rich text, as a run reads two fields its device or the deployment folded
  * apart (docs/spec/fields/merge.yaml, Frontier); the seeds whose two fields render apart are
  * counted, not gated, since the same change minted between other neighbours orders against a
- * concurrent insert by its keys alone.
+ * concurrent insert by its keys alone. `cut` (docs/spec/fields/merge.yaml, Cut): writers read as
+ * `aligned` does, and the round's records fold one at a time, the block read at every cut between
+ * them: at one cut, both fields holding the same records, the text must render the rich text's
+ * characters (gated); lagged, the rich text one record past the text, as a reader holding each
+ * field through its own bound reads it, the reads whose fields differ are counted, not gated.
  */
 import { written } from "../../../../demos/notes/convex/lib/blocks";
 import { typed } from "../../../../demos/notes/lib/rich";
@@ -149,7 +153,7 @@ class Field {
 }
 
 interface Config {
-  readonly read: "aligned" | "skewed";
+  readonly read: "aligned" | "skewed" | "cut";
   readonly bound: "small" | "large";
   readonly writers: number;
 }
@@ -161,6 +165,8 @@ const CONFIGS: readonly Config[] = [
   { read: "aligned", bound: "large", writers: 3 },
   { read: "skewed", bound: "large", writers: 2 },
   { read: "skewed", bound: "large", writers: 3 },
+  { read: "cut", bound: "large", writers: 2 },
+  { read: "cut", bound: "large", writers: 3 },
 ];
 
 const ROUNDS = 40;
@@ -171,8 +177,17 @@ interface Typed {
   readonly text: readonly Op[];
 }
 
+/** The reads a `cut` config takes between a round's records: at one cut, and lagged, each with the
+ * reads whose two fields render apart. */
+interface Cuts {
+  one: number;
+  oneApart: number;
+  lagged: number;
+  laggedApart: number;
+}
+
 /** One seed's block, both fields rendered once every round folded. */
-const typing = (config: Config, seed: number): { rich: string; text: string } => {
+const typing = (config: Config, seed: number, cuts: Cuts): { rich: string; text: string } => {
   const random = new Random(seed * 7919 + config.writers);
   const bound = config.bound === "small" ? SMALL : LARGE;
   const rich = new Field({ kind: "rich" }, bound);
@@ -208,8 +223,19 @@ const typing = (config: Config, seed: number): { rich: string; text: string } =>
       if (one === undefined || other === undefined) continue;
       [records[at], records[swap]] = [other, one];
     }
-    rich.fold(records.map((record) => [record.writer, record.rich] as const));
-    text.fold(records.map((record) => [record.writer, record.text] as const));
+    if (config.read === "cut")
+      for (const record of records) {
+        rich.fold([[record.writer, record.rich]]);
+        cuts.lagged += 1;
+        if (rich.text !== text.text) cuts.laggedApart += 1;
+        text.fold([[record.writer, record.text]]);
+        cuts.one += 1;
+        if (rich.text !== text.text) cuts.oneApart += 1;
+      }
+    else {
+      rich.fold(records.map((record) => [record.writer, record.rich] as const));
+      text.fold(records.map((record) => [record.writer, record.text] as const));
+    }
     behind.fold(previous.map((record) => [record.writer, record.text] as const));
     previous = records;
   }
@@ -217,21 +243,23 @@ const typing = (config: Config, seed: number): { rich: string; text: string } =>
 };
 
 export class Mirror {
-  /** Prints a line a config; false when a block read at one cut renders its two fields apart. */
+  /** Prints a line a config; false when a block read at one cut renders its two fields apart, at a
+   * round's end or, under `cut`, between its records. */
   static run(this: void, seeds: number): boolean {
     let failed = 0;
     for (const config of CONFIGS) {
       let apart = 0;
       let first: string | null = null;
+      const cuts: Cuts = { one: 0, oneApart: 0, lagged: 0, laggedApart: 0 };
       for (let seed = 1; seed <= seeds; seed++) {
-        const block = typing(config, seed);
+        const block = typing(config, seed, cuts);
         if (block.text === block.rich) continue;
         apart += 1;
         first ??= `seed ${seed}: text ${JSON.stringify(block.text)}, rich ${JSON.stringify(block.rich)}`;
       }
-      if (config.read === "aligned") failed += apart;
+      if (config.read !== "skewed") failed += apart + cuts.oneApart;
       process.stdout.write(
-        `${JSON.stringify({ mirror: config.read, bound: config.bound, writers: config.writers, rounds: ROUNDS, seeds, apart, first })}\n`,
+        `${JSON.stringify({ mirror: config.read, bound: config.bound, writers: config.writers, rounds: ROUNDS, seeds, apart, first, ...(config.read === "cut" ? cuts : {}) })}\n`,
       );
     }
     return failed === 0;

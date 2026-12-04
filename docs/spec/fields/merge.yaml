@@ -109,6 +109,25 @@ Frontier:
     writer's next row covering its last is what a floor stands on (fields/log.yaml, Root).
   from: [Row]
 
+Cut:
+  rule: >-
+    A reader of a row holds, of its collaborative fields, a set of records closed per writer: each
+    writer's records in it below each of its records out of it, in every field of the row, so a
+    record is in every field it wrote or in none and a writer's later record in one field holds its
+    earlier ones in every other, and a function reads the row's fields at one state as Convex reads
+    a document at one snapshot. Every reader's set is a cut, a meet of two such sets, or one with a
+    device's own records on top: a cut is a commit timestamp and a place in it, the deployment's
+    rows of the transaction first, a device's records after them by counter (fields/log.yaml,
+    Cursor); the deployment's rendered set read through one bound a row is a meet; a device's view
+    is its landed set with its own records, as authored, on top (`lean/Embedded/Snapshot.lean`,
+    `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
+    `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). Drafted
+    red-first (2026-12-04): the oracle's `torn` shape holds it and is red until the build lanes
+    land one bound a row, a row's settle and hold, the chunk rows' cut key and the own record
+    pending; each completes this rule's text with the mechanism it lands.
+  from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
+  checked: [torn]
+
 Named:
   rule: >-
     A logged row is spelled against its base, its writer's last row logged before it in the field:

@@ -9,7 +9,9 @@
  * draws a history of application calls through the whole push path ({@link Replay}); `calls <n>`
  * runs one with its log; `behind` the behind check's push, every run ending after its record
  * ({@link Behind}); `large [texts...]` the live `nested` check's large stage, counted; `child` the
- * live `settled` check's `child minted` stage ({@link Replay.child}).
+ * live `settled` check's `child minted` stage ({@link Replay.child}); `torn [seed]` one seed's
+ * `torn` shape with its log ({@link Replay.torn}), which every run of seeds also draws for each
+ * seed, its torn reads counted by class (docs/spec/fields/merge.yaml, Cut).
  */
 import { performance } from "node:perf_hooks";
 
@@ -19,7 +21,7 @@ import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
-import { Replay } from "./replay";
+import { Replay, type Torn } from "./replay";
 import { type Failure, System } from "./system";
 import { errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -848,6 +850,49 @@ const bulked = async (
   return held;
 };
 
+/** The `torn` shape's reads of each class whose rich text is not its text, and the seeds they
+ * came from, across a run's seeds. */
+class Tears {
+  readonly #classes = new Map<string, { reads: number; seeds: number[]; first: string }>();
+  reads = 0;
+  readonly failed = new Map<string, number[]>();
+
+  add(seed: number, ran: Torn): void {
+    this.reads += ran.reads;
+    for (const [where, count] of ran.torn) {
+      const held = this.#classes.get(where) ?? {
+        reads: 0,
+        seeds: [],
+        first: `seed ${seed} ${ran.first.get(where) ?? ""}`,
+      };
+      held.reads += count;
+      held.seeds.push(seed);
+      this.#classes.set(where, held);
+    }
+    if (ran.failure === undefined) return;
+    const key = shape(ran.failure);
+    this.failed.set(key, [...(this.failed.get(key) ?? []), seed]);
+  }
+
+  get red(): boolean {
+    return this.#classes.size > 0 || this.failed.size > 0;
+  }
+
+  get lines(): string[] {
+    return [
+      ...[...this.#classes].map(
+        ([where, { reads, seeds, first }]) =>
+          `torn ${where}: ${reads} read(s) over ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}; first ${first}`,
+      ),
+      ...[...this.failed].map(
+        ([key, seeds]) =>
+          `torn failed ${key}: ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}`,
+      ),
+      `torn: ${this.reads} read(s), ${this.#classes.size} torn class(es), ${this.failed.size} failure class(es)`,
+    ];
+  }
+}
+
 const main = async (args: readonly string[]): Promise<number> => {
   const began = performance.now();
   if (args[0] === "large")
@@ -933,6 +978,26 @@ const main = async (args: readonly string[]): Promise<number> => {
     );
     return ran.failure === undefined ? 0 : 1;
   }
+  if (args[0] === "torn") {
+    const seed = Number(args[1] ?? 1);
+    const replay = new Replay(seed);
+    const ran = await replay.torn();
+    const tears = new Tears();
+    tears.add(seed, ran);
+    process.stdout.write(
+      [
+        ...tears.lines,
+        ...(ran.failure === undefined
+          ? []
+          : [
+              `torn seed ${seed}: ${ran.failure.check} at round ${ran.failure.step}: ${ran.failure.message}`,
+            ]),
+        ...replay.lines,
+        "",
+      ].join("\n"),
+    );
+    return tears.red ? 1 : 0;
+  }
   if (args[0] === "calls") {
     const replay = new Replay(Number(args[1] ?? 1));
     const ran = await replay.run();
@@ -963,7 +1028,9 @@ const main = async (args: readonly string[]): Promise<number> => {
   let firstAt: number | undefined;
   let played = 0;
   let flipped = 0;
+  const tears = new Tears();
   for (let seed = from; seed < from + count; seed += 1) {
+    tears.add(seed, await new Replay(seed).torn());
     const playing = performance.now();
     const replay = new Replay(seed);
     const calls = await replay.run();
@@ -1016,6 +1083,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   process.stdout.write(
     `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,
   );
+  for (const line of tears.lines) process.stdout.write(`${line}\n`);
   const carried = await carry();
   const rerun = await reruns();
   const behinds = await behind();
@@ -1037,6 +1105,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     process.stdout.write(`${line}\n`),
   );
   return failures.size === 0 &&
+    !tears.red &&
     carried &&
     rerun &&
     behinds &&

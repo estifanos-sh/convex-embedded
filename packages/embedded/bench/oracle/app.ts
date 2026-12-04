@@ -24,7 +24,9 @@
  * `rank` and `child`: a `parents` row, which holds no collaborative field, inserted and its number
  * set, and a `notes` row inserted copying the number of the parent its argument names by id, refused
  * where that parent is not found, as an application refuses a parent its lookup cannot find (the
- * `child` shape). Each is registered in a {@link Registry} as Convex registers the application's
+ * `child` shape), and `mirror`: text typed into the row's text at a position, as it reads it, and
+ * the rich text written as the text it leaves, as an editor keeps a search copy beside its content
+ * (`demos/notes/convex/lib/blocks.ts`, `written`; the `torn` shape). Each is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
  */
@@ -114,6 +116,7 @@ const NAMES = [
   "parent",
   "rank",
   "child",
+  "mirror",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -175,6 +178,12 @@ export const typed = (body: string, pos: number, text: string): string => {
   const at = Math.min(pos, body.length);
   return `${body.slice(0, at)}${text}${body.slice(at)}`;
 };
+
+/** The rich text `mirror` writes beside the text it leaves: the same characters, unmarked. */
+export const mirrored = (body: string): { marks: never[]; text: string } => ({
+  marks: [],
+  text: body,
+});
 
 export const HELDS: readonly Held[] = ["body", "rich", "items", "nodes", "props", "meta"];
 const COLUMNS: readonly Column[] = ["n", ...HELDS];
@@ -353,6 +362,19 @@ const notes = {
         .unique();
       if (row === null) throw new ConvexError("oracle: no note");
       await ctx.db.patch("notes", row._id, { body: typed(row.body, pos, text) });
+      return null;
+    },
+  }),
+  mirror: replicated.mutation({
+    args: { key: v.string(), pos: v.number(), text: v.string() },
+    handler: async (ctx, { key, pos, text }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      const body = typed(row.body, pos, text);
+      await ctx.db.patch("notes", row._id, { body, rich: mirrored(body) });
       return null;
     },
   }),
