@@ -8,7 +8,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { replicated, type DataModel, type MutationCtx, type QueryCtx } from "./_embedded/pages";
 import { member } from "./lib/access";
-import { blockRow, metaRow, pageRow } from "./lib/rows";
+import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
 import { added, beneath, dropped, moved } from "./lib/tree";
 import { sealedTitle } from "./schema";
 import { read as readTime } from "./time";
@@ -128,10 +128,10 @@ export const create = replicated.mutation({
       title,
       ...(sealed === undefined ? {} : { sealed }),
       ...(icon === undefined ? {} : { icon }),
-      body: [],
       updatedAt: readTime(),
     });
     await ctx.db.insert("meta", { space, page: id, tags: [] });
+    await ctx.db.insert("orders", { space, page: id, blocks: [] });
     await ctx.db.patch(space, { pages: added(row.pages, id, parent, after) });
     return id;
   },
@@ -317,8 +317,8 @@ export const expire = replicated.internalMutation({
 });
 
 /**
- * Deletes the first page's blocks, files, comments and savepoints, then schedules itself for the
- * rest: one page's rows a transaction.
+ * Deletes the first page's blocks, orders, files, comments and savepoints, then schedules itself
+ * for the rest: one page's rows a transaction.
  */
 export const sweep = replicated.internalMutation({
   args: { pages: v.array(v.id("pages")) },
@@ -327,6 +327,10 @@ export const sweep = replicated.internalMutation({
     const [page, ...rest] = pages;
     if (page === undefined) return null;
     for await (const row of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
+      await ctx.db.delete(row._id);
+    for await (const row of ctx.db
+      .query("orders")
+      .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
     for await (const row of ctx.db.query("files").withIndex("by_page", (q) => q.eq("page", page))) {
       const stored = row.file ?? row.sealed;
@@ -342,14 +346,25 @@ export const sweep = replicated.internalMutation({
   },
 });
 
-/** The order of a page's top-level blocks. */
+/**
+ * A page's block orders, whole: its top level (the row without a `parent`) and the children of each
+ * block that has had any.
+ */
 export const outline = replicated.query({
   args: { id: v.id("pages") },
-  returns: v.array(v.id("blocks")),
-  handler: async (ctx, { id }) => (await reach(ctx, id, "viewer")).body,
+  returns: v.array(orderRow),
+  handler: async (ctx, { id }) => {
+    await reach(ctx, id, "viewer");
+    const rows = [];
+    for await (const row of ctx.db
+      .query("orders")
+      .withIndex("by_page_and_parent", (q) => q.eq("page", id)))
+      rows.push(row);
+    return rows;
+  },
 });
 
-/** A page's blocks, a page at a time: each its type, props, rich text and child order. */
+/** A page's blocks, a page at a time: each its type, props and rich text. */
 export const blocks = replicated.query({
   args: { id: v.id("pages"), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(blockRow),

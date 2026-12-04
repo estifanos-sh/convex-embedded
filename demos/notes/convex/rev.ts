@@ -4,6 +4,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
+import { restore as restored, save } from "./lib/saved";
 
 const history = revisions("pages");
 
@@ -47,8 +48,7 @@ export const remove = replicated.mutation({
 
 /**
  * Saves a page and its blocks in one transaction: a revision of the page row, and each block's
- * values beside it, so the savepoint's rows and bytes count against Convex's limits. A private
- * block's envelope is copied as it is, never opened (docs/spec/fields/sealed.yaml, Blind).
+ * values and order beside it, so the savepoint's rows and bytes count against Convex's limits.
  */
 export const create = replicated.mutation({
   args: { id: v.id("pages") },
@@ -56,17 +56,14 @@ export const create = replicated.mutation({
   handler: async (ctx, { id }) => {
     await reach(ctx, id, "editor");
     const created = await history.create(ctx, id);
-    for await (const { _id: block, _creationTime: _, ...saved } of ctx.db
-      .query("blocks")
-      .withIndex("by_page", (q) => q.eq("page", id)))
-      await ctx.db.insert("savedBlocks", { ...saved, revId: created.revId, block });
+    await save(ctx, id, created.revId);
     return created;
   },
 });
 
 /**
- * Restores a revision of a page. A savepoint puts back every block it saved that the page still
- * holds and deletes each block added since; a refused write is written again by value.
+ * Restores a revision of a page. A savepoint puts back every block and order it saved that the page
+ * still holds and deletes each one added since; a refused write is written again by value.
  */
 export const restore = replicated.mutation({
   args: { id: v.id("pages"), revId: v.string() },
@@ -75,16 +72,7 @@ export const restore = replicated.mutation({
     await reach(ctx, id, "editor");
     const revision = await history.restore(ctx, id, revId);
     if (revision.deleted || revision.origin !== "savepoint") return revision;
-    const kept = new Set<string>();
-    for await (const { _id, _creationTime, revId: _, block, ...value } of ctx.db
-      .query("savedBlocks")
-      .withIndex("by_revId", (q) => q.eq("revId", revId))) {
-      kept.add(block);
-      // A block deleted since stays deleted: its id is gone and no insert can take it.
-      if ((await ctx.db.get(block)) !== null) await ctx.db.replace(block, value);
-    }
-    for await (const block of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", id)))
-      if (!kept.has(block._id)) await ctx.db.delete(block._id);
+    await restored(ctx, id, revId);
     return revision;
   },
 });

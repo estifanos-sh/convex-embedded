@@ -56,7 +56,11 @@ await ctx.db.patch(id, {
 
 Large documents are normalized the Convex way: keep each block in a row of its own with its own
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary
-paginated query. The list is the recommendation because concurrent offline reorders merge.
+paginated query. The list is the recommendation because concurrent offline reorders merge. Keep
+the order in a row of its own too, apart from the fields people type into, as the notes demo keeps
+each block's children in an `orders` row: an edit that inserts a block and places it writes two
+rows in one transaction, and a keystroke writing the same row would conflict with it, as two
+plain Convex mutations writing one document do.
 
 Its cost is that of any Convex array field: a handler that reads the list reads all of it, so the
 cost of a mutation that does grows with the list, and the

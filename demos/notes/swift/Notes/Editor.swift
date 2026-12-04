@@ -132,6 +132,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     content.answered = { [weak self] changed in self?.answer(changed) }
     content.renamed = { [weak self] old, new in self?.rename(old, new) }
     content.keyboard = { [weak self] text in self?.keyboard(text) }
+    content.shown = { [weak self] id in
+      guard let self, let input = self.field(id) else { return nil }
+      return self.shown(input)
+    }
     content.focusStart = { [weak self] in
       guard let self else { return }
       guard let first = self.lines.first(where: { Self.shape(self.content.rows[$0.id]) == .text }) else {
@@ -352,7 +356,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// The block before `id` in its own order: what an insert before it is placed after.
   private func sibling(before id: String) -> String? {
     guard let line = line(id) else { return nil }
-    let order = line.parent.flatMap { row($0)?.children.blocks } ?? content.lines.filter { $0.parent == nil }.map(\.id)
+    let order = line.parent.flatMap { content.nested[$0] } ?? content.lines.filter { $0.parent == nil }.map(\.id)
     guard let at = order.firstIndex(of: id), at > 0 else { return nil }
     return order[at - 1]
   }
@@ -495,7 +499,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     if input.markedTextRange == nil || base != text {
       content.type(input.id, base: base, text: text)
     }
-    if let typed, !armed.isEmpty, typed.length > 0 {
+    if let typed, !armed.isEmpty, typed.length > 0, !content.sealed {
       for (key, value) in armed.sorted(by: { $0.key < $1.key }) {
         content.mark(
           input.id, from: typed.location, to: typed.location + typed.length, key: key, value: value,
@@ -645,6 +649,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       if !tail.marks.isEmpty, !content.sealed { content.post("blocks:edit", ["id": .string(made), "content": tail.json]) }
       return (made, 0)
     }
+  }
+
+  /// The input showing `id`: the one being edited, or a visible cell's.
+  private func field(_ id: String) -> BlockTextView? {
+    if let active, active.id == id { return active }
+    for case let cell as TextCell in collection.visibleCells where cell.input.id == id { return cell.input }
+    return nil
   }
 
   /// The rich text an input shows, its marks read from what it draws.
@@ -1133,7 +1144,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       if let table = row.table { item["table"] = table }
       items.append(.object(item))
       text.append(String(repeating: "  ", count: depth) + row.content.text)
-      for child in row.children.blocks ?? [] { walk(child, depth + 1) }
+      for child in content.nested[id] ?? [] { walk(child, depth + 1) }
     }
     for id in ids { walk(id, 0) }
     guard let data = try? JSONEncoder().encode(JSON.array(items)) else { return }

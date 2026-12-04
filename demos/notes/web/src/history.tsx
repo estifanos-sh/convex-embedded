@@ -152,24 +152,17 @@ export function History(props: {
   );
 }
 
-/** What a revision holds of its page: its title and how many blocks its body ordered. */
+/** What a revision holds of its page: its title. */
 function Preview(props: { revision: EmbeddedRevision }): ReactElement {
   const value: unknown = props.revision.value;
   if (props.revision.deleted) return <p className="footnote">The page as it was deleted.</p>;
   if (typeof value !== "object" || value === null)
     return <p className="footnote">No values kept.</p>;
   const named = "title" in value && typeof value.title === "string" ? value.title : "";
-  const body = "body" in value && Array.isArray(value.body) ? value.body.length : undefined;
   return (
     <dl className="facts">
       <dt>Title</dt>
       <dd>{named === "" ? "Untitled" : named}</dd>
-      {body === undefined ? null : (
-        <>
-          <dt>Blocks</dt>
-          <dd>{body}</dd>
-        </>
-      )}
     </dl>
   );
 }

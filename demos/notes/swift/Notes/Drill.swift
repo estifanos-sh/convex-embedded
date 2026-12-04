@@ -277,7 +277,9 @@ enum Drill {
           }
         }
         var ordered: [String] = []
-        if case .array(let ids)? = outline {
+        if case .array(let orders)? = outline,
+          case .array(let ids)? = orders.first(where: { $0["parent"] == nil })?["blocks"]
+        {
           for case .string(let key) in ids { ordered.append(texts[key] ?? "<missing \(key)>") }
         }
         shown.append("\(page["title"]?.shown ?? "") => \(ordered.joined(separator: " / "))")

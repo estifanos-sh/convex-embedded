@@ -112,13 +112,9 @@ data class BlockRow(
     @SerialName("content") val plainContent: Rich = Rich("", emptyList()),
     val sealed: Sealed? = null,
     val table: JsonElement? = null,
-    val children: Children = Children(),
 ) {
     @Serializable
     data class Rich(val text: String, val marks: List<JsonElement>)
-
-    @Serializable
-    data class Children(val blocks: List<String>? = null)
 
     @Serializable
     data class Sealed(val content: Rich, val props: Map<String, JsonElement> = emptyMap())
@@ -133,3 +129,10 @@ data class BlockRow(
     val line: Boolean
         get() = table == null && type !in setOf("image", "video", "audio", "file", "divider")
 }
+
+/**
+ * A row of `pages:outline`: the order of [parent]'s children, or of the page's top level when
+ * [parent] is absent.
+ */
+@Serializable
+data class OrderRow(val parent: String? = null, val blocks: List<String> = emptyList())

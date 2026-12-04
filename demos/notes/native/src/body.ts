@@ -21,6 +21,7 @@ import { Title } from "../../lib/title";
 import { shown, Written, type Sealed } from "../../lib/written";
 
 export type Row = FunctionReturnType<typeof api.pages.blocks>["page"][number];
+type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
 export type BlockId = Id<"blocks">;
 type Input = ComponentRef<typeof TextInput>;
 type Caret = { start: number; end: number };
@@ -146,14 +147,7 @@ function sameRich(left: Rich, right: Rich): boolean {
 }
 
 function sameStanding(left: Row, right: Row): boolean {
-  const was = left.children.blocks ?? [];
-  const now = right.children.blocks ?? [];
-  return (
-    left.type === right.type &&
-    left.props.start === right.props.start &&
-    was.length === now.length &&
-    was.every((id, at) => id === now[at])
-  );
+  return left.type === right.type && left.props.start === right.props.start;
 }
 
 function message(error: unknown): string {
@@ -364,6 +358,9 @@ export class Body {
     { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
   >();
   #order: readonly BlockId[] | undefined;
+  /** The children each block with an order row lists, as the outline last answered. */
+  #children = new Map<BlockId, readonly BlockId[]>();
+  #outline: readonly OrderRow[] | undefined;
   #read: readonly (readonly Row[])[] | undefined;
   #laid: Laid | undefined;
   readonly #home = new Map<BlockId, number>();
@@ -410,9 +407,14 @@ export class Body {
     const outline = client.watchQuery(api.pages.outline, { id: page });
     const readOutline = (): void => {
       try {
-        const order = outline.localQueryResult();
-        if (order === undefined || order === body.#order) return;
-        body.#order = order;
+        const rows = outline.localQueryResult();
+        if (rows === undefined || rows === body.#outline) return;
+        body.#outline = rows;
+        body.#order = [];
+        body.#children = new Map();
+        for (const row of rows)
+          if (row.parent === undefined) body.#order = row.blocks;
+          else body.#children.set(row.parent, row.blocks);
       } catch (error) {
         body.refused.write(error);
         return;
@@ -666,7 +668,7 @@ export class Body {
           : { kind: "block", id, key, parent, depth, number },
       );
       this.#pending(laid, id, depth, previous);
-      const children = row.children.blocks ?? [];
+      const children = this.#children.get(id) ?? [];
       if (row.type === "toggleListItem" && folded.has(id)) this.#hide(laid, children);
       else frames.push({ ids: children, at: 0, parent: id, depth: depth + 1, number: 0 });
     }
@@ -695,7 +697,7 @@ export class Body {
     for (const id of ids) {
       if (laid.hidden.has(id)) continue;
       laid.hidden.add(id);
-      this.#hide(laid, this.#blocks.get(id)?.row.children.blocks ?? []);
+      this.#hide(laid, this.#children.get(id) ?? []);
     }
   }
 

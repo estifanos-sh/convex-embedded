@@ -5,8 +5,8 @@ import { replicated } from "./_embedded/papers";
 import { clipped, mapped, rewritten, scalarAt, typed } from "../../../../../demos/notes/lib/rich";
 
 // The `blocks` product check (`bench/blocks.ts`): the notes demo's block editing
-// (`demos/notes/convex/blocks.ts`) on a paper of a run, each block a row, the paper's body and each
-// block's children the order beneath them, a new block's id answered to the device that made it.
+// (`demos/notes/convex/blocks.ts`) on a paper of a run, each block a row, the paper's body the order
+// of them, a new block's id answered to the device that made it.
 
 /** A paper of `run` with an empty body. */
 export const create = replicated.mutation({
@@ -30,7 +30,7 @@ export const insert = replicated.mutation({
     const id = await ctx.db.insert("paragraphs", {
       paper,
       content: { text, marks: [] },
-      children: {},
+      seen: {},
     });
     const ids = [...(found.body.blocks ?? [])];
     ids.splice(after === null ? 0 : ids.indexOf(after) + 1, 0, id);
@@ -66,7 +66,7 @@ export const fleeting = replicated.mutation({
     const id = await ctx.db.insert("paragraphs", {
       paper,
       content: { text, marks: [] },
-      children: {},
+      seen: {},
     });
     await ctx.db.delete(id);
     return id;
@@ -79,7 +79,7 @@ export const type = replicated.mutation({
   handler: async (ctx, { id, text, base }) => {
     const block = await ctx.db.get(id);
     if (block === null) throw new ConvexError({ code: "NOT_FOUND", id });
-    await ctx.db.patch(id, rewritten(block.children, typed(block.content, base, text)));
+    await ctx.db.patch(id, rewritten(block.seen, typed(block.content, base, text)));
     return null;
   },
 });
@@ -107,7 +107,7 @@ export const split = replicated.mutation({
             .unique();
     if (control?.body.startsWith("refuse") === true) throw new ConvexError({ code: "REFUSED", id });
     if (control?.body.startsWith("skip") === true) return null;
-    if (block.stamp !== block.children.stamp) throw new ConvexError({ code: "MOVED", id });
+    if (block.stamp !== block.seen.stamp) throw new ConvexError({ code: "MOVED", id });
     const paper = await ctx.db.get(block.paper);
     if (paper === null) throw new ConvexError({ code: "NOT_FOUND", id: block.paper });
     const ids = [...(paper.body.blocks ?? [])];
@@ -117,7 +117,7 @@ export const split = replicated.mutation({
     const all = Array.from(text);
     await ctx.db.patch(
       id,
-      rewritten(block.children, {
+      rewritten(block.seen, {
         text: all.slice(0, cut).join(""),
         marks: clipped(marks, 0, cut),
       }),
@@ -125,7 +125,7 @@ export const split = replicated.mutation({
     const created = await ctx.db.insert("paragraphs", {
       paper: block.paper,
       content: { text: all.slice(cut).join(""), marks: [] },
-      children: {},
+      seen: {},
     });
     ids.splice(ids.indexOf(id) + 1, 0, created);
     await ctx.db.patch(block.paper, { body: { blocks: ids } });
@@ -140,7 +140,7 @@ export const seed = replicated.mutation({
     const ids = [];
     for (const text of texts)
       ids.push(
-        await ctx.db.insert("paragraphs", { paper, content: { text, marks: [] }, children: {} }),
+        await ctx.db.insert("paragraphs", { paper, content: { text, marks: [] }, seen: {} }),
       );
     return ids;
   },
@@ -176,7 +176,7 @@ export const bold = replicated.mutation({
       const { text } = block.content;
       await ctx.db.patch(
         id,
-        rewritten(block.children, { text, marks: [{ from: 0, to: 4, key: "bold", value: true }] }),
+        rewritten(block.seen, { text, marks: [{ from: 0, to: 4, key: "bold", value: true }] }),
       );
     }
     return null;

@@ -214,7 +214,8 @@ object Drill {
         for (entry in workspace.spaces.results.filter { !it.space.private }) {
             val pages = client.subscribe<PageResult<PageRow>>("pages:list", mapOf("space" to entry.space.id, "paginationOpts" to all)).first().getOrNull() ?: continue
             val shown = pages.page.map { page ->
-                val order = client.subscribe<List<String>>("pages:outline", mapOf("id" to page.id)).first().getOrNull().orEmpty()
+                val order = client.subscribe<List<OrderRow>>("pages:outline", mapOf("id" to page.id)).first().getOrNull()
+                    ?.firstOrNull { it.parent == null }?.blocks.orEmpty()
                 val rows = client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to page.id, "paginationOpts" to all)).first().getOrNull()?.page.orEmpty()
                 val texts = rows.associate { it.id to it.content.text }
                 "${page.title} => ${order.joinToString(" / ") { texts[it] ?: "<missing $it>" }}"

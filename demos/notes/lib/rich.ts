@@ -136,19 +136,11 @@ export function mapped(current: string, base: string | undefined, at: number): n
 }
 
 /**
- * The fields that write `content` to a block whose children are `children`, its stamp in both
- * places (`convex/schema.ts`), so no writer changes a block's text without moving the token that
- * `seen` compares.
+ * The fields that write `content` to a block that last saw the text `seen` holds, its stamp in
+ * both places (`convex/schema.ts`), so no writer changes a block's text without moving the token
+ * that `seen` compares.
  */
-export function rewritten<Id extends string>(
-  children: { blocks?: Id[]; stamp?: number },
-  content: Rich,
-  blocks: Id[] | undefined = children.blocks,
-) {
+export function rewritten(seen: { stamp?: number }, content: Rich) {
   const token = stamp(content);
-  return {
-    content,
-    stamp: token,
-    children: { ...children, ...(blocks === undefined ? {} : { blocks }), stamp: token },
-  };
+  return { content, stamp: token, seen: { ...seen, stamp: token } };
 }

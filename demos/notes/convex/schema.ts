@@ -57,15 +57,13 @@ const schema = defineEmbeddedSchema({
     title: e.text(),
     sealed: v.optional(sealedTitle),
     icon: v.optional(v.string()),
-    body: e.list(v.id("blocks")),
     trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
-  // row, whose body order a keystroke would otherwise read whole (57 KB a keystroke at 2,000
-  // blocks).
+  // row, which a title's keystrokes write.
   meta: replicatedTable({
     space: v.id("spaces"),
     page: v.id("pages"),
@@ -75,8 +73,8 @@ const schema = defineEmbeddedSchema({
   blocks: replicatedTable({
     space: v.id("spaces"),
     page: v.id("pages"),
-    // The block whose children order holds this one; absent at the top level. A replay reads it
-    // as the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
+    // The block whose `orders` row lists this one; absent at the top level. A replay reads it as
+    // the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
     parent: v.optional(v.id("blocks")),
     type: v.string(),
     // A shared space's text and props; a private one keeps `content` empty and `props` `{}`, and
@@ -88,13 +86,10 @@ const schema = defineEmbeddedSchema({
     // private space.
     text: e.text(),
     sealed: v.optional(sealedBlock),
-    // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
-    children: e.object({
-      blocks: v.optional(e.list(v.id("blocks"))),
-      stamp: v.optional(v.number()),
-    }),
+    // The stamp of the text as this writer last saw it (see `stamp`).
+    seen: e.object({ stamp: v.optional(v.number()) }),
     // A token of the rich text, written with it by `blocks.ts`. A replay reads this plain copy as
-    // the deployment holds it and `children.stamp` as the device read it; where they part, another
+    // the deployment holds it and `seen.stamp` as the device read it; where they part, another
     // writer changed the text the device did not see.
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
@@ -102,6 +97,20 @@ const schema = defineEmbeddedSchema({
     .index("by_page", ["page"])
     .index("by_parent", ["parent"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["space"] }),
+  // A page's block order: its top level (no `parent`), and the children of each block that has
+  // had any. Apart from the blocks, as tags are apart from the page, so a structural edit under a
+  // block writes this row and a keystroke in it writes the block's: neither conflicts with the
+  // other (docs/spec/fields/log.yaml, Deferred). A block's row is made with its first child and
+  // deleted with the block.
+  orders: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    parent: v.optional(v.id("blocks")),
+    // `parent`'s own parent, as its block's `parent` holds it: an edit under `parent` walks up
+    // through these rows, never reading a block a keystroke writes.
+    above: v.optional(v.id("blocks")),
+    blocks: e.list(v.id("blocks")),
+  }).index("by_page_and_parent", ["page", "parent"]),
   // A stored file on a page, found by the token its block names. A shared space's row names its
   // `file` with its name, type and size; a private one's names only its `sealed` file, whose name
   // and type its block seals.
@@ -142,12 +151,19 @@ const schema = defineEmbeddedSchema({
     props: v.record(v.string(), v.any()),
     text: v.string(),
     sealed: v.optional(sealedSaved),
-    children: v.object({
-      blocks: v.optional(v.array(v.id("blocks"))),
-      stamp: v.optional(v.number()),
-    }),
+    seen: v.object({ stamp: v.optional(v.number()) }),
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
+  }).index("by_revId", ["revId"]),
+  // A savepoint's block orders, by value, beside its `savedBlocks`.
+  savedOrders: replicatedTable({
+    space: v.id("spaces"),
+    page: v.id("pages"),
+    order: v.id("orders"),
+    revId: v.string(),
+    parent: v.optional(v.id("blocks")),
+    above: v.optional(v.id("blocks")),
+    blocks: v.array(v.id("blocks")),
   }).index("by_revId", ["revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),

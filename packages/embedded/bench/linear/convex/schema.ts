@@ -335,7 +335,7 @@ export default defineEmbeddedSchema({
   /**
    * The `blocks` check's papers and their blocks (`linear/convex/papers.ts`), shaped as the notes
    * demo's documents and blocks: a body ordering the blocks by id, and each block a rich text
-   * beside its children's order and the stamp of its text.
+   * beside the stamp of its text, as its writer last saw it and as the deployment holds it.
    */
   papers: replicatedTable({
     run: v.string(),
@@ -344,9 +344,7 @@ export default defineEmbeddedSchema({
   paragraphs: replicatedTable({
     paper: v.id("papers"),
     content: e.rich(),
-    children: e.object(
-      v.object({ blocks: v.optional(e.list(v.id("paragraphs"))), stamp: v.optional(v.number()) }),
-    ),
+    seen: e.object(v.object({ stamp: v.optional(v.number()) })),
     stamp: v.optional(v.number()),
   }).index("by_paper", ["paper"]),
   /** The `inserts` check's plain Convex control (`linear/convex/plain.ts`). */

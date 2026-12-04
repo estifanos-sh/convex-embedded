@@ -6,6 +6,7 @@ import { replicated, revisions, type DataModel, type MutationCtx } from "./_embe
 import { principal, type Role } from "./lib/access";
 import { attachmentPath } from "./lib/attachments";
 import { written } from "./lib/blocks";
+import { save } from "./lib/saved";
 import { read as readTime } from "./time";
 import { defaults } from "../lib/kinds";
 
@@ -23,6 +24,14 @@ type Block = DocumentByName<DataModel, "blocks">;
 type Mark = { from: number; to: number; key: string; value: string | boolean };
 
 const history = revisions("pages");
+
+/** The page's top-level order. */
+async function top(ctx: MutationCtx, page: PageId) {
+  return await ctx.db
+    .query("orders")
+    .withIndex("by_page_and_parent", (q) => q.eq("page", page).eq("parent", undefined))
+    .first();
+}
 
 export const IMAGE = { width: 480, height: 270, name: "launch-timeline.png" };
 
@@ -280,11 +289,14 @@ class Writer {
       space,
       title: outline.title,
       icon: outline.icon,
-      body: [],
       updatedAt: at,
     });
     await this.ctx.db.insert("meta", { space, page, tags: [] });
-    await this.ctx.db.patch(page, { body: await this.blocks(space, page, undefined, drafts) });
+    await this.ctx.db.insert("orders", {
+      space,
+      page,
+      blocks: await this.blocks(space, page, undefined, drafts),
+    });
     return page;
   }
 
@@ -308,14 +320,18 @@ class Writer {
             : { ...defaults(draft.type), ...draft.props },
         content: { text, marks: [] },
         text,
-        children: {},
+        seen: {},
         ...(draft.table === undefined ? {} : { table: draft.table }),
       });
       if (draft.marks !== undefined)
         this.marked.push({ id, content: { text, marks: draft.marks } });
       if (draft.children !== undefined)
-        await this.ctx.db.patch(id, {
-          children: { blocks: await this.blocks(space, page, id, draft.children) },
+        await this.ctx.db.insert("orders", {
+          space,
+          page,
+          parent: id,
+          ...(parent === undefined ? {} : { above: parent }),
+          blocks: await this.blocks(space, page, id, draft.children),
         });
       ids.push(id);
     }
@@ -383,13 +399,14 @@ export const workspace = replicated.internalMutation({
     const now = readTime();
     for (const [index, seed] of SPACES.entries()) await writer.space(seed, now - index * DAY);
     if (writer.showcase === undefined) return null;
+    const first = (await top(ctx, writer.showcase))?.blocks[0];
     for (const [index, comment] of COMMENTS.entries()) {
       const page = await ctx.db.get(writer.showcase);
       if (page === null) return null;
       await ctx.db.insert("comments", {
         space: page.space,
         page: page._id,
-        ...(index === 0 && page.body[0] !== undefined ? { block: page.body[0] } : {}),
+        ...(index === 0 && first !== undefined ? { block: first } : {}),
         author: principal(comment.by),
         name: comment.by,
         body: comment.body,
@@ -413,17 +430,13 @@ export const finish = replicated.internalMutation({
       if (block !== null) await ctx.db.patch(id, written(block, content));
     }
     const created = await history.create(ctx, page);
-    for await (const { _id: block, _creationTime: _, ...saved } of ctx.db
-      .query("blocks")
-      .withIndex("by_page", (q) => q.eq("page", page)))
-      await ctx.db.insert("savedBlocks", { ...saved, revId: created.revId, block });
+    await save(ctx, page, created.revId);
     const meta = await ctx.db
       .query("meta")
       .withIndex("by_page", (q) => q.eq("page", page))
       .unique();
     if (meta !== null) await ctx.db.patch(meta._id, { tags: ["launch", "q1"] });
-    const row = await ctx.db.get(page);
-    const first = row?.body[0];
+    const first = (await top(ctx, page))?.blocks[0];
     const block = first === undefined ? null : await ctx.db.get(first);
     if (block !== null) {
       const text = `${block.content.text} Invites go out the week before.`;

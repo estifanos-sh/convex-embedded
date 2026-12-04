@@ -208,7 +208,7 @@ const typing = (config: Config, seed: number, cuts: Cuts): { rich: string; text:
       const chars = Array.from(content.text);
       chars.splice(Math.min(AT, chars.length), 0, letter);
       const wrote = written(
-        { children: {}, content, text: read.text },
+        { seen: {}, content, text: read.text },
         typed(content, content.text, chars.join("")),
       );
       records.push({

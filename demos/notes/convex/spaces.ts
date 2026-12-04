@@ -70,10 +70,10 @@ export const create = replicated.mutation({
     const home = await ctx.db.insert("pages", {
       space,
       title,
-      body: [],
       updatedAt: readTime(),
     });
     await ctx.db.insert("meta", { space, page: home, tags: [] });
+    await ctx.db.insert("orders", { space, page: home, blocks: [] });
     await ctx.db.patch(space, { home });
     return { space, home };
   },

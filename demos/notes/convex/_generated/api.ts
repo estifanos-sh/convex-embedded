@@ -38,6 +38,7 @@ import type * as lib_access from "../lib/access.js";
 import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_blocks from "../lib/blocks.js";
 import type * as lib_rows from "../lib/rows.js";
+import type * as lib_saved from "../lib/saved.js";
 import type * as lib_tree from "../lib/tree.js";
 import type * as members from "../members.js";
 import type * as pages from "../pages.js";
@@ -86,6 +87,7 @@ const fullApi: ApiFromModules<{
   "lib/attachments": typeof lib_attachments;
   "lib/blocks": typeof lib_blocks;
   "lib/rows": typeof lib_rows;
+  "lib/saved": typeof lib_saved;
   "lib/tree": typeof lib_tree;
   members: typeof members;
   pages: typeof pages;

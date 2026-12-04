@@ -44,7 +44,6 @@ export const pageRow = v.object({
   title: v.string(),
   sealed: v.optional(sealedTitle),
   icon: v.optional(v.string()),
-  body: v.array(v.id("blocks")),
   trashedAt: v.optional(v.number()),
   updatedAt: v.number(),
 });
@@ -69,12 +68,19 @@ export const blockRow = v.object({
   props: v.record(v.string(), v.any()),
   text: v.string(),
   sealed: v.optional(sealedBlock),
-  children: v.object({
-    blocks: v.optional(v.array(v.id("blocks"))),
-    stamp: v.optional(v.number()),
-  }),
+  seen: v.object({ stamp: v.optional(v.number()) }),
   stamp: v.optional(v.number()),
   table: v.optional(v.any()),
+});
+
+export const orderRow = v.object({
+  _id: v.id("orders"),
+  _creationTime: v.number(),
+  space: v.id("spaces"),
+  page: v.id("pages"),
+  parent: v.optional(v.id("blocks")),
+  above: v.optional(v.id("blocks")),
+  blocks: v.array(v.id("blocks")),
 });
 
 export const fileRow = v.object({

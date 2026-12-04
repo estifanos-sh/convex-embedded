@@ -153,7 +153,9 @@ export class Body implements Holder {
   /** The picked images this device stored, by the address their blocks name. */
   readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
-  #order: BlockId[] | undefined;
+  #order: readonly BlockId[] | undefined;
+  /** The children each block with an order row lists, as the outline last answered. */
+  #children = new Map<BlockId, readonly BlockId[]>();
   /**
    * The blocks shown under an id this device minted, this editor's or an earlier one's (before a
    * reload or a reopen), each watched for the id it is filed under once its insert settles.
@@ -217,9 +219,13 @@ export class Body implements Holder {
     const outline = this.client.watchQuery(api.pages.outline, { id: this.page });
     const readOutline = (): void => {
       try {
-        const order = outline.localQueryResult();
-        if (order === undefined) return;
-        this.#order = order;
+        const rows = outline.localQueryResult();
+        if (rows === undefined) return;
+        this.#order = [];
+        this.#children = new Map();
+        for (const row of rows)
+          if (row.parent === undefined) this.#order = row.blocks;
+          else this.#children.set(row.parent, row.blocks);
         this.#read();
       } catch (error) {
         this.failed(error);
@@ -585,16 +591,9 @@ export class Body implements Holder {
     if (this.#landing?.() === true) this.#settled();
   }
 
-  /** Whether two reads of a row stand in the list alike: its type, its number's start, its children. */
+  /** Whether two reads of a row stand in the list alike: its type and its number's start. */
   static #same(left: BlockRow, right: BlockRow): boolean {
-    const was = left.children.blocks ?? [];
-    const now = right.children.blocks ?? [];
-    return (
-      left.type === right.type &&
-      opened(left).props.start === opened(right).props.start &&
-      was.length === now.length &&
-      was.every((id, at) => id === now[at])
-    );
+    return left.type === right.type && opened(left).props.start === opened(right).props.start;
   }
 
   /** Every row of `pages`, each once, read whole. */
@@ -776,8 +775,9 @@ export class Body implements Holder {
                 : 1;
         const collapsed = this.#collapsed.has(id);
         walked.push({ id, key: block.key, parent, depth, number, collapsed });
-        if (collapsed) folded.push(...(row.children.blocks ?? []));
-        else walk(row.children.blocks ?? [], id, depth + 1);
+        const children = this.#children.get(id) ?? [];
+        if (collapsed) folded.push(...children);
+        else walk(children, id, depth + 1);
       }
     };
     walk(order, null, 0);
@@ -785,7 +785,7 @@ export class Body implements Holder {
       const block = this.#blocks.get(id);
       if (block === undefined || seen.has(id) || hidden.has(id)) continue;
       hidden.add(id);
-      folded.push(...(block.row.children.blocks ?? []));
+      folded.push(...(this.#children.get(id) ?? []));
     }
     if (this.#focus !== undefined && hidden.has(this.#focus.id)) this.#focus = undefined;
     const current = this.entries.get();
@@ -842,7 +842,7 @@ export class Body implements Holder {
   /** The order `parent` holds (the body's when null). */
   #siblings(parent: BlockId | null): readonly BlockId[] {
     if (parent === null) return this.#order ?? [];
-    return this.#blocks.get(parent)?.row.children.blocks ?? [];
+    return this.#children.get(parent) ?? [];
   }
 
   /** The block that shows text before `id` in the list. */

@@ -55,15 +55,13 @@ replicate, each with its tags and lock beside it:
     title: e.text(),
     sealed: v.optional(sealedTitle),
     icon: v.optional(v.string()),
-    body: e.list(v.id("blocks")),
     trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
-  // row, whose body order a keystroke would otherwise read whole (57 KB a keystroke at 2,000
-  // blocks).
+  // row, which a title's keystrokes write.
   meta: replicatedTable({
     space: v.id("spaces"),
     page: v.id("pages"),
@@ -82,7 +80,7 @@ and the pages a device pins stay on it:
 
 `replicatedTable` rows live on the deployment and on every device that reads them, `localTable`
 rows never leave the device, and `defineTable` rows stay on the deployment
-([Functions](/guide/functions)). `e.text()`, `e.list()` and `e.set()` declare
+([Functions](/guide/functions)). `e.text()` and `e.set()` declare
 [collaborative fields](/features/collaborative-fields).
 
 **4. Wire Embedded into the deployment** in `convex/embedded.ts`:

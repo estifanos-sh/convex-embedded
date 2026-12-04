@@ -39,10 +39,12 @@ import kotlinx.serialization.json.doubleOrNull
  * A page's body as its rows of blocks, each shown by its own text field and written by the block
  * functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block, and
  * Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
- * deployment's handler carries out on the rows. A private space's block is sealed, so its text math
- * runs in the device's `local/blocks.ts` actions instead, which read the plaintext and store what
- * they compute (`docs/spec/fields/sealed.yaml, Blind`). The editor renders what the rows hold and
- * keeps the cursor; it never computes text, marks or placement itself.
+ * deployment's handler carries out on the rows. A private space's block is sealed, and a handler
+ * sees only its envelope (`docs/spec/fields/sealed.yaml, Blind`), so this device computes each of
+ * its intents' values over the plaintext ([Content]) and writes them whole through the `blocks:sealed*`
+ * mutations, which the client orders and keeps from their call; the head run decides between two
+ * concurrent writes. The editor renders what the rows hold and keeps the cursor; it never places a
+ * block itself.
  */
 class Body(
     private val scope: CoroutineScope,
@@ -111,7 +113,7 @@ class Body(
 
     /** Every intent, run one after another in the order they were made, each block's edits among them. */
     private val serial = Mutex()
-    private val outline = client.live<List<String>>(scope, "pages:outline", mapOf("id" to page))
+    private val outline = client.live<List<OrderRow>>(scope, "pages:outline", mapOf("id" to page))
     private val pages = client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page), 64.0) { it.id }
 
     private val main = Handler(Looper.getMainLooper())
@@ -180,12 +182,22 @@ class Body(
 
         /**
          * The block's text as written: each keystroke one `blocks:type` from what the field showed,
-         * handed to the client as it is typed; a private block's one `local/blocks:type` action,
-         * which reads the plaintext and writes what it computes, so it runs after the intents before it.
+         * handed to the client as it is typed; a private block's one `blocks:sealedWrite` of the
+         * value this device computed from it, handed over alike.
          */
         val title = Title(scope) { base, next ->
-            val args = mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap())
-            if (private) serial.withLock { call<Unit?>("local/blocks:type", args + ("space" to space)) } else call<Unit?>("blocks:type", args)
+            if (private) {
+                val sealed = change(id) { it.copy(content = it.content.typed(base, next)) }
+                if (sealed != null) {
+                    try {
+                        call<Unit?>("blocks:sealedWrite", sealed.first)
+                    } finally {
+                        sealed.second()
+                    }
+                }
+            } else {
+                call<Unit?>("blocks:type", mapOf("id" to id, "text" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
+            }
         }
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */
@@ -326,10 +338,60 @@ class Body(
         if (dragging == old) dragging = new
     }
 
+    /** A private block's value as this device last wrote it, and how many of its writes are still to return. */
+    private class Held(var value: Plain) {
+        var writes = 0
+    }
+
+    /**
+     * The values this device wrote to private blocks, by the id each was first shown under: each
+     * intent's value is computed on the last one written here, held from its call until a read
+     * after it returned, which the pages answer at or after it (docs/spec/mutations/settlement.yaml,
+     * Answered), so a burst never builds on a row older than its own writes (`demos/notes/lib/written.ts`).
+     */
+    private val written = HashMap<String, Held>()
+
+    /** The private block [id]'s value: the latest this device wrote while it is held, else its row's. */
+    private fun value(id: String): Plain? =
+        written[key(id)]?.value ?: blocks[id]?.row?.let { row ->
+            Plain(row.type, Content(row.content.text, marks(row.content)), row.props.mapValues { it.value.plain() })
+        }
+
+    /** Holds [value] as the private block [id]'s; the returned release ends the hold its write takes. */
+    private fun hold(id: String, value: Plain): () -> Unit {
+        val held = written.getOrPut(key(id)) { Held(value) }
+        held.value = value
+        held.writes++
+        return { held.writes-- }
+    }
+
+    /** `blocks:sealedWrite`'s arguments for [edit] of the private block [id]'s value, held until the release. */
+    private fun change(id: String, edit: (Plain) -> Plain): Pair<Map<String, Any?>, () -> Unit>? {
+        val value = edit(value(id) ?: return null)
+        return mapOf("space" to space, "id" to id, "type" to value.type, "sealed" to value.sealed()) to hold(id, value)
+    }
+
+    /** Writes [edit] of the private block [id]'s value after the intents before it. */
+    private suspend fun seal(id: String, edit: (Plain) -> Plain) {
+        val (args, release) = change(id, edit) ?: return
+        try {
+            intent<Unit?>("blocks:sealedWrite", args)
+        } finally {
+            release()
+        }
+    }
+
     private var taken: List<BlockRow> = emptyList()
     private val rows = HashMap<String, BlockRow>()
     private val again = HashSet<Block>()
-    private var top: List<String>? = null
+    private var top: List<OrderRow>? = null
+    private var order: List<String> = emptyList()
+
+    /** Each block's children, by the order rows. */
+    private var kids by mutableStateOf<Map<String, List<String>>>(emptyMap())
+
+    /** The blocks under [id], in their order. */
+    fun children(id: String): List<String> = kids[id].orEmpty()
 
     private class Frame(val ids: List<String>, val parent: String?, val depth: Int) {
         var at = 0
@@ -343,7 +405,7 @@ class Body(
 
     /** The rows as the editor shows them, taken once both reads and the first page of blocks answered. */
     private fun read() {
-        val order = outline.value ?: return
+        val orders = outline.value ?: return
         if (pages.broken) {
             changed?.invoke()
             return
@@ -355,8 +417,9 @@ class Body(
         while (start < results.size && start < taken.size && results[start] === taken[start]) start++
         var end = 0
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
-        var reshaped = order !== top
+        var reshaped = orders !== top
         var grown = false
+        written.entries.removeAll { it.value.writes == 0 && rows.containsKey(it.key) }
         for ((id, live) in made.entries.toList()) {
             val now = (live.state as? Live.State.Ready)?.value
             if (live.state !is Live.State.Ready || now == id) continue
@@ -378,7 +441,7 @@ class Body(
         for (at in start until results.size - end) {
             val row = results[at]
             val was = rows.put(row.id, row)
-            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.children != row.children || was.props["start"] != row.props["start"]))) reshaped = true
+            if (row.id in holes || (row.id in seen && (was == null || was.type != row.type || was.props["start"] != row.props["start"]))) reshaped = true
             if (was == null) grown = true
             val block = blocks.getOrPut(row.id) { Block(row.id) }
             block.read(row)
@@ -387,7 +450,11 @@ class Body(
         for (block in again) block.row?.let(block::read)
         again.clear()
         taken = results
-        top = order
+        if (orders !== top) {
+            top = orders
+            order = orders.firstOrNull { it.parent == null }?.blocks.orEmpty()
+            kids = orders.mapNotNull { row -> row.parent?.let { it to row.blocks } }.toMap()
+        }
         if (pages.status == Pages.Status.Exhausted && !whole) {
             whole = true
             grown = true
@@ -400,7 +467,7 @@ class Body(
 
     /** The entries the rows spell, until every page answered the outline's prefix (`docs/spec/principles.yaml, Deterministic`). */
     private fun lay() {
-        val order = top ?: return
+        if (top == null) return
         val resumed = frames
         val walk = resumed ?: arrayListOf(Frame(order, null, 0))
         val next = ArrayList<Entry>()
@@ -437,7 +504,7 @@ class Body(
                 0
             }
             next.add(Entry(id, frame.parent, frame.depth, frame.number))
-            if (id !in collapsed) walk.add(Frame(row.children.blocks.orEmpty(), id, frame.depth + 1))
+            if (id !in collapsed) walk.add(Frame(children(id), id, frame.depth + 1))
         }
         frames = walk
         if (resumed != null) {
@@ -475,34 +542,45 @@ class Body(
             return set(block.id, "paragraph", emptyMap())
         }
         val text = block.field.text.toString()
+        val (type, props) = next(row)
+        if (private) {
+            val value = value(block.id) ?: return
+            val (head, tail) = value.content.cut(at, text)
+            val kept = value.copy(content = head)
+            val made = Plain(type, tail, props)
+            val release = hold(block.id, kept)
+            val created = try {
+                intent<String>(
+                    "blocks:sealedSplit",
+                    mapOf("space" to space, "id" to block.id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
+                )
+            } finally {
+                release()
+            }
+            if (created == null) return
+            written.getOrPut(key(created)) { Held(made) }
+            focus = Focus(created, TextRange(0))
+            return
+        }
         val cut = text.codePointCount(0, minOf(at, text.length))
         val rest = marks(row.content).filter { it.to > cut }.map { it.copy(from = maxOf(it.from, cut) - cut, to = it.to - cut) }
-        val args = mapOf("id" to block.id, "at" to at.toDouble(), "next" to next(row), "base" to text)
-        val created = if (private) {
-            intent<String>("local/blocks:split", args + ("space" to space)) ?: return
-        } else {
-            intent<String>("blocks:split", args) ?: return
-        }
+        val args = mapOf("id" to block.id, "at" to at.toDouble(), "next" to mapOf("type" to type, "props" to props), "base" to text)
+        val created = intent<String>("blocks:split", args) ?: return
         focus = Focus(created, TextRange(0))
-        if (rest.isNotEmpty() && !private) edit(created, text.substring(minOf(at, text.length)), rest)
+        if (rest.isNotEmpty()) edit(created, text.substring(minOf(at, text.length)), rest)
     }
 
-    /** A block's whole rich text: the one place this editor sends marks (`blocks:split`'s rest, a paste). */
+    /** A shared block's whole rich text: the one place this editor sends marks (`blocks:split`'s rest, a paste). */
     private suspend fun edit(id: String, text: String, marks: List<Mark>) {
-        if (private) {
-            intent<Unit?>("local/blocks:type", mapOf("space" to space, "id" to id, "text" to text))
-            for (mark in marks) intent<Unit?>("local/blocks:mark", mapOf("space" to space, "id" to id, "base" to text, "from" to utf16(text, mark.from).toDouble(), "to" to utf16(text, mark.to).toDouble(), "key" to mark.key, "value" to mark.value.plain()))
-        } else {
-            intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
-        }
+        intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
     }
 
-    /** What Enter makes after [row]: a list continues its list, anything else is followed by a paragraph. */
-    private fun next(row: BlockRow): Map<String, Any?> =
+    /** What Enter makes after [row], its type and props: a list continues its list, anything else is followed by a paragraph. */
+    private fun next(row: BlockRow): Pair<String, Map<String, Any?>> =
         if (row.type in LISTS) {
-            mapOf("type" to row.type, "props" to (row.props.mapValues { it.value.plain() } + if (row.type == "checkListItem") mapOf("checked" to false) else emptyMap()))
+            row.type to (row.props.mapValues { it.value.plain() } + if (row.type == "checkListItem") mapOf("checked" to false) else emptyMap())
         } else {
-            mapOf("type" to "paragraph", "props" to PARAGRAPH)
+            "paragraph" to PARAGRAPH
         }
 
     /** Backspace at a block's start: a block other than a paragraph becomes one, a paragraph joins the one before. */
@@ -513,7 +591,14 @@ class Body(
             val into = previous(block.id) ?: return@launch
             val at = into.field.text.length
             if (private) {
-                intent<Unit?>("local/blocks:merge", mapOf("space" to space, "id" to block.id, "into" to into.id))
+                val target = value(into.id) ?: return@launch
+                val joined = target.copy(content = target.content.joined((value(block.id) ?: return@launch).content))
+                val release = hold(into.id, joined)
+                try {
+                    intent<Unit?>("blocks:sealedMerge", mapOf("space" to space, "id" to block.id, "into" to into.id, "sealed" to joined.sealed()))
+                } finally {
+                    release()
+                }
             } else {
                 intent<Unit?>("blocks:merge", mapOf("id" to block.id, "into" to into.id))
             }
@@ -544,17 +629,27 @@ class Body(
             value is String -> JsonPrimitive(value)
             else -> return
         }
+        val base = block.field.text.toString()
+        if (private) {
+            val (args, release) = change(block.id) { it.copy(content = it.content.marked(base, selection.min, selection.max, key, set)) } ?: return
+            scope.launch {
+                try {
+                    intent<Unit?>("blocks:sealedWrite", args)
+                } finally {
+                    release()
+                }
+            }
+            return
+        }
         val args = mapOf(
             "id" to block.id,
-            "base" to block.field.text.toString(),
+            "base" to base,
             "from" to selection.min.toDouble(),
             "to" to selection.max.toDouble(),
             "key" to key,
             "value" to set?.plain(),
         )
-        scope.launch {
-            if (private) intent<Unit?>("local/blocks:mark", args + ("space" to space)) else intent<Unit?>("blocks:mark", args)
-        }
+        scope.launch { intent<Unit?>("blocks:mark", args) }
     }
 
     /** Whether [key] covers every character of [selection] in the block's row. */
@@ -579,8 +674,8 @@ class Body(
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (focused == id) held = id
-        val args = mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props))
-        if (private) intent<Unit?>("local/blocks:set", args + ("space" to space)) else intent<Unit?>("blocks:set", args)
+        val next = defaults(type) + kept + props
+        if (private) seal(id) { Plain(type, it.content, next) } else intent<Unit?>("blocks:set", mapOf("id" to id, "type" to type, "props" to next))
     }
 
     fun check(id: String) {
@@ -621,8 +716,12 @@ class Body(
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
         if (focused == id) held = id
-        val args = mapOf("id" to id, "type" to type, "props" to (defaults(type) + kept + props), "strip" to strip)
-        if (private) intent<Unit?>("local/blocks:convert", args + ("space" to space)) else intent<Unit?>("blocks:convert", args)
+        val next = defaults(type) + kept + props
+        if (private) {
+            seal(id) { Plain(type, it.content.stripped(strip), next) }
+        } else {
+            intent<Unit?>("blocks:convert", mapOf("id" to id, "type" to type, "props" to next, "strip" to strip))
+        }
     }
 
     /** The slash menu's choice: the block becomes [type], the `/` and what follows it leaving its text. */
@@ -663,10 +762,17 @@ class Body(
      * `blocks:insert`'s arguments for a block of [type] under [parent] after [after]: a shared
      * block's text and props plain, a private one's sealed by the call.
      */
-    private fun inserted(parent: String?, after: String?, type: String, props: Map<String, Any?>, text: String): Map<String, Any?> {
+    private fun inserted(
+        parent: String?,
+        after: String?,
+        type: String,
+        props: Map<String, Any?>,
+        text: String,
+        marks: List<Mark> = emptyList(),
+    ): Map<String, Any?> {
         val place = mapOf("space" to space, "page" to page, "parent" to parent, "after" to after, "type" to type)
         return if (private) {
-            place + mapOf("props" to emptyMap<String, Any?>(), "text" to "", "sealed" to mapOf("content" to mapOf("text" to text, "marks" to emptyList<Any?>()), "props" to props))
+            place + mapOf("props" to emptyMap<String, Any?>(), "text" to "", "sealed" to Plain(type, Content(text, marks), props).sealed())
         } else {
             place + mapOf("props" to props, "text" to text)
         }
@@ -682,8 +788,9 @@ class Body(
             return
         }
         scope.launch {
-            val created = intent<String>("blocks:insert", inserted(null, last?.id, "paragraph", PARAGRAPH, ""))
-            created?.let { focus = Focus(it, TextRange(0)) }
+            val created = intent<String>("blocks:insert", inserted(null, last?.id, "paragraph", PARAGRAPH, "")) ?: return@launch
+            if (private) written.getOrPut(key(created)) { Held(Plain("paragraph", Content("", emptyList()), PARAGRAPH)) }
+            focus = Focus(created, TextRange(0))
         }
     }
 
@@ -743,12 +850,12 @@ class Body(
             var previous = after ?: entries.lastOrNull { it.parent == null }?.id
             val parent = previous?.let { entry(it)?.parent }
             for (row in rows) {
+                val marked = marks(row.content)
                 val created = intent<String>(
                     "blocks:insert",
-                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text),
+                    inserted(parent, previous, row.type, row.props.mapValues { it.value.plain() }, row.content.text, marked),
                 ) ?: return@launch
-                val marked = marks(row.content)
-                if (marked.isNotEmpty()) edit(created, row.content.text, marked)
+                if (marked.isNotEmpty() && !private) edit(created, row.content.text, marked)
                 previous = created
             }
         }

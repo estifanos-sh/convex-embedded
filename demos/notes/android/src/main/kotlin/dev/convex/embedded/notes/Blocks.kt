@@ -476,7 +476,7 @@ private fun Marker(body: Body, row: BlockRow, entry: Body.Entry) {
                 painterResource(R.drawable.ic_chevron_right),
                 contentDescription = if (row.id in body.collapsed) "Expand" else "Collapse",
                 tint = colors.onSurfaceVariant,
-                modifier = Modifier.rotate(if (row.id in body.collapsed || row.children.blocks.isNullOrEmpty()) 0f else 90f),
+                modifier = Modifier.rotate(if (row.id in body.collapsed || body.children(row.id).isEmpty()) 0f else 90f),
             )
         }
         else -> Spacer(Modifier.width(4.dp))
