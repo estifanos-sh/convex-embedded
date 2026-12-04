@@ -57,13 +57,14 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("identity"),
       contractIds: v.array(v.string()),
-      /** The store's writer and the newest counter whose answer it holds ({@link Diverged}), and
+      /** The store's writer and the newest counter whose answer it holds, absent while it holds
+       * none ({@link Diverged}), and
        * each writer a fresh writer at an open retired whose records a field holds yet
        * ({@link Denied}). */
       answered: v.optional(
         v.object({
           writer: v.bytes(),
-          through: v.number(),
+          through: v.optional(v.number()),
           retired: v.optional(v.array(v.bytes())),
         }),
       ),
@@ -236,12 +237,14 @@ export class Pull {
                 Hex.encode(writer),
               ),
             });
+      const through = args.answered?.through;
       const diverged =
         standing === "current" &&
         args.answered !== undefined &&
+        through !== undefined &&
         (await ctx.runQuery(component.receipts.below, {
           writer: args.answered.writer,
-          through: args.answered.through,
+          through,
         }));
       return {
         identity: principal?.identity ?? null,

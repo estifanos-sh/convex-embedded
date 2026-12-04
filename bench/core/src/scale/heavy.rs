@@ -171,6 +171,15 @@ impl Socket {
             .collect())
     }
 
+    /// The runs of the core's `embedded:pull` `identity` subscription so far that answered
+    /// `diverged` (docs/spec/sync/drift.yaml, Diverged).
+    pub(super) fn diverged(&mut self) -> Result<u64, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["pulls"]["identity"]["diverged"]
+            .as_u64()
+            .unwrap_or(0))
+    }
+
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
     pub(super) fn written(&mut self) -> Result<u64, String> {
         let answer = self.line(r#"{"written":true}"#)?;
@@ -329,6 +338,22 @@ impl Socket {
     pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
         let socket = self.current;
         let frames = self.exchange(r#"{"moved":true}"#)?;
+        driven.drive(
+            frames
+                .into_iter()
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Replaces every table of the deployment with what `{"snapshot": true}` kept, as `convex
+    /// import --replace-all` of an export does, handing the core's session the transition to it.
+    pub(super) fn restore(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let socket = self.current;
+        let frames = self.exchange(r#"{"restore":true}"#)?;
         driven.drive(
             frames
                 .into_iter()

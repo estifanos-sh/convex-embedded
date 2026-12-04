@@ -175,7 +175,8 @@ export default defineSchema({
 
   /**
    * The writers a replica's root has pushed as ({@link Bound}), each beside the one it succeeded
-   * (`prior`). Written once, by the writer's first admitted push; never changed.
+   * (`prior`). Written once, by the writer's first admitted push; never changed, so an identity
+   * read reads it by `hex` where no push writes (docs/spec/sync/drift.yaml, Diverged).
    */
   ancestry: defineTable({
     root: v.string(),
@@ -191,6 +192,7 @@ export default defineSchema({
     from: v.optional(v.number()),
   })
     .index("by_root", ["root"])
+    .index("by_hex", ["hex"])
     .index("by_identity", ["identity", "ts"])
     .index("by_prior", ["prior"]),
   /**

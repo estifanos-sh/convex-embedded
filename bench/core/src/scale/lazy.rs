@@ -10,7 +10,11 @@
 //! push alone runs nothing. Then, the device connected and idle, the stamp is rotated: the reset
 //! that clears every admission row, the device's own included, must reach the device through its
 //! standing identity read (docs/spec/sync/reset.md, Identity), which reads the stamp, so it sends
-//! `reset`, writes nothing of its own and meets the new epoch.
+//! `reset`, writes nothing of its own and meets the new epoch. Last, over a deployment of its own,
+//! a device pushes once after an export, connects again so its identity read names the counter it
+//! holds, and the export is imported over the deployment, taking the device's admission whole: the
+//! connected, idle device must learn it through that read, which answers `diverged`, and meet it as
+//! another epoch with no push of its own (docs/spec/sync/drift.yaml, Diverged).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -78,6 +82,100 @@ impl Reset {
     }
 }
 
+/// What the idle device did across a restore that took its admission: the identity read's runs
+/// the import made and those that answered `diverged`, the resets and records it pushed, and
+/// whether a status read `starting`: its store reopened as another epoch.
+#[derive(Clone, Copy)]
+struct Restore {
+    identities: u64,
+    diverged: u64,
+    resets: u64,
+    records: u64,
+    reopened: bool,
+}
+
+impl Restore {
+    const fn heard(self) -> bool {
+        self.identities > 0
+            && self.diverged == 1
+            && self.resets == 0
+            && self.records == 0
+            && self.reopened
+    }
+
+    fn line(self) -> serde_json::Value {
+        serde_json::json!({
+            "identities": self.identities,
+            "diverged": self.diverged,
+            "resets": self.resets,
+            "records": self.records,
+            "reopened": self.reopened,
+        })
+    }
+}
+
+/// Whether `heard` holds a status reading `starting`.
+fn reopened(heard: Option<Vec<CoreEffect>>) -> bool {
+    heard
+        .into_iter()
+        .flatten()
+        .filter_map(|effect| match effect {
+            CoreEffect::Status { status } => Some(status.phase),
+            _ => None,
+        })
+        .any(|phase| matches!(phase, ReplicationPhase::Starting))
+}
+
+/// A device that pushed once after an export, connected and idle, as the export is imported over
+/// the deployment, and every exchange it starts answered.
+fn restored(pack: &str, program: &str, dir: &Path, rows: u64) -> Result<Restore, String> {
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("restore-{rows}")),
+        true,
+        &|_| Ok(()),
+    )?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Restore, String> {
+        socket.answer(&mut driven)?;
+        socket.write(
+            "notes:seed",
+            &serde_json::json!({ "run": RUN, "count": rows }),
+        )?;
+        if socket.documents("contracts")? == 0 {
+            return Err("no call stamped the state before the export".to_owned());
+        }
+        socket.tell(&serde_json::json!({ "snapshot": true }))?;
+        push(&mut driven, &mut socket, 0)?;
+        if socket.documents("ancestry")? == 0 {
+            return Err("the device's push filed no writer".to_owned());
+        }
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        let before = socket.invalidated()?;
+        let diverged = socket.diverged()?;
+        socket.sent.clear();
+        driven.heard = Some(Vec::new());
+        socket.restore(&mut driven)?;
+        socket.answer(&mut driven)?;
+        let identities = socket.invalidated()?.get("identity").copied().unwrap_or(0)
+            - before.get("identity").copied().unwrap_or(0);
+        let diverged = socket.diverged()? - diverged;
+        let sent = |key: &str| socket.sent.get(key).copied().unwrap_or(0);
+        Ok(Restore {
+            identities,
+            diverged,
+            resets: sent("push reset"),
+            records: sent("pushed records"),
+            reopened: reopened(driven.heard.take()),
+        })
+    })();
+    socket.close();
+    ran
+}
+
 /// The stamp rotated under the connected, idle device, and every exchange it starts answered.
 fn reset(driven: &mut Driven, socket: &mut Socket) -> Result<Reset, String> {
     let admitted = socket.documents("admissions")?;
@@ -91,16 +189,7 @@ fn reset(driven: &mut Driven, socket: &mut Socket) -> Result<Reset, String> {
         - before.get("identity").copied().unwrap_or(0);
     let sent = |key: &str| socket.sent.get(key).copied().unwrap_or(0);
     let (resets, records) = (sent("push reset"), sent("pushed records"));
-    let reopened = driven
-        .heard
-        .take()
-        .into_iter()
-        .flatten()
-        .filter_map(|effect| match effect {
-            CoreEffect::Status { status } => Some(status.phase),
-            _ => None,
-        })
-        .any(|phase| matches!(phase, ReplicationPhase::Starting));
+    let reopened = reopened(driven.heard.take());
     Ok(Reset {
         identities,
         resets,
@@ -237,7 +326,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let measured = (|| -> Result<bool, String> {
         let small = lazy(pack, program, &dir, ROWS)?;
         let large = lazy(pack, program, &dir, 10 * ROWS)?;
-        for (rows, rounds) in [(ROWS, &small), (10 * ROWS, &large)] {
+        let restores = [
+            restored(pack, program, &dir, ROWS)?,
+            restored(pack, program, &dir, 10 * ROWS)?,
+        ];
+        for ((rows, rounds), restore) in [(ROWS, &small), (10 * ROWS, &large)]
+            .into_iter()
+            .zip(restores)
+        {
             println!(
                 "lazy {}",
                 serde_json::json!({
@@ -247,6 +343,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                     "typed": rounds.typed,
                     "kinds": rounds.kinds,
                     "reset": rounds.reset.line(),
+                    "restore": restore.line(),
                 })
             );
         }
@@ -274,6 +371,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ROWS,
             u64::from(small.reset.heard()),
             u64::from(large.reset.heard()),
+        );
+        pass &= bench_trace::one(
+            "core",
+            "lazy idle restore",
+            "idle restores removing its admission a device hears as diverged with no push",
+            ROWS,
+            u64::from(restores[0].heard()),
+            u64::from(restores[1].heard()),
         );
         Ok(pass)
     })();

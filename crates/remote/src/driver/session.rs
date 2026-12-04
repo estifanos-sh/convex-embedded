@@ -45,7 +45,7 @@ pub struct AcceptedIdentity {
 
 /// What an identity read names: the store's writer, the newest counter it holds an answer of, and
 /// each writer it retired while a field holds a record of it (docs/spec/sync/reset.md, Denied).
-type Named = Option<(sequence::Writer, u64, Vec<sequence::Writer>)>;
+type Named = Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>;
 
 /// What the identity read last subscribed named, and whether the store's writers moved while no
 /// identity read stood, which the one that stands next follows ([`Session::stood`]).
@@ -951,7 +951,7 @@ impl Session {
             };
             let mut retired = store.replica().writers()?;
             retired.retain(|each| *each != writer);
-            Ok(Some((writer, fields.acked()?.unwrap_or_default(), retired)))
+            Ok(Some((writer, fields.acked()?, retired)))
         })
     }
 

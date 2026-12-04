@@ -14,7 +14,7 @@ import { TableNumber } from "../../src/lib/table";
 import schema from "../../src/component/schema";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
-type Tables = ReadonlyMap<string, ReadonlyMap<string, Doc>>;
+export type Tables = ReadonlyMap<string, ReadonlyMap<string, Doc>>;
 type Bound = {
   readonly field: string;
   readonly op: "eq" | "gt" | "gte" | "lt" | "lte";
@@ -740,6 +740,11 @@ export class Versions {
   /** The documents of `table` at the newest version. */
   count(table: string): number {
     return this.#versions[this.now]?.get(table)?.size ?? 0;
+  }
+
+  /** Every table at the newest version, which no later commit changes. */
+  get newest(): Tables {
+    return this.#versions[this.now] ?? new Map();
   }
 
   /** The documents `table` holds at the newest version. */

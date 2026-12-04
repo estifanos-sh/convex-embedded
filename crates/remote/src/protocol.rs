@@ -15,12 +15,12 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
 }
 
-/// `answered`, the store's writer and the newest counter whose answer it holds, none `0`
-/// (docs/spec/sync/drift.yaml, Diverged), and the writers it retired whose records a field holds
-/// yet (docs/spec/sync/reset.md, Denied), written straight to its JSON.
+/// `answered`, the store's writer and the newest counter whose answer it holds, absent while it
+/// holds none (docs/spec/sync/drift.yaml, Diverged), and the writers it retired whose records a
+/// field holds yet (docs/spec/sync/reset.md, Denied), written straight to its JSON.
 pub(crate) fn identity_args(
     contract_ids: &[&str],
-    answered: Option<(sequence::Writer, u64, Vec<sequence::Writer>)>,
+    answered: Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>,
 ) -> SerializedArgs {
     let mut request = Vec::with_capacity(3);
     if let Some((writer, through, retired)) = answered {
@@ -36,7 +36,9 @@ pub(crate) fn identity_args(
                 )),
             ));
         }
-        answered.push(("through", Json::Owned(crate::push::count(through))));
+        if let Some(through) = through {
+            answered.push(("through", Json::Owned(crate::push::count(through))));
+        }
         answered.push(("writer", Json::Owned(Value::Bytes(writer.0.to_vec()))));
         request.push(("answered", Json::Object(answered)));
     }

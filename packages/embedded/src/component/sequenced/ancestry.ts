@@ -5,6 +5,7 @@ import { Bytes } from "./bytes";
 import type { Bound } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Moved}: the writer that succeeded another, and the push of the one it succeeded that
  * its push 0 took over. */
@@ -49,6 +50,16 @@ export class Ancestry {
       ...(base === undefined ? {} : { base }),
       ...(from === undefined || last === null ? {} : { from }),
     });
+  }
+
+  /** {@link Diverged}: whether the writer `hex` spells was filed: its first admitted push stands,
+   * read where no later push writes. */
+  static async filed(db: QueryCtx["db"], hex: string): Promise<boolean> {
+    const row = await db
+      .query("ancestry")
+      .withIndex("by_hex", (q) => q.eq("hex", hex))
+      .first();
+    return row !== null;
   }
 
   /** {@link Moved}: the writer that succeeded the one `hex` spells under its root, where its

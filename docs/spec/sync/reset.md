@@ -33,8 +33,9 @@ slice, a step, or the settle a waiting slice scheduled (Folded), has failed, bee
 or gone, rerunning as that job's state moves. A device keeps the read
 subscribed whatever it answers, so each reset's begin and end reach it as the read's next answers,
 idle or reconnecting, never by a write of its own: the read reads the stamp, the epoch and the
-writers' denials (Denied), and the asking writer's admission only below the counter it names
-(sync/drift.yaml, Diverged), so no push it admits runs it again.
+writers' denials (Denied), the asking writer's admission only below the counter it names and
+its ancestry row, which no push changes (sync/drift.yaml, Diverged), so no push it admits runs it
+again and an idle device learns a restore that moved its admission back or took it.
 
 ## Begin
 

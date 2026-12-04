@@ -40,14 +40,18 @@
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pulls": true}` each query's runs
- * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, invalidated}}}`);
+ * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, invalidated,
+ * diverged}}}`, `diverged` the runs that answered it);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
  * the stamp's contract rotated so a reset begins (`{"rotate": true}`), and every later patch of some
  * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
- * `{"refuse": null}` to stop), each answered no frames. As
+ * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
+ * true}`), each answered no frames; every table replaced by the kept ones (`{"restore": true}`, as
+ * `convex import --replace-all` of the export does), answered with the core's session's transition
+ * to it. As
  * Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
@@ -103,7 +107,7 @@ import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
 import { Registry } from "./registry";
 import * as straddle from "./straddle";
-import { type Read, Versions } from "./store";
+import { type Read, type Tables, Versions } from "./store";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
 const JOBS = 4_000;
@@ -164,8 +168,10 @@ class Socket {
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<
     string,
-    { runs: number; ranges: number; gets: number; invalidated: number }
+    { runs: number; ranges: number; gets: number; invalidated: number; diverged: number }
   >();
+  /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
+  #snapshot: Tables | undefined;
 
   /** `contexts`: each module's context reads, as the build counts them into the application's pack. */
   constructor(contexts: Readonly<Record<string, number>>) {
@@ -252,11 +258,13 @@ class Socket {
       query.read !== undefined &&
       this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0;
     const at = this.#store.now;
+    let diverged = false;
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
       );
       const text = JSON.stringify(value);
+      if (Reflect.get(Object(value), "diverged") === true) diverged = true;
       query.value = text;
       query.read = { reads: this.#store.queried, at };
       return { type: "QueryUpdated", value, logLines: [] };
@@ -271,9 +279,16 @@ class Socket {
         ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
       };
     } finally {
-      const held = this.pulls.get(kind) ?? { runs: 0, ranges: 0, gets: 0, invalidated: 0 };
+      const held = this.pulls.get(kind) ?? {
+        runs: 0,
+        ranges: 0,
+        gets: 0,
+        invalidated: 0,
+        diverged: 0,
+      };
       held.runs += 1;
       if (invalidated) held.invalidated += 1;
+      if (diverged) held.diverged += 1;
       held.ranges += this.#store.counted.ranges - before.ranges;
       held.gets += this.#store.counted.gets - before.gets;
       this.pulls.set(kind, held);
@@ -516,6 +531,35 @@ class Socket {
     return [await this.#transition()];
   }
 
+  /** Every table as it stands now, kept as `convex export` writes it. */
+  snapshot(): string[] {
+    this.#snapshot = this.#store.newest;
+    return [];
+  }
+
+  /** Every table replaced by the snapshot's, ids kept, as `convex import --replace-all` of the
+   * export does (docs/spec/sync/drift.yaml, Diverged): the core's session handed the transition to
+   * that commit. A system table is left, as an import leaves the scheduler's. */
+  async restore(): Promise<string[]> {
+    const snapshot = this.#snapshot;
+    if (snapshot === undefined) throw new EmbeddedInvariantError("socket: no snapshot to restore");
+    const tables = new Set([...this.#store.newest.keys(), ...snapshot.keys()]);
+    this.#store.unlimited = true;
+    try {
+      await this.#store.write(async (ctx) => {
+        for (const table of tables) {
+          if (table.startsWith("_")) continue;
+          for (const held of this.#store.docs(table)) await ctx.db.delete(table, held._id);
+          for (const doc of snapshot.get(table)?.values() ?? [])
+            await ctx.db.insert(table, { ...doc });
+        }
+      });
+    } finally {
+      this.#store.unlimited = false;
+    }
+    return [await this.#transition()];
+  }
+
   /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its
    * chunks' control holding this deployment's wedge pair, which no settle folds past. */
   async wedge(table: string, id: string, name: string): Promise<string[]> {
@@ -616,6 +660,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (wedged !== undefined) {
     await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));
     process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "snapshot") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: socket.snapshot() })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "restore") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: await socket.restore() })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "rotate") === true) {
