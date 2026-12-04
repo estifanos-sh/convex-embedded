@@ -71,7 +71,54 @@ pub(super) fn typing(args: &[String]) -> Result<bool, Fail> {
         );
         agreed &= grown.is_empty();
     }
-    Ok(agreed)
+    Ok(agreed && counted(n)?)
+}
+
+/// docs/spec/fields/merge.yaml, Positioned: `n` and `10n` increments of one count, two writers
+/// alternating, each at a frontier excluding the other's latest row, as `bench/walker/lensed.ts`
+/// counts them: a count's view corrects its total by the rows its frontier excludes alone.
+fn counted(n: u64) -> Result<bool, Fail> {
+    let kind = Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    let (a, b) = (Writer::replica("a"), Writer::replica("b"));
+    let mut lines = Vec::new();
+    for count in [n, n * 10] {
+        let mut fold = Fold::new(kind.clone(), Fold::TOP);
+        let mut write = Work::default();
+        for at in 0..count {
+            let (own, other) = if at % 2 == 0 { (&a, &b) } else { (&b, &a) };
+            let counter = at / 2 + 1;
+            let seen = if at % 2 == 0 {
+                counter.saturating_sub(2)
+            } else {
+                counter - 1
+            };
+            let named = [(*own, counter - 1), (*other, seen)];
+            let frontier = Frontier::new(
+                named
+                    .into_iter()
+                    .filter(|(_, through)| *through > 0)
+                    .collect(),
+            );
+            #[expect(clippy::cast_precision_loss, reason = "a count below 2^53")]
+            let written = Value::Object(Object::from([("n", Value::Float64(at.max(1) as f64))]));
+            let before = fold.work;
+            fold.write(Some(&frontier), (own, counter), (own, counter), &written)
+                .map_err(|error| format!("{error:?}"))?;
+            fold.settle(own, counter, at + 1)
+                .map_err(|error| format!("{error:?}"))?;
+            plus(&mut write, &less(&fold.work, &before));
+        }
+        let line =
+            json!({ "case": "count excluding one row", "n": count, "write": per(&write, count) });
+        println!("{line}");
+        lines.push(line);
+    }
+    let (grown, floored) = grown(&lines[0], &lines[1], &["write"]);
+    println!(
+        "{}",
+        json!({ "case": "count excluding one row", "grown": grown, "floored": floored })
+    );
+    Ok(grown.is_empty())
 }
 
 pub(super) fn shifted(marks: &Value, at: usize) -> Value {

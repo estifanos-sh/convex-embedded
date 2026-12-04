@@ -7,7 +7,7 @@ import { Values } from "../values";
 import { FLOOR, NONE, type Rows, type Seen } from "./rows";
 import type { Work } from "./work";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Positioned, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 
 export interface Entry {
   readonly row: number;
@@ -323,17 +323,14 @@ export class Count {
     return false;
   }
 
+  /** {@link Positioned}: the total less the entries of the rows `seen` excludes, each found by
+   * its span, so a view costs the rows its frontier excludes and never every row that wrote it. */
   value(rows: Rows, seen: Seen, work: Work): number {
     let sum = this.#total;
-    if (!seen.whole) {
-      for (let at = this.entries.length - 1; at >= 0; at--) {
-        const entry = this.entries[at];
-        if (entry === undefined) continue;
-        const [row, index, diff] = entry;
-        if (seen.low !== NONE && rows.order(row, index, seen.low, 0) < 0) break;
-        work.corrected += 1;
-        if (!seen.knows(rows.meta(row))) sum -= BigInt(diff);
-      }
+    for (const row of rows.unknown(seen)) {
+      work.corrected += 1;
+      const [low, high] = this.#span(rows, row);
+      for (let at = low; at < high; at++) sum -= BigInt(this.entries[at]?.[2] ?? 0);
     }
     return Number(sum);
   }

@@ -44,7 +44,6 @@ pub(super) struct Seen {
     through: Option<Vec<u64>>,
     pub(super) own: Dot,
     pub(super) unknown: Vec<u32>,
-    pub(super) low: u32,
 }
 
 pub(super) struct Lens {
@@ -416,7 +415,6 @@ impl Rows {
                 ),
                 own: NOBODY,
                 unknown: Vec::new(),
-                low: NONE,
             },
         }
     }
@@ -467,25 +465,30 @@ impl Rows {
             through: Some(self.through(frontier)),
             own: self.owned(own),
             unknown: Vec::new(),
-            low: NONE,
         }
     }
 
     /// The rows held that `seen` does not name, its own row excepted.
     pub(super) fn unknown(&self, seen: &Seen) -> Vec<u32> {
-        let Some(through) = &seen.through else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for (held, known) in self.counters.iter().zip(through) {
-            out.extend(
-                held.range(*known, u64::MAX)
-                    .iter()
-                    .map(|(_, row)| *row)
-                    .filter(|row| *row != NONE && self.dot(*row) != seen.own),
-            );
-        }
+        self.excluded(seen, &mut |row| out.push(row));
         out
+    }
+
+    /// Each row held that `seen` does not name, its own row excepted, found past each writer's
+    /// counter in `seen`: what `seen` excludes, never a row it names.
+    pub(super) fn excluded(&self, seen: &Seen, visit: &mut dyn FnMut(u32)) {
+        let Some(through) = &seen.through else {
+            return;
+        };
+        for (slot, held) in self.counters.iter().enumerate() {
+            let known = through.get(slot).copied().unwrap_or(0);
+            for (_, row) in held.range(known, u64::MAX) {
+                if *row != NONE && self.dot(*row) != seen.own {
+                    visit(*row);
+                }
+            }
+        }
     }
 
     pub(super) fn owned(&self, own: u32) -> Dot {
@@ -499,7 +502,6 @@ impl Rows {
         };
         let through = self.through(frontier);
         let mut unknown = Vec::new();
-        let mut low = NONE;
         for (held, known) in self.counters.iter().zip(&through) {
             for (_, row) in held.range(*known, u64::MAX) {
                 let row = *row;
@@ -509,9 +511,6 @@ impl Rows {
                 if row == own {
                     continue;
                 }
-                if low == NONE || self.order((row, 0), (low, 0)) == Ordering::Less {
-                    low = row;
-                }
                 unknown.push(row);
             }
         }
@@ -519,7 +518,6 @@ impl Rows {
             through: (!unknown.is_empty()).then_some(through),
             own: self.owned(own),
             unknown,
-            low,
         }
     }
 }
@@ -538,7 +536,6 @@ impl Seen {
             through: None,
             own: NOBODY,
             unknown: Vec::new(),
-            low: NONE,
         }
     }
 

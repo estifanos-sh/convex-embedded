@@ -78,11 +78,10 @@ export class Seen {
     public through: readonly number[] | undefined,
     public own: Dot,
     readonly unknown: readonly number[],
-    readonly low: number,
   ) {}
 
   static all(): Seen {
-    return new Seen(undefined, NOBODY, [], NONE);
+    return new Seen(undefined, NOBODY, []);
   }
 
   get whole(): boolean {
@@ -321,7 +320,7 @@ export class Rows {
 
   lens(slot: number): Lens {
     const through = this.#counters.map((held) => held.at(-1) ?? 0);
-    return { slot, seen: new Seen(through, NOBODY, [], NONE) };
+    return { slot, seen: new Seen(through, NOBODY, []) };
   }
 
   moved(
@@ -396,7 +395,6 @@ export class Rows {
       this.#writers.map((writer) => frontier.get(writer)),
       this.owned(own),
       [],
-      NONE,
     );
   }
 
@@ -405,17 +403,15 @@ export class Rows {
     if (frontier === undefined) return Seen.all();
     const through = this.#writers.map((writer) => frontier.get(writer));
     const unknown: number[] = [];
-    let low = NONE;
     for (const [slot, held] of this.#counters.entries()) {
       const rows = this.#held[slot] ?? [];
       for (let at = past(held, through[slot] ?? 0); at < held.length; at++) {
         const row = rows[at];
         if (row === undefined || row === NONE || row === own) continue;
-        if (low === NONE || this.order(row, 0, low, 0) < 0) low = row;
         unknown.push(row);
       }
     }
-    return new Seen(unknown.length === 0 ? undefined : through, this.owned(own), unknown, low);
+    return new Seen(unknown.length === 0 ? undefined : through, this.owned(own), unknown);
   }
 }
 

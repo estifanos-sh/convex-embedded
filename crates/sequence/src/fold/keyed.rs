@@ -6,7 +6,7 @@ use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 use crate::key::Key;
 
 use super::Work;
-use super::rows::{FLOOR, NONE, Rows, Seen};
+use super::rows::{FLOOR, Rows, Seen};
 
 pub(super) struct Entry {
     pub(super) row: u32,
@@ -317,17 +317,13 @@ impl Count {
     )]
     pub(super) fn value(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> f64 {
         let mut sum = self.total;
-        if !seen.whole() {
-            for (row, index, diff) in self.entries.iter().rev() {
-                if seen.low != NONE && rows.order((*row, *index), (seen.low, 0)) == Ordering::Less {
-                    break;
-                }
-                work.corrected += 1;
-                if !seen.knows(rows.dot(*row)) {
-                    sum -= i128::from(*diff);
-                }
+        rows.excluded(seen, &mut |row| {
+            work.corrected += 1;
+            let (low, high) = span(&self.entries, rows, row, &|entry| (entry.0, entry.1));
+            for (_, _, diff) in self.entries.get(low..high).unwrap_or_default() {
+                sum -= i128::from(*diff);
             }
-        }
+        });
         sum as f64
     }
 
