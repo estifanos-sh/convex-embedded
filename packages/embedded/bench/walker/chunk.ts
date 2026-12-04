@@ -33,6 +33,7 @@ import { Values } from "../../src/sequence/chunk/values";
 import { Aheads } from "./chunkahead";
 import { Keyed } from "./chunkkeyed";
 import { Kinds } from "./chunkkinds";
+import { Mirror } from "./chunkmirror";
 import { Lists } from "./chunklists";
 import { Oracle } from "./chunkoracle";
 import { Trees } from "./chunktrees";
@@ -1202,6 +1203,7 @@ export class ChunkParity {
     if (command === "keyed") return Keyed.run(Number(seeds));
     if (command === "keyedhostile") return Keyed.hostile();
     if (command === "kinds") return Kinds.run(Number(seeds));
+    if (command === "mirror") return Mirror.run(Number(seeds));
     if (command === "oracle") return Oracle.run(seeds, flag);
     if (command === "hostile") {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
