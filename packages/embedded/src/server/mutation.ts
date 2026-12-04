@@ -23,9 +23,9 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
 import { Schema } from "../sequence/schema";
-import { Folds, type Wake } from "./folds";
+import { Folds } from "./folds";
 import { EMBEDDED } from "../schema/table";
-import { entryOf, Settles, shows, valueOf } from "./settles";
+import { entryOf, Settles, shows, valueOf, type Wake } from "./settles";
 import { HeldKind } from "./held";
 import { Remint } from "./remint";
 import { Transport } from "./transport";
@@ -260,9 +260,7 @@ export class Mutation {
         held.value = { ...held.value, [field]: folded.version };
         entries.set(key, held);
       } else if (hosted !== "unchanged") {
-        const wake = wakes.get(key) ?? { table, rowId, fields: [] };
-        wake.fields.push({ field: ref, name: field });
-        wakes.set(key, wake);
+        wakes.set(key, { table, rowId });
       }
     }
     for (const { table, rowId, value } of entries.values())

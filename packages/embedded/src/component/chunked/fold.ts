@@ -24,10 +24,12 @@ import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
 import { Hex } from "../../lib/digest";
 import type { Doc } from "../server";
+import { Lines } from "../sequenced/lines";
+import { Log, type Past } from "../sequenced/log";
 import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
-import { type Fields, type Patch, type Store, stored } from "./store";
+import { type Fields, type Store, stored } from "./store";
 import { type Cursor, FIRST, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
   Adopted,
@@ -38,7 +40,7 @@ import type {
   Parted,
   Raw,
   Settled,
-  Wedged,
+  Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -90,8 +92,13 @@ export interface Asked {
   readonly rest: number;
   /** The row's `embedded` entry for the field. */
   readonly entry?: Version;
-  /** The job that runs this fold, which becomes the field's owner when it folds (hybrid.md §3). */
-  readonly job?: string;
+  /** {@link Slice}: the key of the row's log the fold folds through, a settle's cut over every
+   * field of the row; none for a hold, which folds through its snapshot. */
+  readonly cut?: Past;
+  /** {@link Slice}: the field's chunk rows its row's walk read through `cut`, in cursor order, and
+   * whether rows of the field past them may stand, which the fold takes in place of reading its
+   * own; none for a fold that reads them. */
+  readonly slice?: { readonly rows: readonly Doc<"chunkRows">[]; readonly more: boolean };
   /** The rows of the push this fold runs in, folded after the slice and never logged where they
    * fold ({@link Holding}). */
   readonly own?: readonly Owned[];
@@ -294,7 +301,12 @@ export class Folding {
     let opened: { control: Fields<"chunkHeads">; field: Field | undefined };
     if (stored === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
-      if (own.length === 0 && (await this.store.oldest(asked.field, UNFOLDED)) === null)
+      if (
+        own.length === 0 &&
+        (asked.slice === undefined
+          ? (await this.store.oldest(asked.field, UNFOLDED)) === null
+          : asked.slice.rows.length === 0)
+      )
         return { kind: "idle" };
       opened = await this.#start(asked, asked.read ?? asked.value, bodies);
       this.#born = true;
@@ -325,22 +337,23 @@ export class Folding {
       await this.#write(field, await field.finish(counter), field.state.head !== undefined, bodies);
       changed = true;
     }
-    const narrowed = control.narrowed;
-    const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
     const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
-    const rows = await this.store.rows(
-      asked.field,
-      control.cursor,
-      ordered ? END : this.store.snapshot,
-      ROWS,
-    );
+    const rows =
+      asked.slice === undefined
+        ? await this.store.rows(
+            asked.field,
+            control.cursor,
+            ordered ? END : this.store.snapshot,
+            ROWS,
+          )
+        : asked.slice.rows.filter((row) => Log.order(cursorPast(row), control.cursor) > 0);
     await this.#read(
       asked.field,
       rows.map((row) => row.writer),
     );
     let cursor: Cursor = control.cursor;
     let applied = 0;
-    let more = rows.length >= ROWS;
+    let more = asked.slice?.more ?? rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
     let past = false;
     let done = 0;
@@ -367,7 +380,8 @@ export class Folding {
       let last: number | undefined;
       for (const record of records) {
         if (record.counter <= through) continue;
-        if (applied >= Math.max(limit, 1)) break;
+        if (asked.cut !== undefined && Log.order(Lines.key(row, record.counter), asked.cut) > 0)
+          break;
         applied += 1;
         last = record.counter;
         changed = true;
@@ -375,7 +389,6 @@ export class Folding {
         const ops = Records.folded(record);
         let flip: Flip | undefined;
         if (refused !== undefined) flip = refused;
-        else if (narrowed === 0) flip = "bound";
         else if (row.seed !== undefined && row.seed !== control.seed) flip = "seed";
         else if (field.raw) flip = "raw";
         else {
@@ -389,6 +402,7 @@ export class Folding {
               flip = refused instanceof ConvexError ? "collected" : "limit";
           }
         }
+        if (flip !== undefined && refused === undefined) Folding.#refuse(flip);
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
       }
       await this.#mark(row, flipped);
@@ -407,7 +421,7 @@ export class Folding {
       }
     }
     await reapply(again.length);
-    if (!more && narrowed === undefined && own.length > 0) {
+    if (!more && own.length > 0 && !(await this.store.narrowed(asked.table, asked.rowId))) {
       for (const row of own) await this.#own(field, row, given, bound, control.seed);
       changed = true;
       this.#held = true;
@@ -420,8 +434,6 @@ export class Folding {
       }
       return { kind: "idle" };
     }
-    const doubled =
-      narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const value = await field.value(from);
     const drained = !more && !ordered;
     const folded = await field.finish(
@@ -447,10 +459,7 @@ export class Folding {
       writers: given.n,
       bytes: field.bytes,
       cursor,
-      narrowed: doubled,
-      wedge: undefined,
       adopted: undefined,
-      ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     };
     const id =
       stored === null
@@ -584,51 +593,36 @@ export class Folding {
     }
   }
 
-  /** {@link Isolated}: the invariant an isolated fold's nested call broke, as it crossed it. */
-  static broken(this: void, error: unknown): ConvexError<Value> | undefined {
-    return error instanceof ConvexError &&
-      typeof error.data === "object" &&
-      error.data !== null &&
-      Reflect.get(error.data, "code") === FLIPS.invariant
-      ? error
-      : undefined;
+  /** {@link Settled}, {@link Isolated}: a record a fold would flip, thrown with the flip's code, so
+   * the fold of every field of its row rolls back, the settle narrows to the record and flips it in
+   * every field it wrote at once (fields/merge.yaml, Cut). */
+  static #refuse(this: void, flip: Flip): never {
+    throw new ConvexError({ code: FLIPS[flip], embeddedFlip: true });
   }
 
-  /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, one
-   * at least, and after a slice of one, none, which flips its record unapplied; or, where no record
-   * ends the failure (a flip that failed, or a slice of none), {@link Wedged} under `code`, the
-   * deployment's wedge pair, answered `null`. */
-  async narrow(asked: Asked, code: { code: string; digest: string }): Promise<number | null> {
-    const field = asked.field;
-    const stored = await this.store.head(field);
-    const bodies = new Bodies(this.store, field, stored === null);
-    let control: Fields<"chunkHeads"> | null = stored;
-    if (control === null) {
-      if (asked.value === undefined) return null;
-      control = (await this.#start(asked, asked.value, bodies)).control;
-    }
-    const narrowing = async (patch: Patch<"chunkHeads">): Promise<void> => {
-      if (stored === null) await this.store.insert("chunkHeads", { ...control, ...patch });
-      else await this.store.patch("chunkHeads", stored._id, patch);
-      await bodies.flush();
-    };
-    let tried = control.narrowed;
-    if (tried === undefined) {
-      tried = 0;
-      const rows = await this.store.rows(field, control.cursor, this.store.snapshot, ROWS);
-      for (const row of rows) {
-        const records = Records.decode(row.records, row.writer);
-        tried += records.last - records.first + 1;
-      }
-      if (tried === 0) tried = undefined;
-    }
-    if (tried === undefined || tried === 0) {
-      await narrowing({ wedge: { code: code.code, digest: code.digest } });
-      return null;
-    }
-    const narrowed = control.narrowed === 1 ? 0 : Math.max(1, Math.floor(tried / 2));
-    await narrowing({ narrowed });
-    return narrowed;
+  /** {@link Settled}: the flip a row's settle names by `code`, the one its narrowed fold threw. */
+  static flip(this: void, code: string | undefined): Flip | undefined {
+    if (code === undefined) return undefined;
+    const flips: readonly Flip[] = [
+      "held",
+      "seed",
+      "collected",
+      "bound",
+      "limit",
+      "raw",
+      "invariant",
+    ];
+    return flips.find((flip) => FLIPS[flip] === code) ?? "limit";
+  }
+
+  /** {@link Settled}: the code a fold's flip threw, none for any other failure. */
+  static flipped(this: void, error: unknown): string | undefined {
+    if (!(error instanceof ConvexError) || typeof error.data !== "object" || error.data === null)
+      return undefined;
+    const code: unknown = Reflect.get(error.data, "code");
+    return Reflect.get(error.data, "embeddedFlip") === true && typeof code === "string"
+      ? code
+      : undefined;
   }
 
   /** The documents and maps a fold wrote: the root's head chunk into the control's state when

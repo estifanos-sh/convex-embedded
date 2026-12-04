@@ -8,9 +8,7 @@
  * - the status of a (writer, field): its first own row by `first()` on `by_own`, so Convex records
  *   the range only to that row and a later row of the field re-runs nothing (build5.md §3, wfold.md
  *   6a): the row's first counter, and the last a narrowed fold folded of it;
- * - a writer's markers, one range by writer;
- * - the settle's driving read: the control's owner chain and the oldest unfolded row, on a stale
- *   snapshot.
+ * - a writer's markers, one range by writer.
  */
 import type { Value } from "convex/values";
 
@@ -24,7 +22,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { Records } from "./records";
 import type { Reads } from "./store";
-import { type Cursor, UNFOLDED, type Version, sameVersion } from "./version";
+import { type Version, sameVersion } from "./version";
 
 export type Chunks =
   | { readonly kind: "unstarted" }
@@ -84,20 +82,6 @@ export interface Nested {
 export interface Status {
   readonly counter: number;
   readonly through?: number;
-}
-
-export interface Driving {
-  readonly control?: {
-    readonly job?: string;
-    readonly bound?: bigint;
-    readonly cursor: Cursor;
-    readonly table: string;
-    readonly rowId: string;
-    readonly name: string;
-    readonly wedge?: { readonly code: string; readonly digest: string };
-  };
-  readonly oldest?: { readonly ts: bigint; readonly wake?: string; readonly seq: number };
-  readonly snapshot: bigint;
 }
 
 export class Answers {
@@ -251,34 +235,5 @@ export class Answers {
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
     return this.reads.markers(writer);
-  }
-
-  async driving(field: string): Promise<Driving> {
-    const control = await this.reads.head(field);
-    const oldest = await this.reads.oldest(field, control?.cursor ?? UNFOLDED);
-    const out: {
-      control?: Driving["control"];
-      oldest?: Driving["oldest"];
-      snapshot: bigint;
-    } = { snapshot: this.reads.snapshot };
-    if (control !== null) {
-      const bound = typeof control.bound === "bigint" ? control.bound : undefined;
-      out.control = {
-        ...(control.job === undefined ? {} : { job: control.job }),
-        ...(bound === undefined ? {} : { bound }),
-        cursor: control.cursor,
-        table: control.table,
-        rowId: control.rowId,
-        name: control.name,
-        ...(control.wedge === undefined ? {} : { wedge: control.wedge }),
-      };
-    }
-    if (oldest !== null && typeof oldest.ts === "bigint")
-      out.oldest = {
-        ts: oldest.ts,
-        seq: oldest.seq,
-        ...(oldest.wake === undefined ? {} : { wake: oldest.wake }),
-      };
-    return out;
   }
 }

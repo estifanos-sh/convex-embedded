@@ -106,9 +106,11 @@ export default defineSchema({
     name: v.string(),
   }).index("by_field", ["field"]),
   /**
-   * The settle of an application row's field-log fields, one document a row: the link that owns
-   * its folds and its bound, the term a flip names, the wedge, the key `(ts, seq)` its last fold
-   * folded every field through, and the fields a step waits in ({@link Control}).
+   * The settle of an application row's collaborative fields, field-log and held alike, one document
+   * a row: the link that owns its folds and its bound, the term a flip names, the wedge, the key
+   * `(ts, seq)` its last fold folded every field through, the fields a step waits in
+   * ({@link Control}), and the slice its link folds while it narrows a failed fold, through which
+   * no hold folds its own rows.
    */
   rowControls: defineTable({
     table: v.string(),
@@ -116,9 +118,14 @@ export default defineSchema({
     term: v.number(),
     job: v.optional(v.string()),
     bound: v.optional(v.commitTs()),
-    failure: v.optional(v.object({ code: v.string(), message: v.string() })),
+    /** `digest`: the wedge pair the settle failed under, which every settle under the same pair
+     * exits on (docs/spec/fields/log.yaml, Wedged). */
+    failure: v.optional(
+      v.object({ code: v.string(), message: v.string(), digest: v.optional(v.string()) }),
+    ),
     through: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
     moved: v.optional(v.array(v.object({ field: v.string(), name: v.string() }))),
+    narrowed: v.optional(v.number()),
   }).index("by_row", ["table", "rowId"]),
   fieldFences: defineTable({ table: v.string(), rowId: v.string(), at: v.commitTs() }).index(
     "by_row",
@@ -434,10 +441,6 @@ export default defineSchema({
     bytes: v.number(),
     seed: v.string(),
     cursor: cursorValidator(),
-    job: v.optional(v.string()),
-    bound: v.optional(v.commitTs()),
-    narrowed: v.optional(v.number()),
-    wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
     /** How many adoptions the window logged at `version` (`chunkAdoptions`), absent for none: a
      * reader reads the log only where it counts one (docs/spec/fields/log.yaml, Adopted). */
     adopted: v.optional(v.number()),
@@ -473,6 +476,9 @@ export default defineSchema({
   chunkRows: defineTable({
     field: v.string(),
     rowId: v.string(),
+    /** The field's name in its row, which a settle walking the row's log folds it under
+     * (docs/spec/fields/log.yaml, Slice). */
+    name: v.string(),
     ts: v.commitTs(),
     seq: v.number(),
     writer: v.string(),
@@ -498,6 +504,7 @@ export default defineSchema({
     kept: v.optional(keptValidator()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
+    .index("by_row", ["rowId", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
     .index("by_hosted", ["hosted", "field", "ts", "seq"])
     .index("by_writer_row", ["writer", "rowId", "field", "ts", "seq"]),

@@ -347,6 +347,13 @@ export class Meter {
    * oracle measured of a field's kind, none. */
   static readonly STARTS = 3;
 
+  /** {@link Replay}, {@link Holding}: what a hold folding its row's own records reads past its
+   * field's, the row's control, whether the row's settle narrows or failed
+   * (`component/chunked/store.ts`, `narrowed`), a range a row. The device's meter holds it within
+   * a field's (`crates/kernel/src/handlers/meter.rs`, `RESUMED_FIELD`, `STARTS`), a field no fewer
+   * than a row. */
+  static readonly NARROWED = 1;
+
   /** {@link Replay}: of {@link chunks}, what the call's check of `read`'s fields reads in its
    * transaction: each unstarted row and {@link UNSTARTED}. */
   static checks(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
@@ -391,7 +398,7 @@ export class Meter {
     return {
       databaseQueries:
         first * LIMITS.heldIndexRanges +
-        read.rows * LIMITS.heldRowIndexRanges +
+        read.rows * (LIMITS.heldRowIndexRanges + Meter.NARROWED) +
         read.fields * Meter.LOGGED +
         (read.rows - read.started.rows) * Meter.UNSTARTED +
         read.started.fields * Meter.RESUMED.fields +

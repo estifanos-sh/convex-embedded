@@ -69,6 +69,9 @@ export const ORIGIN: Past = { ts: 0n, seq: 0 };
 /** {@link Cursor} */
 export class Log {
   static readonly OWN = OWN;
+  /** {@link Cursor}: the place of a row's cursor past every line of its transaction, which a walk
+   * past it reads from the next transaction on, one index range. */
+  static readonly CLOSED = Number.MAX_SAFE_INTEGER;
   /** What one page of a field's log reads at most, so the tails a walk reads (`server/budget.ts`, `TAILS`) leave its page room. */
   static readonly PAGE: Allowance = {
     bytes: SLICE_BYTES,
@@ -347,7 +350,8 @@ export class Log {
     );
   }
 
-  /** {@link Exit}: an application row's oldest log row past `past` over every field, by key. */
+  /** {@link Exit}: an application row's oldest log row past `past` over every field, by key, one
+   * range past a closed cursor ({@link Cursor}). */
   static async after(
     this: void,
     db: QueryCtx["db"],
@@ -356,12 +360,14 @@ export class Log {
     past: Past,
   ): Promise<Doc<"fieldLog"> | null> {
     return (
-      (await db
-        .query("fieldLog")
-        .withIndex("by_row", (q) =>
-          q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
-        )
-        .first()) ??
+      (past.seq === Log.CLOSED
+        ? null
+        : await db
+            .query("fieldLog")
+            .withIndex("by_row", (q) =>
+              q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
+            )
+            .first()) ??
       (await db
         .query("fieldLog")
         .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts))
@@ -370,7 +376,7 @@ export class Log {
   }
 
   /** {@link Slice}: an application row's log rows past `past` at or below `snapshot`, every field's
-   * in one order by key. */
+   * in one order by key, one range past a closed cursor ({@link Cursor}). */
   static async *row(
     this: void,
     db: QueryCtx["db"],
@@ -379,11 +385,12 @@ export class Log {
     past: Past,
     snapshot: bigint,
   ): AsyncGenerator<Doc<"fieldLog">> {
-    yield* db
-      .query("fieldLog")
-      .withIndex("by_row", (q) =>
-        q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
-      );
+    if (past.seq !== Log.CLOSED)
+      yield* db
+        .query("fieldLog")
+        .withIndex("by_row", (q) =>
+          q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
+        );
     yield* db
       .query("fieldLog")
       .withIndex("by_row", (q) =>

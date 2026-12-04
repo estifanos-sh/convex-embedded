@@ -135,9 +135,10 @@ Cut:
     before it run again, and the call answers those and ends before it, and its device pushes it
     again on what they left, as Convex runs a mutation on what the last one committed
     (sync/push.yaml, Carried). Drafted red-first
-    (2026-12-04): the oracle's `torn` shape holds it, and the device twin's `pending` case the own
-    record on top, and its `row` case a row rendered at one bound; the build lanes still to
-    land a row's settle and hold each complete this rule's text with the mechanism it lands.
+    (2026-12-04): the oracle's `torn` shape holds it, its `pair` shape a record flipping in one held
+    field of a row, and the device twin's `pending` case the own record on top, and its `row` case
+    a row rendered at one bound; a row's one bound, its settle and its hold landed with it
+    (fields/log.yaml, Slice, Holding).
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
   checked: [torn, pending, row]
 
@@ -191,7 +192,8 @@ Withheld:
   rule: >-
     A held row out of the fold holds out with it its writer's later held rows and every held row
     whose frontier names it, with what depends on them, so a fold never holds a row whose frontier
-    names a row it lacks; a row naming a withheld row is ready, and held out with it. A counter spent, or at or below one a settled or applied row's frontier
+    names a row it lacks; a row naming a withheld row is ready, and held out with it. A record is
+    held out of every field of its row it wrote at once, at its one place (Cut). A counter spent, or at or below one a settled or applied row's frontier
     names, holds out nothing, for the deployment has folded or spent it, and a row of its reader's
     own writer is never held out by another: its author saw the fold without that row, and the
     deployment spends what it names before holding it. A withheld row returns, in the order rows
@@ -280,7 +282,8 @@ Unheld:
     withheld only behind another row returns once that row is spent. A committed row naming a
     withheld row, or a later row of its writer, has the deployment spend that counter before it
     holds the row, as a device does from the bare counter the feed brings (Ready). A committed row the fold still cannot hold settles refused with the closure
-    of that refusal, never applied later, and a row settled applied that a device cannot hold or
+    of that refusal, never applied later, and its record refused so in one field of its row is
+    refused in every field of the row it wrote (Cut), and a row settled applied that a device cannot hold or
     fold is refused `EMBEDDED_INVARIANT`.
   from: [Refused, Ready, Pending]
 
@@ -445,7 +448,11 @@ Versioned:
     row's value as it stands writes nothing to the row, so no push that read the row conflicts with
     it and no page answers it again. A holding push writes the row with the fold (fields/log.yaml,
     Holding), and its settle finds nothing to patch. A call is refused as a restored pair against
-    the row version the control keeps, never against the control's own.
+    the row version the control keeps, never against the control's own. So after every commit the
+    row's entry is the control's row version and the row's value is what the control's state
+    renders; a reader judges an outside write by the value against the control's digest
+    (fields/log.yaml, Adopted), never by the entry against the control's version, which a fold that
+    leaves the row's value moves past the entry.
   from: [principles.Cost, principles.NoLoss]
 
 Behind:

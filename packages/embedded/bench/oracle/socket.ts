@@ -65,8 +65,8 @@ import { fileURLToPath } from "node:url";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { Contexts } from "../../src/bundler/contexts";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { Lineage } from "../../src/component/sequenced/lineage";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -560,17 +560,24 @@ class Socket {
     return [await this.#transition()];
   }
 
-  /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its
-   * chunks' control holding this deployment's wedge pair, which no settle folds past. */
+  /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's
+   * control holding a failure, which no settle folds past. */
   async wedge(table: string, id: string, name: string): Promise<string[]> {
     const field = Lineage.ref(table, id, name);
-    const head = this.#store.docs("chunkHeads").find((doc) => doc.field === field);
-    if (head === undefined)
+    if (!this.#store.docs("chunkHeads").some((doc) => doc.field === field))
       throw new EmbeddedInvariantError(`socket: no control holds ${table}.${name} of ${id}`);
+    const control = this.#store
+      .docs("rowControls")
+      .find((doc) => doc.table === table && doc.rowId === id);
+    const failure = {
+      code: "EMBEDDED_INVARIANT",
+      message: "fold",
+      digest: CURRENT_WIRE_CONTRACT_ID,
+    };
     await this.#store.write(async (ctx) => {
-      await ctx.db.patch("chunkHeads", head._id, {
-        wedge: { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID },
-      });
+      if (control === undefined)
+        await ctx.db.insert("rowControls", { table, rowId: id, term: 0, failure });
+      else await ctx.db.patch("rowControls", control._id, { failure });
     });
     return [];
   }

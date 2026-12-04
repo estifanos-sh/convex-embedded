@@ -4,7 +4,7 @@
  * again a held text and then a held map, and replaces its row without them; each step checks the
  * stored row's key. Each kind runs twice: unstarted, where the component's hosted write answers
  * none and the run renders the value itself (`Mutation.hold`), and started, where it logs a row
- * and wakes the row's settle, run here by `server/folds.ts`'s handler (`settle`, `shows`). The
+ * and wakes the row's settle, run here by `server/settle.ts`'s fold (`shows`). The
  * component's `chunks` calls are a stand-in holding the field's value, the one fact the server's
  * code reads off them. Last, a removal and an empty write run one after the other on a started
  * field before its settle: the later to commit decides, as plain Convex's last writer does.
@@ -21,9 +21,10 @@ import { Schema } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Computed } from "../../src/server/computed";
 import { Declared } from "../../src/server/declared";
-import { Folds } from "../../src/server/folds";
+import { encodeAnalysis } from "../../src/schema/analysis";
 import { Installation } from "../../src/server/installation";
 import { Mutation } from "../../src/server/mutation";
+import { Settle } from "../../src/server/settle";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 
 const NUMBER = 10_002;
@@ -57,17 +58,16 @@ const handle = async (registered: unknown, ctx: unknown, args: unknown): Promise
   await Reflect.apply(Reflect.get(Object(registered), "_handler"), registered, [ctx, args]);
 
 export class PresenceCheck {
+  static readonly #schema = defineEmbeddedSchema({
+    notes: replicatedTable({
+      title: v.string(),
+      body: v.optional(e.text()),
+      tags: v.optional(e.object(v.object({ a: v.optional(v.string()) }))),
+    }),
+  });
   readonly #installation = new Installation({
     component: componentsGeneric().embedded as never,
-    schema: new Computed(
-      defineEmbeddedSchema({
-        notes: replicatedTable({
-          title: v.string(),
-          body: v.optional(e.text()),
-          tags: v.optional(e.object(v.object({ a: v.optional(v.string()) }))),
-        }),
-      }),
-    ),
+    schema: new Computed(PresenceCheck.#schema),
   });
   #row: Row = { _id: ID, _creationTime: 1, title: "t" };
   readonly #kinds = this.#installation.kinds.get("notes") ?? new Map();
@@ -77,8 +77,8 @@ export class PresenceCheck {
   /** The settles the runs woke, each its row's wake. */
   readonly #wakes = new Map<string, unknown>();
   #jobs = 0;
-  /** The fields holding a logged row no fold has passed. */
-  readonly #unfolded = new Set<string>();
+  /** The fields holding a logged row no fold has passed, each by its name. */
+  readonly #unfolded = new Map<string, string>();
   #logged = 0;
   #folded = 0;
 
@@ -133,10 +133,8 @@ export class PresenceCheck {
           const fields: unknown = Reflect.get(Object(args), "fields");
           return Array.isArray(fields) ? fields.map(() => ({ counter: 0 })) : [];
         }
-        if (nameOf(reference).endsWith(":deciding")) {
-          const fields: unknown = Reflect.get(Object(args), "fields");
-          return Array.isArray(fields) ? fields.map(() => ({})) : [];
-        }
+        if (nameOf(reference).endsWith("_settle:driving"))
+          return { exit: false, term: this.#folded, row: { ...this.#row } };
         throw new EmbeddedInvariantError(`presence: a query of ${nameOf(reference)}`);
       },
       runMutation: async (reference: unknown, args: unknown) => {
@@ -153,22 +151,23 @@ export class PresenceCheck {
               : (Schema.empty(this.#kinds.get(name) ?? { kind: "text" }) ?? null);
           if (Values.equal(written, before)) return "unchanged";
           this.#held.set(field, written);
-          this.#unfolded.add(field);
+          this.#unfolded.set(field, name);
           this.#logged += 1;
           return `chunkRows:${this.#logged}`;
         }
-        if (name.endsWith("/chunks/fold")) {
-          if (!this.#unfolded.delete(field)) return { kind: "idle" };
-          this.#folded += 1;
-          return {
-            kind: "folded",
-            value: this.#held.get(field) ?? null,
-            version: { counter: this.#folded, nonce: "0".repeat(16) },
-            shown: true,
-            records: 1,
-            flipped: 0,
-            more: false,
-          };
+        if (name.endsWith("/fields/fold")) {
+          const held = [...this.#unfolded].map(([field, name]) => {
+            this.#folded += 1;
+            return {
+              field,
+              name,
+              shown: true,
+              version: { counter: this.#folded, nonce: "0".repeat(16) },
+              value: this.#held.get(field) ?? null,
+            };
+          });
+          this.#unfolded.clear();
+          return { fields: [], held, rows: held.length, more: false, term: this.#folded + 1 };
         }
         if (name.endsWith("/fields/rendered")) return null;
         if (name.endsWith("/fields/hosted")) {
@@ -212,12 +211,15 @@ export class PresenceCheck {
     await mutation.run(Reflect.get(stubs, "ctx"), {});
   }
 
-  /** Every settle the runs woke, each by `server/folds.ts`'s handler. */
+  /** Every settle the runs woke, each by `server/settle.ts`'s fold. */
   async settle(): Promise<void> {
-    const folds = new Folds(this.#installation);
+    const settle = new Settle({
+      component: componentsGeneric().embedded as never,
+      analysis: encodeAnalysis(PresenceCheck.#schema.analysis),
+    });
     for (const [job, wake] of this.#wakes) {
       this.#wakes.delete(job);
-      await handle(folds.settle, this.#ctx(), wake);
+      await handle(settle.fold, this.#ctx(), wake);
     }
   }
 

@@ -220,7 +220,7 @@ export class Plan {
             counter: pushed?.counter ?? 0,
             clock: pushed?.clock ?? 0,
             minted: pushed?.minted ?? 0,
-            seq: at + 1,
+            seq: (pushed?.counter ?? 0) + 1,
             rows: fields.map(({ ref, row }) => ({
               field: slots.get(ref) ?? 0,
               row: row ?? new ArrayBuffer(0),

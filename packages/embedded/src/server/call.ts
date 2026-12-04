@@ -526,7 +526,7 @@ export class Call {
                 acked: request.acked,
                 ...(request.low === undefined ? {} : { low: request.low }),
                 ...(request.from === undefined ? {} : { from: request.from }),
-                seq: at + 1,
+                seq: pushed.counter + 1,
                 pushed: { ...rest, fields },
                 written: this.#wrote([
                   ...fields,
@@ -601,7 +601,7 @@ export class Call {
       const entry: RunRequest["records"][number] = {
         functionName: record.functionName,
         args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}, behind),
-        seq: next + 1,
+        seq: record.counter + 1,
         pushed: { ...other, fields },
         need: Meter.plus(
           Meter.plus(

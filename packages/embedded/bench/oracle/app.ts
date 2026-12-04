@@ -29,7 +29,9 @@
  * (`demos/notes/convex/lib/blocks.ts`, `written`; the `torn` shape), and `twin`: a row's rich texts, its
  * rich text and the optional `gloss` and {@link GLOSSES}, patched by its id unread, each the value
  * its argument names, fields the field log holds, a write that defers its fold (the `cut` shape and
- * the `seeks` probe). Each is registered in a {@link Registry} as Convex registers the application's
+ * the `seeks` probe), and `jot`: the row's held texts, `body`, {@link NOTE} and {@link TEXTS},
+ * patched by its id unread, a write that defers its fold (the `seeks` probe's held fields). Each
+ * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
  */
@@ -67,11 +69,14 @@ export const NOTE = "note";
 /** The optional rich texts besides `gloss` that `twin` writes and no draw does (the `seeks`
  * probe). */
 export const GLOSSES = ["g1", "g2", "g3", "g4", "g5", "g6"] as const;
+/** The optional held texts besides `note` that `jot` writes and no draw does (the `seeks`
+ * probe's held fields). */
+export const TEXTS = ["t1", "t2", "t3", "t4", "t5", "t6"] as const;
 /** A list of objects nesting a text, which the field log holds, no draw writes, and only the
  * `planted` shape inserts. */
 export const BLOCKS = "blocks";
 /** A field a device views: a drawn held field, or {@link NOTE}. */
-export type Viewable = Held | typeof NOTE;
+export type Viewable = Held | typeof NOTE | (typeof TEXTS)[number];
 export type Column = Held | "n";
 
 const schema = defineEmbeddedSchema({
@@ -92,6 +97,12 @@ const schema = defineEmbeddedSchema({
     g4: v.optional(e.rich()),
     g5: v.optional(e.rich()),
     g6: v.optional(e.rich()),
+    t1: v.optional(e.text()),
+    t2: v.optional(e.text()),
+    t3: v.optional(e.text()),
+    t4: v.optional(e.text()),
+    t5: v.optional(e.text()),
+    t6: v.optional(e.text()),
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
@@ -131,6 +142,7 @@ const NAMES = [
   "child",
   "mirror",
   "twin",
+  "jot",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -404,6 +416,18 @@ const notes = {
       return null;
     },
   }),
+  jot: replicated.mutation({
+    args: {
+      id: v.id("notes"),
+      ...Object.fromEntries(
+        ["body", NOTE, ...TEXTS].map((field) => [field, v.optional(v.string())]),
+      ),
+    },
+    handler: async (ctx, { id, ...values }) => {
+      await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
   blind: replicated.mutation({
     args: { id: v.id("notes"), value: v.string(), props: v.any() },
     handler: async (ctx, { id, value, props }) => {
@@ -615,7 +639,7 @@ export class App {
 
   constructor() {
     const kinds = this.installation.kinds.get(App.TABLE);
-    const viewed: readonly Viewable[] = [...HELDS, NOTE];
+    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS];
     this.kinds = new Map(
       viewed.map((name): [Viewable, Kind] => {
         const kind = kinds?.get(name);
@@ -654,8 +678,6 @@ export class App {
       rows: settle.rows,
       driving: settle.driving,
       remint: settle.remint,
-      settle: settle.folds.settle,
-      deciding: settle.folds.deciding,
       checking: settle.folds.checking,
       further: settle.folds.further,
     };

@@ -141,6 +141,7 @@ export class Reset {
    * answered records, those past the cursor's `through` and not retracted, are denied. */
   async *#chunked(after: number): AsyncGenerator<Read> {
     const controls = new Map<string, Doc<"chunkHeads"> | null>();
+    const failures = new Map<string, string | undefined>();
     for await (const doc of this.ctx.db
       .query("chunkRows")
       .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
@@ -159,8 +160,15 @@ export class Reset {
       const { ts, seq, through } = control.cursor;
       const at = doc.ts;
       const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
+      const row = `${control.table}\u0000${control.rowId}`;
+      if (!failures.has(row))
+        failures.set(
+          row,
+          (await new Controls(this.ctx.db).row(control.table, control.rowId))?.failure?.code,
+        );
+      const wedged = failures.get(row);
       if (!past) yield read;
-      else if (control.wedge === undefined)
+      else if (wedged === undefined)
         yield {
           ...read,
           unfolded: {

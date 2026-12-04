@@ -1,8 +1,7 @@
 /**
  * Lane 6's component gate on a preview (build2.md §7, T1 to T3): a bench settle module shaped as
  * the generated one, over notes whose `body` the chunked field renders. A push is one stale query
- * (the row's value and the component's `check`) and one `log`; a settle one stale query (the
- * component's `driving` and the jobs it names) and, unless it exits, one `fold`. Each logs what
+ * (the row's value and the component's `check`) and one `log`; a settle one `fold`. Each logs what
  * the gate counts: `chunk-check` the documents and bytes a check read net of the row, `chunk-fold`
  * the records a fold settled, `chunk-exit` why a job exited.
  */
@@ -23,8 +22,6 @@ import { type Value, v } from "convex/values";
 import { components } from "./mount";
 import { KINDS, type Named, decodeNamed } from "../chunkkinds";
 import schema from "./schema";
-import type { Driving } from "../../../src/component/chunked/answer";
-import { Chain } from "../../../src/component/chunked/chain";
 import type { Further } from "../../../src/component/chunked/further";
 import { Head } from "../../../src/component/chunked/head";
 import { Heads } from "../../../src/server/heads";
@@ -54,12 +51,6 @@ const FURTHER = makeFunctionReference<
   { field: string; incs: number[]; version: Version },
   Doc<"chunkBodies">[] | null
 >("chunked:further");
-const DRIVING = makeFunctionReference<
-  "query",
-  { field: string; job: string },
-  { exit?: string; at: bigint; why?: string }
->("chunked:driving");
-const CODE = { code: "component", digest: "chunked" };
 const TABLE = "chunkNotes";
 
 /** `run`'s notes of `kind`, each its kind's empty value. */
@@ -202,6 +193,7 @@ export const push = mutation({
         {
           field: note,
           rowId: note,
+          name: "body",
           records: stored(new Records(logged).encode(writer)),
           last: last.counter,
           seq: first.counter + 1,
@@ -221,29 +213,9 @@ const live = async (ctx: GenericQueryCtx<Model>, named: string | undefined): Pro
   return scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress";
 };
 
-export const driving = internalQuery({
-  args: { field: v.string(), job: v.string() },
-  handler: async (ctx, { field, job }) => {
-    const read: Driving = await ctx.runQuery(components.embedded.chunks.driving, { field });
-    const named = [job, read.control?.job, read.oldest?.wake];
-    const held = new Map<string, boolean>();
-    for (const id of named) if (id !== undefined) held.set(id, await live(ctx, id));
-    const decision = new Chain(CODE).decide(read, job, (id) => held.get(id) === true);
-    const at = ctx.meta.getSnapshotTs();
-    if (decision.kind === "exit") return { exit: decision.why, at };
-    if (decision.kind === "behind") return { at, why: "behind" };
-    const owns = read.control?.job === job;
-    const why =
-      read.control === undefined
-        ? "unstarted"
-        : owns
-          ? "owner"
-          : read.oldest?.wake === job
-            ? "wake"
-            : "orphan";
-    return { at, why };
-  },
-});
+/** The row's control and its oldest unfolded line, as the row's settle reads them. */
+const driving = async (ctx: GenericQueryCtx<Model>, note: string) =>
+  await ctx.runQuery(components.embedded.fields.driving, { table: TABLE, rowId: note });
 
 const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string): Promise<void> => {
   const id = ctx.db.normalizeId(TABLE, field);
@@ -262,10 +234,9 @@ const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string):
   };
   const before = await ctx.meta.getTransactionMetrics();
   const answer = await ctx
-    .runMutation(components.embedded.chunks.fold, { ...asked, job: link })
-    .catch(async (error: unknown) => {
+    .runMutation(components.embedded.chunks.fold, asked)
+    .catch((error: unknown) => {
       console.log("chunk-failed", job, String(error));
-      await ctx.runMutation(components.embedded.chunks.narrow, { ...asked, ...CODE });
       return undefined;
     });
   if (answer === undefined) return;
@@ -288,22 +259,12 @@ const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string):
   }
 };
 
-/** A wake or a link of `field`: its stale decision, then its fold unless it exits. */
+/** A wake or a link of `field`: its fold, which finds nothing where an earlier job folded it. */
 export const settle = internalMutation({
   args: { field: v.string() },
   handler: async (ctx, { field }) => {
     const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
     if (job === null) return null;
-    let decided = await ctx.runQuery(DRIVING, { field, job }, { useStaleSnapshot: true });
-    if (decided.why === "behind") {
-      console.log("chunk-unseen");
-      decided = await ctx.runQuery(DRIVING, { field, job });
-    }
-    if (decided.exit !== undefined) {
-      console.log("chunk-exit", decided.exit);
-      return null;
-    }
-    console.log("chunk-decide", decided.why ?? "?", ctx.meta.getSnapshotTs() - decided.at);
     await fold(ctx, field, job);
     return null;
   },
@@ -319,10 +280,9 @@ export const settled = query({
     let unfolded = 0;
     const bodies: Value[] = [];
     for (const note of notes) {
-      const read: Driving = await ctx.runQuery(components.embedded.chunks.driving, { field: note });
-      if (read.oldest !== undefined) unfolded += 1;
-      for (const job of [read.control?.job, read.oldest?.wake])
-        if (await live(ctx, job)) running += 1;
+      const read = await driving(ctx, note);
+      if (read === null || read.next !== undefined) unfolded += 1;
+      for (const job of [read?.job, read?.next?.wake]) if (await live(ctx, job)) running += 1;
       bodies.push((await body(ctx, note)).value);
     }
     return { unfolded, live: running, bodies };

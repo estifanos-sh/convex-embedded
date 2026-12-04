@@ -13,7 +13,6 @@ import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
-import type { Job, Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
@@ -21,6 +20,9 @@ import type { Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 const MODULE = `${Transport.MODULE}/_settle`;
+
+/** A row a call's wake settles. */
+export type Wake = { readonly table: string; readonly rowId: string };
 
 /**
  * The generated `_settle` transport's functions as a call outside it reaches them, by reference,
@@ -68,33 +70,29 @@ export class Settles {
   static async handles(this: void): Promise<Handles> {
     const handle = async (name: keyof Handles): Promise<string> =>
       await createFunctionHandle(makeFunctionReference<"mutation">(`${MODULE}:${name}`));
-    return {
-      remint: await handle("remint"),
-      run: await handle("run"),
-      settle: await handle("settle"),
-    };
+    return { remint: await handle("remint"), run: await handle("run") };
   }
 
   constructor(private readonly scheduler: Scheduler) {}
 
-  /** {@link Woken}: one wake of the fold of a row's field-log fields. */
+  /** {@link Woken}: one wake of the settle of a row's collaborative fields. */
   async logged(table: string, rowId: string): Promise<GenericId<"_scheduled_functions">> {
-    return await this.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
-      table,
-      rowId,
-    });
-  }
-
-  /** {@link Woken}: one wake of a row's held fields. */
-  async row(wake: Wake): Promise<GenericId<"_scheduled_functions">> {
-    return await this.#job({ ...wake, rest: [] });
+    return await this.#job({ table, rowId });
   }
 
   /** {@link Woken}: one wake of every row of `wakes`, none for none, whose job settles its one
    * row or {@link hand}s its many on. */
   async rows(wakes: readonly Wake[]): Promise<GenericId<"_scheduled_functions"> | undefined> {
     const [first, ...rest] = wakes;
-    return first === undefined ? undefined : await this.#job({ ...first, rest });
+    if (first === undefined) return undefined;
+    const { table, rowId } = first;
+    return await this.#job({
+      table,
+      rowId,
+      ...(rest.length === 0
+        ? {}
+        : { rest: rest.map((each) => ({ table: each.table, rowId: each.rowId })) }),
+    });
   }
 
   /** {@link Woken}: the rows a job of many hands on, in two wakes of half each, so a job
@@ -106,10 +104,10 @@ export class Settles {
     await this.rows(rest.slice(half));
   }
 
-  async #job(job: Job): Promise<GenericId<"_scheduled_functions">> {
+  async #job(job: Wake & { rest?: Wake[] }): Promise<GenericId<"_scheduled_functions">> {
     return await this.scheduler.runAfter(
       0,
-      makeFunctionReference<"mutation", Job, null>(`${MODULE}:settle`),
+      makeFunctionReference<"mutation", Wake & { rest?: Wake[] }, null>(`${MODULE}:run`),
       job,
     );
   }

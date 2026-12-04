@@ -32,6 +32,9 @@ import { type Snap, Snapshot } from "./snapshot";
 import { type Reads, type Store, stored } from "./store";
 import { type Version, sameVersion, digest } from "./version";
 
+/** {@link Cursor}: a hosted row's key below every record's, as `sequenced/writing.ts` keys one. */
+const HOSTED = Number.MIN_SAFE_INTEGER;
+
 export interface Hosted {
   readonly field: string;
   readonly table: string;
@@ -52,8 +55,9 @@ export interface Hosted {
  * its seed that state's; on a started one, naming the control version its view stood on where
  * that view adopted ({@link Adopted}). */
 export interface Unlogged {
-  /** Its key in its transaction ({@link Cursor}): the hosted counter, or in a push the counter of
-   * the record whose run wrote it plus one, so it keys among the call's rows. */
+  /** Its key in its transaction ({@link Cursor}): below every record's, rising with the hosted
+   * counter, as a field-log hosted row keys, or in a push the counter of the record whose run
+   * wrote it plus one, so it keys among the call's rows. */
   readonly seq: number;
   readonly row: Owned;
   readonly stood?: number;
@@ -193,9 +197,9 @@ export class Hosting {
         await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
       else await this.store.patch("chunkHosted", counter._id, { counter: moved });
       const records = stored(new Records([{ counter: at, ops }]).encode(writer));
-      if (!started) return { seq: at, row: { writer, records, seed: field.control.seed } };
+      if (!started) return { seq: HOSTED + at, row: { writer, records, seed: field.control.seed } };
       return {
-        seq: at,
+        seq: HOSTED + at,
         row: { writer, records },
         ...(field.adopting
           ? {
@@ -217,6 +221,7 @@ export class Hosting {
     return await this.store.insert("chunkRows", {
       field: hosted.field,
       rowId: hosted.rowId,
+      name: hosted.name,
       ts: this.store.commit,
       seq,
       ...row,

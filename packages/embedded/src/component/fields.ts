@@ -1,7 +1,7 @@
 import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
 
 import { Domain } from "../lib/domain";
-import { hostedError } from "../lib/error";
+import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
@@ -38,6 +38,11 @@ import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { Controls, type Key } from "./sequenced/controls";
+import { Lines, type Logs } from "./sequenced/lines";
+import { Folding, ROWS } from "./chunked/fold";
+import { ensureKind, kindValidator } from "./chunked/kind";
+import { ConvexStore } from "./chunked/store";
+import { versionValidator } from "./chunked/version";
 import { Fences } from "./sequenced/fences";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
@@ -54,7 +59,7 @@ import {
 } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
 import { Spent } from "./spent";
-import { Log, type Logged } from "./sequenced/log";
+import { Log, type Logged, ORIGIN } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Admissions } from "./sequenced/admissions";
 import { Receipts } from "./sequenced/receipts";
@@ -77,15 +82,18 @@ import type {
   Born,
   Collected,
   Control,
+  Cursor,
   Dead,
   Delta,
   Exit,
   Faithful,
   Fence,
+  Holding,
   Hosted,
   Idle,
   Owed,
   Seeded,
+  Settled,
   Shown,
   Slice,
   Snapshot,
@@ -1191,40 +1199,83 @@ export const control = query({
   },
 });
 
-/** {@link Exit}, {@link Idle}: the row's control and its oldest log row past the control's cut, one
- * seek over every field whatever their number. */
+/** {@link Slice}: the logs a row's table declares a field of. */
+const logsValidator = () => v.object({ logged: v.boolean(), held: v.boolean() });
+
+/** A held field of the row as the settle read it, which its fold takes as the row's ({@link
+ * Slice}): its value, the row's bytes beside it and its version entry. */
+const holdValidator = () =>
+  v.object({
+    name: v.string(),
+    kind: kindValidator(),
+    value: v.optional(v.any()),
+    rest: v.number(),
+    entry: v.optional(versionValidator()),
+  });
+type Handed = Infer<ReturnType<typeof holdValidator>>;
+
+/** A held field's fold as the row's fold answers it: the value and version the row takes where it
+ * shows them. */
+const heldValidator = () =>
+  v.object({
+    field: v.string(),
+    name: v.string(),
+    shown: v.boolean(),
+    version: v.optional(versionValidator()),
+    value: v.optional(v.any()),
+  });
+type Kept = Infer<ReturnType<typeof heldValidator>>;
+
+/** {@link Exit}, {@link Idle}: the row's control and its oldest line past the control's cut, one
+ * seek of each log whatever the row's fields; a row whose held fields logged lines before its
+ * first fold, which writes its control, answers its oldest line at term 0. */
 export const driving = query({
   get args() {
-    return { table: v.string(), rowId: v.string() };
+    return { table: v.string(), rowId: v.string(), logs: v.optional(logsValidator()) };
   },
   get returns() {
     return v.union(
       v.null(),
       v.object({
+        control: v.optional(v.id("rowControls")),
         term: v.number(),
         job: v.optional(v.string()),
         bound: v.optional(v.int64()),
         failure: v.optional(v.string()),
+        wedge: v.optional(v.string()),
         stepping: v.boolean(),
         next: v.optional(v.object({ ts: v.int64(), wake: v.optional(v.string()) })),
       }),
     );
   },
-  handler: async (ctx, { table, rowId }) => {
+  handler: async (ctx, { table, rowId, logs }) => {
     const held = await new Controls(ctx.db).row(table, rowId);
-    if (held === null) return null;
-    const first = await Log.after(ctx.db, table, rowId, Controls.through(held));
+    const first = await new Lines(ctx.db, logs).first(
+      table,
+      rowId,
+      held === null ? ORIGIN : Controls.through(held),
+    );
+    if (held === null)
+      return first === null
+        ? null
+        : {
+            term: 0,
+            stepping: false,
+            next: { ts: first.key.ts, ...(first.wake === undefined ? {} : { wake: first.wake }) },
+          };
     return {
+      control: held._id,
       term: held.term,
       ...(held.job === undefined ? {} : { job: held.job }),
       ...(typeof held.bound === "bigint" ? { bound: held.bound } : {}),
       ...(held.failure === undefined ? {} : { failure: held.failure.message }),
+      ...(held.failure?.digest === undefined ? {} : { wedge: held.failure.digest }),
       stepping: (held.moved?.length ?? 0) > 0,
       ...(first === null
         ? {}
         : {
             next: {
-              ts: Log.past(first).ts,
+              ts: first.key.ts,
               ...(first.wake === undefined ? {} : { wake: first.wake }),
             },
           }),
@@ -1257,8 +1308,11 @@ const foldedValidator = () =>
         shows: v.optional(v.literal(true)),
       }),
     ),
+    held: v.array(heldValidator()),
+    rows: v.number(),
     more: v.boolean(),
     term: v.number(),
+    control: v.optional(v.id("rowControls")),
   });
 type Folded = Infer<ReturnType<typeof foldedValidator>>;
 
@@ -1275,6 +1329,8 @@ const foldArgs = () => ({
   table: v.string(),
   rowId: v.string(),
   fields: v.array(declaredValidator()),
+  /** The row's held fields, whose lines a push logs with no control. */
+  holds: v.optional(v.array(holdValidator())),
   job: v.optional(v.string()),
   limit: v.optional(v.number()),
 });
@@ -1291,15 +1347,33 @@ export const fold = mutation({
   },
   handler: async (ctx, args): Promise<Folded> => {
     const controls = new Controls(ctx.db);
-    const [reset, control] = await Promise.all([
+    const [reset, found] = await Promise.all([
       Reset.waiting(ctx.db),
       controls.row(args.table, args.rowId),
     ]);
-    if (!reset.folds || control === null) return { fields: [], more: false, term: 0 };
+    const control =
+      found !== null || (args.holds?.length ?? 0) === 0
+        ? found
+        : await ctx.db.get(
+            "rowControls",
+            await ctx.db.insert("rowControls", { table: args.table, rowId: args.rowId, term: 0 }),
+          );
+    if (!reset.folds || control === null)
+      return {
+        fields: [],
+        held: [],
+        rows: 0,
+        more: false,
+        term: 0,
+        ...(control === null ? {} : { control: control._id }),
+      };
     const answer = await settled(ctx, args, control);
     const waits = reset.waits?.waits;
     const waiting = waits === undefined ? null : await controls.field(waits);
-    if (waiting?.table === args.table && waiting.rowId === args.rowId)
+    if (
+      (waiting?.table === args.table && waiting.rowId === args.rowId) ||
+      answer.held.some(({ field }) => field === waits)
+    )
       await Reset.wake(ctx, reset.waits);
     return answer;
   },
@@ -1371,9 +1445,56 @@ class Opening {
 const same = (a: Key, b: Key): boolean =>
   a.ts === b.ts && (a.seq === b.seq || (a.seq < 0 && b.seq < 0));
 
-/** {@link Control}, {@link Slice}: the fold of every moved field of the row through one cut, read in
- * one walk of the row's log past the last, so a record is folded in every field it wrote or in
- * none, and a field no row or step moved is never read. */
+/** {@link Settled}: a held field's flip, or an engine invariant its fold broke, as a flip carrying
+ * the lines the row's fold walked, which the narrowed slice halves; any other failure as it was. */
+const tried = (error: unknown, rows: number): unknown => {
+  const code =
+    error instanceof EmbeddedInvariantError ? "EMBEDDED_INVARIANT" : Folding.flipped(error);
+  return code === undefined ? error : new ConvexError({ code, embeddedFlip: true, rows });
+};
+
+/** {@link Slice}: a held field of the row folded through `cut` over `slice`, or, without one, over
+ * the rows its own fold reads; under `refused` its record at the cut flipped with that code. */
+const holding = async (
+  ctx: MutationCtx,
+  { table, rowId }: { table: string; rowId: string },
+  field: string,
+  { name, kind, value, rest, entry }: Handed,
+  cut: Key,
+  slice?: { rows: readonly Doc<"chunkRows">[]; more: boolean },
+  refused?: string,
+): Promise<Kept> => {
+  const folded = await new Folding(new ConvexStore(ctx)).run(
+    {
+      field,
+      table,
+      rowId,
+      name,
+      kind: ensureKind(kind),
+      ...(value === undefined ? {} : { value }),
+      rest,
+      ...(entry === undefined ? {} : { entry }),
+      cut,
+      ...(slice === undefined ? {} : { slice }),
+    },
+    undefined,
+    Folding.flip(refused),
+  );
+  return folded.kind === "folded"
+    ? {
+        field,
+        name,
+        shown: folded.shown,
+        version: folded.version,
+        ...(folded.shown ? { value: folded.value } : {}),
+      }
+    : { field, name, shown: false };
+};
+
+/** {@link Control}, {@link Slice}, {@link Cursor}: the fold of every moved field of the row through
+ * one cut, read in one walk of the row's log past the last, so a record is folded in every field it
+ * wrote or in none, and a field no row or step moved is never read; a held field folds over the
+ * chunk rows the walk read, and the cut closes where the walk read every line of its transaction. */
 const settled = async (
   ctx: MutationCtx,
   args: ObjectType<ReturnType<typeof foldArgs>>,
@@ -1386,16 +1507,26 @@ const settled = async (
     job !== undefined && control.job === job && typeof control.bound === "bigint"
       ? control.bound
       : snapshot;
+  const holds = new Map((args.holds ?? []).map((each) => [each.name, each]));
+  const logs: Logs = { logged: args.fields.length > 0, held: holds.size > 0 };
   const fields = new Opening(ctx, new Controls(ctx.db), args, snapshot);
   for (const { field, name } of control.moved ?? []) await fields.open(field, name);
   const lineage = new Lineage(ctx.db);
+  const held = new Map<string, string>();
+  const chunks = new Map<string, Map<Id<"chunkRows">, Doc<"chunkRows">>>();
+  const counted = new Map<string, Set<Id<"chunkRows">>>();
+  let through: Key | undefined;
+  let rows = 0;
   const answer = async (
     folds: readonly { ref: string; cuts: Cut[]; shows?: boolean }[],
     more: boolean,
     term: number,
+    kept: readonly Kept[] = [],
   ): Promise<Folded> => {
     const opened = fields.opened;
     return {
+      held: [...kept],
+      rows,
       fields: await Promise.all(
         opened.map(async ({ ref, name, adopted: took }) => {
           const folded = folds.find((each) => each.ref === ref);
@@ -1412,6 +1543,7 @@ const settled = async (
       ),
       more: more || opened.some((each) => each.adopted),
       term,
+      control: control._id,
     };
   };
   const stepping = async (): Promise<{ field: string; name: string }[]> => {
@@ -1441,16 +1573,28 @@ const settled = async (
     return await answer([], true, await hand(control.through === undefined ? undefined : past));
   }
   const taken = new Map<string, Logged[]>();
-  let group: { key: Key; ref: string; logged?: Logged }[] = [];
+  let group: {
+    key: Key;
+    ref: string;
+    logged?: Logged;
+    chunk?: { name: string; row: Doc<"chunkRows"> };
+  }[] = [];
   const counts = new Map<string, { rows: number; moves: boolean }>();
-  let rows = 0;
   let bytes = 0;
   let ops = 0;
-  let through: Key | undefined;
   let stopped = false;
+  let next: Key | undefined;
   const commit = (): void => {
-    for (const { key, ref, logged } of group) {
+    for (const { key, ref, logged, chunk } of group) {
       through = key;
+      if (chunk !== undefined) {
+        held.set(ref, chunk.name);
+        const read = chunks.get(ref) ?? new Map<Id<"chunkRows">, Doc<"chunkRows">>();
+        read.set(chunk.row._id, chunk.row);
+        chunks.set(ref, read);
+        rows += 1;
+        continue;
+      }
       if (logged === undefined) continue;
       taken.set(ref, [...(taken.get(ref) ?? []), logged]);
       rows += 1;
@@ -1458,32 +1602,47 @@ const settled = async (
     }
     group = [];
   };
-  for await (const doc of Log.row(ctx.db, table, rowId, past, upTo)) {
-    const key = Log.past(doc);
+  const stop = (key: Key): void => {
+    next = group[0]?.key ?? key;
+    group = [];
+    stopped = true;
+  };
+  for await (const line of new Lines(ctx.db, logs).walk(table, rowId, past, upTo)) {
+    const { key } = line;
     const first = group[0];
     if (first !== undefined && !same(first.key, key)) {
       commit();
       if (Log.full(rows, bytes, ops, limit)) {
-        stopped = true;
+        stop(key);
         break;
       }
     }
+    if (line.kind === "chunk") {
+      const read = counted.get(line.field) ?? new Set<Id<"chunkRows">>();
+      if (through !== undefined && !read.has(line.row._id) && read.size >= ROWS) {
+        stop(key);
+        break;
+      }
+      read.add(line.row._id);
+      counted.set(line.field, read);
+      group.push({ key, ref: line.field, chunk: { name: line.name, row: line.row } });
+      continue;
+    }
+    const { doc } = line;
     const opened = await fields.open(doc.field);
     if (opened === undefined || Log.order(key, opened.field.past) <= 0) {
       group.push({ key, ref: doc.field });
       continue;
     }
     if (opened.field.moving) {
-      group = [];
-      stopped = true;
+      stop(key);
       break;
     }
     const logged = Log.decode(doc);
     const unshown = !(await opened.field.knows(logged));
     const count = counts.get(doc.field) ?? { rows: 0, moves: false };
     if (count.rows > 0 && unshown && !count.moves) {
-      group = [];
-      stopped = true;
+      stop(key);
       break;
     }
     counts.set(doc.field, { rows: count.rows + 1, moves: count.moves || unshown });
@@ -1491,11 +1650,12 @@ const settled = async (
     group.push({ key, ref: doc.field, logged });
   }
   if (!stopped) commit();
-  if (through === undefined) {
+  const cut = through;
+  if (cut === undefined) {
     const steps = fields.opened.filter(({ field }) => field.moving || field.burying);
     if (steps.length === 0) {
-      if ((control.moved?.length ?? 0) > 0)
-        await ctx.db.patch("rowControls", control._id, { moved: undefined });
+      if ((control.moved?.length ?? 0) > 0 || control.narrowed !== undefined)
+        await ctx.db.patch("rowControls", control._id, { moved: undefined, narrowed: undefined });
       return await answer([], false, control.term);
     }
     for (const { field } of steps)
@@ -1510,11 +1670,29 @@ const settled = async (
     const { cuts, shows } = await field.fold(ctx.db, slice, true);
     folds.push({ ref, cuts, shows });
   }
-  const term = await hand(through);
-  return await answer(folds, true, term);
+  const more = stopped || upTo < snapshot;
+  const folded: Kept[] = [];
+  for (const [ref, name] of held) {
+    const hold = holds.get(name);
+    if (hold === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", `a chunk row of ${table} names no held field`);
+    const read = [...(chunks.get(ref)?.values() ?? [])].sort((a, b) =>
+      Log.order(Log.past(a), Log.past(b)),
+    );
+    folded.push(
+      await holding(ctx, args, ref, hold, cut, { rows: read, more }).catch((error: unknown) => {
+        throw tried(error, rows);
+      }),
+    );
+  }
+  const closed = next === undefined || next.ts !== cut.ts;
+  const term = await hand(closed ? { ts: cut.ts, seq: Log.CLOSED } : cut);
+  return await answer(folds, true, term, folded);
 };
 
-/** {@link Control}, {@link Shown}: the link a fold handed, and each field's shown digest. */
+/** {@link Control}, {@link Shown}, {@link Holding}: the link a fold handed, the slice it narrows to
+ * where it narrows a failed fold, and each field's shown digest; the row's control by the id the
+ * fold or the settle's read of it answered, read by its row only where none did. */
 export const hand = mutation({
   get args() {
     return {
@@ -1523,15 +1701,21 @@ export const hand = mutation({
       term: v.number(),
       job: v.string(),
       digests: v.array(v.object({ field: v.string(), digest: v.string() })),
+      narrowed: v.optional(v.number()),
+      control: v.optional(v.id("rowControls")),
     };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { table, rowId, term, job, digests }) => {
-    const held = await new Controls(ctx.db).row(table, rowId);
-    if (held !== null)
-      await ctx.db.patch("rowControls", held._id, { term, job, bound: ctx.db.vars.commitTs });
+  handler: async (ctx, { table, rowId, term, job, digests, narrowed, control }) => {
+    const held =
+      control === undefined
+        ? await new Controls(ctx.db).row(table, rowId)
+        : await ctx.db.get("rowControls", control);
+    const link = { term, job, bound: ctx.db.vars.commitTs, narrowed };
+    if (held !== null) await ctx.db.patch("rowControls", held._id, link);
+    else if (narrowed !== undefined) await ctx.db.insert("rowControls", { table, rowId, ...link });
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
     for (const { field, digest } of digests) await writing.shown(field, digest);
     return null;
@@ -1539,37 +1723,56 @@ export const hand = mutation({
 });
 
 /** {@link Unshown}, {@link Answered}, {@link Split}: the row's oldest unfolded record flipped in
- * every field it wrote. */
+ * every field it wrote, the held fields handed folded at its key under `refused` in the same call
+ * (fields/merge.yaml, Cut), each answered for the settle's patch of the row. */
 export const flip = mutation({
   get args() {
     return {
       table: v.string(),
       rowId: v.string(),
       fields: v.array(v.object({ name: v.string(), kind: v.any() })),
+      holds: v.optional(v.array(holdValidator())),
+      logs: v.optional(logsValidator()),
+      refused: v.optional(v.string()),
       term: v.number(),
     };
   },
   get returns() {
-    return v.boolean();
+    return v.object({ flipped: v.boolean(), held: v.array(heldValidator()) });
   },
-  handler: async (ctx, { table, rowId, fields, term }) => {
-    if (!(await Reset.waiting(ctx.db)).folds) return false;
+  handler: async (ctx, { table, rowId, fields, holds, logs, refused, term }) => {
+    const none = { flipped: false, held: [] };
+    if (!(await Reset.waiting(ctx.db)).folds) return none;
     const controls = new Controls(ctx.db);
     const control = await controls.row(table, rowId);
-    if (control?.term !== term) return false;
+    if (control?.term !== term) return none;
     const kinds = new Map(fields.map(({ name, kind }) => [name, kind]));
     const snapshot = ctx.meta.getSnapshotTs();
     const next = [];
+    const held = new Map<string, string>();
     let oldest: Key | undefined;
-    for await (const doc of Log.row(ctx.db, table, rowId, Controls.through(control), snapshot)) {
-      const key = Log.past(doc);
+    let end: Key | undefined;
+    for await (const line of new Lines(ctx.db, logs).walk(
+      table,
+      rowId,
+      Controls.through(control),
+      snapshot,
+    )) {
+      const { key } = line;
       if (oldest !== undefined && !same(oldest, key)) break;
+      end = key;
+      if (line.kind === "chunk") {
+        oldest ??= key;
+        held.set(line.field, line.name);
+        continue;
+      }
+      const { doc } = line;
       const name = (await controls.field(doc.field))?.name;
       const kind = name === undefined ? undefined : kinds.get(name);
       if (kind === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `a log row of ${table} names no field`);
       const opened = await Field.open(ctx.db, doc.field, kind, snapshot);
-      if (opened.moving) return false;
+      if (opened.moving) return none;
       if (Log.order(key, opened.past) <= 0) continue;
       oldest ??= key;
       next.push({ field: doc.field, opened, doc });
@@ -1586,7 +1789,21 @@ export const flip = mutation({
       await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
       flipped = true;
     }
-    return flipped;
+    const handed = new Map((holds ?? []).map((each) => [each.name, each]));
+    const folded: Kept[] = [];
+    for (const [field, name] of end === undefined ? [] : held) {
+      const hold = handed.get(name);
+      if (hold === undefined || end === undefined) continue;
+      folded.push(
+        await holding(ctx, { table, rowId }, field, hold, end, undefined, refused).catch(
+          (error: unknown) => {
+            throw tried(error, 1);
+          },
+        ),
+      );
+      flipped = true;
+    }
+    return { flipped, held: folded };
   },
 });
 
@@ -1613,17 +1830,19 @@ export const collect = mutation({
  * waiting on a field of the row woken to pass its rows. */
 export const wedge = mutation({
   get args() {
-    return { table: v.string(), rowId: v.string(), message: v.string() };
+    return { table: v.string(), rowId: v.string(), message: v.string(), digest: v.string() };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { table, rowId, message }) => {
+  handler: async (ctx, { table, rowId, message, digest }) => {
     const reset = await Reset.waiting(ctx.db);
     if (!reset.folds) return null;
     const controls = new Controls(ctx.db);
     const held = await controls.row(table, rowId);
-    if (held !== null)
+    const failure = { code: "EMBEDDED_INVARIANT", message, digest };
+    if (held === null) await ctx.db.insert("rowControls", { table, rowId, term: 0, failure });
+    else
       await ctx.db.replace("rowControls", held._id, {
         ...cleared(
           held,
@@ -1631,7 +1850,7 @@ export const wedge = mutation({
           held.through === undefined ? undefined : Controls.through(held),
           held.moved ?? [],
         ),
-        failure: { code: "EMBEDDED_INVARIANT", message },
+        failure,
       });
     const waits = reset.waits?.waits;
     const waiting = waits === undefined ? null : await controls.field(waits);

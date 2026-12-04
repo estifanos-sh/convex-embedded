@@ -71,6 +71,7 @@ import {
   HELDS,
   type Held,
   NOTE,
+  TEXTS,
   type Viewable,
   mirrored,
   GLOSSES,
@@ -97,6 +98,10 @@ const REMINT = `${Transport.MODULE}/_settle:remint`;
 const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The other replica of the `behind` shape, whose appends land under the device's records. */
 const OTHER = "e2".repeat(16);
+/** The `pair` shape's text once a hosted write grew it, and what the other device's record adds
+ * over it: together past a document's 1 MiB, each alone within it. */
+const GROWN = 600_000;
+const ADDED = 500_000;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 /** Past {@link JOBS}, the most job runs a settle takes a row its pushes left logged: its row's
@@ -140,7 +145,8 @@ interface Sent {
     | "rank"
     | "child"
     | "mirror"
-    | "twin";
+    | "twin"
+    | "jot";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -193,7 +199,8 @@ class Stop {
 }
 
 /** A viewed field's value on a row holding no key for it. */
-const blank = (field: Viewable): Value => (field === NOTE ? "" : EMPTY[field]);
+const EMPTIES = new Map<string, Value>(Object.entries(EMPTY));
+const blank = (field: Viewable): Value => EMPTIES.get(field) ?? "";
 const buffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 const queried = (ctx: Ctx): ConvexReads => Reflect.construct(ConvexReads, [ctx]);
 const message = (error: unknown): string =>
@@ -1666,21 +1673,24 @@ export class Replay {
         // A settle whose write of the row a validator refuses (a deploy's, since reverted) fails
         // its fold, and its settle narrows the slice (docs/spec/fields/log.yaml, Slice): until
         // the next fold, no fold holds a push's or hosted run's own row.
-        const narrowed = (): unknown =>
-          this.#store.docs("chunkHeads").find((each) => each.field === other.ref)?.narrowed;
-        this.#store.validator = (table, doc) =>
-          table === App.TABLE &&
-          doc.key === key &&
-          Values.text(Values.get(Registry.value(doc.props ?? null), "a")) === "p"
-            ? "Value does not match validator."
-            : undefined;
-        for (let steps = 0; narrowed() === undefined; steps += 1) {
-          if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props narrowed`);
+        let refused = 0;
+        this.#store.validator = (table, doc) => {
+          if (
+            table !== App.TABLE ||
+            doc.key !== key ||
+            Values.text(Values.get(Registry.value(doc.props ?? null), "a")) !== "p"
+          )
+            return undefined;
+          refused += 1;
+          return "Value does not match validator.";
+        };
+        for (let steps = 0; refused === 0; steps += 1) {
+          if (steps >= JOBS_A_ROW) this.#fail("threw", `no settle of ${key}'s props failed`);
           const failed = await this.#registry.step();
           if (failed !== undefined) this.#fail("threw", `a settle failed whole: ${failed}`);
         }
         this.#store.validator = undefined;
-        this.#say(`${key}'s props: a failed fold narrowed its slice to ${String(narrowed())}`);
+        this.#say(`${key}'s props: a failed fold narrowed its settle`);
         await this.#push(
           [
             this.#sent(
@@ -3090,13 +3100,22 @@ export class Replay {
           await edit(refused, 0);
           await edit(wedged, 1);
           const put = await this.#put(logged, 2);
-          const ref = Lineage.ref(App.TABLE, this.#ids.get(wedged) ?? "", "body");
-          const head = this.#store.docs("chunkHeads").find((each) => each.field === ref);
-          if (head === undefined) this.#fail("threw", `no control holds ${wedged}'s text`);
+          const rowId = this.#ids.get(wedged) ?? "";
+          const ref = Lineage.ref(App.TABLE, rowId, "body");
+          if (!this.#store.docs("chunkHeads").some((each) => each.field === ref))
+            this.#fail("threw", `no control holds ${wedged}'s text`);
+          const control = this.#store
+            .docs("rowControls")
+            .find((each) => each.table === App.TABLE && each.rowId === rowId);
+          const failure = {
+            code: "EMBEDDED_INVARIANT",
+            message: "fold",
+            digest: CURRENT_WIRE_CONTRACT_ID,
+          };
           await this.#store.write(async (ctx) => {
-            await ctx.db.patch("chunkHeads", head._id, {
-              wedge: { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID },
-            });
+            if (control === undefined)
+              await ctx.db.insert("rowControls", { table: App.TABLE, rowId, term: 0, failure });
+            else await ctx.db.patch("rowControls", control._id, { failure });
             const stamp = await ctx.db.query("contracts").first();
             if (stamp === null) this.#fail("threw", "no call stamped the state");
             await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
@@ -3471,6 +3490,113 @@ export class Replay {
   }
 
   /**
+   * The `pair` shape (docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Settled): one
+   * row's two held texts, `body` and {@link NOTE}. Another device views the row, then a hosted
+   * write grows `body` to `GROWN` characters; that device's `jot`, viewing `body` as it was,
+   * appends `ADDED` more and writes `note`, both unread, so its push logs them for the settle. Its
+   * fold finds `body` past a document's bytes and flips the record there, which must flip it in
+   * `note` as well. The row is read after every job and push; a read where one text holds the
+   * record's characters and the other does not counts under its class.
+   */
+  async pair(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const read = (where: string): void => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the pair row ${key} is gone`);
+        const body = Values.text(Registry.value(doc.body ?? ""));
+        const note = Values.text(Registry.value(doc.note ?? ""));
+        const holds = body.includes("b");
+        reads += 1;
+        if (note.includes("b") === holds) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(where, `body of ${body.length} characters holding b: ${holds}, note "${note}"`);
+      };
+      const settle = async (): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the pair row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          read(`deployment after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const text = await this.#view(key, "body", new Map(), new Map(), OTHER);
+          const note = await this.#view(key, NOTE, new Map(), new Map(), OTHER);
+          const was = Values.text(await text.field.render());
+          await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+          this.#say(
+            `the first jot left ${this.#store.docs("chunkRows").length} chunk row(s) unfolded`,
+          );
+          read("deployment after the first push");
+          const value = `${was}${"b".repeat(ADDED)}`;
+          const record = this.#sent(
+            "jot",
+            { id, body: value, note: "b" },
+            0,
+            key,
+            false,
+            [
+              { ...(await this.#held(text, "body", value, 0)), argument: "body" },
+              { ...(await this.#held(note, NOTE, "b", 0)), argument: NOTE },
+            ],
+            undefined,
+            () => undefined,
+          );
+          await this.#push([record], OTHER);
+          read("deployment after push");
+          await settle();
+          read("deployment settled");
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
+   * viewed as the deployment settled it. */
+  async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
+    const id = this.#ids.get(key);
+    if (id === undefined) this.#fail("threw", `the device holds no id for ${key}`);
+    this.#counter += 1;
+    const counter = this.#counter;
+    const values: Record<string, string> = {};
+    const held: HeldSent[] = [];
+    for (const field of written) {
+      const name = [...this.#app.kinds.keys()].find((each) => each === field);
+      if (name === undefined) this.#fail("threw", `jot names no held text ${field}`);
+      const viewed = await this.#view(key, name, new Map(), new Map());
+      const value = `${Values.text(await viewed.field.render())}${typing}`;
+      values[field] = value;
+      held.push({ ...(await this.#held(viewed, name, value, counter)), argument: field });
+    }
+    return this.#sent("jot", { id, ...values }, counter, key, false, held, undefined, (model) => {
+      const row = model.get(key);
+      if (row !== undefined) model.set(key, { ...row, ...values });
+    });
+  }
+
+  /**
    * A `twin` record appending `typing` to each rich text of `key`'s row that `texts` names, leaving
    * the text it names: its device's row a field, each inserting the character after the field's
    * last over every row its log holds, and its run patching the row by its id unread with the
@@ -3540,13 +3666,14 @@ export class Replay {
    * writing the first field alone, then after one writing all `f`, each over a row the record
    * before started and settled.
    */
-  async seeks(f: number): Promise<Seeks> {
+  async seeks(f: number, held = false): Promise<Seeks> {
     return await this.#quiet(async () => {
       const key = this.#key();
-      const fields = ["rich", "gloss", ...GLOSSES].slice(0, f);
+      const fields = (held ? ["body", NOTE, ...TEXTS] : ["rich", "gloss", ...GLOSSES]).slice(0, f);
       const device = new Typed();
       const texts = new Map(fields.map((field) => [field, ""]));
-      const append = (written: readonly string[], typing: string): Sent => {
+      const append = async (written: readonly string[], typing: string): Promise<Sent> => {
+        if (held) return await this.#jot(key, written, typing);
         const next = new Map(
           written.map((field) => [field, `${texts.get(field) ?? ""}${typing}`] as const),
         );
@@ -3583,11 +3710,11 @@ export class Replay {
             }),
           ]);
           await this.#settle();
-          await this.#push([append(fields, "a")]);
+          await this.#push([await append(fields, "a")]);
           await this.#settle();
-          await this.#push([append(fields.slice(0, 1), "b")]);
+          await this.#push([await append(fields.slice(0, 1), "b")]);
           one = await spent();
-          await this.#push([append(fields, "c")]);
+          await this.#push([await append(fields, "c")]);
           all = await spent();
         });
       } catch (error) {
@@ -3917,6 +4044,7 @@ export class Replay {
       record.name === "born" ||
       record.name === "put" ||
       record.name === "twin" ||
+      record.name === "jot" ||
       record.name === "parent"
     )
       return {};

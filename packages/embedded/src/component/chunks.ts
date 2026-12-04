@@ -8,7 +8,7 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { EmbeddedInvariantError, hostedError, inadmissible } from "../lib/error";
+import { EmbeddedInvariantError, inadmissible } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
 import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
@@ -43,6 +43,8 @@ import type {
   Holding,
   Hosted as HostedLaw,
   Isolated,
+  Settled,
+  Slice,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
@@ -69,6 +71,7 @@ const rowValidator = () =>
   v.object({
     field: v.string(),
     rowId: v.string(),
+    name: v.string(),
     records: v.bytes(),
     last: v.number(),
     /** Its key in its transaction: the counter of the call's first record it holds plus one
@@ -111,7 +114,6 @@ const askedValidator = () => ({
   value: v.optional(v.any()),
   rest: v.number(),
   entry: v.optional(versionValidator()),
-  job: v.optional(v.string()),
   own: v.optional(v.array(ownedValidator())),
 });
 
@@ -195,13 +197,6 @@ const shipped = (
   status: answer.status ?? null,
   ...(answer.raw === undefined ? {} : { raw: answer.raw }),
 });
-
-const cursorValidator = () =>
-  v.object({
-    ts: v.int64(),
-    seq: v.number(),
-    through: v.optional(v.number()),
-  });
 
 /** `S`'s documents on the caller's (stale) snapshot. */
 export const check = query({
@@ -330,32 +325,6 @@ export const log = mutation({
   },
 });
 
-export const driving = query({
-  get args() {
-    return { field: v.string() };
-  },
-  get returns() {
-    return v.object({
-      control: v.optional(
-        v.object({
-          job: v.optional(v.string()),
-          bound: v.optional(v.int64()),
-          cursor: cursorValidator(),
-          table: v.string(),
-          rowId: v.string(),
-          name: v.string(),
-          wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
-        }),
-      ),
-      oldest: v.optional(
-        v.object({ ts: v.int64(), seq: v.number(), wake: v.optional(v.string()) }),
-      ),
-      snapshot: v.int64(),
-    });
-  },
-  handler: (ctx, args) => new Answers(new ConvexReads(ctx)).driving(args.field),
-});
-
 const foldedValidator = () =>
   v.union(
     v.object({ kind: v.literal("idle") }),
@@ -389,54 +358,35 @@ const heldValidator = () =>
   );
 type Held = Infer<ReturnType<typeof heldValidator>>;
 
-/** {@link Isolated}: a slice of one record folds in a nested call of its own, and an invariant it
- * breaks there flips the record in this one. {@link Folded}: none once a reset's clearing began. */
+/** {@link Slice}: a held field's fold of its own, the collection of a gone row's field; a row's
+ * settle folds its held fields in its one call (`fields.fold`, `fields.flip`). Through `cut`, or,
+ * under `refused`, its record at the cut flipped with that code ({@link Settled}); an engine
+ * invariant the fold breaks crosses as a flip of `EMBEDDED_INVARIANT` ({@link Isolated}).
+ * {@link Folded}: none once a reset's clearing began. */
 export const fold = mutation({
   get args() {
-    return askedValidator();
+    return {
+      ...askedValidator(),
+      cut: v.optional(v.object({ ts: v.int64(), seq: v.number() })),
+      refused: v.optional(v.string()),
+    };
   },
   get returns() {
     return foldedValidator();
   },
-  handler: async (ctx, args): Promise<Answer> => {
+  handler: async (ctx, { refused, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
-    const asked = { ...args, kind: ensureKind(args.kind) };
-    const store = new ConvexStore(ctx);
-    const control = await store.head(asked.field);
-    const folding = new Folding(store);
-    let answer: Answer;
-    if (control?.narrowed === 1) {
-      const attempted: Answer | undefined = await ctx
-        .runMutation(internal.chunks.attempt, args)
-        .catch((error: unknown) => {
-          if (Folding.broken(error) === undefined) throw error;
-          return undefined;
-        });
-      answer = attempted ?? (await folding.run(asked, control, "invariant"));
-    } else answer = await folding.run(asked, control);
+    const folding = new Folding(new ConvexStore(ctx));
+    const answer = await folding
+      .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folding.flip(refused))
+      .catch((error: unknown) => {
+        if (error instanceof EmbeddedInvariantError)
+          throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
+        throw error;
+      });
     await Reset.wake(ctx, reset.waits);
     return answer;
-  },
-});
-
-/** {@link Isolated}: the fold of a slice of one record, an invariant it breaks thrown as its code,
- * which crosses the call. */
-export const attempt = internalMutation({
-  get args() {
-    return askedValidator();
-  },
-  get returns() {
-    return foldedValidator();
-  },
-  handler: async (ctx, args): Promise<Answer> => {
-    try {
-      return await new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) });
-    } catch (error) {
-      if (error instanceof EmbeddedInvariantError)
-        throw hostedError("EMBEDDED_INVARIANT", error.message);
-      throw error;
-    }
   },
 });
 
@@ -452,7 +402,8 @@ export const attempt = internalMutation({
  * and the log rows of the fields it did not hold, as their call logs them (`logged`, each), and
  * refuses, rolled back with every write it made, where they would leave the transaction less than
  * `keep` written or a patched row past a document's bytes, the push then logging every field for
- * the settle ({@link Replay}). */
+ * the settle ({@link Replay}); so too where it held the call's records in one held field of a row
+ * and not in another, so a row's held fields hold a record all or none (fields/merge.yaml, Cut). */
 export const hold = mutation({
   get args() {
     return {
@@ -536,6 +487,7 @@ export const hold = mutation({
     const ready = new Map<string, number | undefined>();
     const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
     const adoptions = new Adoptions(store);
+    const holds = new Map<string, { held: boolean; left: boolean }>();
     for (const {
       answer,
       stood,
@@ -562,6 +514,8 @@ export const hold = mutation({
       const folding = new Folding(store);
       const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
       const held = folding.held;
+      const row = holds.get(asked.rowId) ?? { held: false, left: false };
+      holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
       const reached =
         answer !== undefined &&
         folded.kind === "folded" &&
@@ -625,6 +579,8 @@ export const hold = mutation({
         chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }
+    if ([...holds.values()].some((row) => row.held && row.left))
+      throw new ConvexError({ embeddedUnheld: true });
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
     await new Meter(ctx).hold({
@@ -632,28 +588,6 @@ export const hold = mutation({
       documentsWritten: patched.documents + left.documents + keep.documents,
     });
     return Paged.encode(answers);
-  },
-});
-
-/** A fold that failed narrows the field's next slice by half, down to one record, which the next
- * fold then flips `limitExceeded` (build4.md §4, build5.md §8); one no record ends wedges the
- * field under the deployment's pair, answered `null`; none once a reset's clearing began ({@link Folded}). */
-export const narrow = mutation({
-  get args() {
-    return { ...askedValidator(), code: v.string(), digest: v.string() };
-  },
-  get returns() {
-    return v.union(v.null(), v.number());
-  },
-  handler: async (ctx, { code, digest, ...asked }) => {
-    const reset = await Reset.settles(ctx.db, asked.field);
-    if (!reset.folds) return null;
-    const narrowed = await new Folding(new ConvexStore(ctx)).narrow(
-      { ...asked, kind: ensureKind(asked.kind) },
-      { code, digest },
-    );
-    await Reset.wake(ctx, reset.waits);
-    return narrowed;
   },
 });
 

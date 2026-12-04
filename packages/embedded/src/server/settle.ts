@@ -18,7 +18,9 @@ import {
   type Value,
 } from "convex/values";
 
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { Meter } from "../component/meter";
+import { sameVersion, type Version } from "../component/chunked/version";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
@@ -29,7 +31,10 @@ import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import { bounded } from "./capture";
 import { Folds } from "./folds";
+import type { Logs } from "../component/sequenced/lines";
 import { HeldKind } from "./held";
+import { entryOf, shows, valueOf } from "./settles";
+import type { Kind } from "../sequence/schema";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Settles } from "./settles";
@@ -46,10 +51,13 @@ import type {
   Seeded,
   Settled,
   Shown,
+  Slice,
   Snapshot,
   Unmoved,
   Wedged,
+  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
@@ -57,12 +65,17 @@ import type { Minted } from "../../../../docs/spec/sync/reset.md";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
+/** `rest`: the rows of the same wake past this job's, which it hands on in place of settling any
+ * ({@link Woken}); `code`: the flip a narrowed fold of the row's held fields threw, which the flip
+ * it narrows to takes ({@link Settled}). */
 const settleArgs = () => ({
   table: v.string(),
   rowId: v.string(),
+  rest: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
   failure: v.optional(v.string()),
+  code: v.optional(v.string()),
   entered: v.optional(v.literal(true)),
 });
 const foldArgs = () => ({
@@ -70,6 +83,7 @@ const foldArgs = () => ({
   rowId: v.string(),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
+  code: v.optional(v.string()),
   entered: v.optional(v.literal(true)),
 });
 const foldReturns = () =>
@@ -81,6 +95,7 @@ const foldReturns = () =>
       more: v.boolean(),
       term: v.number(),
       digests: v.array(v.object({ field: v.string(), digest: v.string() })),
+      control: v.optional(v.string()),
     }),
   );
 type Folded = Infer<ReturnType<typeof foldReturns>>;
@@ -114,6 +129,13 @@ const HELD: Partial<Usage> = {
 /** {@link Settled} */
 const NARROWED = 1024;
 const FLIP = 0;
+/** {@link Settled}, {@link Wedged}: the code a held field's record takes when a narrowed fold that
+ * named no flip narrows to it, a Convex limit it failed on, and the flip the row's write carrying a
+ * held field's value throws where it fails, which narrows the row's slice. */
+const LIMIT = "EMBEDDED_INADMISSIBLE";
+/** {@link Wedged}: the wedge pair a failed settle records on its row's control, which every settle
+ * under it exits on until a deploy changes it. */
+const WEDGE = CURRENT_WIRE_CONTRACT_ID;
 
 /** {@link Settled}, {@link Exit} */
 export class Settle {
@@ -143,10 +165,11 @@ export class Settle {
   /** {@link Adopted}, {@link Control}, {@link Unmoved} */
   readonly fold: RegisteredMutation<"internal", Asked, Promise<Folded>>;
 
-  /** {@link Exit}, {@link Wedged}: one settle of a row's field-log fields. */
+  /** {@link Exit}, {@link Wedged}, {@link Woken}: one settle of a row's collaborative fields, or
+   * the hand-on of a wake's many rows. */
   readonly run: RegisteredMutation<"internal", Settling, Promise<null>>;
 
-  /** The settle of the fields held as chunks. */
+  /** A push's reads of the fields held as chunks. */
   readonly folds: Folds;
 
   /** {@link Minted}: one step of a reset's minting of the rows again. */
@@ -180,9 +203,15 @@ export class Settle {
         ctx: GenericQueryCtx<GenericDataModel>,
         { table, rowId, at, job: self, term, entered, flip },
       ): Promise<Driving> => {
-        const control = await ctx.runQuery(component.fields.driving, { table, rowId });
-        if (control === null) return { exit: false };
-        const { term: held, job, bound, stepping, next } = control;
+        const control = await ctx.runQuery(component.fields.driving, {
+          table,
+          rowId,
+          logs: Settle.#logs(installation, table),
+        });
+        if (control === null)
+          return ctx.meta.getSnapshotTs() >= at ? { exit: true } : { exit: false, term: 0 };
+        const { term: held, job, bound, stepping, next, wedge } = control;
+        if (wedge === WEDGE) return { exit: true };
         const live = async (named: string | undefined): Promise<boolean> => {
           const id =
             named === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", named);
@@ -215,7 +244,10 @@ export class Settle {
       get returns() {
         return foldReturns();
       },
-      handler: async (ctx: Ctx, { table, rowId, term: asked, limit, entered }): Promise<Folded> => {
+      handler: async (
+        ctx: Ctx,
+        { table, rowId, term: asked, limit, code, entered },
+      ): Promise<Folded> => {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) throw hostedError("EMBEDDED_INVARIANT", "a settle runs only as a job");
         const view = await ctx.runQuery(
@@ -236,19 +268,33 @@ export class Settle {
         const fields = [...(declared ?? [])].flatMap(([name, kind]) =>
           HeldKind.decode(kind) === undefined ? [{ name, kind }] : [],
         );
+        const holding = [...(declared ?? [])].flatMap(([name, kind]) =>
+          HeldKind.decode(kind) === undefined
+            ? []
+            : [{ field: Lineage.ref(table, rowId, name), name, kind }],
+        );
+        const logs = Settle.#logs(installation, table);
+        const id = ctx.db.normalizeId(table, rowId);
         if (limit === FLIP && asked !== undefined) {
-          const control = await ctx.runQuery(component.fields.driving, { table, rowId });
+          const control = await ctx.runQuery(component.fields.driving, { table, rowId, logs });
           if (asked === control?.term) {
+            const stored = id === null ? null : await ctx.db.get(table, id);
             const flipped = await ctx.runMutation(component.fields.flip, {
               table,
               rowId,
               fields,
+              ...(stored === null ? {} : { holds: Settle.#holds(stored, holding).holds }),
+              logs,
+              refused: code ?? LIMIT,
               term: asked,
             });
-            return { kind: "flipped", flipped, term: asked };
+            if (stored !== null && id !== null) {
+              const patch = Settle.#shown(stored, flipped.held, holding);
+              if (Object.keys(patch).length > 0) await ctx.db.patch(table, id, patch);
+            }
+            return { kind: "flipped", flipped: flipped.flipped, term: asked };
           }
         }
-        const id = ctx.db.normalizeId(table, rowId);
         const judged: GenericDocument | undefined = view.row;
         let row = id === null ? null : (judged ?? (await ctx.db.get(table, id)));
         if (id === null || row === null) {
@@ -263,13 +309,40 @@ export class Settle {
               },
             ]),
           });
-          return { kind: "folded", more: false, term: 0, digests: [] };
+          let more = false;
+          const { id: lineage } = await new Lineages(ctx, installation).row(
+            table,
+            rowId,
+            undefined,
+          );
+          const orphans = [
+            ...holding,
+            ...(lineage === rowId
+              ? []
+              : holding.map((each) => ({
+                  ...each,
+                  field: Lineage.ref(table, lineage, each.name),
+                }))),
+          ];
+          for (const { field, name, kind } of orphans) {
+            const orphaned = await ctx.runMutation(component.chunks.fold, {
+              field,
+              table,
+              rowId,
+              name,
+              kind,
+              rest: 0,
+            });
+            more ||= orphaned.kind === "collected" && orphaned.more;
+          }
+          return { kind: "folded", more, term: 0, digests: [] };
         }
         const lineages = new Lineages(ctx, installation);
         const held = fields.map((each) => {
           const value = fieldValue(row ?? {}, each.name);
           return { ...each, value, seen: hashValue(Domain.PLAIN, value ?? null) };
         });
+        const handed = Settle.#holds(row, holding);
         const folded = await ctx.runMutation(component.fields.fold, {
           table,
           rowId,
@@ -282,11 +355,15 @@ export class Settle {
               heads: lineages.placed(table, name, value).ids,
             },
           })),
+          ...(handed.holds.length === 0 ? {} : { holds: handed.holds }),
           job,
           ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
         });
         for (const { cuts, named } of folded.fields) lineages.answered(cuts, named);
-        if (folded.fields.some(({ shows, adopted }) => shows === true || adopted === true)) {
+        if (
+          folded.held.length > 0 ||
+          folded.fields.some(({ shows, adopted }) => shows === true || adopted === true)
+        ) {
           row = await ctx.db.get(table, id);
           if (row === null)
             throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} is gone since`);
@@ -295,7 +372,17 @@ export class Settle {
           ))
             if (hashValue(Domain.PLAIN, fieldValue(row, name) ?? null) !== seen)
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
+          for (const { name } of folded.held) {
+            const read = handed.seen.get(name);
+            if (
+              read === undefined ||
+              hashValue(Domain.PLAIN, fieldValue(row, name) ?? null) !== read.seen ||
+              !sameVersion(entryOf(row, name), read.entry)
+            )
+              throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
+          }
         }
+        const shown = Settle.#shown(row, folded.held, holding);
         const digests = await Settle.#render(
           ctx,
           lineages,
@@ -308,8 +395,19 @@ export class Settle {
               ? []
               : [{ field, name, value: read.value, seen: read.seen, cuts }];
           }),
-        );
-        return { kind: "folded", more: folded.more, term: folded.term, digests };
+          shown,
+        ).catch((error: unknown) => {
+          throw Object.keys(shown).length === 0
+            ? error
+            : new ConvexError({ code: LIMIT, embeddedFlip: true, rows: folded.rows });
+        });
+        return {
+          kind: "folded",
+          more: folded.more,
+          term: folded.term,
+          digests,
+          ...(folded.control === undefined ? {} : { control: folded.control }),
+        };
       },
     });
     this.run = internalMutationGeneric({
@@ -319,13 +417,19 @@ export class Settle {
       get returns() {
         return v.null();
       },
-      handler: async (ctx: Ctx, { table, rowId, term, limit, failure, entered }) => {
+      handler: async (ctx: Ctx, { table, rowId, rest, term, limit, failure, code, entered }) => {
+        if (rest !== undefined && rest.length > 0) {
+          await new Settles(ctx.scheduler).hand([{ table, rowId }, ...rest]);
+          return null;
+        }
         const again = async (
           next: number | undefined,
           at: number,
           failed?: string,
           digests: { field: string; digest: string }[] = [],
           enter?: true,
+          flip?: string,
+          control?: string,
         ): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
@@ -336,10 +440,19 @@ export class Settle {
               term: at,
               ...(next === undefined ? {} : { limit: next }),
               ...(failed === undefined ? {} : { failure: failed }),
+              ...(flip === undefined ? {} : { code: flip }),
               ...(enter === undefined ? {} : { entered: enter }),
             },
           );
-          await ctx.runMutation(component.fields.hand, { table, rowId, term: at, job, digests });
+          await ctx.runMutation(component.fields.hand, {
+            table,
+            rowId,
+            term: at,
+            job,
+            digests,
+            ...(next === undefined ? {} : { narrowed: next }),
+            ...(control === undefined ? {} : { control }),
+          });
         };
         let folded: Folded;
         try {
@@ -353,6 +466,7 @@ export class Settle {
               rowId,
               ...(term === undefined ? {} : { term }),
               ...(limit === undefined ? {} : { limit }),
+              ...(code === undefined ? {} : { code }),
               ...(entered === undefined ? {} : { entered }),
             },
             { transactionLimits: limits },
@@ -360,18 +474,27 @@ export class Settle {
           if (folded.kind === "flipped" && !folded.flipped)
             throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");
         } catch (error) {
-          const control = await ctx.runQuery(component.fields.driving, { table, rowId });
+          const control = await ctx.runQuery(component.fields.driving, {
+            table,
+            rowId,
+            logs: Settle.#logs(installation, table),
+          });
           if (Settle.#code(error) === EMBEDDED_SNAPSHOT_STALE) {
-            await again(limit, control?.term ?? 0, undefined, [], true);
+            await again(limit, control?.term ?? 0, undefined, [], true, code, control?.control);
             return null;
           }
           const flipping = limit === FLIP && term !== undefined && term === control?.term;
           const faulted = !flipping && (await Settle.#faulted(ctx, error));
           if (faulted) {
+            const tried = Settle.#rows(error);
             await again(
-              limit === undefined ? NARROWED : Math.floor(limit / 2),
+              Math.floor(Math.min(limit ?? 2 * NARROWED, tried ?? Number.POSITIVE_INFINITY) / 2),
               control?.term ?? 0,
               errorMessage(error),
+              [],
+              undefined,
+              Settle.#flipped(error) ?? code,
+              control?.control,
             );
             return null;
           }
@@ -379,6 +502,7 @@ export class Settle {
             table,
             rowId,
             message: errorMessage(error),
+            digest: WEDGE,
           });
           return null;
         }
@@ -393,6 +517,9 @@ export class Settle {
             folded.term,
             undefined,
             folded.digests,
+            undefined,
+            undefined,
+            folded.control,
           );
         return null;
       },
@@ -401,9 +528,94 @@ export class Settle {
 
   /** {@link Settled}, {@link Wedged} */
   static async #faulted(this: void, ctx: Ctx, error: unknown): Promise<boolean> {
+    if (Settle.#flipped(error) !== undefined) return true;
     if (Meter.timed(error) || (await new Meter(ctx).refuse(error)) !== undefined) return true;
     const code = Settle.#code(error);
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
+  }
+
+  /** {@link Settled}: the lines a fold whose flip threw walked. */
+  static #rows(this: void, error: unknown): number | undefined {
+    if (!(error instanceof ConvexError)) return undefined;
+    const data: unknown = error.data;
+    if (typeof data !== "object" || data === null) return undefined;
+    const rows: unknown = Reflect.get(data, "rows");
+    return typeof rows === "number" ? rows : undefined;
+  }
+
+  /** {@link Settled}: the code of the flip a held field's fold threw, rolling back the fold of
+   * every field of the row; none for any other failure. */
+  static #flipped(this: void, error: unknown): string | undefined {
+    if (!(error instanceof ConvexError)) return undefined;
+    const data: unknown = error.data;
+    if (typeof data !== "object" || data === null) return undefined;
+    const flip: unknown = Reflect.get(data, "code");
+    return Reflect.get(data, "embeddedFlip") === true && typeof flip === "string"
+      ? flip
+      : undefined;
+  }
+
+  /** {@link Slice}: the logs `table` declares a field of, the only ones its row's walk reads. */
+  static #logs(this: void, installation: Installation, table: string): Logs {
+    const kinds = [...(installation.kinds.get(table)?.values() ?? [])];
+    return {
+      logged: kinds.some((kind) => HeldKind.decode(kind) === undefined),
+      held: kinds.some((kind) => HeldKind.decode(kind) !== undefined),
+    };
+  }
+
+  /** {@link Slice}: each held field of `row` as its fold takes the row's, and what a fold's check
+   * of the row compares it against after: its value's digest and its version entry. */
+  static #holds(
+    this: void,
+    row: GenericDocument,
+    fields: readonly { name: string; kind: Kind }[],
+  ): {
+    holds: { name: string; kind: Kind; value: Value; rest: number; entry?: Version }[];
+    seen: Map<string, { seen: string; entry: Version | undefined }>;
+  } {
+    const holds = [];
+    const seen = new Map<string, { seen: string; entry: Version | undefined }>();
+    for (const { name, kind } of fields) {
+      const entry = entryOf(row, name);
+      holds.push({
+        name,
+        kind,
+        value: valueOf(row, name, kind),
+        rest: Folds.rest(row, name),
+        ...(entry === undefined ? {} : { entry }),
+      });
+      seen.set(name, { seen: hashValue(Domain.PLAIN, fieldValue(row, name) ?? null), entry });
+    }
+    return { holds, seen };
+  }
+
+  /** {@link Versioned}: what the row shows of its held fields' folds, each value that moved and its
+   * version entry, for the row's one patch. */
+  static #shown(
+    this: void,
+    row: GenericDocument,
+    held: readonly { name: string; shown: boolean; version?: Version; value?: Value }[],
+    fields: readonly { name: string; kind: Kind }[],
+  ): Record<string, Value> {
+    const patch: Record<string, Value> = {};
+    const versions: Record<string, Value> = {};
+    for (const { name, shown, version, value } of held) {
+      const kind = fields.find((each) => each.name === name)?.kind;
+      if (!shown || version === undefined || kind === undefined) continue;
+      const moved = value ?? null;
+      if (shows(row, name, kind, moved)) patch[name] = moved;
+      versions[name] = { counter: version.counter, nonce: version.nonce };
+    }
+    if (Object.keys(versions).length === 0) return patch;
+    const entries: unknown = row.embedded;
+    return {
+      ...patch,
+      embedded: {
+        ...(typeof entries === "object" && entries !== null ? entries : {}),
+        ...versions,
+      },
+    };
   }
 
   static #code(this: void, error: unknown): unknown {
@@ -496,10 +708,11 @@ export class Settle {
       seen: string;
       cuts: readonly Cut[];
     }[],
+    shown: Readonly<Record<string, Value>> = {},
   ): Promise<{ field: string; digest: string }[]> {
     const digests: { field: string; digest: string }[] = [];
-    const patch: Record<string, Value | undefined> = {};
-    const patched: GenericDocument = { ...row };
+    const patch: Record<string, Value | undefined> = { ...shown };
+    const patched: GenericDocument = { ...row, ...shown };
     for (const { field, name, value: held, seen, cuts } of fields) {
       const moved = Cuts.apply(held, cuts);
       const value = moved === undefined ? undefined : await lineages.hosted(table, name, moved);
@@ -510,7 +723,7 @@ export class Settle {
       if (value === undefined) delete patched[name];
       else patched[name] = value;
     }
-    if (digests.length === 0) return digests;
+    if (digests.length === 0 && Object.keys(shown).length === 0) return digests;
     bounded(patched, id.length);
     await ctx.db.patch(table, id, patch);
     return digests;

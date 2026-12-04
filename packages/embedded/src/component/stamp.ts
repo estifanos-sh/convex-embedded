@@ -227,9 +227,7 @@ export class Stamp {
     if (
       handles !== undefined &&
       row !== null &&
-      (kept?.remint !== handles.remint ||
-        kept.run !== handles.run ||
-        kept.settle !== handles.settle)
+      (kept?.remint !== handles.remint || kept.run !== handles.run)
     )
       await ctx.db.patch("contracts", row._id, { handles });
     await Stamp.revive(ctx);
@@ -297,7 +295,7 @@ export class Stamp {
     const row = await Stamp.row(ctx.db);
     const held = await ctx.db.query("slices").first();
     if (row === null || held === null) return;
-    const job = await Stamp.#settle(ctx, row.handles, field, waited);
+    const job = await Stamp.#settle(ctx, row.handles, waited);
     await ctx.db.patch("slices", held._id, { resume, waits: field, job: job ?? held.job });
   }
 
@@ -306,23 +304,11 @@ export class Stamp {
     this: void,
     ctx: MutationCtx,
     handles: Handles | undefined,
-    field: string,
     waited: Waited,
   ): Promise<GenericId<"_scheduled_functions"> | undefined> {
-    if (waited.kind === "logged") {
-      const run = Stamp.#handle<{ table: string; rowId: string }>(handles?.run);
-      const { table, rowId } = waited;
-      return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { table, rowId });
-    }
-    const settle = Stamp.#handle<{
-      table: string;
-      rowId: string;
-      fields: { field: string; name: string }[];
-    }>(handles?.settle);
-    const { table, rowId, name } = waited;
-    return settle === undefined
-      ? undefined
-      : await ctx.scheduler.runAfter(0, settle, { table, rowId, fields: [{ field, name }] });
+    const run = Stamp.#handle<{ table: string; rowId: string }>(handles?.run);
+    const { table, rowId } = waited;
+    return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { table, rowId });
   }
 
   /**

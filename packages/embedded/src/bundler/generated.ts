@@ -279,7 +279,7 @@ const settled = new Settle({
 });
 
 export const { run, fold, rows, driving, remint } = settled;
-export const { settle, deciding, checking, further } = settled.folds;
+export const { checking, further } = settled.folds;
 `,
     );
     const keyrings = this.project.buildersPath(KEYRINGS);

@@ -962,4 +962,116 @@ preceding frame on the row has placed (none waits, as today), it places on arriv
 theorem plain_at_once (e : Nat → Nat) (t i : Nat) (arrived : e (i + 1) ≤ t) (prev : chained e t i) :
     chained e t (i + 1) := ⟨arrived, prev⟩
 
+/-! ## M5 revision 5: the row's entry, and the closed cursor
+
+**The entry** (`docs/spec/fields/merge.yaml, Versioned`; `docs/spec/fields/log.yaml, Adopted`).
+A held field's control carries `version` (its chunk state), `row` (the version it last wrote into
+the application row) and `digest` (the value that state renders). A fold moves `version` whenever
+the chunk state moved, and the row's value and entry only when one of them moved; a plain write
+moves the row's value alone. `Entered`: the row's entry is the control's `row` and the row's value
+digests to the control's `digest`. Every commit keeps it (`fold_entered`, `plain_entered`), so a
+reader judging an outside write by digest adopts exactly when a plain write moved the row since the
+last fold that showed it (`adopts_iff`). A fold that shows nothing may move `version` past the
+entry (`unshown_passes`); a reader judging by version would adopt there, where nothing was written
+(`version_judge_adopts`). Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
+reading no row at the versions its key-by-key folds committed (`bench/oracle/system.ts`), not this.
+
+**The closed cursor** (`docs/spec/fields/log.yaml, Cursor`). A cursor `(T, K)` whose `K` passes
+every place of `T` holds the lines after it exactly where `T < ts` (`closed_after`), one index range,
+and is the cut `(T, K)` (`cut_closed` holds of it). A walk may close its cursor only once it read
+every line of `T`: it read past `T`, or every line at or below its bound, which `T` is (`atomic`:
+a transaction's lines commit together). -/
+
+/-- A held field's control and its application row. -/
+structure Entry where
+  version : Nat
+  row : Nat
+  digest : Nat
+  entry : Nat
+  value : Nat
+deriving DecidableEq, Repr
+
+def Entered (e : Entry) : Prop := e.row = e.entry ∧ e.digest = e.value
+
+instance (e : Entry) : Decidable (Entered e) := by unfold Entered; infer_instance
+
+/-- A fold: the chunk state moved, rendering `next`; the row takes the value and the version when
+`next` is not what it holds, or its entry is not the control's `row`. -/
+def Entry.fold (e : Entry) (next : Nat) : Entry :=
+  let v := e.version + 1
+  if next ≠ e.value ∨ e.entry ≠ e.row then
+    { version := v, row := v, digest := next, entry := v, value := next }
+  else
+    { e with version := v, digest := next }
+
+/-- A plain write: the row's value alone. -/
+def Entry.plain (e : Entry) (value : Nat) : Entry := { e with value := value }
+
+/-- What a reader adopts as an outside write: a row value the control did not render. -/
+def Entry.adopts (e : Entry) : Bool := e.value != e.digest
+
+theorem fold_entered (e : Entry) (next : Nat) : Entered (e.fold next) := by
+  unfold Entry.fold Entered
+  split <;> simp_all
+
+theorem plain_entered (e : Entry) (h : Entered e) (value : Nat) (same : value = e.value) :
+    Entered (e.plain value) := by
+  subst same; simpa [Entry.plain, Entered] using h
+
+theorem adopts_iff (e : Entry) (h : Entered e) (value : Nat) :
+    (e.plain value).adopts = true ↔ value ≠ e.value := by
+  unfold Entry.plain Entry.adopts; obtain ⟨_, hd⟩ := h; simp [hd]
+
+/-- A fold that shows nothing passes the entry: `version` 2, the row's entry 1. -/
+theorem unshown_passes :
+    let e : Entry := { version := 1, row := 1, digest := 7, entry := 1, value := 7 }
+    (e.fold 7).version = 2 ∧ (e.fold 7).entry = 1 ∧ Entered (e.fold 7) ∧ (e.fold 7).adopts = false := by
+  decide
+
+/-- Judged by version against the entry, the same state adopts though nothing wrote the row. -/
+theorem version_judge_adopts :
+    let e : Entry := { version := 1, row := 1, digest := 7, entry := 1, value := 7 }
+    (e.fold 7).version ≠ (e.fold 7).entry := by
+  decide
+
+/-- Past a closed cursor `(T, K)`, `K` past every place of `T`, are exactly the lines after `T`. -/
+theorem closed_after (log : List Line) (T K : Nat) (closed : ∀ l ∈ log, l.ts = T → l.place ≤ K) :
+    ∀ l ∈ log, l.within T K = false ↔ T < l.ts := by
+  intro l hl
+  have := closed l hl
+  simp only [Line.within, decide_eq_false_iff_not]
+  constructor
+  · intro h; omega
+  · intro h; omega
+
+/-! ### Seeks: one held field moved, a row of rich and held fields (`oracle seeks`)
+
+Counted per job by function (`fields:driving` twice, `fields:fold`, `fields:hand`, `chunks:fold`,
+`steps:retire`); main's held settle spends 9. A design passes at most 1.6 times it. -/
+
+structure Seeks where
+  driving : Nat
+  walk : Nat
+  hand : Nat
+  chunks : Nat
+  retire : Nat
+
+def Seeks.total (s : Seeks) : Nat := 2 * s.driving + s.walk + s.hand + s.chunks + s.retire
+
+def Seeks.within (s : Seeks) (floor : Nat) : Bool := 10 * s.total ≤ 16 * floor
+
+/-- Lane wrowhold, measured: the control and two ranges of `fieldLog` and one of `chunkRows` a
+driving read; the walk's control, contracts, two and one; `hand`'s control; the chunk fold's
+control, names, rows and contracts. -/
+def lane : Seeks := ⟨4, 5, 1, 4, 1⟩
+/-- C1 and C3, measured in the spike: each `fieldLog` walk one range, `hand` by id. -/
+def spike : Seeks := ⟨3, 4, 0, 4, 1⟩
+/-- Revision 5: the chunk folds inside the row's one component call (no second contracts read),
+over the chunk rows its walk read (no `by_cursor` range). -/
+def revision5 : Seeks := ⟨3, 4, 0, 2, 1⟩
+
+theorem lane_over : lane.total = 19 ∧ lane.within 9 = false := by decide
+theorem spike_over : spike.total = 15 ∧ spike.within 9 = false := by decide
+theorem revision5_within : revision5.total = 13 ∧ revision5.within 9 = true := by decide
+
 end Embedded.Snapshot

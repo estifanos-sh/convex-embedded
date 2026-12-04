@@ -35,6 +35,8 @@ export interface Logging {
     readonly field: string;
     /** The field's row's hosted id. */
     readonly rowId: string;
+    /** The field's name in its row. */
+    readonly name: string;
     readonly records: ArrayBuffer;
     /** The counter of the row's last record. */
     readonly last: number;
@@ -163,6 +165,7 @@ export class Log {
     const logged = {
       field: row.field,
       rowId: row.rowId,
+      name: row.name,
       ts,
       seq,
       writer,

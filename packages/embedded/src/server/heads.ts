@@ -42,8 +42,8 @@ import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers
 import { compare } from "../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
 import type { Landed } from "./batch";
-import { type Checked, Folds, type Place, type Stored, type Wake } from "./folds";
-import { Settles, valueOf } from "./settles";
+import { type Checked, Folds, type Place, type Stored } from "./folds";
+import { Settles, type Wake, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { Unminted } from "./unminted";
@@ -1489,6 +1489,7 @@ export class Heads {
       const row = {
         field: holding.place.field,
         rowId: holding.place.rowId,
+        name: holding.place.name,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
         last: last.counter,
         seq: first.record + 1,
@@ -1625,11 +1626,9 @@ export class Heads {
     const left = logged.filter(({ holding }) => !held.has(holding.place.field));
     const woken = new Map<string, Wake>();
     for (const { holding } of left) {
-      const { table, rowId, field, name } = holding.place;
+      const { table, rowId } = holding.place;
       const key = `${table}\u0000${rowId}`;
-      const wake = woken.get(key) ?? { table, rowId, fields: [] };
-      wake.fields.push({ field, name });
-      woken.set(key, wake);
+      woken.set(key, { table, rowId });
     }
     const wake = await new Settles(this.ctx.scheduler).rows([...woken.values()]);
     const rows = left.map(({ row }) => {

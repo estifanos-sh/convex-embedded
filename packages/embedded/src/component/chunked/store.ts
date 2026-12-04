@@ -12,7 +12,7 @@ import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Holding, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -96,6 +96,9 @@ export interface Store extends Reads, Writes {
   /** The first dictionary index a writer may take: past the one the latest reset minted the rows'
    * items again under (docs/spec/sync/reset.md, Ids), 0 before any. */
   floor(): Promise<number>;
+  /** {@link Holding}: whether the settle of `table`'s row `rowId` narrows a failed fold or failed
+   * whole, so no hold folds its own rows past the row's log until a fold of the row passes. */
+  narrowed(table: string, rowId: string): Promise<boolean>;
 }
 
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
@@ -140,6 +143,14 @@ export class ConvexStore extends ConvexReads implements Store {
   async floor(): Promise<number> {
     const minted = await this.writer.db.query("minted").first();
     return minted === null ? 0 : minted.index + 1;
+  }
+
+  async narrowed(table: string, rowId: string): Promise<boolean> {
+    const control = await this.writer.db
+      .query("rowControls")
+      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
+      .first();
+    return control !== null && (control.narrowed !== undefined || control.failure !== undefined);
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {

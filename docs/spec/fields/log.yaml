@@ -6,28 +6,38 @@ Cursor:
     A field's log is read past a cursor `(ts, seq)`, its index `["field", "ts", "seq"]`, and an
     application row's log, every field's rows in one order, by `["table", "rowId", "ts", "seq"]`: `ts` the
     commit timestamp of the row's transaction and `seq` an insert number within it, unique per field
-    for any writers sharing the transaction: a record's rows take the batch's count up from its
-    first, a hosted row `MIN_SAFE_INTEGER + counter`, below any record's and rising with its counter,
-    so each writer's rows stand in counter order. A held field's chunk rows key by a record's place
-    in its push, its counter plus one, which rises with the push's order (sync/push.yaml, Serial): a
-    call's chunk row takes its first record's, and a hosted chunk row a record's run logs in the push
-    (Hosted) takes that record's, below the call's chunk row of the field, for no record of the call
-    before it logged one (fields/merge.yaml, Cut), so the fold takes it, then the call's records
-    after it, in the push's order; a hosted chunk row outside a push keys at its hosted counter, its
-    transaction's only rows of the field.
+    for any writers sharing the transaction: a record's rows key at its place in its push, its
+    counter plus one, which rises with the push's order (sync/push.yaml, Serial), and a hosted row
+    at `MIN_SAFE_INTEGER + counter`, below any record's and rising with its counter, so each writer's
+    rows stand in counter order. A held field's chunk rows key the same way, by the index
+    `["rowId", "ts", "seq"]` beside the field's own: a call's chunk row takes its first record's key
+    and holds each later record at its own counter plus one, and a hosted chunk row a record's run
+    logs in the push (Hosted) takes that record's, below the call's chunk row of the field, for no
+    record of the call before it logged one (fields/merge.yaml, Cut), so the fold takes it, then
+    the call's records after it, in the push's order; a hosted chunk row outside a push keys at
+    `MIN_SAFE_INTEGER` plus its hosted counter, as a field-log hosted row does. So a record keys
+    alike in both logs, and the hosted rows of a transaction stand at one place below its records in
+    every field of the row. A row's cursor `through` past every line of its transaction is closed,
+    `(ts, MAX_SAFE_INTEGER)`: a fold sets it so once its walk read every line of that transaction (it
+    stopped at a later transaction's line, or read every line at or below its bound), and the walk
+    past a closed cursor reads `ts > through.ts`, one index range a log; a cursor inside a
+    transaction, left by a narrowed slice, reads `ts = through.ts, seq > through.seq` first.
   from: [principles.Deterministic]
 
 Slice:
   rule: >-
     A fold takes the rows past the control's cursor `(ts, seq)` at or below its snapshot, in cursor
     order, at most 1,024 rows, and applies each row's records in counter order, each judged alone
-    (Flipped). A fold of an application row's field-log fields walks the row's log past `through` in
-    one order over every field, by the index `["table", "rowId", "ts", "seq"]`, and takes the slice
-    so bounded over the whole row, each field's rows judged by the field's own rule, ending only
-    between two places of a transaction: the hosted rows of a transaction stand at one place below
-    its records, and a record's rows in every field it wrote at its own (Cursor); a row at or below
-    its field's own cursor is passed unfolded. It folds each field's rows of the slice and sets
-    `through` to the slice's last key, so a record is folded in every field it wrote or in none
+    (Flipped). A fold of an application row's collaborative fields walks the row's log past `through`
+    in one order over every field, of the logs the row's table declares a field of, its field-log
+    rows by the index `["table", "rowId", "ts", "seq"]` and its held fields' chunk rows by
+    `["rowId", "ts", "seq"]`, each record of a chunk row at its own key (Cursor), and takes the slice
+    so bounded over the whole row, a held field's at most 1,024 chunk rows, each field's rows judged
+    by the field's own rule, ending only between two places of a transaction: the hosted rows of a
+    transaction stand at one place below its records, and a record's rows in every field it wrote at
+    its own (Cursor); a row at or below its field's own cursor is passed unfolded. It folds each
+    field's rows of the slice in the one call, a held field's over the chunk rows the walk read, and
+    sets `through` to the slice's last key, so a record is folded in every field it wrote or in none
     (fields/merge.yaml, Cut), and the rows past it wait for the next link. A fold that failed narrows the next slice by records, half the last one's,
     down to one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
     before it and the last counter folded, `through`, which the row holds too, so the next slice
@@ -772,10 +782,15 @@ Holding:
     logged by the fold before it folds (Adopted). A fold that does not reach the end leaves the
     call's records logged for the settle, and the row takes the value the fold reached; a record the
     fold would flip rolls back the call's folds of every field, one transaction for them all, their
-    rows logged for the settle to flip (Settled), and so does a fold that throws or whose writes,
+    rows logged for the settle to flip (Settled), and so does a hold that holds a record of the call
+    in one held field of a row and leaves it in another, so a row's held fields hold a record all
+    or none (fields/merge.yaml, Cut), and so does a fold that throws or whose writes,
     and the log's marks it writes first, would leave the transaction less than what the push writes
     after it, each write counted as Convex counts it (runtime/limits/transactions.yaml, Replay): the settle folds them in
-    transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). The push writes the row's value and version
+    transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). While
+    the row's settle narrows a failed fold or has failed whole, its control says so, and a push
+    folds none of its own records into a held field of that row, logging them for the settle, until
+    a fold of the row passes. The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the
     row holds, the value the hold was handed or, for a seat, the digest of what the call's runs left
@@ -1417,12 +1432,15 @@ Seeded:
 Control:
   rule: >-
     Folds of a row are serialized by OCC on the row's control document, one an application row with
-    field-log fields (`rowControls`), which every fold of the row reads and every fold that folds
+    collaborative fields, of the field log or held (`rowControls`), which every fold of the row reads and every fold that folds
     writes, with the cut it folded the row's fields through (`through`, Slice) and the fields a step
     waits in (`moved`: a moving key to file or pages to bury, which the fold or a born field's fold
-    that left it names); a field's own control names only its row, and its root keeps its own
-    cursor. A fold reads the row's control, the row's log past `through` (Slice) and, of its fields,
-    only those a row of that walk or a step names, so a field nothing moved costs a settle nothing. A log row's `ts` is its commit timestamp, save the first row of a field its own
+    that left it names); a field's own control names only its row, and its root, or a held field's
+    chunk control (`chunkHeads`), keeps its own cursor, no job, bound or failure of its own. A fold reads the row's control, the row's log past `through` (Slice) and, of its fields,
+    only those a row of that walk or a step names, so a field nothing moved costs a settle nothing.
+    A fold of a row is one call of the component: it reads the row's control, walks the row's log,
+    folds every moved field, the field log's and the held, and answers the held fields' values and
+    versions for the settle's one patch of the row. A log row's `ts` is its commit timestamp, save the first row of a field its own
     transaction starts: a seed's row is stamped with its open's snapshot (Seeded), which is safe only
     there, for no link's bound predates the start that row is part of. A fold reads the log only at or
     below its snapshot, and a row a later push logs carries its commit timestamp, past every snapshot a
@@ -1500,8 +1518,9 @@ Unmoved:
 
 Exit:
   rule: >-
-    A settle reads the row's control document and the row's oldest log row past its `through`, one
-    seek of the index `["table", "rowId", "ts", "seq"]` over every field (Cursor), with
+    A settle reads the row's control document and the row's oldest line past its `through`, a seek
+    of the index `["table", "rowId", "ts", "seq"]` over every field-log field and one of
+    `["rowId", "ts", "seq"]` over its held fields' chunk rows (Cursor), with
     `useStaleSnapshot`, and the jobs they name; a step the control names holds as an unfolded row
     does, and the decision is the row's, as below for a field's. A row of a field its own fold
     passed, a born field's (Born), reads as unfolded here and is passed by the next fold's walk. The owner, the link the control names, trusts a snapshot at or past its
@@ -1689,8 +1708,8 @@ Woken:
     A call schedules one wake of every application row with a field whose rows it logs, after its
     hold and before its log, and each row it logs names that wake's job, so a call wakes a row
     once and schedules one function whatever its rows (Convex's 1,000 a mutation bound none of
-    it): the wake of a row's field-log fields names the row alone, and its settle folds every field
-    of the row that moved through one cut (Exit, Slice); scheduled in the call's transaction, the wake rolls back with it and its rows. A job of
+    it): the wake of a row's collaborative fields, of the field log or held, names the row alone, and
+    its settle folds every field of the row that moved through one cut (Exit, Slice); scheduled in the call's transaction, the wake rolls back with it and its rows. A job of
     many rows settles none: it hands them on in two wakes of half each, so every row is settled by
     a job of one row of its call's wake's tree, a settle that fails fails its own row alone, a job
     schedules at most two functions besides a settle's link, and a row's name travels once a level
@@ -1701,10 +1720,10 @@ Woken:
     which its call folds before it commits (Born), a later record of the call writing it waking it
     as any write does. A
     run no device made wakes every row whose fields it started or logged a row to in one such wake
-    (Hosted), and an open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
-    and names of the fields it wakes; a settle decides each field apart (Exit), folds each that does
-    not exit, and writes the row once, so one fold a row renders every field it folds, and the
-    fields of one row never settle against each other. Its link names the fields it folded. A wake
+    (Hosted), and an open each field it seeded (Seeded); their rows name no wake. The job names the row alone; its
+    settle decides the row (Exit), folds every field its walk reaches, and writes the row once, so
+    one fold a row renders every field it folds, and the fields of one row never settle against
+    each other. A wake
     is never skipped: no push's row enters a settle's read set (Control), so only its own wake's
     tree, or a link whose bound covers it, folds it.
   from: [Control, Started, Hosted, Seeded]
@@ -1713,6 +1732,12 @@ Settled:
   rule: >-
     A settle folds what a push admitted, writing state and rendering the row in one transaction,
     once no key of the field is moving (Split): a fold's limits meet only its own rows' pages. A
+    row's held fields fold in its one fold, each through the cut its walk reached (Slice), in the
+    transaction that folds its field-log fields, and the row is written once; a record a held
+    field's fold would flip rolls that fold back whole, so the slice narrows, and the flip the
+    narrowed slice hands flips the record in every field of the row it wrote, its field-log rows and
+    its held fields' records alike, so a record is in every field it wrote or in none
+    (fields/merge.yaml, Cut). A
     row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
     user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from
     1,024 rows to one, each attempt a link of its own, bounded by the commit that handed it (Control);
@@ -1734,7 +1759,7 @@ Isolated:
     invariant it breaks there, a key its record names under a tie a chunk cannot spell or any other
     `EMBEDDED_INVARIANT` the fold throws, crosses the call as that code and rolls the call back:
     the fold then folds the slice again in its own transaction with that record flipped
-    `EMBEDDED_INVARIANT` unapplied, its device keeping its write as a `rejected` revision
+    `EMBEDDED_INVARIANT` unapplied in every field of the row it wrote, its device keeping its write as a `rejected` revision
     (Flipped), and the next slice doubles back. A broken record so refuses itself and no other,
     costs its field the halvings that found it and one call more, and never stops the field's other
     writers. A failure the isolated call meets that is no invariant, a Convex limit or its user
@@ -1783,7 +1808,10 @@ Unshown:
     fold raise it and nothing lowers it. A flip runs in the settle its failed fold handed, at the
     term that fold failed at, which it reads in its transaction, so it names the row that fold could
     not hold, and a concurrent fold, a takeover or a retried settle that moves the cursor or raises
-    what is shown conflicts with it and runs again from there. It reads the writer's rows above its row in the transaction, for a
+    what is shown conflicts with it and runs again from there. It flips the oldest place of the
+    row's log past `through`, the rows of every field there, field-log and held alike, and folds the
+    row's held fields through that place, their records there refused, so a flip in one field is a
+    flip in every field the record wrote. It reads the writer's rows above its row in the transaction, for a
     rendering push of a later row shows the earlier by prefix and now writes nothing else a flip
     reads. The flip names the field on the record's receipt, so a resend answers the
     refusal (Answered), and keeps there the row whose ops it takes where the receipt named it
@@ -1969,11 +1997,10 @@ Wedged:
     limits, is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
     failure's own reads, since a failed call's reads stay counted, and catches it, recording
     `EMBEDDED_INVARIANT` on the row's control with the wedge pair, which stops every field-log field
-    of the row past it: the component's code digest and the
-    application settle module's. A held field's settle runs its folds and its one write of their row
-    in a nested call of its own too, under limits that hold back each field's narrowing, and a throw
-    there (the application's validator refusing the folded value) narrows each field it folded, so
-    the row's write failing ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
+    of the row past it, held or of the field log: the component's code digest and the
+    application settle module's. A held field folds in that nested call too, its row's one write
+    among them, so a throw there (the application's validator refusing the folded value) narrows the
+    row's slice, and the row's write failing ends as a fold's failure does (sync/reset.md, Folded). A settle that reads the same pair exits, with no retry and no spin;
     what ends the wait is a deploy that changes either digest, after which the field's next write, a
     device's push or a hosted write, wakes a settle that folds again. A device's call waiting at its
     barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed` answers
