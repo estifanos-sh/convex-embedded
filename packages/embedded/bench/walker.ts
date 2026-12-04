@@ -47,6 +47,8 @@
  *   documents a field walks, as `walker/collected.ts` does (G2);
  * - `backlog` counts the documents the fold passes read over `b` and `10b` rendered rows past
  *   the cursor of a text and of a list, as `walker/backlog.ts` does (3d, the list drain);
+ * - `lensed` counts the fold work one hosted list write spends at a frontier excluding `b` and
+ *   `10b` rows, as `walker/lensed.ts` does;
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
  * - `attached` runs `r` and `10r` records naming a hosted `_storage` id in one shared run, each
@@ -99,6 +101,7 @@ import { PreparedCost } from "./walker/prepared";
 import { FindCost } from "./walker/finds";
 import { CollectCost } from "./walker/collected";
 import { BacklogCost } from "./walker/backlog";
+import { LensCost } from "./walker/lensed";
 import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
@@ -234,6 +237,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "backlog") {
   const { lines, flat } = await BacklogCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "lensed") {
+  const { lines, flat } = LensCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {

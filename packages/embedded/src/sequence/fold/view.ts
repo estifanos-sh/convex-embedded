@@ -7,12 +7,10 @@ import type { Kind } from "../schema";
 import { Schema } from "../schema";
 import { Member as Leaves } from "../leaf";
 import type { Leaf } from "../leaf";
-import type { List } from "./list";
-import type { Overlay } from "./stance";
 import type { Rows, Seen } from "./rows";
 import type { Held } from "./field";
 import type { Work } from "./work";
-import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Filter, Positioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 class Shown implements Prose {
@@ -32,26 +30,29 @@ class Shown implements Prose {
   }
 }
 
-/** {@link Filter} */
+/** {@link Filter}, {@link Positioned}: the fold at a frontier, read through its writer's lens
+ * where the frontier excludes rows, so a list's places are the lens's and no read walks the rows
+ * it excludes. */
 export class View implements Base {
   readonly #rows: Rows;
   readonly #seen: Seen;
+  readonly #lens: number | undefined;
   readonly #work: Work;
   readonly #held: ReadonlyMap<string, Held>;
   readonly #slot: (path: Path) => string;
   readonly #texts = new Map<string, Shown>();
-  readonly #overlays = new Map<string, Overlay>();
 
   constructor(
     readonly kind: Kind,
     rows: Rows,
     held: ReadonlyMap<string, Held>,
     slot: (path: Path) => string,
-    seen: Seen,
+    [seen, lens]: readonly [Seen, number | undefined],
     work: Work,
   ) {
     this.#rows = rows;
     this.#seen = seen;
+    this.#lens = lens;
     this.#work = work;
     this.#held = held;
     this.#slot = slot;
@@ -72,15 +73,6 @@ export class View implements Base {
     const shown = new Shown(text, marks);
     this.#texts.set(key, shown);
     return shown;
-  }
-
-  #overlay(key: string, list: List): Overlay {
-    let overlay = this.#overlays.get(key);
-    if (overlay === undefined) {
-      overlay = list.overlay(this.#rows, this.#seen, this.#work);
-      this.#overlays.set(key, overlay);
-    }
-    return overlay;
   }
 
   count(path: Path): number {
@@ -110,7 +102,7 @@ export class View implements Base {
   each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void {
     const held = this.#container(path);
     if (held?.kind !== "list") return;
-    const overlay = this.#overlay(this.#slot(path), held.list);
+    const overlay = held.list.places(this.#lens);
     held.list.rendered(this.#rows, this.#seen, overlay, parent, new Map(), this.#work, (item) => {
       visit(item);
       return true;

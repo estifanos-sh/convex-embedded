@@ -19,7 +19,7 @@ import {
 } from "./rows";
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
-import type { Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Pending, Positioned, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Origins,
   Placements,
@@ -928,6 +928,11 @@ export class List {
       }
       this.#refresh(item, scope);
     }
+  }
+
+  /** {@link Positioned}: the places lens `lens` holds apart from the fold, none without one. */
+  places(lens: number | undefined): Overlay {
+    return (lens === undefined ? undefined : this.#stances[lens]?.places) ?? NO_OVERLAY;
   }
 
   overlay(rows: Rows, seen: Seen, work: Work): Overlay {

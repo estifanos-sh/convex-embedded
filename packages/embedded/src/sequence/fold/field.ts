@@ -708,18 +708,33 @@ export class Fold {
   /** {@link Positioned} */
   #position(frontier: Frontier | undefined, at: number): readonly [Seen, number | undefined] {
     if (frontier === undefined || this.#rows.namesAll(frontier, at)) return [Seen.all(), undefined];
-    const slot = this.#rows.meta(at).writer;
+    const lens = this.#moved(frontier, this.#rows.meta(at).writer);
+    this.#lens(lens).seen.own = this.#rows.owned(at);
+    return [this.#rows.knows(frontier, at), lens];
+  }
+
+  /** {@link Positioned}: `writer`'s lens at `frontier`, none where the frontier names every row
+   * held. */
+  #focus(frontier: Frontier | undefined, writer: Writer): number | undefined {
+    if (frontier === undefined || this.#rows.namesAll(frontier, NONE)) return undefined;
+    return this.#moved(frontier, this.#rows.slot(writer));
+  }
+
+  #moved(frontier: Frontier, slot: number): number {
     let lens = this.#lenses.findIndex((held) => held.slot === slot);
     if (lens < 0) lens = this.#lenses.push(this.#rows.lens(slot)) - 1;
-    const held = this.#lenses[lens] ?? mismatch("a lens it does not hold");
+    const held = this.#lens(lens);
     const through = this.#rows.through(frontier);
     const old = held.seen.through ?? [];
     held.seen.through = through;
     const [entering, leaving]: readonly [number[], number[]] = [[], []];
     this.#rows.moved(old, through, entering, leaving);
     this.#absorb(lens, entering, leaving);
-    held.seen.own = this.#rows.owned(at);
-    return [this.#rows.knows(frontier, at), lens];
+    return lens;
+  }
+
+  #lens(lens: number): Lens {
+    return this.#lenses[lens] ?? mismatch("a lens it does not hold");
   }
 
   #unposition(lens: number | undefined, at: number): void {
@@ -758,7 +773,9 @@ export class Fold {
     }
   }
 
-  /** {@link DiffLaw} */
+  /** {@link DiffLaw}, {@link Positioned}: the diff reads the view through the writer's lens,
+   * moved to `frontier` first, so a write costs what its frontier moved by and never the rows the
+   * frontier excludes. */
   write(
     frontier: Frontier | undefined,
     dot: readonly [Writer, number],
@@ -766,8 +783,9 @@ export class Fold {
     written: Value,
   ): Op[] {
     if (frontier !== undefined && this.#rows.below(frontier, dot[0])) mismatch(BENEATH);
-    const seen = this.#rows.seen(frontier, NONE);
-    const view = new View(this.kind, this.#rows, this.#containers, slot, seen, this.work);
+    const lens = this.#focus(frontier, dot[0]);
+    const seen = lens === undefined ? Seen.all() : this.#lens(lens).seen;
+    const view = new View(this.kind, this.#rows, this.#containers, slot, [seen, lens], this.work);
     const edits = Mint.renumber(Diff.edits(view, written, mint[0], mint[1]), mint[0], mint[1]);
     return this.author(frontier, dot, mint, edits);
   }
