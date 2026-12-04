@@ -334,6 +334,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rest: number;
           rowId: string;
           seen?: number;
+          seq?: number;
           table: string;
           value: any;
           written: any;
@@ -404,6 +405,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               records: ArrayBuffer;
               rowId: string;
               seed?: string;
+              seq: number;
               stood?: number;
               wake: string;
             }>
