@@ -2,6 +2,7 @@ import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
   EmbeddedError,
+  EmbeddedInvariantError,
   embeddedFailure,
   errorMessage,
 } from "../lib/error";
@@ -177,9 +178,13 @@ export function protocolState(status: Status): ProtocolState {
 
 /** The failure replication ended by, until the event that clears it ({@link Failed}). */
 export function failureState(status: Status): EmbeddedConnectionError | null {
-  return status.ended === undefined
-    ? null
-    : connectionError(embeddedFailure(status.ended), "EMBEDDED_REPLICATION");
+  const { ended } = status;
+  if (ended === undefined) return null;
+  const code = EMBEDDED_CONNECTION_ERROR_CODES.find((candidate) => candidate === ended.code);
+  if (code === undefined) {
+    throw new EmbeddedInvariantError(`The core ended replication by ${String(ended.code)}.`);
+  }
+  return Object.freeze({ code, message: ended.message });
 }
 
 export function connectionError(
