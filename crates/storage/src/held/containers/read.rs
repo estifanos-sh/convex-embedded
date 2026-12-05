@@ -454,12 +454,26 @@ impl Containers {
     /// The containers as `base` shows them: each of its window from its fold over the head, the
     /// rest from the view.
     pub(super) fn over<'a>(&'a self, base: Option<&'a Base>) -> Shown<'a> {
-        self.stacked(&|at| match base {
+        let mut shown = self.stacked(&|at| match base {
             Some(base) if base.window.get(at).copied().unwrap_or_default() => {
                 [base.over.get(at), None]
             }
             _ => [self.view.get(at), None],
-        })
+        });
+        // A window's router may be one a landing took the container back to, which the head's
+        // maps have since retired past (docs/spec/fields/log.yaml, Repointed): a key of it is
+        // read through the maps of that router's time.
+        for (at, was) in base.iter().flat_map(|base| {
+            base.before
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| base.window.get(*at).copied().unwrap_or_default())
+        }) {
+            if let (Some(was), Some(maps)) = (was, shown.maps.get_mut(at)) {
+                *maps = &was.maps;
+            }
+        }
+        shown
     }
 
     /// The landings past `version` and the other clients' calls committed past it: when there are
