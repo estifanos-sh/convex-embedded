@@ -10,9 +10,14 @@
 //!
 //! `twin rekey <size> <records> [foreign] [tree]` counts a landing that re-keys `records` unsent
 //! records on a list, or a tree, of `size` items: its allocations, blocks and bytes.
+//!
+//! `twin repointed`: a tree's write whose handler read before a landing that cut a chunk of it,
+//! which a drawn history never writes (its writes read at the head): the write's base takes the
+//! tree back to the router the landing replaced, and its nodes' keys are read through the maps
+//! that stood with that router (docs/spec/fields/log.yaml, Repointed).
 
 use remote::held::{Settled, Transition};
-use storage::held::Mutation;
+use storage::held::{Field, Mutation};
 use value::{Object, Value};
 
 use super::deployment::{Deployment, held};
@@ -409,4 +414,93 @@ pub(super) fn rekey(kind: Kind, size: usize, records: usize, foreign: bool) -> O
     drop(device);
     std::fs::remove_dir_all(&dir).ok();
     Ok(usage)
+}
+
+/// `twin repointed`: a tree of 400 nodes four to a parent, seeded as one chunk the deployment's
+/// start cuts under its bound; a handler's token at the field's version, acknowledged as the
+/// store's floor acknowledges it, so the landing past it is kept; a pending record setting node
+/// 1's `v`; a server mutation putting 100 nodes under the root, which its fold cuts into new
+/// chunks, retiring the one they landed in; the landing, then the handler's write at that version
+/// setting node 2's `v` over what its base shows. The write is a record, and the view shows both
+/// values and every node.
+pub(super) fn repointed() -> Out<String> {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-repointed-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let schema = Kind::Tree.schema();
+    let seeded = Value::Array(
+        (0..400u32)
+            .map(|at| {
+                let mut fields = vec![("k", text(&format!("t{at}"))), ("v", number(f64::from(at)))];
+                if at > 0 {
+                    fields.push(("parent", number(f64::from((at - 1) / 4))));
+                }
+                item(&fields)
+            })
+            .collect(),
+    );
+    let mut deployment = Deployment::new(schema.clone(), NAME, seeded.clone());
+    let mut device = Device::new(&schema, &seeded, 1, &dir)?;
+    deployment.name(1, device.writer.tie());
+    deployment.start()?;
+    let version = device.field()?.sequence();
+    device.field()?.ack(0, version).map_err(held)?;
+    let view = device.read()?;
+    written(&mut device, &set(&view, 1, "v", number(-1.0)))?;
+    let parts = deployment.incarnations();
+    deployment.outside(&mut |row| {
+        let mut next = row.clone();
+        if let Value::Array(nodes) = &mut next {
+            let under = match nodes.first() {
+                Some(Value::Object(fields)) => fields.get("_id").cloned(),
+                _ => None,
+            };
+            for at in 0..100 {
+                let mut fields = vec![("k", text(&format!("{at:0>40}")))];
+                fields.extend(under.clone().map(|under| ("parent", under)));
+                nodes.push(item(&fields));
+            }
+        }
+        next
+    })?;
+    if deployment.incarnations() <= parts {
+        return Err("the outside write cut no chunk".to_owned());
+    }
+    let (refused, _) = landed(&mut device, &deployment)?;
+    if !refused.is_empty() {
+        return Err(format!("the landing refused {}", refused.join(", ")));
+    }
+    let window = device.field()?.window(version, 0);
+    let Field::Kinds(kinds) = device.field()? else {
+        return Err("no tree".to_owned());
+    };
+    let based = kinds.based(version, 0).map_err(held)?;
+    let next = set(&based, 2, "v", number(-2.0));
+    device
+        .field()?
+        .write(&next, version, (0, Mutation::default()), &mut || Ok(true))
+        .map_err(|error| format!("the write at version {version}, window {window}: {error}"))?
+        .ok_or("the write at the old version changed nothing")?;
+    let after = device.read()?;
+    let Value::Array(nodes) = &after else {
+        return Err("no tree".to_owned());
+    };
+    let v = |at: usize| match nodes.get(at) {
+        Some(Value::Object(fields)) => fields.get("v").cloned(),
+        _ => None,
+    };
+    drop(device);
+    std::fs::remove_dir_all(&dir).ok();
+    if nodes.len() != 500 || v(1) != Some(number(-1.0)) || v(2) != Some(number(-2.0)) {
+        return Err(format!(
+            "the view after the write at version {version} holds {} nodes, node 1 {:?}, node 2 {:?}",
+            nodes.len(),
+            v(1),
+            v(2)
+        ));
+    }
+    Ok(format!(
+        "a write at version {version} over a landing that cut a chunk of the tree, window {window}: written, the view's nodes 500"
+    ))
 }

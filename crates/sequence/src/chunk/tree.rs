@@ -232,7 +232,9 @@ fn matched(
                     }
                     None
                 } else {
-                    let Some(found) = found.filter(|found| view.stands(*found)) else {
+                    let Some((found, stood)) =
+                        found.and_then(|found| view.stands(found).map(|stood| (found, stood)))
+                    else {
                         return Err(super::fold::listed(node, &|_| false)
                             .err()
                             .unwrap_or_else(|| unheld(&id)));
@@ -240,12 +242,14 @@ fn matched(
                     if marked.set(found.0) && twice.is_none() {
                         twice = Some(id);
                     }
-                    Some(found)
+                    Some((found.1, stood))
                 }
             }
         };
         let slot = parent.map_or_default(|parent| parent + 1);
-        let stays = found.and_then(|found| view.sits(found, walk.frame().under));
+        let stays = found
+            .filter(|(placed, _)| sits(placed, walk.frame().under))
+            .map(|(_, (place, _))| place);
         let array = walk.frame();
         match stays {
             Some(place) if array.last.is_none_or(|last| last < place) => {
@@ -264,15 +268,14 @@ fn matched(
         if let Some(((_, ends), place)) = array.dirty.and_then(|at| dirty.get_mut(at)).zip(stays) {
             ends.stay(place);
         }
-        if let Some((_, placed)) = found
+        if let Some((_, (_, item))) = found
             && let Ok(out) = &mut sets
-            && let Some(item) = view.place(placed).and_then(|place| view.item(place))
             && let Err(error) = assigned(item, node, (NODE, declared), out)
         {
             sets = Err(error);
         }
         walk.push(Array {
-            under: found.map_or(Under::New, |(_, placed)| Under::Held(placed.id)),
+            under: found.map_or(Under::New, |(placed, _)| Under::Held(placed.id)),
             ..Array::default()
         });
     }
@@ -510,10 +513,10 @@ impl<'a> Viewed<'a> {
         })
     }
 
-    /// The place in key order of the item `placed` names: its key, through the maps where a
-    /// re-key retired its chunk, found in its chunk's segments with one descent; none where the
-    /// item does not stand there.
-    fn place(&self, placed: &Placed) -> Option<u32> {
+    /// The place in key order of the item `placed` names, and the item there: its key, through the
+    /// maps where a re-key retired its chunk, found in its chunk's segments with one descent; none
+    /// where the item does not stand there.
+    fn place(&self, placed: &Placed) -> Option<(u32, &'a Item)> {
         look(Look::Place);
         let mut run = self.run.borrow_mut();
         run.clear();
@@ -535,8 +538,8 @@ impl<'a> Viewed<'a> {
         if place >= chunk.text.chars().min(items.list.len()) {
             return None;
         }
-        items.list.get(place).filter(|item| item.id == placed.id)?;
-        u32::try_from(self.starts.get(at)? + place).ok()
+        let item = items.list.get(place).filter(|item| item.id == placed.id)?;
+        Some((u32::try_from(self.starts.get(at)? + place).ok()?, item))
     }
 
     /// The chunk holding `place` in key order, and the place in it.
@@ -561,25 +564,23 @@ impl<'a> Viewed<'a> {
         })
     }
 
-    /// The item at `place` in key order: one descent of its chunk's items.
-    fn item(&self, place: u32) -> Option<&'a Item> {
-        look(Look::Place);
-        let (chunk, at) = self.chunk(place)?;
-        chunk.items.as_ref()?.list.get(at)
-    }
-
-    /// Whether the entry's node renders: its item held, and its parent's node rendering, or none.
-    /// Each entry is climbed once a diff.
-    fn stands(&mut self, (entry, placed): Held<'a>) -> bool {
+    /// The place and item of the entry's node where it renders: its item held, and its parent's
+    /// node rendering, or none. Each entry is climbed once a diff, and the node itself placed once.
+    fn stands(&mut self, (entry, placed): Held<'a>) -> Option<(u32, &'a Item)> {
+        if self.known.get(entry) && !self.standing.get(entry) {
+            return None;
+        }
+        let stood = self.place(placed);
         let mut climb = std::mem::take(&mut self.climb);
         climb.clear();
-        let (mut at, mut placed) = (entry, placed);
+        let (mut at, mut placed, mut held) = (entry, placed, Some(stood.is_some()));
         let stands = loop {
             if self.known.get(at) {
                 break self.standing.get(at);
             }
             climb.push(at);
-            if self.place(placed).is_none() || climb.len() > self.entries.len() {
+            let held = held.take().unwrap_or_else(|| self.place(placed).is_some());
+            if !held || climb.len() > self.entries.len() {
                 break false;
             }
             match parent(placed) {
@@ -597,26 +598,17 @@ impl<'a> Viewed<'a> {
             }
         }
         self.climb = climb;
-        stands
+        stood.filter(|_| stands)
     }
 
     /// The place a written node stands at when it stays under the array's parent `under`: a node
     /// the view holds whose parent is that one.
     fn stays(&self, node: &Value, under: Under) -> Option<u32> {
-        self.entries
-            .find(&named(node)?)
-            .and_then(|found| self.sits(found, under))
-    }
-
-    /// [`Viewed::stays`] of the node an entry the view holds names.
-    fn sits(&self, (_, placed): Held<'a>, under: Under) -> Option<u32> {
-        let parent = parent(placed);
-        let same = match under {
-            Under::Root => parent.is_none(),
-            Under::Held(id) => parent == Some(id),
-            Under::New => false,
-        };
-        same.then(|| self.place(placed)).flatten()
+        let (_, placed) = self.entries.find(&named(node)?)?;
+        sits(placed, under)
+            .then(|| self.place(placed))
+            .flatten()
+            .map(|(place, _)| place)
     }
 
     /// A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
@@ -644,7 +636,7 @@ impl<'a> Viewed<'a> {
                 let up = parent(placed).and_then(|parent| self.entries.find(&parent));
                 nodes.push((
                     up.map_or_default(|(up, _)| up + 1),
-                    self.place(placed).unwrap_or(NOWHERE),
+                    self.place(placed).map_or(NOWHERE, |(place, _)| place),
                     at,
                 ));
                 match up {
@@ -683,6 +675,16 @@ fn holding(seg: &Seg, run: &[El], off: i64) -> Ordering {
         Ordering::Less
     } else {
         Ordering::Equal
+    }
+}
+
+/// Whether the node an entry the view holds names hangs under the array's parent `under`.
+fn sits(placed: &Placed, under: Under) -> bool {
+    let parent = parent(placed);
+    match under {
+        Under::Root => parent.is_none(),
+        Under::Held(id) => parent == Some(id),
+        Under::New => false,
     }
 }
 

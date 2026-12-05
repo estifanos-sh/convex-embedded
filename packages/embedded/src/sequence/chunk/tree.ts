@@ -148,10 +148,11 @@ class Entries {
 interface Standings {
   readonly length: number;
   find(id: ItemId): number | undefined;
-  stands(entry: number): boolean;
+  stands(entry: number): number | undefined;
+  sits(entry: number, under: Under): boolean;
   stays(node: Value, under: Under): number | undefined;
   key(place: number): Span | undefined;
-  item(id: ItemId): Item | undefined;
+  item(place: number): Item | undefined;
   drops(marked: Bits, ops: Op[]): void;
 }
 
@@ -229,12 +230,10 @@ class Viewed implements Standings {
     return this.at(place)?.[0];
   }
 
-  /** A standing node's item, by its id: read at its place in its chunk's items. */
-  item(id: ItemId): Item | undefined {
-    const entry = this.entries.find(id);
-    const place = entry === undefined ? undefined : this.place(entry);
-    const chunk = place === undefined ? undefined : this.#chunk(place);
-    return place === undefined || chunk === undefined
+  /** The item at `place` in key order, read in its chunk's items. */
+  item(place: number): Item | undefined {
+    const chunk = this.#chunk(place);
+    return chunk === undefined
       ? undefined
       : this.chunks[chunk]?.items?.[place - (this.#starts[chunk] ?? 0)];
   }
@@ -260,9 +259,11 @@ class Viewed implements Standings {
     return this.entries.get(entry)?.node?.parent;
   }
 
-  /** Whether the entry's node renders: its item held, and its parent's node rendering, or none.
-   * Each entry is climbed once a diff. */
-  stands(entry: number): boolean {
+  /** The place of the entry's node where it renders: its item held, and its parent's node
+   * rendering, or none. Each entry is climbed once a diff, and the node itself placed once. */
+  stands(entry: number): number | undefined {
+    if (this.#known.get(entry) && !this.#standing.get(entry)) return undefined;
+    const stood = this.place(entry);
     const climb = this.#climb;
     climb.length = 0;
     let at = entry;
@@ -273,7 +274,8 @@ class Viewed implements Standings {
         break;
       }
       climb.push(at);
-      if (this.place(at) === undefined || climb.length > this.entries.length) {
+      const held = at === entry ? stood !== undefined : this.place(at) !== undefined;
+      if (!held || climb.length > this.entries.length) {
         stands = false;
         break;
       }
@@ -293,7 +295,14 @@ class Viewed implements Standings {
       this.#known.set(each);
       if (stands) this.#standing.set(each);
     }
-    return stands;
+    return stands ? stood : undefined;
+  }
+
+  /** Whether the entry's node hangs under the array's parent `under`. */
+  sits(entry: number, under: Under): boolean {
+    if (under === "new") return false;
+    const parent = this.parent(entry);
+    return under === "root" ? parent === undefined : sameId(parent, under);
   }
 
   /** The place a written node stands at when it stays under the array's parent `under`: a node
@@ -301,10 +310,7 @@ class Viewed implements Standings {
   stays(node: Value, under: Under): number | undefined {
     const id = named(node);
     const entry = id === undefined ? undefined : this.entries.find(id);
-    if (entry === undefined || under === "new") return undefined;
-    const parent = this.parent(entry);
-    const same = under === "root" ? parent === undefined : sameId(parent, under);
-    return same ? this.place(entry) : undefined;
+    return entry !== undefined && this.sits(entry, under) ? this.place(entry) : undefined;
   }
 
   /** A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
@@ -365,25 +371,28 @@ class Reduced implements Standings {
     return this.#at.get(id.name);
   }
 
-  stands(): boolean {
-    return true;
+  stands(entry: number): number | undefined {
+    return entry;
+  }
+
+  sits(entry: number, under: Under): boolean {
+    if (under === "new") return false;
+    const parent = this.nodes[entry]?.parent;
+    return under === "root" ? parent === undefined : sameId(parent, under);
   }
 
   stays(node: Value, under: Under): number | undefined {
     const id = named(node);
     const entry = id === undefined ? undefined : this.find(id);
-    if (entry === undefined || under === "new") return undefined;
-    const parent = this.nodes[entry]?.parent;
-    return (under === "root" ? parent === undefined : sameId(parent, under)) ? entry : undefined;
+    return entry !== undefined && this.sits(entry, under) ? entry : undefined;
   }
 
   key(place: number): Span | undefined {
     return this.nodes[place]?.key;
   }
 
-  item(id: ItemId): Item | undefined {
-    const at = this.find(id);
-    return at === undefined ? undefined : this.nodes[at]?.item;
+  item(place: number): Item | undefined {
+    return this.nodes[place]?.item;
   }
 
   drops(marked: Bits, ops: Op[]): void {
@@ -843,19 +852,28 @@ export class Tree {
     for (let at = walk.next(); at !== undefined; at = walk.next()) {
       const node = order.node(at) ?? null;
       const id = listed(node, true);
+      let entry: number | undefined;
+      let place: number | undefined;
       if (id !== undefined) {
-        const entry = view.find(id);
+        entry = view.find(id);
         if (entry === undefined && born !== undefined && List.keeps(id.text, born) !== undefined) {
           if (kept.has(id.name) && twice === undefined) twice = id;
           kept.add(id.name);
-        } else if (entry === undefined || !view.stands(entry)) {
-          listed(node, false);
-          throw List.unheld(id);
-        } else if (marked.set(entry) && twice === undefined) twice = id;
+        } else {
+          place = entry === undefined ? undefined : view.stands(entry);
+          if (entry === undefined || place === undefined) {
+            listed(node, false);
+            throw List.unheld(id);
+          }
+          if (marked.set(entry) && twice === undefined) twice = id;
+        }
       }
       const slot = walk.parent === undefined ? 0 : walk.parent + 1;
       const array = walk.frame;
-      const stays = view.stays(node, array.under);
+      const stays =
+        entry !== undefined && place !== undefined && view.sits(entry, array.under)
+          ? place
+          : undefined;
       if (stays !== undefined && (array.last === undefined || array.last < stays)) {
         if (array.dirty === undefined) array.stays += 1;
         array.last = stays;
@@ -864,7 +882,7 @@ export class Tree {
         dirty.push([slot, new Ends(array.stays, array.last)]);
       }
       if (array.dirty !== undefined && stays !== undefined) dirty[array.dirty]?.[1].stay(stays);
-      const item = id === undefined || refusal !== undefined ? undefined : view.item(id);
+      const item = place === undefined || refusal !== undefined ? undefined : view.item(place);
       if (item !== undefined)
         try {
           List.assigned(item, node, NODE, sets, declared);

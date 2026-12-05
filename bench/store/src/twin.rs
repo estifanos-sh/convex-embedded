@@ -1,7 +1,7 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
-//! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin followed`: an `_id` a read gave
+//! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
+//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin followed`: an `_id` a read gave
 //! written after a rename of its writer, `twin/followed.rs`; `twin sealed`: a retired writer sealed
 //! while a field log owes its row, `twin/sealed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
@@ -3098,6 +3098,18 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             };
         }
+        Some("repointed") => {
+            return match pairs::repointed() {
+                Ok(line) => {
+                    println!("repointed: {line}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    println!("repointed: RED {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("rekey") => {
             let size = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(400);
             let records = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8);
@@ -3330,7 +3342,17 @@ pub fn run(args: &[String]) -> ExitCode {
     let named = declared::declared();
     let refiled = settled::settled();
     let renamed = followed::followed();
-    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed {
+    let repointed = match pairs::repointed() {
+        Ok(line) => {
+            println!("repointed: {line}");
+            true
+        }
+        Err(error) => {
+            println!("repointed: RED {error}");
+            false
+        }
+    };
+    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed && repointed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
