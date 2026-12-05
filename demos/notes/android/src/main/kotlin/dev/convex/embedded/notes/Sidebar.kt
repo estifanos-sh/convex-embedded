@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,8 +59,9 @@ import kotlinx.coroutines.launch
 /**
  * The sidebar (§8.2): search, this device's favorites and recent pages, each space with its page
  * tree, then Trash and Settings. [compact] is the phone's root list, the same content full width
- * under Material's top search bar, which holds the account and its status, with compose as a
- * floating action button; wide, the account row and a search field head the list.
+ * under Material's top search bar, which holds the account, its status and Settings, with compose
+ * as a floating action button, and with nothing to list an empty state in its place; wide, the
+ * account row and a search field head the list.
  */
 @Composable
 fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolean = false) {
@@ -70,7 +72,20 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
     Box(modifier.background(palette.backgroundPrimary)) {
         Column(Modifier.fillMaxSize()) {
             if (compact) HomeBar(workspace) else Account(workspace, compact)
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            val pins = workspace.pins.results.filter { it.trashedAt == null }
+            val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
+            val bare = compact && !workspace.locked && pins.isEmpty() && recent.isEmpty() && workspace.spaces.results.isEmpty()
+            if (bare && workspace.spaces.status == Pages.Status.LoadingFirstPage) {
+                Waiting(Modifier.weight(1f).padding(bottom = fabRoom))
+            } else if (bare) {
+                Empty(
+                    Icon.space,
+                    "No spaces yet",
+                    "A space holds pages: shared with the people you invite, or private and end-to-end encrypted.",
+                    Modifier.weight(1f).padding(bottom = fabRoom),
+                    action = "New space" to { creating = true },
+                )
+            } else LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 if (!compact) item(key = "search") {
                     Surface(
                         color = palette.backgroundHover,
@@ -89,14 +104,12 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
                         Line(Icon.sealed, "This device is locked", selected = route == Route.Locked, tint = palette.statusSealed) { workspace.go(Route.Locked) }
                     }
                 }
-                val pins = workspace.pins.results.filter { it.trashedAt == null }
                 if (pins.isNotEmpty()) {
                     item(key = "favorites") { Section("Favorites") }
                     items(pins, key = { "pin:" + it.id }) { page ->
                         PageLine(page, depth = 0, selected = page.id == open) { workspace.go(Route.Page(page.id, page.space), replace = !compact) }
                     }
                 }
-                val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
                 if (recent.isNotEmpty()) {
                     item(key = "recent") { Section("Recent") }
                     items(recent, key = { "recent:" + it.page.id }) { visit ->
@@ -129,7 +142,6 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
                     item(key = "end") {
                         Spacer(Modifier.height(Theme.spaceLg))
                         Line(Icon.trash, "Trash") { workspace.go(Route.Trash, replace = false) }
-                        Line(Icon.settings, "Settings") { workspace.go(Route.Settings, replace = false) }
                         Spacer(Modifier.height(fabRoom))
                     }
                 }
@@ -211,16 +223,54 @@ private fun HomeBar(workspace: Workspace) {
     }
 }
 
-/** The account's menu: its name and where its writes stand in words, then Settings and Sign out. */
+/**
+ * The account's menu, content-wide and anchored to what opens it: the avatar, the name and one
+ * short line of where its writes stand, then Settings and Sign out. Once sync stopped, a tap on
+ * that line says why ([Stopped]).
+ */
 @Composable
 private fun AccountMenu(workspace: Workspace, expanded: Boolean, compact: Boolean, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    DropdownMenu(expanded = expanded, onDismissRequest = close, shape = RoundedCornerShape(Theme.radiusSmall)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(workspace.name, style = Type.label, color = palette.contentPrimary)
-            Text(spoken(workspace.app.connection, workspace.app.session), style = Type.footnote, color = palette.contentSecondary)
+    val connection = workspace.app.connection
+    val failure = connection.failure
+    var why by remember { mutableStateOf(false) }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = close,
+        shape = RoundedCornerShape(Theme.radiusMedium),
+        modifier = Modifier.widthIn(min = 224.dp, max = 296.dp),
+    ) {
+        val phase = phase(connection)
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(enabled = failure != null, onClickLabel = "Show why sync stopped") {
+                    close()
+                    why = true
+                }
+                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(workspace.name, 40.dp)
+            Spacer(Modifier.width(Theme.spaceMd))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(workspace.name, style = Type.headline, color = palette.contentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(phase.icon, size = Theme.iconSm, tint = phase.tone())
+                    Spacer(Modifier.width(Theme.spaceXs))
+                    Text(
+                        spoken(connection, workspace.app.session),
+                        style = Type.footnote,
+                        color = palette.contentSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+            if (failure != null) Glyph(Icon.disclosure, size = Theme.iconMd, tint = palette.contentTertiary, modifier = Modifier.padding(start = Theme.spaceSm))
         }
-        HorizontalDivider(color = palette.lineWhisper)
+        HorizontalDivider(color = palette.lineWhisper, modifier = Modifier.padding(vertical = Theme.spaceXs))
         DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Glyph(Icon.settings) }, onClick = {
             close()
             workspace.go(Route.Settings, replace = !compact)
@@ -230,6 +280,7 @@ private fun AccountMenu(workspace: Workspace, expanded: Boolean, compact: Boolea
             scope.launch { workspace.app.signOut() }
         })
     }
+    if (why && failure != null) Stopped(failure, connection.unsent) { why = false }
 }
 
 /** The phone's compose: a floating action button whose menu makes a page in a space, or a space. */

@@ -119,15 +119,19 @@ export function StatusPill({ compact = false }: { compact?: boolean }) {
 }
 
 /**
- * What the standing says in words: its label, the code sync stopped by, the devices linked, and
- * offline or stopped what waits to send.
+ * What the standing says in one short line: its label, the devices linked, and offline or stopped
+ * what waits to send. The code sync stopped by is never in it: the pill and the account's menu
+ * say it on a press.
  */
 export function spoken(state: Standing): string {
   return [
     state.label,
-    state.failure?.code ?? null,
     state.links === 0 ? null : `Linked to ${state.links} device${state.links === 1 ? "" : "s"}`,
-    state.unsent === null ? null : kept(state.unsent),
+    state.unsent === null
+      ? null
+      : state.unsent === 0
+        ? "Saved on this device"
+        : `${state.unsent} to send`,
   ]
     .filter((part) => part !== null)
     .join(" · ");

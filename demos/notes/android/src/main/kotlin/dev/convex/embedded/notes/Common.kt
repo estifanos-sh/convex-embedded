@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -49,6 +52,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
+import dev.convex.android.ClientException
 import dev.convex.android.SessionState
 import androidx.compose.material3.Icon as MaterialIcon
 
@@ -164,18 +168,47 @@ fun Phase.tone(): Color =
 fun links(session: SessionState): Int = (session as? SessionState.Open)?.links ?: 0
 
 /**
- * Where the writes stand in words: the phase, the code sync stopped by, the devices linked, and
- * offline or stopped what waits to send.
+ * Where the writes stand in one short line: the phase, the devices linked, and offline or stopped
+ * what waits to send. The code sync stopped by is never in it: [Stopped] says it on a tap.
  */
 fun spoken(connection: Connection, session: SessionState): String {
     val shown = phase(connection)
     val linked = links(session)
     return buildList {
         add(shown.label)
-        connection.failure?.let { add(it.code.code) }
         if (linked > 0) add("Linked to $linked device${if (linked == 1) "" else "s"}")
-        if (shown == Phase.Offline || shown == Phase.Stopped) add(if (connection.unsent > 0) "Saved on this device · ${connection.unsent} to send" else "Saved on this device")
+        if (shown == Phase.Offline || shown == Phase.Stopped) add(if (connection.unsent > 0) "${connection.unsent} to send" else "Saved on this device")
     }.joinToString(" · ")
+}
+
+/**
+ * Why sync stopped, as Material's alert dialog says it: the failure's message, its code selectable
+ * in monospace, and what the device keeps meanwhile.
+ */
+@Composable
+fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        icon = { Glyph(Icon.refused, tint = palette.statusRejected) },
+        title = { Text(Phase.Stopped.label, style = Type.title) },
+        text = {
+            Column {
+                Text(failure.msg, style = Type.body, color = palette.contentPrimary)
+                Spacer(Modifier.height(Theme.spaceMd))
+                SelectionContainer {
+                    Text(failure.code.code, style = Type.mono, color = palette.statusRejected)
+                }
+                Spacer(Modifier.height(Theme.spaceMd))
+                Text(
+                    (if (unsent > 0) "$unsent edit${if (unsent == 1) " is" else "s are"} saved on this device. " else "") +
+                        "Edits continue here; sync resumes when the network returns or the app reopens.",
+                    style = Type.footnote,
+                    color = palette.contentSecondary,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("OK") } },
+    )
 }
 
 /**

@@ -4,7 +4,7 @@ import { pinned, toggle } from "$local/pins";
 import { list as recentList } from "$local/recent";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { account, client, menus, navigator } from "./client";
 import { said } from "./failure";
@@ -121,11 +121,24 @@ function askName(kind: "shared" | "private"): void {
   });
 }
 
-/** The account's menu: its name, where its writes stand in words, Settings and Sign out. */
+/**
+ * The account's menu: its name, where its writes stand in one short line, Settings and Sign out,
+ * and once sync stopped, why, with its code.
+ */
 export function openAccount(name: string, state: Standing): void {
+  const { failure } = state;
   menus.show(
     name,
     [
+      ...(failure === null
+        ? []
+        : [
+            {
+              label: "Why sync stopped",
+              glyph: "refused" as const,
+              run: () => Alert.alert(state.label, `${failure.code}\n\n${failure.message}`),
+            },
+          ]),
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Sign out", destructive: true, run: () => account.signOut() },
     ],
