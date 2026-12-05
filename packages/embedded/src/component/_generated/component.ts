@@ -1585,6 +1585,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             at?: bigint;
             dot?: { counter: number; writer: ArrayBuffer };
             field: string;
+            framed?: true;
             holds?: {
               carried?: {
                 ids?: Array<{
