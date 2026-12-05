@@ -185,7 +185,7 @@ class Model {
       const from = chain.bases(
         record,
         record.pushed.fields.map((field) => ({
-          field: field.field,
+          ...field,
           row: read.get(`${field.table}\u0000${field.rowId}`)?.row,
         })),
       );

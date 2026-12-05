@@ -193,7 +193,12 @@ export const viewed = async (
     row === undefined &&
     dot !== undefined &&
     started !== undefined &&
-    Controls.shows(started, field, new Writer(Bytes.of(dot.writer)).hex, dot.counter);
+    (await new Controls(ctx.db).shows(
+      started,
+      field,
+      new Writer(Bytes.of(dot.writer)).hex,
+      dot.counter,
+    ));
   const opened = await Field.open(
     ctx.db,
     field,
@@ -389,7 +394,8 @@ export const walk = query({
         if (held === undefined) spans.set(field, { first: row, last: row.counter, at: index });
         else held.last = row.counter;
       }
-    const started = await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
+    const controls = new Controls(ctx.db);
+    const started = await controls.started(fields.map(({ owner }) => owner));
     const opened = await Promise.all(
       fields.map(
         async (
@@ -409,7 +415,7 @@ export const walk = query({
             owner !== undefined &&
             !spans.has(at) &&
             begun !== undefined &&
-            Controls.shows(begun, field, author.hex, reached.get(at) ?? 0);
+            (await controls.shows(begun, field, author.hex, reached.get(at) ?? 0));
           return {
             quiet,
             held: await Field.open(
@@ -648,7 +654,12 @@ export const view = query({
   handler: async (ctx, { entered, fields, inserting }) => {
     const seen: Infer<ReturnType<typeof seenValidator>>[] = [];
     const own = new Set(inserting);
-    const started = await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
+    // An entered view reads in its push's transaction, where the row's control a fold writes must
+    // not be read (docs/spec/fields/log.yaml, Reads): it is asked a field beside only where the
+    // stale view found its writer's rows unshown, and opens it whole.
+    const started = entered
+      ? []
+      : await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
     let before = Meter.UNREAD;
     for (const [at, ask] of fields.entries()) {
       const answered = await viewed(ctx, entered, ask, own, started[at]);

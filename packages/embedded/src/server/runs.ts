@@ -271,7 +271,7 @@ export class Runs {
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
       const from = chain.bases(
         record,
-        viewing.map((viewed) => ({ field: viewed.field, row: read.get(Runs.#key(viewed))?.row })),
+        viewing.map((viewed) => ({ ...viewed, row: read.get(Runs.#key(viewed))?.row })),
       );
       stood.add(record.stood ?? []);
       await stood.restore(this.ctx.db, false);

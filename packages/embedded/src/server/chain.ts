@@ -2,6 +2,7 @@ import type { GenericDocument } from "convex/server";
 import type { Value } from "convex/values";
 
 import { Cuts } from "../component/sequenced/cut";
+import { Lineage } from "../component/sequenced/lineage";
 import { fieldValue } from "../schema/field";
 import type { Bases, Seen } from "./bases";
 import type { RunRequest } from "./batch";
@@ -19,17 +20,25 @@ export class Chain {
   }
 
   /** The base of each chained field `record` views: what the record before it left, else its
-   * row's stored value, `own` each field it views in their order, the fields it names and then
-   * those beside them ({@link Bases.beside}), with the row it lies in. */
+   * row's stored value, `own` the fields it views, the fields it names and those beside them
+   * ({@link Bases.beside}), each with the row it lies in, met with its views by field. */
   bases(
     record: Entry,
-    own: readonly { field: string; row?: GenericDocument | null | undefined }[],
+    own: readonly {
+      table: string;
+      rowId: string;
+      field: string;
+      row?: GenericDocument | null | undefined;
+    }[],
   ): { field: string; value: Value | undefined }[] {
-    return record.seen.flatMap(({ field, view }, j) => {
+    const rows = new Map(
+      own.map((viewed) => [Lineage.ref(viewed.table, viewed.rowId, viewed.field), viewed]),
+    );
+    return record.seen.flatMap(({ field, view }) => {
       const seen: Seen = view;
       if (seen.chained !== true) return [];
       if (!this.#left.has(field)) {
-        const held = own[j];
+        const held = rows.get(field);
         this.#left.set(
           field,
           held?.row === undefined || held.row === null

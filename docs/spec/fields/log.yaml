@@ -257,8 +257,15 @@ Reads:
     reads what the writer's mutations before it wrote; one never started holds no row (Started) and
     reads as the row holds it, its row's control documents read in one range for every field beside
     so a field never started reads nothing of its own; one whose writer's last row before the record
-    is flagged shown (Shown) is shown at that head, so it too reads as the row holds it, decided by
-    that one row. Each is the one head a Head of the record compiles that field at
+    is shown, flagged (Shown) or at or below the key the row's last fold folded through (Control),
+    shows every row of the writer before it by prefix, so it too reads as the row holds it, decided
+    by that one row, read by `["field", "writer", "counter"]` below the record, and only where the
+    row's log holds a row past that key, which its control and one more row of the log answer once a
+    row. That answer is read only off the transaction, by the stale view and the walk (Snapshot):
+    a view the push's transaction enters is asked only of a field whose stale view found its writer's
+    rows unshown, and opens it whole, reading neither the row's control a fold writes nor any range
+    another writer's push inserts into. Each is the one head a Head of the record compiles that
+    field at
     (Unplaced), found by one function, so what a run read and what its Head diffs from never
     differ, and the fields beside are viewed in the one component call that views those the record
     names (mutations/replay.yaml, Calls), or in its run's walk (Walk). An argument its

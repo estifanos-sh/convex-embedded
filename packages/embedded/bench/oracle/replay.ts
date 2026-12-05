@@ -96,7 +96,7 @@ import { Random } from "./history";
 import { Registry } from "./registry";
 import type { Applies } from "./applies";
 import type { Hashed } from "./hashed";
-import { type Ctx, type Doc, Versions } from "./store";
+import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
 import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
@@ -4484,6 +4484,295 @@ export class Replay {
             first.set(
               "a field beside the one a record names",
               `held ${JSON.stringify(held)} of ${JSON.stringify(intended)}`,
+            );
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `rivals` shape (docs/spec/fields/log.yaml, Reads, Control): the device lays `-` in a row's
+   * rich text and `gloss`, settled; then the view a run of its next record on the rich text takes
+   * of `gloss` beside it, entered as a push's transaction takes it where its stale view differs
+   * (docs/spec/fields/log.yaml, Snapshot), reads on one snapshot with another device's push typing
+   * into `gloss`, and again, that push settled, on one snapshot with the settle that folds the
+   * other device's typing into the rich text. Plain Convex's runs of them meet only on the row's
+   * document; each read of the view that the other's writes land in, as Convex's OCC check finds
+   * them, counts under its class.
+   */
+  async rivals(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const device = new Typed();
+          this.#counter += 1;
+          const laid = this.#counter;
+          await this.#push([
+            {
+              ...this.#sent(
+                "twin",
+                { id: rowId, rich: mirrored("-"), gloss: mirrored("-") },
+                laid,
+                key,
+                false,
+                [],
+                undefined,
+                (rows) => {
+                  const was = rows.get(key);
+                  if (was !== undefined)
+                    rows.set(key, { ...was, rich: mirrored("-"), gloss: mirrored("-") });
+                },
+              ),
+              logged: ["rich", "gloss"].map((field) => ({
+                ...this.#line(device, rowId, field, laid, "-"),
+                argument: field,
+              })),
+              minted: 1,
+            },
+          ]);
+          await this.#settle();
+          const view = async (): Promise<{ reads: readonly Read[]; at: number }> => {
+            const at = this.#store.now;
+            await this.#registry.query("fields:view", {
+              entered: true,
+              fields: [
+                {
+                  field: Lineage.ref(App.TABLE, rowId, "gloss"),
+                  kind: this.#app.installation.kinds.get(App.TABLE)?.get("gloss"),
+                  dot: { writer: buffer(Writer.replica(REPLICA).bytes), counter: laid + 2 },
+                  owner: { table: App.TABLE, rowId },
+                },
+              ],
+              inserting: [],
+            });
+            return { reads: this.#store.queried, at };
+          };
+          const met = (where: string, read: readonly Read[], writes: readonly Write[]): void => {
+            reads += 1;
+            const landed = this.#store
+              .overlap(read, writes)
+              .map((each) => `${each.table}.${"index" in each ? each.index : "get"}`);
+            this.#say(
+              `${where}: the view read ${read.length} range(s) and document(s) (${read.map((each) => `${each.table}.${"index" in each ? each.index : "get"}`).join(", ")}), ${landed.length} met`,
+            );
+            if (landed.length === 0) return;
+            torn.set(where, landed.length);
+            first.set(where, `${landed.length} read(s) met: ${[...new Set(landed)].join(", ")}`);
+          };
+          const beside = await view();
+          const other = new Typed();
+          this.#others += 1;
+          const count = this.#others;
+          await this.#push(
+            [
+              {
+                ...this.#sent(
+                  "twin",
+                  { id: rowId, gloss: mirrored("g-") },
+                  count,
+                  key,
+                  false,
+                  [],
+                  undefined,
+                  (rows) => {
+                    const was = rows.get(key);
+                    if (was !== undefined) rows.set(key, { ...was, gloss: mirrored("g-") });
+                  },
+                ),
+                logged: [
+                  {
+                    ...this.#line(other, rowId, "gloss", count, "g", count, OTHER),
+                    argument: "gloss",
+                  },
+                ],
+                minted: 1,
+              },
+            ],
+            OTHER,
+          );
+          met("a view beside another device's push", beside.reads, this.#store.since(beside.at));
+          await this.#settle();
+          this.#others += 1;
+          const pressed = this.#others;
+          await this.#push(
+            [
+              {
+                ...this.#sent(
+                  "press",
+                  { id: rowId, pos: 0, text: "b" },
+                  pressed,
+                  key,
+                  false,
+                  [],
+                  undefined,
+                  (rows) => {
+                    const was = rows.get(key);
+                    if (was !== undefined) rows.set(key, { ...was, rich: mirrored("b-") });
+                  },
+                ),
+                logged: [this.#line(other, rowId, "rich", pressed, "b", pressed, OTHER)],
+                minted: 1,
+              },
+            ],
+            OTHER,
+          );
+          const folded = await view();
+          await this.#settle();
+          met(
+            "a view beside a fold of its row's other field",
+            folded.reads,
+            this.#store.since(folded.at),
+          );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `stored` shape (docs/spec/fields/log.yaml, Walk, Adopted, Started): on each of two rows the
+   * device lays `-` in the rich text alone, settled, and an operator writes `gloss` plainly to `s`,
+   * which starts no field; then a `press` on the rich text, whose run reads `gloss` beside it, and a
+   * `twin` typing `g` into `gloss` and writing it whole. On the first row both go in one call, so
+   * the walk reaches `gloss` first beside, never started, then named; on the second each goes in a
+   * call of its own, the second record viewing `gloss` alone. Both rows hold one `gloss`: the walk
+   * adopts the stored value as a record alone does.
+   */
+  async stored(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const text = (key: string, field: string): string =>
+        Values.text(
+          Values.get(
+            Registry.value(
+              this.#store.docs(App.TABLE).find((each) => each.key === key)?.[field] ?? null,
+            ),
+            "text",
+          ),
+        );
+      const row = async (walked: boolean): Promise<string> => {
+        const key = this.#key();
+        const local = this.#local();
+        this.#counter += 1;
+        await this.#push([
+          this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+            rows.set(key, { ...EMPTY, key });
+          }),
+        ]);
+        await this.#settle();
+        const rowId = this.#ids.get(key) ?? "";
+        const device = new Typed();
+        this.#counter += 1;
+        const laid = this.#counter;
+        await this.#push([
+          {
+            ...this.#sent(
+              "twin",
+              { id: rowId, rich: mirrored("-") },
+              laid,
+              key,
+              false,
+              [],
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was !== undefined) rows.set(key, { ...was, rich: mirrored("-") });
+              },
+            ),
+            logged: [{ ...this.#line(device, rowId, "rich", laid, "-"), argument: "rich" }],
+            minted: 1,
+          },
+        ]);
+        await this.#settle();
+        await this.#store.write(async (ctx) => {
+          await ctx.db.patch(App.TABLE, rowId, { gloss: mirrored("s") });
+        });
+        const was = this.#model.get(key);
+        if (was !== undefined) this.#model.set(key, { ...was, gloss: mirrored("s") });
+        this.#counter += 1;
+        const pressed = this.#counter;
+        const press: Sent = {
+          ...this.#sent(
+            "press",
+            { id: rowId, pos: 1, text: "a" },
+            pressed,
+            key,
+            false,
+            [],
+            undefined,
+            (rows) => {
+              const held = rows.get(key);
+              if (held !== undefined) rows.set(key, { ...held, rich: mirrored("-a") });
+            },
+          ),
+          logged: [this.#line(device, rowId, "rich", pressed, "a")],
+          minted: 1,
+        };
+        this.#counter += 1;
+        const written = this.#counter;
+        const twin: Sent = {
+          ...this.#sent(
+            "twin",
+            { id: rowId, gloss: mirrored("sg") },
+            written,
+            key,
+            false,
+            [],
+            undefined,
+            (rows) => {
+              const held = rows.get(key);
+              if (held !== undefined) rows.set(key, { ...held, gloss: mirrored("sg") });
+            },
+          ),
+          logged: [{ ...this.#line(device, rowId, "gloss", written, "g"), argument: "gloss" }],
+          minted: 1,
+        };
+        if (walked) await this.#push([press, twin]);
+        else {
+          await this.#push([press]);
+          await this.#settle();
+          await this.#push([twin]);
+        }
+        this.#say(
+          `${walked ? "walked" : "alone"}: answered ${[press, twin].map((sent) => this.#answers.get(sent.counter) ?? "none").join(", ")}`,
+        );
+        await this.#settle();
+        return text(key, "gloss");
+      };
+      try {
+        await this.#guard(async () => {
+          const walked = await row(true);
+          const alone = await row(false);
+          reads += 1;
+          this.#say(`stored settled: gloss "${walked}" walked, "${alone}" a record a call`);
+          if (walked !== alone) {
+            torn.set("a stored value a walk reaches beside before it names it", 1);
+            first.set(
+              "a stored value a walk reaches beside before it names it",
+              `walked "${walked}", a record a call "${alone}"`,
             );
           }
         });

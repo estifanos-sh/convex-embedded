@@ -5,11 +5,12 @@ import type { Control, Reads, Shown, Started } from "../../../../../docs/spec/fi
 /** A cut of a row's log fields: every row at or below `(ts, seq)` in the row's log. */
 export type Key = Past;
 
-/** {@link Started}, {@link Reads}: of an application row, the fields a write started, and for each
- * field and writer the least counter of a row past the row's fold that is not flagged shown. */
+/** {@link Started}, {@link Control}: of an application row, the fields a write started, the key its
+ * last fold folded every field through, and whether its log holds a row past that key. */
 export interface Begun {
   readonly fields: ReadonlySet<string>;
-  readonly unshown: ReadonlyMap<string, number>;
+  readonly through: Key;
+  readonly past: boolean;
 }
 
 /** {@link Control}: an application row's control document and the field-log fields it settles. */
@@ -28,8 +29,8 @@ export class Controls {
       .first();
   }
 
-  /** {@link Started}, {@link Reads}: for each owner, its row's {@link Started} fields, read in one
-   * range for every owner of the row, and the rows past the row's fold, in one more. */
+  /** {@link Started}, {@link Reads}: for each owner, its row's {@link Begun}, read once a row: one
+   * range for the started fields, its control, and the first log row past the fold's key. */
   async started(
     owners: readonly ({ table: string; rowId: string } | undefined)[],
   ): Promise<(Begun | undefined)[]> {
@@ -46,16 +47,24 @@ export class Controls {
     );
   }
 
-  /** {@link Reads}, {@link Shown}: whether the field shows every row of `writer` below `counter`:
-   * one started whose rows of the writer past the row's fold are all flagged or above it. */
-  static shows(
-    this: void,
-    { fields, unshown }: Begun,
+  /** {@link Reads}, {@link Shown}: whether a started field shows every row of `writer` below
+   * `counter`, decided by the last of them, which shows those before it by prefix: none, one
+   * flagged, or one the row's last fold folded. Read only where the row's log holds a row past the
+   * fold: one row, by `by_dot` below `counter`. */
+  async shows(
+    { fields, through, past }: Begun,
     field: string,
     writer: string,
     counter: number,
-  ): boolean {
-    return fields.has(field) && (unshown.get(`${field}\u0000${writer}`) ?? counter) >= counter;
+  ): Promise<boolean> {
+    if (!fields.has(field)) return false;
+    if (!past) return true;
+    const last = await this.db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).lt("counter", counter))
+      .order("desc")
+      .first();
+    return last === null || last.rendered === true || Log.order(Log.past(last), through) <= 0;
   }
 
   async #begun(table: string, rowId: string): Promise<Begun> {
@@ -66,19 +75,12 @@ export class Controls {
         .collect(),
       this.row(table, rowId),
     ]);
-    const unshown = new Map<string, number>();
-    if (control === null) return { fields: new Set(), unshown };
-    const through = Controls.through(control);
-    const past = await this.db
-      .query("fieldLog")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).gte("ts", through.ts))
-      .collect();
-    for (const { field, writer, counter, rendered, ts, seq } of past) {
-      if (rendered === true || (ts === through.ts && seq <= through.seq)) continue;
-      const at = `${field}\u0000${writer}`;
-      unshown.set(at, Math.min(unshown.get(at) ?? counter, counter));
-    }
-    return { fields: new Set(controls.map(({ field }) => field)), unshown };
+    const through = control === null ? ORIGIN : Controls.through(control);
+    return {
+      fields: new Set(controls.map(({ field }) => field)),
+      through,
+      past: control !== null && (await Log.after(this.db, table, rowId, through)) !== null,
+    };
   }
 
   async field(field: string): Promise<Doc<"fieldControl"> | null> {

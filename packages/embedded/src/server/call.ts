@@ -856,7 +856,7 @@ export class Call {
           record,
           [...record.pushed.fields, ...Bases.beside(this.installation, record.pushed.fields)].map(
             (viewed) => ({
-              field: viewed.field,
+              ...viewed,
               row: plan.gathered.get(`${viewed.table}\u0000${viewed.rowId}`)?.row,
             }),
           ),
