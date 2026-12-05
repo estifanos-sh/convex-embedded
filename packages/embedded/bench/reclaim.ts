@@ -76,9 +76,12 @@ export interface Wire {
  * answered `reclaimed` or `acked`, at least one is answered `taken`, the deployment's text holds
  * every keystroke before the copy, every one of the twin and every restored one exactly once (nothing
  * pushed twice, nothing lost), and the device shows what the deployment holds. The moved records
- * settle as their merge decides ({@link Moved}): all `RESTORED` keystrokes merge, and the second
- * note's insert, which sends no row of a collaborative field, is answered `none`. A rich text's
- * moved rows render on the deployment what their runs wrote, and keep no revision. A plain text's
+ * settle as their merge decides ({@link Moved}): the second note's insert, which sends no row of
+ * a collaborative field, is answered `none`. A rich text's moved record appends after the twin's
+ * newer text, so whether it lands where the device's row placed it is racy: either all `RESTORED`
+ * keystrokes merge and keep no revision, or all run again at the head and are archived, one
+ * archive each and each the after-image the device showed (`docs/spec/fields/merge.yaml`, Reads
+ * and Head; `docs/spec/fields/log.yaml`, Reads), and no keystroke is lost or lands twice. A plain text's
  * run at head appends after the twin's keystrokes where the moved rows render beside them, so the
  * deployment replaces each with its correction, and each is applied as Head, keeping the
  * after-image the device showed as a revision (`docs/spec/mutations/revisions.yaml`, Archive): the
@@ -293,16 +296,31 @@ export class ReclaimCheck {
       else if (count(ch) === 0) failed(`restored keystroke ${ch} is lost`);
     }
     const merges = wire.outcomes.get("merge") ?? 0;
+    const heads = wire.outcomes.get("head") ?? 0;
     const none = wire.outcomes.get("none") ?? 0;
-    if (merges !== RESTORED || none !== 1)
-      failed(
-        `${merges} moved keystrokes merged and ${none} records wrote no collaborative field, not the ${RESTORED} restored and the note's insert`,
-      );
     const shown = archives.filter((image) => images.includes(image)).length;
-    if (archives.length !== wire.replaced || shown !== archives.length)
-      failed(
-        `${archives.length} archives (${shown} of them after-images the device showed) where ${wire.replaced} moved writes were replaced`,
-      );
+    if (how.plain) {
+      if (merges !== RESTORED || none !== 1)
+        failed(
+          `${merges} moved keystrokes merged and ${none} records wrote no collaborative field, not the ${RESTORED} restored and the note's insert`,
+        );
+      if (archives.length !== wire.replaced || shown !== archives.length)
+        failed(
+          `${archives.length} archives (${shown} of them after-images the device showed) where ${wire.replaced} moved writes were replaced`,
+        );
+    } else {
+      const merged = merges === RESTORED && heads === 0 && archives.length === 0;
+      const archived =
+        heads === RESTORED &&
+        merges === 0 &&
+        archives.length === RESTORED &&
+        new Set(archives).size === RESTORED &&
+        shown === RESTORED;
+      if (none !== 1 || !(merged || archived))
+        failed(
+          `${merges} moved keystrokes merged, ${heads} ran at head, ${none} records wrote no collaborative field and ${archives.length} archives (${shown} of them after-images the device showed), not all ${RESTORED} merged with none archived or all ${RESTORED} at head with one shown archive each, and the note's insert`,
+        );
+    }
     return {
       idle,
       matches,
