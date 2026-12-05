@@ -671,7 +671,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           control?: string;
           failure?: string;
           job?: string;
-          next?: { ts: bigint; wake?: string };
+          next?: { held?: true; ts: bigint; wake?: string };
           stepping: boolean;
           term: number;
           wedge?: string;
