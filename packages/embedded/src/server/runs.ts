@@ -19,6 +19,7 @@ import { DocumentSize } from "../lib/size";
 import { Paged } from "./paged";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
+import { Bases } from "./bases";
 import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage, type Named } from "../component/sequenced/lineage";
@@ -259,12 +260,19 @@ export class Runs {
       }
       const before = Runs.#writes(metrics);
       const opening = opened.count;
+      const viewing = [
+        ...record.pushed.fields,
+        ...Bases.beside(target.installation, record.pushed.fields),
+      ];
       const refs = record.pushed.fields.map(({ table, rowId, field }) =>
         Lineage.ref(table, rowId, field),
       );
       const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
-      const from = chain.bases(record, own);
+      const from = chain.bases(
+        record,
+        viewing.map((viewed) => ({ field: viewed.field, row: read.get(Runs.#key(viewed))?.row })),
+      );
       stood.add(record.stood ?? []);
       await stood.restore(this.ctx.db, false);
       try {
@@ -299,7 +307,8 @@ export class Runs {
             ...(record.judged === undefined ? {} : { judged: record.judged }),
             ...(record.shown === undefined ? {} : { shown: record.shown }),
             stood,
-            tails: refs.flatMap((field) => {
+            tails: viewing.flatMap(({ table, rowId, field: name }) => {
+              const field = Lineage.ref(table, rowId, name);
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             }),

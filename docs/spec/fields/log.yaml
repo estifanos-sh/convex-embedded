@@ -251,7 +251,17 @@ Reads:
   rule: >-
     A record's run reads every collaborative field of a row at one state, the head
     (fields/merge.yaml, Reads): a field its record names reads the row's value moved over the rows
-    of its writer the record's frontier names and the row does not render, and an argument its
+    of its writer the record's frontier names and the row does not render, and one the log holds
+    of a row it names that it does not name, beside them, over its writer's rows before the record
+    that the row does not render, for the record carries no frontier there and plain Convex's run
+    reads what the writer's mutations before it wrote; one never started holds no row (Started) and
+    reads as the row holds it, its row's control documents read in one range for every field beside
+    so a field never started reads nothing of its own; one whose writer's last row before the record
+    is flagged shown (Shown) is shown at that head, so it too reads as the row holds it, decided by
+    that one row. Each is the one head a Head of the record compiles that field at
+    (Unplaced), found by one function, so what a run read and what its Head diffs from never
+    differ, and the fields beside are viewed in the one component call that views those the record
+    names (mutations/replay.yaml, Calls), or in its run's walk (Walk). An argument its
     device names as the field's whole value (fields/base.Declared) is handed as the record's row
     renders applied at that head, so a handler that reads the field and writes its argument, or lays
     the argument's change onto another field it reads, reads and writes one state. The handed
@@ -267,8 +277,8 @@ Reads:
     row its record names, or one a record of the call before it named, reads the head on the push's
     snapshot as the call's records before it left it, named or not, the one value a record naming
     it is handed; any other held field reads as the row holds it (Prepared; fields/merge.yaml,
-    Reads). Any other field its record does not name reads as the row holds it; plain fields read
-    the deployment's state. A record's device keeps, beside its record and outside the frozen
+    Reads). Any field of a row its record does not name reads as the row holds it; plain fields
+    read the deployment's state. A record's device keeps, beside its record and outside the frozen
     outbox (storage/outbox.md), the rows its run read of the tables holding held fields, past the
     rows the run inserted, and sends them by hosted id where the device holds one (sync/push.yaml,
     Sent); a record without them sends none. Each held field of a row its device read that the
@@ -696,7 +706,8 @@ Highest:
 Started:
   rule: >-
     A field starts in one transaction: its control document, root, rendered tail, live mark and
-    first log row,
+    first log row, the control document indexed by its row too, so one range answers which fields of
+    a row are started,
     serialized on the control document's unbounded unique read, so concurrent first writes meet there
     and no read answers a silent `null`. Its fold starts it in memory and writes each document once,
     the control inserted as the fold leaves it, for Convex counts a patch of a document its
@@ -1188,17 +1199,20 @@ Unplaced:
     names on top, its own earlier rows' Heads among them, for plain Convex's next mutation reads
     what the last one wrote, and its write is a Head compiled at that same view, diffed and placed there from
     what is shown without its writer's rows not yet shown, which the row does not hold and the
-    Head's dot shows by prefix (Rendered), and a Head carrying no row at what is shown with those rows, so a shown row the frontier does not name, read with the head, is never written again, a refused run costs the rows
+    Head's dot shows by prefix (Rendered), and a Head carrying no row, of a field beside those its
+    record names, at what is shown with its writer's rows before the record, the head its run read
+    that field at (Reads), so a shown row the frontier does not name, read with the head, is never written again, a refused run costs the rows
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
     turn; at a fold, through Settled, and at a call's own fold, by failing the call (Born). A
     frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
     what is shown (Dead): the record is a Head, never refused for a row another write left unplaced.
     A list's seed is no floor (Listed): a write behind it compiles at the head its run read, from
     the newest seed that head covers, but one holding a range the seed passed reads and compiles at
-    what is shown, as a frontier below the floor does. Either way the Head's base is the state its
-    run read, the field's one answer to both (Reads): where the run read the row as stored, a row
-    of its writer not yet shown is no part of the base, and the Head, concurrent with it, leaves
-    it standing.
+    what is shown, as a frontier below the floor does. Every way the Head's base is the state its
+    run read, the field's one answer to both (Reads), named or beside: where the run read the row
+    as stored, a row of its writer not yet shown is no part of the base, and the Head, concurrent
+    with it, leaves it standing; where it read a row of its writer the row does not render, the
+    base holds it, and a write of the value read leaves it standing too.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
@@ -2493,7 +2507,10 @@ Walk:
     are admitted into the field's tail in record order, and each record is answered two cuts, from
     the view the record before it left (what is shown, for the first) to the head it reads, that
     view with its writer's rows the record's frontier names (Reads), and from that head through its
-    own row, each step's cuts with the epilogue a view's have (Rendered),
+    own row, each step's cuts with the epilogue a view's have (Rendered); a field beside those a
+    record names, of a row it names, is opened once too and answered the first cut alone, to the
+    head with its writer's rows before the record, the view the next record on it starts from, and
+    a field never started none (Started),
     a text route's from one placing of every step. A step behind what is shown moves that placing
     back once, over the stored rows the run's least view lacks (Moved), so each step still starts
     from the one before it. A field with any other route or a removed root answers every record as

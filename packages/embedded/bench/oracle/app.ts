@@ -36,7 +36,8 @@
  * by its id with its argument, and its plain number set to which of its rich text and `gloss` held
  * `seen` as the run read them (the `reads` shape), and `press`: text typed into a row's rich
  * text at a position, as the run reads it, as `bench/linear/convex/notes.ts`'s `edit` does (the
- * `away` shape), and `trim`: a row's {@link REFS} read, the text its argument names cut from
+ * `away` shape), and `beside`: the same typing, `gloss` written back as the run reads it (the
+ * `beside` shape), and `trim`: a row's {@link REFS} read, the text its argument names cut from
  * each item's text and an item put first, as the run reads it (the `trailed` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
  * patched by its id with its argument, and a `parents` row inserted holding the `_id`, `ref` and
  * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
@@ -82,7 +83,22 @@ export type Held = keyof typeof HELD;
 export const NOTE = "note";
 /** The optional rich texts besides `gloss` that `twin` writes and no draw does (the `seeks`
  * probe). */
-export const GLOSSES = ["g1", "g2", "g3", "g4", "g5", "g6"] as const;
+export const GLOSSES = [
+  "g1",
+  "g2",
+  "g3",
+  "g4",
+  "g5",
+  "g6",
+  "g7",
+  "g8",
+  "g9",
+  "g10",
+  "g11",
+  "g12",
+  "g13",
+  "g14",
+] as const;
 /** The optional held texts besides `note` that `jot` writes and no draw does (the `seeks`
  * probe's held fields). */
 export const TEXTS = ["t1", "t2", "t3", "t4", "t5", "t6"] as const;
@@ -118,6 +134,14 @@ const schema = defineEmbeddedSchema({
     g4: v.optional(e.rich()),
     g5: v.optional(e.rich()),
     g6: v.optional(e.rich()),
+    g7: v.optional(e.rich()),
+    g8: v.optional(e.rich()),
+    g9: v.optional(e.rich()),
+    g10: v.optional(e.rich()),
+    g11: v.optional(e.rich()),
+    g12: v.optional(e.rich()),
+    g13: v.optional(e.rich()),
+    g14: v.optional(e.rich()),
     t1: v.optional(e.text()),
     t2: v.optional(e.text()),
     t3: v.optional(e.text()),
@@ -177,6 +201,7 @@ const NAMES = [
   "span",
   "twain",
   "press",
+  "beside",
   "trim",
   "pin",
   "lay",
@@ -524,6 +549,18 @@ const notes = {
       if (row === null) throw new ConvexError("oracle: no note");
       await ctx.db.patch("notes", id, {
         rich: { text: typed(row.rich.text, pos, text), marks: row.rich.marks },
+      });
+      return null;
+    },
+  }),
+  beside: replicated.mutation({
+    args: { id: v.id("notes"), pos: v.number(), text: v.string() },
+    handler: async (ctx, { id, pos, text }) => {
+      const row = await ctx.db.get("notes", id);
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", id, {
+        rich: { text: typed(row.rich.text, pos, text), marks: row.rich.marks },
+        gloss: row.gloss,
       });
       return null;
     },

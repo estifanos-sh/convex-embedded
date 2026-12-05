@@ -123,7 +123,8 @@ export class Field {
     );
   }
 
-  /** {@link TailLaw} */
+  /** {@link TailLaw}; `started`, the fields of its row a write started when read, answers a field
+   * never started without reading it ({@link Started}). */
   static async open(
     this: void,
     db: QueryCtx["db"],
@@ -132,8 +133,12 @@ export class Field {
     snapshot: bigint,
     tail = new Tail(),
     entered = true,
+    started?: ReadonlySet<string>,
   ): Promise<Field> {
-    const { root, rendered } = await Field.caught(db, ref, snapshot, tail);
+    const { root, rendered } =
+      started?.has(ref) === false
+        ? { root: null, rendered: null }
+        : await Field.caught(db, ref, snapshot, tail);
     return new Field(db, ref, kind, root, rendered, tail, entered);
   }
 
@@ -314,19 +319,22 @@ export class Field {
     return this.floor.past(stated).length > 0 || (ranged && this.seeded.past(stated).length > 0);
   }
 
-  /** {@link Reads}, {@link Dead}, {@link Listed}: the head a run of `pushed` reads; none where it
-   * reads the row as stored, its frontier below the floor or a range of it behind the seed. */
-  async head(pushed: Row): Promise<{ view: View; cuts: Cut[] } | undefined> {
-    const stated = View.of(pushed.frontier);
-    if (this.below(stated, Log.ranged(pushed))) return undefined;
-    return await this.raised(pushed.writer.hex, stated.get(pushed.writer.hex));
-  }
-
-  /** {@link Unplaced}: what is shown with `writer`'s rows through `counter` on top, and the cuts
-   * that move what is shown there; none where a row it names cannot be placed. */
-  async raised(writer: string, counter: number): Promise<{ view: View; cuts: Cut[] } | undefined> {
+  /** {@link Reads}, {@link Dead}, {@link Listed}, {@link Unplaced}: the head the run of `writer`'s
+   * record at `counter` reads on this field, and a Head of the record compiles at, `pushed` the
+   * record's row where it names the field: what is shown with the writer's rows that row's frontier
+   * names on top, or, where it names none, its rows before `counter`, and the cuts that move what
+   * is shown there; none where the run reads the row as stored, the row's frontier below the floor
+   * or a range of it behind the seed, or a row the head names cannot be placed. */
+  async head(
+    writer: string,
+    counter: number,
+    pushed?: Row,
+  ): Promise<{ view: View; cuts: Cut[] } | undefined> {
+    const stated = pushed === undefined ? undefined : View.of(pushed.frontier);
+    if (pushed !== undefined && stated !== undefined && this.below(stated, Log.ranged(pushed)))
+      return undefined;
     const view = this.shown;
-    view.raise(writer, counter);
+    view.raise(writer, stated === undefined ? counter - 1 : stated.get(writer));
     const cuts = await this.through(view, undefined, writer);
     return cuts === undefined ? undefined : { view, cuts };
   }

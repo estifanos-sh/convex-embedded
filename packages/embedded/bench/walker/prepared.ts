@@ -184,7 +184,10 @@ class Model {
       const at = record.seq - 1;
       const from = chain.bases(
         record,
-        record.pushed.fields.map((field) => read.get(`${field.table}\u0000${field.rowId}`)),
+        record.pushed.fields.map((field) => ({
+          field: field.field,
+          row: read.get(`${field.table}\u0000${field.rowId}`)?.row,
+        })),
       );
       try {
         chain.step(record, from);

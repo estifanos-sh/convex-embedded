@@ -9,7 +9,7 @@ import { record as recordOf } from "../lib/record";
 import { fieldValue } from "../schema/field";
 import type { Batch, RunRequest } from "./batch";
 import { Inserts } from "./inserts";
-import { Bases, type Prepared, type RecordField, type Seen } from "./bases";
+import { type Beside, Bases, type Prepared, type RecordField, type Seen } from "./bases";
 import type { Installation } from "./installation";
 import type { Lineages } from "./lineage";
 import type { Marks } from "./marks";
@@ -21,7 +21,7 @@ import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yam
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Pushed = Batch["records"][number];
-type Walked = { at: number; fields: RecordField[]; inserting: string[] };
+type Walked = { at: number; fields: RecordField[]; beside: Beside[]; inserting: string[] };
 
 /** A record prepared to run with the records after it: the view its walk answered, the rows it
  * names and, of each field, the record before it in the walk. */
@@ -108,7 +108,9 @@ export class Plan {
         if (fields.some((row) => this.#missing.has(key(row)))) return { stop: "missing" };
         const inserting = Inserts.minted(pushed.inserts);
         behind = inserting;
-        return { entry: { at, fields, inserting } };
+        return {
+          entry: { at, fields, beside: Bases.beside(this.installation, fields), inserting },
+        };
       },
     );
     const { stop } = scanned;
@@ -165,7 +167,7 @@ export class Plan {
     }
     this.prepared.clear();
     const last = new Map<string, number>();
-    for (const [k, { at, fields }] of walked.slice(0, views.length).entries()) {
+    for (const [k, { at, fields, beside }] of walked.slice(0, views.length).entries()) {
       for (const { table, rowId } of [...fields, ...(request.records[at]?.held ?? [])])
         this.gathered.set(key({ table, rowId }), {
           table,
@@ -173,7 +175,7 @@ export class Plan {
           row: rows.get(key({ table, rowId })) ?? null,
         });
       const prior = new Map<string, number>();
-      for (const { ref } of fields) {
+      for (const { ref } of [...fields, ...beside]) {
         const before = last.get(ref);
         if (before !== undefined) prior.set(ref, before);
         last.set(ref, at);
@@ -192,9 +194,18 @@ export class Plan {
   ): Promise<{ views: { at: number; seen: Prepared["seen"] }[]; ended?: string }> {
     const { component, kinds } = this.installation;
     const slots = new Map<string, number>();
-    const asked: { field: string; kind: unknown; digest: string; tail?: Tailed }[] = [];
+    const asked: {
+      field: string;
+      kind: unknown;
+      digest: string;
+      tail?: Tailed;
+      owner?: { table: string; rowId: string };
+    }[] = [];
     for (const entry of walked)
-      for (const { table, rowId, field, ref } of entry.fields) {
+      for (const [at, { table, rowId, field, ref }] of [
+        ...entry.fields,
+        ...entry.beside,
+      ].entries()) {
         if (slots.has(ref)) continue;
         slots.set(ref, asked.length);
         const tail = this.tails.get(ref)?.wire;
@@ -204,6 +215,7 @@ export class Plan {
           kind: kinds.get(table)?.get(field),
           digest: hashValue(Domain.PLAIN, value ?? null),
           ...(tail === undefined ? {} : { tail }),
+          ...(at < entry.fields.length ? {} : { owner: { table, rowId } }),
         });
       }
     const walking = this.marks.now();
@@ -214,17 +226,20 @@ export class Plan {
         at: this.ctx.meta.getSnapshotTs(),
         inserting: walked.flatMap(({ inserting }) => inserting),
         fields: asked,
-        records: walked.map(({ at, fields }) => {
+        records: walked.map(({ at, fields, beside }) => {
           const pushed = this.request.records[at];
           return {
             counter: pushed?.counter ?? 0,
             clock: pushed?.clock ?? 0,
             minted: pushed?.minted ?? 0,
             seq: (pushed?.counter ?? 0) + 1,
-            rows: fields.map(({ ref, row }) => ({
-              field: slots.get(ref) ?? 0,
-              row: row ?? new ArrayBuffer(0),
-            })),
+            rows: [
+              ...fields.map(({ ref, row }) => ({
+                field: slots.get(ref) ?? 0,
+                row: row ?? new ArrayBuffer(0),
+              })),
+              ...beside.map(({ ref }) => ({ field: slots.get(ref) ?? 0 })),
+            ],
           };
         }),
       },
@@ -236,31 +251,51 @@ export class Plan {
     for (const [k, cuts] of walk.records.entries()) {
       const entry = walked[k];
       if (entry === undefined) break;
+      const beside = entry.beside.map(({ ref }, j) => {
+        const cut = cuts[entry.fields.length + j];
+        return {
+          field: ref,
+          view: {
+            tail: cut?.tail ?? new Handed().wire,
+            started: cut?.unstarted !== true,
+            cuts: cut?.step ?? [],
+            ...(cut?.chained === true ? { chained: true as const } : {}),
+            full: false,
+            unstated: false,
+            lagged: false,
+            below: false,
+            ...(cut?.named === undefined ? {} : { named: cut.named }),
+          },
+        };
+      });
       views.push({
         at: entry.at,
-        seen: entry.fields.map(({ ref }, j) => {
-          const cut = cuts[j];
-          const later = named.has(ref);
-          named.add(ref);
-          const rendered = cut?.rendered;
-          return {
-            field: ref,
-            view: {
-              tail: cut?.tail ?? new Handed().wire,
-              started: true,
-              cuts: cut?.step ?? [],
-              through: cut?.own ?? [],
-              ...(cut?.chained === true ? { chained: true } : {}),
-              ...(rendered === undefined ? {} : later ? { again: rendered } : { rendered }),
-              full: false,
-              unstated: false,
-              lagged: false,
-              below: false,
-              ...(cut?.named === undefined ? {} : { named: cut.named }),
-              ...(k === 0 && j === 0 ? { read: walk.read } : {}),
-            },
-          };
-        }),
+        seen: [
+          ...entry.fields.map(({ ref }, j) => {
+            const cut = cuts[j];
+            const later = named.has(ref);
+            named.add(ref);
+            const rendered = cut?.rendered;
+            return {
+              field: ref,
+              view: {
+                tail: cut?.tail ?? new Handed().wire,
+                started: true,
+                cuts: cut?.step ?? [],
+                through: cut?.own ?? [],
+                ...(cut?.chained === true ? { chained: true as const } : {}),
+                ...(rendered === undefined ? {} : later ? { again: rendered } : { rendered }),
+                full: false,
+                unstated: false,
+                lagged: false,
+                below: false,
+                ...(cut?.named === undefined ? {} : { named: cut.named }),
+                ...(k === 0 && j === 0 ? { read: walk.read } : {}),
+              },
+            };
+          }),
+          ...beside,
+        ],
       });
     }
     return { views, ...(walk.ended === undefined ? {} : { ended: walk.ended }) };

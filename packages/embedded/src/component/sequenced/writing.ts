@@ -317,8 +317,7 @@ export class Writing {
       await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const passed = last > field.shown.get(writer.hex);
-    const read =
-      pushed === undefined ? await field.raised(writer.hex, counter - 1) : await field.head(pushed);
+    const read = await field.head(writer.hex, counter, pushed);
     const based = read === undefined ? head : Cuts.apply(head, read.cuts);
     const row = await Compile.row(field, based, written, dot, this.now, read?.view);
     const after = field.shown;

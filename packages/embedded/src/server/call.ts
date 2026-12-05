@@ -44,6 +44,7 @@ import { Crossed } from "./crossed";
 import { Judged } from "../component/sequenced/judged";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
+import { Bases } from "./bases";
 import { Chain } from "./chain";
 import { Heads, type Prepared, type Preparing } from "./heads";
 import { Folds, type Place } from "./folds";
@@ -669,7 +670,7 @@ export class Call {
       records.push(entry);
       counters.add(record.counter);
       for (const id of Inserts.minted(record.inserts)) behind.add(id);
-      const refs = Call.#refs(fields);
+      const refs = Call.#refs([...fields, ...Bases.beside(this.installation, fields)]);
       held.push({
         pushed: record,
         record: holdingRecord,
@@ -853,8 +854,11 @@ export class Call {
         record,
         chain.bases(
           record,
-          record.pushed.fields.map((field) =>
-            plan.gathered.get(`${field.table}\u0000${field.rowId}`),
+          [...record.pushed.fields, ...Bases.beside(this.installation, record.pushed.fields)].map(
+            (viewed) => ({
+              field: viewed.field,
+              row: plan.gathered.get(`${viewed.table}\u0000${viewed.rowId}`)?.row,
+            }),
           ),
         ),
       );

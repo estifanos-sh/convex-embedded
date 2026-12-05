@@ -26,7 +26,8 @@ Rooted:
 Reads:
   rule: >-
     The run reads every collaborative field of a row at one state, the head: what the row renders
-    on the push's snapshot with its writer's rows the record's frontier names on top, the call's
+    on the push's snapshot with its writer's rows the record's frontier names on top, for a field
+    of the row the record does not name its writer's rows before the record, the call's
     records before it among them (the call's own if the call started it), one set closed per writer
     (Cut; `lean/Embedded/Snapshot.lean`, `rendered_one`, `own_closed`), never a field at the
     frontier its device read it and another at the row. A field held as chunks of a row the record
@@ -56,7 +57,8 @@ Foreign:
 Head:
   rule: >-
     Otherwise the run's writes stand: each field's compile, diffed from the head its run read
-    (Reads) so a row the head holds is never written again, minted under the record's Head writer
+    (Reads), a field the record names or one beside it alike, so a row the head holds is never
+    written again, minted under the record's Head writer
     (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is
     placed on the writer's branch as that writer's own, an entry carrying `headOf` (writer, counter),
     one per written field (empty where `B` stands), the answer naming those the record did not

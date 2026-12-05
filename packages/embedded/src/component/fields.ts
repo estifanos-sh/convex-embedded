@@ -37,7 +37,7 @@ import { envelopeValidator } from "./sequenced/claim";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
-import { Controls, type Key } from "./sequenced/controls";
+import { type Begun, Controls, type Key } from "./sequenced/controls";
 import { Lines, type Logs } from "./sequenced/lines";
 import { Folding, ROWS } from "./chunked/fold";
 import { ensureKind, kindValidator } from "./chunked/kind";
@@ -127,7 +127,9 @@ const askValidator = () =>
     field: v.string(),
     kind: v.any(),
     tail: v.optional(tailValidator()),
-    row: v.bytes(),
+    row: v.optional(v.bytes()),
+    dot: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
+    owner: v.optional(v.object({ table: v.string(), rowId: v.string() })),
     at: v.optional(v.int64()),
     holds: v.optional(
       v.object({
@@ -182,11 +184,37 @@ const unseeding = async (
 export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
-  { field, kind, tail, row, at, holds }: Infer<ReturnType<typeof askValidator>>,
+  { field, kind, tail, row, dot, at, holds }: Infer<ReturnType<typeof askValidator>>,
   inserting: ReadonlySet<string>,
+  started?: Begun,
 ): Promise<Infer<ReturnType<typeof seenValidator>>> => {
   const snapshot = ctx.meta.getSnapshotTs();
-  const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
+  const quiet =
+    row === undefined &&
+    dot !== undefined &&
+    started !== undefined &&
+    Controls.shows(started, field, new Writer(Bytes.of(dot.writer)).hex, dot.counter);
+  const opened = await Field.open(
+    ctx.db,
+    field,
+    kind,
+    snapshot,
+    Tail.decode(tail),
+    entered,
+    quiet ? new Set() : started?.fields,
+  );
+  // A field never started holds no row (log.yaml, Started), and one its writer left nothing
+  // unshown in before the record is shown at its head (Reads): either reads as the row holds it.
+  if (row === undefined && opened.root === null)
+    return {
+      tail: opened.tail.delta,
+      started: quiet,
+      cuts: [],
+      full: false,
+      unstated: false,
+      lagged: false,
+      below: false,
+    };
   const unseeded =
     holds?.seed === undefined ? {} : await unseeding(ctx.db, opened, holds.seed, holds.digest);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
@@ -232,11 +260,12 @@ export const viewed = async (
     adopted === undefined
       ? opened
       : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
-  const decoded = Row.decode(Bytes.of(row));
-  const prior = await Log.prior(ctx.db, field, decoded, held.tail.rows);
-  const pushed = Log.closed(decoded, prior);
-  const stated = View.of(pushed.frontier);
-  const lagged = View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
+  const decoded = row === undefined ? undefined : Row.decode(Bytes.of(row));
+  const prior =
+    decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
+  const lagged =
+    decoded !== undefined &&
+    View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     ...unseeded,
     lagged,
@@ -266,8 +295,19 @@ export const viewed = async (
       ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
     };
   };
+  if (decoded === undefined) {
+    if (dot === undefined)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: "a field view names neither a row nor a record",
+      });
+    const head = await held.head(new Writer(Bytes.of(dot.writer)).hex, dot.counter);
+    return head === undefined ? answer([], { below: true }) : answer(head.cuts);
+  }
+  const pushed = Log.closed(decoded, prior);
+  const stated = View.of(pushed.frontier);
   if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
-  const head = await held.head(pushed);
+  const head = await held.head(pushed.writer.hex, pushed.counter, pushed);
   if (head === undefined) return answer([], { below: true });
   const { view, cuts } = head;
   const past = view.copy;
@@ -291,6 +331,7 @@ export const walk = query({
           kind: v.any(),
           digest: v.string(),
           tail: v.optional(tailValidator()),
+          owner: v.optional(v.object({ table: v.string(), rowId: v.string() })),
         }),
       ),
       records: v.array(
@@ -299,7 +340,7 @@ export const walk = query({
           clock: v.number(),
           minted: v.number(),
           seq: v.number(),
-          rows: v.array(v.object({ field: v.number(), row: v.bytes() })),
+          rows: v.array(v.object({ field: v.number(), row: v.optional(v.bytes()) })),
         }),
       ),
     };
@@ -315,6 +356,7 @@ export const walk = query({
             rendered: v.optional(v.array(cutValidator())),
             tail: v.optional(tailValidator()),
             named: v.optional(v.array(namedValidator())),
+            unstarted: v.optional(v.literal(true)),
           }),
         ),
       ),
@@ -329,39 +371,63 @@ export const walk = query({
     const begun = await Meter.read(ctx.meta);
     const rows = records.map((record) =>
       record.rows.map(({ row }) =>
-        Writing.admit(row, author, record.counter + 1, record.clock, record.minted, stamp(at)),
+        row === undefined
+          ? undefined
+          : Writing.admit(row, author, record.counter + 1, record.clock, record.minted, stamp(at)),
       ),
     );
     const spans = new Map<number, { first: Row; last: number; at: number }>();
+    const touched = new Map<number, number>();
+    const reached = new Map<number, number>();
     for (const [index, record] of records.entries())
       for (const [named, { field }] of record.rows.entries()) {
+        if (!touched.has(field)) touched.set(field, index);
+        reached.set(field, record.counter + 1);
         const row = rows[index]?.[named];
         if (row === undefined) continue;
         const held = spans.get(field);
         if (held === undefined) spans.set(field, { first: row, last: row.counter, at: index });
         else held.last = row.counter;
       }
+    const started = await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
     const opened = await Promise.all(
       fields.map(
-        async ({
-          field,
-          kind,
-          tail,
-        }): Promise<{
+        async (
+          { field, kind, tail, owner },
+          at,
+        ): Promise<{
+          quiet: boolean;
           held: Field;
           steps: (readonly [View, View])[];
-          records: number[];
+          stepped: number[];
           left: View | undefined;
           again: Field | undefined;
           later: { index: number; closed: Row; seq: number }[];
-        }> => ({
-          held: await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), false),
-          steps: [],
-          records: [],
-          left: undefined,
-          again: undefined,
-          later: [],
-        }),
+        }> => {
+          const begun = started[at];
+          const quiet =
+            owner !== undefined &&
+            !spans.has(at) &&
+            begun !== undefined &&
+            Controls.shows(begun, field, author.hex, reached.get(at) ?? 0);
+          return {
+            quiet,
+            held: await Field.open(
+              ctx.db,
+              field,
+              kind,
+              snapshot,
+              Tail.decode(tail),
+              false,
+              quiet ? new Set() : begun?.fields,
+            ),
+            steps: [],
+            stepped: [],
+            left: undefined,
+            again: undefined,
+            later: [],
+          };
+        },
       ),
     );
     const [prior, logged] = await Promise.all([
@@ -401,8 +467,8 @@ export const walk = query({
       const admitted: {
         walked: (typeof opened)[number];
         field: number;
-        closed: Row;
-        stated: View;
+        closed?: Row;
+        stated?: View;
       }[] = [];
       let why = snapshot === at ? undefined : "snapshot";
       if (why === undefined && record.counter + 1 >= heldAt) why = "logged";
@@ -410,14 +476,23 @@ export const walk = query({
         if (why !== undefined) break;
         const walked = opened[field];
         const row = rows[index]?.[named];
-        if (walked === undefined || row === undefined) {
+        const beside = record.rows[named]?.row === undefined;
+        if (walked === undefined || (row === undefined && !beside)) {
           why = "row";
           break;
         }
         const { held } = walked;
-        if (spans.get(field)?.at === index && (held.digest ?? NOTHING) !== fields[field]?.digest) {
+        if (
+          touched.get(field) === index &&
+          (row !== undefined || held.root !== null) &&
+          (held.digest ?? NOTHING) !== fields[field]?.digest
+        ) {
           why = "differs";
           break;
+        }
+        if (row === undefined) {
+          admitted.push({ walked, field });
+          continue;
         }
         const before = prior.get(field);
         const closed = Log.closed(row, before);
@@ -444,6 +519,14 @@ export const walk = query({
       for (const { walked, field, closed, stated } of admitted) {
         const before = walked.left ?? walked.held.shown;
         const head = before.copy;
+        if (closed === undefined || stated === undefined) {
+          if (walked.held.root === null) continue;
+          head.raise(author.hex, record.counter);
+          walked.steps.push([before, head]);
+          walked.stepped.push(index);
+          walked.left = head;
+          continue;
+        }
         head.raise(author.hex, stated.get(author.hex));
         const past = head.copy;
         past.raise(author.hex, closed.counter);
@@ -459,7 +542,7 @@ export const walk = query({
         walked.held.tail.logged(closed, record.seq);
         prior.set(field, closed);
         walked.steps.push([before, head], [head, past]);
-        walked.records.push(index);
+        walked.stepped.push(index, index);
         walked.left = past;
       }
       ran += 1;
@@ -469,7 +552,7 @@ export const walk = query({
     );
     const unplaced = Math.min(
       ...cuts.flatMap(({ unplaced: step }, field) =>
-        step === undefined ? [] : [opened[field]?.records[Math.floor(step / 2)] ?? 0],
+        step === undefined ? [] : [opened[field]?.stepped[step] ?? 0],
       ),
     );
     if (unplaced < ran) {
@@ -495,10 +578,28 @@ export const walk = query({
     const answered = [];
     for (const [index, { rows: named }] of records.slice(0, ran).entries()) {
       const out = [];
-      for (const { field } of named) {
+      for (const { field, row } of named) {
         const at = next[field] ?? 0;
-        next[field] = at + 2;
         const walked = cuts[field];
+        if (row === undefined) {
+          const unread = opened[field]?.held.root === null;
+          const unstarted = unread && opened[field]?.quiet !== true;
+          next[field] = unread ? at : at + 1;
+          const step = unread ? [] : (walked?.cuts[at] ?? []);
+          const minted = Lineage.minting(Lineage.values(step));
+          const pairs = await new Lineage(ctx.db).pairs(
+            [...minted.keys()].filter((lineage) => !own.has(lineage)),
+          );
+          out.push({
+            step,
+            own: [],
+            chained: walked?.chained === true,
+            ...(pairs.length === 0 ? {} : { named: pairs }),
+            ...(unstarted ? { unstarted: true as const } : {}),
+          });
+          continue;
+        }
+        next[field] = at + 2;
         const step = walked?.cuts[at] ?? [];
         const moved = walked?.cuts[at + 1] ?? [];
         const render = renders.get(`${index}\u0000${field}`);
@@ -547,9 +648,10 @@ export const view = query({
   handler: async (ctx, { entered, fields, inserting }) => {
     const seen: Infer<ReturnType<typeof seenValidator>>[] = [];
     const own = new Set(inserting);
+    const started = await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
     let before = Meter.UNREAD;
-    for (const ask of fields) {
-      const answered = await viewed(ctx, entered, ask, own);
+    for (const [at, ask] of fields.entries()) {
+      const answered = await viewed(ctx, entered, ask, own, started[at]);
       if (entered) {
         seen.push(answered);
         continue;

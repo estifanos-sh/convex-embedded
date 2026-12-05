@@ -104,7 +104,9 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
-  }).index("by_field", ["field"]),
+  })
+    .index("by_field", ["field"])
+    .index("by_row", ["table", "rowId"]),
   /**
    * The settle of an application row's collaborative fields, field-log and held alike, one document
    * a row: the link that owns its folds and its bound, the term a flip names, the wedge, the key

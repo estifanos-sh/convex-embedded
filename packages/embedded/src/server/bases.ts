@@ -12,6 +12,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
+import { Bytes } from "../component/sequenced/bytes";
 import { type Cut, Cuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
@@ -20,6 +21,7 @@ import { Log } from "../component/sequenced/log";
 import { Same } from "../component/sequenced/same";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
+import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
 import { Settles } from "./settles";
@@ -75,6 +77,21 @@ export interface RecordField {
   readonly seed?: string | undefined;
 }
 
+/** {@link Reads}: a collaborative field of a row the record names that the record does not name,
+ * which its run reads at the head as it reads the ones it names; never one held as chunks, which
+ * reads as Prepared states. */
+export interface Beside {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly ref: string;
+}
+
+/** A field a view is asked of: one the record names, by its row, or one beside them. */
+type Asked = Pick<RecordField, "table" | "rowId" | "field" | "ref" | "ranged" | "seed"> & {
+  readonly row?: ArrayBuffer | undefined;
+};
+
 export interface Compiled {
   readonly table: string;
   readonly rowId: string;
@@ -97,6 +114,7 @@ const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
 /** {@link Reads}, {@link Snapshot} */
 export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
+  readonly #beside = new Map<string, Beside[]>();
   readonly #based = new Map<string, Promise<Based>>();
   readonly #written: ReadonlySet<string>;
   /** The rows the record's held fields name, which no view reads and the snapshot answers. */
@@ -142,6 +160,10 @@ export class Bases {
       const at = key(held.table, held.rowId);
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
     }
+    for (const beside of Bases.beside(installation, fields)) {
+      const at = key(beside.table, beside.rowId);
+      this.#beside.set(at, [...(this.#beside.get(at) ?? []), beside]);
+    }
     this.#written = written;
     this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
@@ -182,6 +204,31 @@ export class Bases {
     });
   }
 
+  /** {@link Reads}: each collaborative field, not held as chunks, of each row `fields` name that
+   * they do not name, in the order the rows are first named and the schema declares the fields. */
+  static beside(
+    this: void,
+    installation: Pick<Installation, "kinds">,
+    fields: readonly { table: string; rowId: string; field: string }[],
+  ): Beside[] {
+    const out: Beside[] = [];
+    const rows = new Set<string>();
+    const named = new Set(
+      fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
+    );
+    for (const { table, rowId } of fields) {
+      const at = key(table, rowId);
+      if (rows.has(at)) continue;
+      rows.add(at);
+      for (const [field, kind] of installation.kinds.get(table) ?? []) {
+        const ref = Lineage.ref(table, rowId, field);
+        if (HeldKind.decode(kind) === undefined && !named.has(ref))
+          out.push({ table, rowId, field, ref });
+      }
+    }
+    return out;
+  }
+
   /** {@link Adopted} */
   get adopted(): readonly Compiled[] {
     return this.#adopted;
@@ -217,7 +264,7 @@ export class Bases {
   ): Promise<{ table: string; rowId: string; field: string; value: Value | undefined }[]> {
     if (this.#seated) return [];
     const out: { table: string; rowId: string; field: string; value: Value | undefined }[] = [];
-    for (const { table, rowId, field } of this.fields) {
+    for (const { table, rowId, field } of [...this.fields, ...this.#besides]) {
       const row = await read(table, rowId);
       if (row === null) continue;
       const { value } = await this.based(table, rowId, field, row);
@@ -248,6 +295,10 @@ export class Bases {
 
   get fields(): readonly RecordField[] {
     return [...this.#fields.values()].flat();
+  }
+
+  get #besides(): readonly Beside[] {
+    return [...this.#beside.values()].flat();
   }
 
   get rows(): readonly { table: string; rowId: string }[] {
@@ -322,14 +373,15 @@ export class Bases {
     const rowId = typeof row._id === "string" ? row._id : "";
     const out: Record<string, Value | undefined> = {};
     if (this.#seated) return out;
-    for (const { field } of this.#fields.get(key(table, rowId)) ?? [])
+    const at = key(table, rowId);
+    for (const { field } of [...(this.#fields.get(at) ?? []), ...(this.#beside.get(at) ?? [])])
       out[field] = (await this.based(table, rowId, field, row)).value;
     return out;
   }
 
   async based(table: string, rowId: string, field: string, row: GenericDocument): Promise<Based> {
     const ref = Lineage.ref(table, rowId, field);
-    if (this.#named(table, rowId, field) !== undefined) await (this.#asked ??= this.#ask());
+    if (this.#viewing(table, rowId, field) !== undefined) await (this.#asked ??= this.#ask());
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
     const value = Bases.#value(row, field);
@@ -342,11 +394,21 @@ export class Bases {
     return this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
   }
 
-  /** {@link Calls} */
+  /** {@link Reads}: a field the run reads at the head, named or beside one named. */
+  #viewing(table: string, rowId: string, field: string): Beside | undefined {
+    return (
+      this.#named(table, rowId, field) ??
+      this.#beside.get(key(table, rowId))?.find((entry) => entry.field === field)
+    );
+  }
+
+  /** {@link Calls}, {@link Reads}: the fields the record names and those beside them, in one view. */
   async #ask(): Promise<void> {
-    const asked: { named: RecordField; value: Value | undefined; row: boolean }[] = [];
-    for (const named of this.fields) {
+    const asked: { named: Asked; value: Value | undefined; row: boolean }[] = [];
+    const beside = this.#besides.map((field) => ({ ...field, ranged: false, row: undefined }));
+    for (const named of [...this.fields, ...beside]) {
       const row = await this.row(named.table, named.rowId);
+      if (row === null && named.row === undefined) continue;
       const from = this.prepared?.from?.find(({ field }) => field === named.ref);
       asked.push({
         named,
@@ -375,10 +437,10 @@ export class Bases {
     field: string,
     value: Value | undefined,
   ): Promise<Based> {
-    const named = this.#named(table, rowId, field);
-    return named === undefined
+    const viewing = this.#viewing(table, rowId, field);
+    return viewing === undefined
       ? { started: false, value, through: value }
-      : await this.#view(named, value);
+      : await this.#view(viewing, value);
   }
 
   /** {@link Snapshot} */
@@ -522,7 +584,7 @@ export class Bases {
     return kind === undefined ? through : (new Unminted(kind, value).written(through) ?? through);
   }
 
-  async #view(named: RecordField, value: Value | undefined): Promise<Based> {
+  async #view(named: Beside, value: Value | undefined): Promise<Based> {
     const seen = this.#viewed.get(named.ref) ?? Bases.#missing();
     return await this.#moved(named.table, named.field, value, seen);
   }
@@ -534,12 +596,11 @@ export class Bases {
   }
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
-  async #views(
-    asked: readonly { named: RecordField; value: Value | undefined }[],
-  ): Promise<Based[]> {
+  async #views(asked: readonly { named: Asked; value: Value | undefined }[]): Promise<Based[]> {
+    const dot = this.#dot;
     const ask = (entered: boolean, of: typeof asked) =>
       of.map(({ named, value }) => {
-        const { table, field, ref, row, seed } = named;
+        const { table, rowId, field, ref, row, seed } = named;
         const tail = this.#tails.get(ref)?.wire;
         const placed =
           !entered || value === undefined ? undefined : this.placed(table, field, value);
@@ -560,7 +621,7 @@ export class Bases {
           },
           ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
           ...(tail === undefined ? {} : { tail }),
-          row,
+          ...(row === undefined ? { dot, owner: { table, rowId } } : { row }),
         };
       });
     const answered = new Map<(typeof asked)[number], Seen>();
@@ -603,9 +664,17 @@ export class Bases {
     return out;
   }
 
+  /** {@link Reads}: the record's writer and counter, which every row it names carries. */
+  get #dot(): { writer: ArrayBuffer; counter: number } | undefined {
+    const first = this.fields[0];
+    if (first === undefined) return undefined;
+    const { writer, counter } = Bases.#decode(first.row);
+    return { writer: Bytes.buffer(writer.bytes), counter };
+  }
+
   /** {@link Walk}: a walk's render and tail reach the record only once it renders. */
   async #settled(
-    named: RecordField,
+    named: Asked,
     value: Value | undefined,
     view: Seen,
     walked: boolean,

@@ -182,6 +182,7 @@ interface Sent {
     | "span"
     | "twain"
     | "press"
+    | "beside"
     | "trim"
     | "pin"
     | "lay"
@@ -4375,6 +4376,126 @@ export class Replay {
   }
 
   /**
+   * The `beside` shape (docs/spec/fields/log.yaml, Reads, Unplaced; docs/spec/fields/merge.yaml,
+   * Reads, Head): the device lays `-` in a row's rich text and `gloss`, settled; then pushes in one
+   * call a `twin` typing `g` into `gloss`, a record that defers, and a `beside` typing `a` into the
+   * rich text that writes `gloss` back as its run reads it. Its device's run read `gloss` with `g`
+   * and wrote it unchanged, so its record names the rich text alone and its run writes `gloss` at
+   * head. Both texts stand as plain Convex's runs of the same calls leave them: rich `-a`, gloss `-g`.
+   */
+  async beside(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const doc = () => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the beside row ${key} is gone`);
+        return found;
+      };
+      const text = (field: string): string =>
+        Values.text(Values.get(Registry.value(doc()[field] ?? null), "text"));
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const device = new Typed();
+          const twin = (values: Record<string, string>): Sent => {
+            this.#counter += 1;
+            const counter = this.#counter;
+            return {
+              ...this.#sent(
+                "twin",
+                {
+                  id: rowId,
+                  ...Object.fromEntries(
+                    Object.entries(values).map(([field, held]) => [field, mirrored(held)]),
+                  ),
+                },
+                counter,
+                key,
+                false,
+                [],
+                undefined,
+                (rows) => {
+                  const was = rows.get(key);
+                  if (was === undefined) return;
+                  const next = { ...was };
+                  for (const [field, held] of Object.entries(values)) next[field] = mirrored(held);
+                  rows.set(key, next);
+                },
+              ),
+              logged: Object.entries(values).map(([field, held]) => ({
+                ...this.#line(device, rowId, field, counter, held.slice(-1)),
+                argument: field,
+              })),
+              minted: 1,
+            };
+          };
+          await this.#push([twin({ rich: "-", gloss: "-" })]);
+          await this.#settle();
+          const typing = twin({ gloss: "-g" });
+          this.#counter += 1;
+          const counter = this.#counter;
+          const beside: Sent = {
+            ...this.#sent(
+              "beside",
+              { id: rowId, pos: 1, text: "a" },
+              counter,
+              key,
+              false,
+              [],
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was !== undefined)
+                  rows.set(key, {
+                    ...was,
+                    rich: mirrored(
+                      typed(Values.text(Values.get(was.rich ?? null, "text")), 1, "a"),
+                    ),
+                  });
+              },
+            ),
+            logged: [this.#line(device, rowId, "rich", counter, "a")],
+            minted: 1,
+          };
+          await this.#push([typing, beside]);
+          this.#say(
+            `pushed: rich "${text("rich")}", gloss "${text("gloss")}"; answered ${[typing, beside].map((sent) => this.#answers.get(sent.counter) ?? "none").join(", ")}`,
+          );
+          await this.#settle();
+          reads += 1;
+          const held = { rich: text("rich"), gloss: text("gloss") };
+          const intended = { rich: "-a", gloss: "-g" };
+          this.#say(
+            `beside settled: ${JSON.stringify(held)}, plain Convex ${JSON.stringify(intended)}`,
+          );
+          if (JSON.stringify(held) !== JSON.stringify(intended)) {
+            torn.set("a field beside the one a record names", 1);
+            first.set(
+              "a field beside the one a record names",
+              `held ${JSON.stringify(held)} of ${JSON.stringify(intended)}`,
+            );
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
    * The `pins` shape (docs/spec/fields/log.yaml, Reads; docs/spec/fields/lineage.yaml, Row;
    * docs/spec/fields/kinds.yaml, Opaque), over {@link REFS} and {@link OUTLINE} in turn: the device
    * inserts a `blocks` row and, in the same call, a `pin` record writing two items, each nesting a
@@ -5361,6 +5482,134 @@ export class Replay {
         ...(failure === undefined ? {} : { failure }),
         one: one ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
         all: all ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
+      };
+    });
+  }
+
+  /**
+   * docs/spec/fields/log.yaml, Reads: what a push spends on a row whose first `f` rich texts are
+   * started, once for one `press` on its rich text replayed alone and once for {@link AWAY} of them
+   * in one call, which its walk runs together: the index ranges and documents the push read, and
+   * the calls and reads of the component's views and walks, by name.
+   */
+  async heads(f: number): Promise<{
+    readonly failure?: Failure;
+    readonly alone: Settled;
+    readonly walked: Settled;
+    readonly views: string;
+  }> {
+    return await this.#quiet(async () => {
+      const key = this.#key();
+      const fields = ["rich", "gloss", ...GLOSSES].slice(0, f);
+      const crossings = new Map<string, { calls: number; args: number; result: number }>();
+      const spent = async (push: () => Promise<unknown>): Promise<Settled> => {
+        const at = { ...this.#store.metered };
+        this.#registry.crossings = crossings;
+        try {
+          await push();
+        } finally {
+          this.#registry.crossings = undefined;
+        }
+        const now = this.#store.metered;
+        return {
+          jobs: 0,
+          ranges: now.ranges - at.ranges,
+          documents: now.read - at.read + now.gets - at.gets,
+          written: now.written - at.written,
+        };
+      };
+      let alone: Settled | undefined;
+      let walked: Settled | undefined;
+      let failure: Failure | undefined;
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const device = new Typed();
+          this.#counter += 1;
+          const counter = this.#counter;
+          await this.#push([
+            {
+              ...this.#sent(
+                "twin",
+                { id: rowId, ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])) },
+                counter,
+                key,
+                false,
+                [],
+                undefined,
+                (rows) => {
+                  const was = rows.get(key);
+                  if (was !== undefined)
+                    rows.set(key, {
+                      ...was,
+                      ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])),
+                    });
+                },
+              ),
+              logged: fields.map((field) => ({
+                ...this.#line(device, rowId, field, counter, "-"),
+                argument: field,
+              })),
+              minted: 1,
+            },
+          ]);
+          await this.#settle();
+          let length = 1;
+          const press = (): Sent => {
+            this.#counter += 1;
+            const at = this.#counter;
+            const pos = length;
+            length += 1;
+            return {
+              ...this.#sent(
+                "press",
+                { id: rowId, pos, text: "a" },
+                at,
+                key,
+                false,
+                [],
+                undefined,
+                (rows) => {
+                  const was = rows.get(key);
+                  if (was !== undefined)
+                    rows.set(key, {
+                      ...was,
+                      rich: mirrored(
+                        typed(Values.text(Values.get(was.rich ?? null, "text")), pos, "a"),
+                      ),
+                    });
+                },
+              ),
+              logged: [this.#line(device, rowId, "rich", at, "a")],
+              minted: 1,
+            };
+          };
+          alone = await spent(async () => await this.#push([press()]));
+          await this.#settle();
+          const call = Array.from({ length: AWAY }, () => press());
+          walked = await spent(async () => await this.#push(call));
+        });
+      } catch (error) {
+        if (!(error instanceof Stop)) throw error;
+        failure = error.failure;
+      }
+      const views = [...crossings]
+        .filter(([name]) => name.includes("fields:view") || name.includes("fields:walk"))
+        .map(([name, { calls }]) => `${name} ${calls}`)
+        .join(", ");
+      return {
+        ...(failure === undefined ? {} : { failure }),
+        alone: alone ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
+        walked: walked ?? { jobs: 0, ranges: 0, documents: 0, written: 0 },
+        views,
       };
     });
   }

@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 
 import { Cuts } from "../component/sequenced/cut";
 import { fieldValue } from "../schema/field";
-import type { Seen } from "./bases";
+import type { Bases, Seen } from "./bases";
 import type { RunRequest } from "./batch";
 import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
@@ -18,23 +18,23 @@ export class Chain {
     this.#left = new Map(carried.map(({ field, value }) => [field, value]));
   }
 
-  /** The base of each chained field `record` names: what the record before it left, else its
-   * row's stored value, `own` the rows its fields name in their order. */
+  /** The base of each chained field `record` views: what the record before it left, else its
+   * row's stored value, `own` each field it views in their order, the fields it names and then
+   * those beside them ({@link Bases.beside}), with the row it lies in. */
   bases(
     record: Entry,
-    own: readonly ({ row: GenericDocument | null } | undefined)[],
+    own: readonly { field: string; row?: GenericDocument | null | undefined }[],
   ): { field: string; value: Value | undefined }[] {
     return record.seen.flatMap(({ field, view }, j) => {
       const seen: Seen = view;
       if (seen.chained !== true) return [];
       if (!this.#left.has(field)) {
-        const row = own[j]?.row;
-        const name = record.pushed.fields[j]?.field;
+        const held = own[j];
         this.#left.set(
           field,
-          name === undefined || row === undefined || row === null
+          held?.row === undefined || held.row === null
             ? undefined
-            : fieldValue(row, name),
+            : fieldValue(held.row, held.field),
         );
       }
       return [{ field, value: this.#left.get(field) }];
