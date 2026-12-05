@@ -366,6 +366,14 @@ const RESUMED_KEYED: usize = 1;
 /// failed, held on the row's first field (`Meter.NARROWED`, `component/meter.ts`).
 const NARROWED: usize = 1;
 
+/// docs/spec/fields/log.yaml, Holding: what the trial of a held row's hold adds to the replay, a
+/// call of the component's `chunks/hold` that throws what it found: its load and its reads of the
+/// row's hold, which the push still holds back for the hold at the call's end. A cloud
+/// deployment's trial of one held text read 21 (2026-12-04, `ceilings:saves` and `ceilings:ends`
+/// at one call), the hold's own 21 (2026-11-30); a trial of more rows reads more of them, which
+/// each row's [`Hold`] term, past the replay's by 2.7 a row at 87, holds.
+const TRIAL: usize = 21;
+
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
 /// log as it starts the field (docs/spec/fields/log.yaml, Started): its maps, the writer's
 /// dictionary entry and the writer's own rows, a range each (`Meter.STARTS`,
@@ -541,6 +549,8 @@ struct Replay {
     /// insert, whose fences its log inserts (docs/spec/fields/log.yaml, Fence).
     fenced: FxHashSet<(String, String)>,
     fields: Seen,
+    /// The rows `fields` holds a collaborative field of.
+    rows: usize,
     /// The pages the binding's lookup reaches.
     bound: Pages,
     /// The ids a lineage lookup read the range of.
@@ -549,6 +559,14 @@ struct Replay {
     placed: usize,
     /// The fields it holds as chunks, in the order the run wrote them.
     holds: Vec<Hold>,
+    /// How many of `holds` are of a row the record's run did not insert, whose hold the call tries.
+    tried: usize,
+    /// docs/spec/fields/log.yaml, Holding: the index ranges the replay spends running the record
+    /// again, its own call's context and each call's its run made, which Convex adds by count
+    /// at each call while every read its handler made again merges with the first run's.
+    rerun: usize,
+    /// The index ranges the trial and the run again are predicted at ([`Meter::judge`]).
+    judged: usize,
     /// Whether the record renders, so its log makes the module's second call
     /// (docs/spec/fields/log.yaml, Deferred).
     rendering: bool,
@@ -672,7 +690,10 @@ impl Meter {
         held: Held,
         [context, fields, push]: [usize; 3],
     ) -> Result<(), StorageError> {
-        self.replay = Some(Replay::default());
+        self.replay = Some(Replay {
+            rerun: context,
+            ..Replay::default()
+        });
         self.fields = fields;
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
@@ -958,6 +979,7 @@ impl Meter {
                     + minter * Limits::COMPONENT_ROW_BYTES,
             ),
         ])?;
+        self.judge()?;
         if !reached {
             return Ok(());
         }
@@ -1063,6 +1085,9 @@ impl Meter {
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
+            if seen.fields.is_empty() {
+                replay.rows += 1;
+            }
             if !seen.fields.insert(Arc::clone(field)) {
                 continue;
             }
@@ -1079,6 +1104,7 @@ impl Meter {
                     row: size,
                 };
                 let cost = hold.cost();
+                replay.tried += usize::from(!hold.born);
                 replay.holds.push(hold);
                 self.predict(&cost)?;
                 continue;
@@ -1111,6 +1137,28 @@ impl Meter {
                 ),
             ])?;
         }
+        self.judge()
+    }
+
+    /// docs/spec/fields/log.yaml, Holding: the trial and the run again the call makes of the
+    /// record, as its first. A record writing a held field of a row its run did not insert is
+    /// tried, at [`TRIAL`]; one naming no other row's collaborative field and inserting no row is
+    /// judged only once its run, rendering, throws to ask for the trial, so the replay runs it
+    /// again, spending `rerun` once more. The device renders a record from its first
+    /// collaborative write ([`Self::render`]), so it holds both whenever they could be spent.
+    fn judge(&mut self) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        let tried = replay.tried > 0;
+        let again = tried && replay.rows == 1 && replay.born.is_empty();
+        let judged = usize::from(tried) * TRIAL + usize::from(again) * replay.rerun;
+        let charged = std::mem::replace(&mut replay.judged, judged);
+        if judged >= charged {
+            return self.predict(&[(Metric::DatabaseQueries, judged - charged)]);
+        }
+        let predicted = &mut self.predicted[Metric::DatabaseQueries.at()];
+        *predicted = predicted.saturating_sub((charged - judged) as u64);
         Ok(())
     }
 
@@ -1314,6 +1362,10 @@ impl Meter {
         self.start(replaying, load)?;
         let held = budget.map(|budget| self.within(budget));
         let started = self.start(replaying, context).and_then(|()| {
+            if let Some(replay) = &mut self.replay {
+                replay.rerun += context;
+            }
+            self.judge()?;
             if replaying && mutation && component {
                 self.predict(&[
                     (Metric::DocumentsRead, 1),
@@ -1612,7 +1664,9 @@ impl Meter {
         }
     }
 
-    pub(crate) fn rewind(&mut self, mark: Mark) {
+    /// Takes back what a nested call that threw left past `mark`, then the trial and the run again
+    /// as what stands after it decides them ([`Self::judge`]), whose rise a refusal meets here.
+    pub(crate) fn rewind(&mut self, mark: Mark) -> Result<(), StorageError> {
         for (metric, used) in [
             Metric::DocumentsWritten,
             Metric::BytesWritten,
@@ -1636,6 +1690,7 @@ impl Meter {
             }
             let kept = mark.holds.min(replay.holds.len());
             for hold in replay.holds.drain(kept..) {
+                replay.tried -= usize::from(!hold.born);
                 for (metric, cost) in hold.cost() {
                     let predicted = &mut self.predicted[metric.at()];
                     *predicted = predicted.saturating_sub(cost as u64);
@@ -1647,9 +1702,13 @@ impl Meter {
                 {
                     seen.fields.remove(&hold.field);
                     seen.held = seen.held.saturating_sub(1);
+                    if seen.fields.is_empty() {
+                        replay.rows -= 1;
+                    }
                 }
             }
         }
+        self.judge()
     }
 
     /// Spends `cost`, then refuses at the first metric past its limit.

@@ -180,17 +180,26 @@ impl Keeps {
     }
 
     fn keeps(&mut self, mode: &str, calls: u32, rev_ids: &[Value]) -> Result<Ran, String> {
-        let step = format!("keeps {mode} {calls} calls");
         let args = object(&[
             ("run", text(&self.run)),
             ("calls", number(calls)),
             ("mode", text(mode)),
             ("revIds", Value::Array(rev_ids.to_vec())),
         ]);
+        self.ran(
+            "ceilings:keeps",
+            &format!("keeps {mode} {calls} calls"),
+            &args,
+        )
+    }
+
+    /// One run of `name` with `args`, named `step`: its revisions, or the refusal it threw.
+    fn ran(&mut self, name: &str, step: &str, args: &Value) -> Result<Ran, String> {
+        let step = step.to_owned();
         let call = self.driven.next_call();
         self.driven.drive(vec![CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "ceilings:keeps", &args),
+            request: request(CallKind::Mutation, name, args),
         }])?;
         self.socket
             .answer(&mut self.driven)
@@ -304,12 +313,25 @@ impl Keeps {
 
     /// One run of `mode`, its spend on each port read as the check reads it.
     fn spend(&mut self, mode: &str, calls: u32, rev_ids: &[Value]) -> Result<Spend, String> {
+        let args = object(&[
+            ("run", text(&self.run)),
+            ("calls", number(calls)),
+            ("mode", text(mode)),
+            ("revIds", Value::Array(rev_ids.to_vec())),
+        ]);
+        self.spent("ceilings:keeps", mode, calls, &args)
+    }
+
+    /// One run of `name` with `args`, `mode` at `calls`, its spend on each port read as the check
+    /// reads it.
+    fn spent(&mut self, name: &str, mode: &str, calls: u32, args: &Value) -> Result<Spend, String> {
         self.returned = None;
         self.socket.heard = Some(Vec::new());
-        let ran = self.keeps(mode, calls, rev_ids)?;
+        let step = format!("{name} {mode} {calls}");
+        let ran = self.ran(name, &step, args)?;
         let heard = self.socket.heard.take().unwrap_or_default();
         if let Ran::Refused(said) = ran {
-            return Err(format!("keeps {mode} {calls} calls: refused {said}"));
+            return Err(format!("{step}: refused {said}"));
         }
         let replay = self
             .driven
@@ -522,3 +544,97 @@ pub(crate) fn parented(args: &[String]) -> ExitCode {
         ExitCode::FAILURE
     }
 }
+
+/// `undercount <pack> <socket> [dir]`: the check's `nested spend` and `ends` runs its `Undercount`
+/// reads (`packages/embedded/bench/ceiling.ts`) in process: `ceilings:saves` at one call and at
+/// `SHAPED`, with and without checkpoints, and `ceilings:ends` at no reads and at `ENDS`, each a
+/// record whose run renders a held text of one row it names, which the deployment's replay runs,
+/// throws once unjudged, tries and runs again (docs/spec/fields/log.yaml, Holding). Each run the
+/// device ran must hold the replay's spend and a call's load, and no more than `OVER` times it
+/// (docs/spec/runtime/limits/transactions.yaml, Undercounted).
+pub(crate) fn undercount(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale undercount <pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/undercount"),
+        std::path::PathBuf::from,
+    );
+    let spends = Keeps::open(pack, program, &dir.join("undercount"), "held-undercount").and_then(
+        |mut keeps| {
+            let spends = keeps.seed().and_then(|()| {
+                let mut spends = Vec::new();
+                for checkpoints in [false, true] {
+                    for calls in [1, SHAPED] {
+                        let args = object(&[
+                            ("run", text(&keeps.run)),
+                            ("calls", number(calls)),
+                            ("checkpoints", Value::Boolean(checkpoints)),
+                            ("dry", Value::Boolean(false)),
+                        ]);
+                        let mode = if checkpoints { "checkpoints" } else { "plain" };
+                        spends.push(keeps.spent("ceilings:saves", mode, calls, &args)?);
+                    }
+                }
+                for reads in [0, ENDS] {
+                    let args = object(&[
+                        ("run", text(&keeps.run)),
+                        ("reads", number(reads)),
+                        ("dry", Value::Boolean(false)),
+                    ]);
+                    spends.push(keeps.spent("ceilings:ends", "reads", reads, &args)?);
+                }
+                Ok(spends)
+            });
+            keeps.socket.close();
+            spends
+        },
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    let spends = match spends {
+        Ok(spends) => spends,
+        Err(error) => {
+            eprintln!("undercount: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let over = |spend: &Spend| match (spend.own, spend.replay) {
+        (Some(own), Some(replay)) => Spend::total(own) / Spend::total(replay),
+        _ => f64::INFINITY,
+    };
+    let pass = spends
+        .iter()
+        .all(|spend| spend.covered() && over(spend) <= OVER);
+    for spend in &spends {
+        let total = |held: Option<[f64; 2]>| held.map_or(-1.0, Spend::total);
+        println!(
+            "undercount {} {} {}: the device held {}, the replay {}, {:.3}x",
+            spend.mode,
+            spend.calls,
+            if spend.covered() { "covered" } else { "SHORT" },
+            total(spend.own),
+            total(spend.replay),
+            over(spend),
+        );
+    }
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "the ceiling check's Undercount in process: each run the device ran of a record rendering a held text of one row holds the replay's spend and a call's load, within 1.6x of it",
+            "spends": spends.iter().map(Spend::report).collect::<Vec<_>>(),
+            "pass": pass,
+        })
+    );
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The reads of `ceilings:ends`' larger run.
+const ENDS: u32 = 400;
+/// The most the device may hold past the replay's spend, as a ratio of it: the bound a counted cost
+/// holds against its floor.
+const OVER: f64 = 1.6;

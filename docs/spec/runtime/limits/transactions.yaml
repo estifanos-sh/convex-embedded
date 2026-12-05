@@ -254,7 +254,15 @@ Replay:
     the same terms: the push's context, the
     admit, the record's call's load, the replay's settle and the refusal's, its log and its fences,
     a row's once a record however often its run writes it, each insert's lineage,
-    and a held field's check, log and hold, so it never admits a record the deployment refuses.
+    and a held field's check, log and hold; and, for a held field of a row its run did not insert,
+    the call's trial of the row's hold (fields/log.yaml, Holding), a call of `chunks/hold` whose
+    reads the push still holds back for the hold, and, where the record names no other row's
+    collaborative field and inserts no row, so the call tries it only once its run throws to ask,
+    that run again: its own call's context and each its calls spent, Convex adding a context by
+    count at each call while every read the run makes again merges with the first run's; the
+    device, which renders a record from its first collaborative write, holds both from then on,
+    and the run again no more once the record names a second row or inserts one, so it never
+    admits a record the deployment refuses.
   from: [Convex, principles.NoLoss]
 
 Guarded:

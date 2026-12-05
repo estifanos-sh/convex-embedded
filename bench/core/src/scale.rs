@@ -288,6 +288,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parts") => parts::run(&args[1..]),
         Some("keeps") => keeps::run(&args[1..]),
         Some("parented") => keeps::parented(&args[1..]),
+        Some("undercount") => keeps::undercount(&args[1..]),
         Some("roomless") => roomless::run(&args[1..]),
         Some("ended") => ended::run(&args[1..]),
         Some("closed") => closed::run(&args[1..]),
