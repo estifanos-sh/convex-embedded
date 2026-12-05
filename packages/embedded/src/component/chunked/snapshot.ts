@@ -209,10 +209,10 @@ export class Snapshot implements Reads {
     return this.#range(docs, asked("bodies", field), field);
   }
 
-  maps(field: string): Promise<Doc<"chunkMaps">[]> {
+  maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
     return this.#range(
-      this.#held.maps.filter((doc) => doc.field === field),
-      asked("maps", field),
+      this.#held.maps.filter((doc) => doc.field === field && doc.version > since),
+      asked("maps", field, since),
       field,
     );
   }

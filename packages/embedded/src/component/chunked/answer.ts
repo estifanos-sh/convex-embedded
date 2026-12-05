@@ -12,7 +12,7 @@
  */
 import type { Value } from "convex/values";
 
-import type { Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Raw, Repointed, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 
@@ -88,9 +88,10 @@ export class Answers {
   constructor(private readonly reads: Reads) {}
 
   /** `version`: the device's control version, absent for a device holding at most the field's
-   * seed, whose records keyed against it take every re-key map. A version is an identity, so a
-   * device whose counter is not behind the control's takes every chunk. `read`: the control as
-   * the caller's transaction wrote it, read here when not given. */
+   * seed, whose records keyed against it take every re-key map; a device at a version takes the
+   * maps of the folds past it, as it takes their chunks ({@link Repointed}). A version is an
+   * identity, so a device whose counter is not behind the control's takes every chunk. `read`:
+   * the control as the caller's transaction wrote it, read here when not given. */
   async chunks(
     field: string,
     kind: Kind,
@@ -156,7 +157,7 @@ export class Answers {
     const maps =
       raw || sameVersion(version, control.version)
         ? []
-        : (await this.reads.maps(field))
+        : (await this.reads.maps(field, since))
             .filter(({ inc }) => !routed.has(inc))
             .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;

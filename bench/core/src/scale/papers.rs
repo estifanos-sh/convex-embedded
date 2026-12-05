@@ -1,17 +1,19 @@
-//! `papers <pack> <socket> [seeds | from-to] [inserts] [dir]`: the `inserts` product check
-//! (`packages/embedded/bench/inserts.ts`) in process, over the deployment's own code (`heavy.rs`,
-//! `packages/embedded/bench/oracle/socket.ts`). The deployment creates a paper, whose body is a
-//! list of block ids nested in an object; online, the device watches its outline and inserts
-//! `inserts` blocks one after another, each after the last (`papers:insert`), its pushes answered
-//! every `every` inserts, a seed's draw. A Convex id is long enough that the list passes a
-//! chunk's bound at about 130 blocks, so the deployment's folds re-key the nested list as the
-//! device's records land (docs/spec/fields/log.yaml, Repointed). Judged: the deployment holds
+//! `papers <pack> <socket> [seeds | from-to | grow <seed>] [inserts] [dir]`: the `inserts`
+//! product check (`packages/embedded/bench/inserts.ts`) in process, over the deployment's own
+//! code (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`). The deployment creates a paper,
+//! whose body is a list of block ids nested in an object; online, the device watches its outline
+//! and inserts `inserts` blocks one after another, each after the last (`papers:insert`), its
+//! pushes answered every `every` inserts, a seed's draw. A Convex id is long enough that the list
+//! passes a chunk's bound at about 130 blocks, so the deployment's folds re-key the nested list as
+//! the device's records land (docs/spec/fields/log.yaml, Repointed). Judged: the deployment holds
 //! every block in the device's order, the device's watch is handed the deployment's outline, and
 //! the replication driver never ends (principles.NoLoss), no push fails `EMBEDDED_INVARIANT` (a
 //! deployment fault the device would hide by halving its calls; the pushes and the records they
 //! carried are reported), and the deployment runs fewer settle jobs
 //! than blocks inserted, for a field a push starts and folds itself is not woken
-//! (docs/spec/fields/log.yaml, Woken; the `inserts` check's settle jobs).
+//! (docs/spec/fields/log.yaml, Woken; the `inserts` check's settle jobs). `grow` runs one seed at
+//! `inserts` and ten times as many, its pulls' documents read per run within 1.5x of each other,
+//! the `inserts` check's `pullReadPerCall`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,6 +24,10 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::heavy::Socket;
+
+/// The ratio of the pulls' documents read per run at 10N over N past which they grow with the
+/// list (`packages/embedded/bench/inserts.ts`, `LINEAR`).
+const LINEAR: f64 = 1.5;
 
 /// The batching a seed draws: its pushes answered every so many inserts, 0 once after the last.
 const EVERY: [usize; 7] = [1, 3, 8, 20, 40, 100, 0];
@@ -96,6 +102,8 @@ struct Papers {
     failed: Vec<String>,
     every: usize,
     settles: BTreeMap<String, u64>,
+    /// The core's subscription runs while it inserted and the documents they read, by kind.
+    pulls: BTreeMap<String, (u64, u64)>,
     deployed: usize,
     watched: Option<usize>,
     ordered: bool,
@@ -159,6 +167,7 @@ fn papers(
         ])?;
         socket.answer(&mut driven)?;
         let before = socket.ran()?;
+        let pulled = socket.pulls()?;
         let sent = |socket: &Socket, kind: &str| socket.sent.get(kind).copied().unwrap_or(0);
         let (pushes, records) = (sent(&socket, "Mutation"), sent(&socket, "pushed records"));
         let mut after = Value::Null;
@@ -181,6 +190,15 @@ fn papers(
         }
         socket.answer(&mut driven)?;
         let settled = settles(&socket.ran()?, &before);
+        let pulls = socket
+            .pulls()?
+            .into_iter()
+            .map(|(kind, (runs, read))| {
+                let (was, had) = pulled.get(&kind).copied().unwrap_or((0, 0));
+                (kind, (runs.saturating_sub(was), read.saturating_sub(had)))
+            })
+            .filter(|(_, (runs, _))| *runs > 0)
+            .collect();
         let watched = driven
             .shown(1)
             .map(|bytes| Value::decode(bytes).map_err(|_| "an undecodable outline".to_owned()))
@@ -204,6 +222,7 @@ fn papers(
             failed: std::mem::take(&mut socket.failed),
             every,
             settles: settled,
+            pulls,
             deployed: deployed.len(),
             ordered: watched.as_ref() == Some(&deployed),
             watched: watched.map(|watched| watched.len()),
@@ -215,13 +234,98 @@ fn papers(
     ran
 }
 
+/// The documents the core's `embedded:pull` runs read per run while it inserted.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a run's pulls and their documents stay far below 2^52, where an f64 is exact"
+)]
+fn per_pull(papers: &Papers) -> f64 {
+    let (runs, read) = papers
+        .pulls
+        .iter()
+        .filter(|(kind, _)| !kind.contains(':'))
+        .fold((0, 0), |(runs, read), (_, (more, past))| {
+            (runs + more, read + past)
+        });
+    read as f64 / runs.max(1) as f64
+}
+
+/// `grow`: one seed at `inserts` and ten times as many, its `embedded:pull` runs' documents read
+/// per run within [`LINEAR`] of each other, as the `inserts` check's `pullReadPerCall`: every pull
+/// a push's records make the device send reads what those records touched, never the list's
+/// length.
+fn grow(pack: &str, program: &str, dir: &Path, seed: u64, inserts: usize) -> ExitCode {
+    let mut red = Vec::new();
+    let mut per = Vec::new();
+    for n in [inserts, 10 * inserts] {
+        match papers(pack, program, dir, seed, n) {
+            Ok(papers) => {
+                let each = per_pull(&papers);
+                println!(
+                    "papers grow {}",
+                    serde_json::json!({
+                        "seed": seed,
+                        "inserts": n,
+                        "every": papers.every,
+                        "pushes": papers.pushes,
+                        "records": papers.records,
+                        "pulls": papers.pulls,
+                        "perPull": each,
+                        "pass": papers.pass(n),
+                    })
+                );
+                if !papers.pass(n) {
+                    red.push(format!("{n} inserts failed the papers check"));
+                }
+                per.push(each);
+            }
+            Err(error) => red.push(format!("{n} inserts: {error}")),
+        }
+    }
+    std::fs::remove_dir_all(dir).ok();
+    if let [small, large] = per[..] {
+        let ratio = large / small.max(f64::MIN_POSITIVE);
+        if ratio > LINEAR {
+            red.push(format!(
+                "pull documents read per run {small:.2} at {inserts}, {large:.2} at {}: {ratio:.2}x, past {LINEAR}x",
+                10 * inserts
+            ));
+        }
+    }
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("{inserts} and {} blocks inserted into a paper's nested list: the pulls read no more per run at 10x than {LINEAR}x", 10 * inserts),
+            "red": red,
+            "pass": red.is_empty(),
+        })
+    );
+    if red.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: bench-core scale papers <pack> <socket.mjs> [seeds | from-to] [inserts] [dir]"
+            "usage: bench-core scale papers <pack> <socket.mjs> [seeds | from-to | grow <seed>] [inserts] [dir]"
         );
         return ExitCode::FAILURE;
     };
+    if args.get(2).map(String::as_str) == Some("grow") {
+        let seed = args.get(3).and_then(|seed| seed.parse().ok()).unwrap_or(4);
+        let inserts = args
+            .get(4)
+            .and_then(|inserts| inserts.parse::<usize>().ok())
+            .unwrap_or(200);
+        let dir = args.get(5).map_or_else(
+            || std::env::temp_dir().join("device-harness/papers-grow"),
+            std::path::PathBuf::from,
+        );
+        return grow(pack, program, &dir, seed, inserts);
+    }
     let seeds = args
         .get(2)
         .map_or(1..=7, |seeds| match seeds.split_once('-') {
@@ -250,6 +354,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "watched": papers.watched,
                         "ordered": papers.ordered,
                         "settles": papers.settles,
+                        "pulls": papers.pulls,
                         "pushes": papers.pushes,
                         "records": papers.records,
                         "failed": papers.failed,

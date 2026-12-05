@@ -499,14 +499,18 @@ Repointed:
     list twice cuts the view's chunk through both maps and leaves no key of an incarnation the
     router no longer holds. Every map of a well-formed answer reaches one: an incarnation leaves a
     router only where a re-key seats in its place the incarnations its map names, the deployment
-    keeps that map until it collects the field, and an answer carries every container's router and
-    every map no router holds, so each map's chain ends in a router. An answer with a map whose
+    keeps that map, at the control version of the fold that wrote it, until it collects the field,
+    and an answer carries every container's router and every map no router holds that a fold past
+    the device's version wrote, every map for a device with none, so each map's chain ends in a
+    router: an incarnation such a map retired stood at the device's version in the device's head,
+    or was made past it by a map the answer carries, and what an answer reads of the maps is the
+    folds since the device's last, never the field's history. An answer with a map whose
     chain ends in none is malformed and refused, never placed in a guessed container. A container
     taken back over a landing that replaced its router (a record's after-image, a write's base
     before the landing) folds through the maps that stood with that router, every map retiring an
     incarnation it holds left out, since a retired incarnation never stands again: its records'
     keys stay in the incarnations that router holds, never translated into parts it lacks.
-  from: [Paged]
+  from: [Paged, principles.Cost]
 
 Itemized:
   rule: >-

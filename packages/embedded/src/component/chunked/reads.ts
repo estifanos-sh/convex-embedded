@@ -138,10 +138,10 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
-  maps(field: string): Promise<Doc<"chunkMaps">[]> {
+  maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
     return this.ctx.db
       .query("chunkMaps")
-      .withIndex("by_inc", (q) => q.eq("field", field))
+      .withIndex("by_version", (q) => q.eq("field", field).gt("version", since))
       .collect();
   }
 

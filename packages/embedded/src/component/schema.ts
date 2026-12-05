@@ -457,10 +457,16 @@ export default defineSchema({
     part: v.optional(v.number()),
     chunk: v.bytes(),
   }).index("by_inc", ["field", "inc", "part"]),
-  chunkMaps: defineTable({ field: v.string(), inc: v.number(), map: v.bytes() }).index("by_inc", [
-    "field",
-    "inc",
-  ]),
+  /** The re-key map that retired incarnation `inc`, `version` the control's counter of the fold
+   * that wrote it, the answers past which carry it (docs/spec/fields/log.yaml, Repointed). */
+  chunkMaps: defineTable({
+    field: v.string(),
+    inc: v.number(),
+    version: v.number(),
+    map: v.bytes(),
+  })
+    .index("by_inc", ["field", "inc"])
+    .index("by_version", ["field", "version"]),
   /** A writer's index in a field's dictionary; `rowId`, its row's hosted id, which a push reads
    * every field of a row by, as every chunk table but the containers' documents keys it
    * (docs/spec/fields/log.yaml, Behind). */

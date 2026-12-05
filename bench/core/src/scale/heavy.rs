@@ -171,6 +171,21 @@ impl Socket {
             .collect())
     }
 
+    /// The runs of the core's subscriptions so far and the documents they read, by the request's
+    /// kind (an `embedded:pull`'s) or the function's path.
+    pub(super) fn pulls(&mut self) -> Result<BTreeMap<String, (u64, u64)>, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["pulls"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(kind, runs)| {
+                let count = |key: &str| runs[key].as_u64().unwrap_or(0);
+                (kind.clone(), (count("runs"), count("read")))
+            })
+            .collect())
+    }
+
     /// The runs of the core's `embedded:pull` `identity` subscription so far that answered
     /// `diverged` (docs/spec/sync/drift.yaml, Diverged).
     pub(super) fn diverged(&mut self) -> Result<u64, String> {

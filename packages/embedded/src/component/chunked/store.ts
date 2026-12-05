@@ -48,8 +48,8 @@ export interface Reads {
   /** Every part of every document of the field's containers, by number, the control's state's
    * at number 0 left out. */
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
-  /** Every re-key map of the field. */
-  maps(field: string): Promise<Doc<"chunkMaps">[]>;
+  /** The field's re-key maps its folds wrote past control counter `since`. */
+  maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
   /** The field's writer dictionary. */
   names(field: string): Promise<Doc<"chunkNames">[]>;
   /** The rows past `cursor` at or below `upto`, in cursor order, at most `limit`. */

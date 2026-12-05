@@ -40,8 +40,8 @@
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pulls": true}` each query's runs
- * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, invalidated,
- * diverged}}}`, `diverged` the runs that answered it);
+ * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
+ * invalidated, diverged}}}`, `diverged` the runs that answered it);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
@@ -168,7 +168,14 @@ class Socket {
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<
     string,
-    { runs: number; ranges: number; gets: number; invalidated: number; diverged: number }
+    {
+      runs: number;
+      ranges: number;
+      gets: number;
+      read: number;
+      invalidated: number;
+      diverged: number;
+    }
   >();
   /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
   #snapshot: Tables | undefined;
@@ -283,6 +290,7 @@ class Socket {
         runs: 0,
         ranges: 0,
         gets: 0,
+        read: 0,
         invalidated: 0,
         diverged: 0,
       };
@@ -291,6 +299,7 @@ class Socket {
       if (diverged) held.diverged += 1;
       held.ranges += this.#store.counted.ranges - before.ranges;
       held.gets += this.#store.counted.gets - before.gets;
+      held.read += this.#store.counted.read - before.read;
       this.pulls.set(kind, held);
     }
   }

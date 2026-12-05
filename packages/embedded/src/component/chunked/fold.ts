@@ -39,6 +39,7 @@ import type {
   Isolated,
   Parted,
   Raw,
+  Repointed,
   Settled,
   Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -73,6 +74,10 @@ export const ROWS = 1024;
 /** The last commit timestamp a row can carry: a row the transaction itself inserted holds the
  * commit placeholder, which sorts at the int64 maximum, past it. */
 const END = 2n ** 63n - 2n;
+
+/** {@link Collected}: below every control counter, so a collection deletes every map the field
+ * kept. */
+const ALL = -1;
 
 /** A principal's partition key: this prefix, then the hex of its digest (`server/principal.ts`). */
 const PREFIX = "ik_";
@@ -247,7 +252,7 @@ export class Folding {
         bodies.delete(0);
         await bodies.flush();
       }
-      for (const doc of await this.store.maps(asked.field))
+      for (const doc of await this.store.maps(asked.field, ALL))
         await this.store.delete("chunkMaps", doc._id);
       for (const doc of await this.store.names(asked.field))
         await this.store.delete("chunkNames", doc._id);
@@ -272,7 +277,12 @@ export class Folding {
     const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
     for (const body of first.bodies) bodies.write(body.inc, body.chunk);
     for (const { inc, map } of first.maps)
-      await this.store.insert("chunkMaps", { field: asked.field, inc, map: stored(map) });
+      await this.store.insert("chunkMaps", {
+        field: asked.field,
+        inc,
+        version: first.control.version.counter,
+        map: stored(map),
+      });
     return { control, field: Field.seeded(this.store, first, asked.kind, value) };
   }
 
@@ -334,7 +344,13 @@ export class Folding {
           ops: Folding.#ordered(field.kind, adoption.edits),
         }));
     if (chain.length > 0) {
-      await this.#write(field, await field.finish(counter), field.state.head !== undefined, bodies);
+      await this.#write(
+        field,
+        await field.finish(counter),
+        field.state.head !== undefined,
+        bodies,
+        counter,
+      );
       changed = true;
     }
     const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
@@ -446,7 +462,7 @@ export class Folding {
     const digested = field.digest(value);
     const shown = outside || digested !== handed;
     const placed = field.state;
-    await this.#write(field, folded, placed.head !== undefined, bodies);
+    await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
     const patch = {
       version,
@@ -631,12 +647,14 @@ export class Folding {
   /** The documents and maps a fold wrote: the root's head chunk into the control's state when
    * `inline`, its document then deleted where it had one, and otherwise into its own document, as
    * every other chunk, index chunk and keyed chunk goes into its own document's parts
-   * ({@link Parted}); a chunk a re-key replaced is deleted. */
+   * ({@link Parted}); a chunk a re-key replaced is deleted, its map kept at `counter`, the
+   * control's next version ({@link Repointed}). */
   async #write(
     field: Field,
     written: readonly Written[],
     inline: boolean,
     bodies: Bodies,
+    counter: number,
   ): Promise<void> {
     const head = field.router.first;
     const name = field.field;
@@ -659,6 +677,7 @@ export class Folding {
         await this.store.insert("chunkMaps", {
           field: name,
           inc: map.inc,
+          version: counter,
           map: stored(out.finish()),
         });
         bodies.delete(map.inc);

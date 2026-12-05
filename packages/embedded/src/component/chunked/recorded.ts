@@ -97,9 +97,9 @@ export class Recorded implements Reads {
     return docs;
   }
 
-  async maps(field: string): Promise<Doc<"chunkMaps">[]> {
-    const docs = await this.reads.maps(field);
-    this.#range(this.held.maps, docs, asked("maps", field));
+  async maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {
+    const docs = await this.reads.maps(field, since);
+    this.#range(this.held.maps, docs, asked("maps", field, since));
     return docs;
   }
 

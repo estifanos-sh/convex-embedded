@@ -43,8 +43,10 @@
 //! - `reversed <pack> <socket> [dir]`: the `joined` check's two revisions of one record, which the
 //!   same deployment's run takes in the device's order or the other, read offline once it applies
 //!   (`reversed.rs`).
-//! - `papers <pack> <socket> [seeds | from-to] [inserts] [dir]`: blocks inserted online one after
-//!   another into a nested list the same deployment re-keys as they land (`papers.rs`).
+//! - `papers <pack> <socket> [seeds | from-to | grow <seed>] [inserts] [dir]`: blocks inserted
+//!   online one after another into a nested list the same deployment re-keys as they land, and
+//!   with `grow` the pulls' documents read per run at `inserts` and ten times as many
+//!   (`papers.rs`).
 //! - `parity <pack> <socket> [dir]`: the `parity` check's collect of the rows the device wrote,
 //!   counted online by the same deployment, offline while held and once dropped (`parity.rs`).
 //! - `parts <pack> <socket> [dir]`: a list near a Convex document's bytes rewritten whole, the

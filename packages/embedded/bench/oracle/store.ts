@@ -126,6 +126,7 @@ class Scan implements AsyncIterable<Doc> {
       for (const doc of held) {
         read.until = doc;
         this.txn.versions.meter("read", 1);
+        this.txn.versions.counted.read += 1;
         this.txn.used.documentsRead += 1;
         this.txn.used.bytesRead += DocumentSize.value(doc);
         yield { ...doc };
@@ -368,6 +369,7 @@ class Txn {
         held === undefined ? this.versions.outside(name, this.version, key) : { ...held };
       if (found !== undefined && found !== null) {
         this.versions.meter("read", 1);
+        this.versions.counted.read += 1;
         this.used.documentsRead += 1;
         this.used.bytesRead += DocumentSize.value(found);
       }
@@ -502,8 +504,8 @@ export class Versions {
   /** What each version's commit wrote, by the version's index. */
   readonly #writes: (readonly Write[])[] = [[]];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
-   * documents a `get` reads. */
-  readonly counted = { ranges: 0, gets: 0 };
+   * documents a `get` reads, and the documents they read. */
+  readonly counted = { ranges: 0, gets: 0, read: 0 };
   /** The short code of the error that lost the running or last mutation's transaction, as
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
