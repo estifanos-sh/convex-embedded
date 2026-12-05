@@ -29,6 +29,9 @@
  * range taken out behind the list's seed, held to plain Convex's items, drawn once a run;
  * `beside [seed]` the `beside` shape ({@link Replay.beside}), a record naming a row's rich text
  * whose run writes back the `gloss` it read beside it, held to plain Convex's texts, drawn once a run;
+ * `restore [seed]` the `restore` shape ({@link Replay.restore}), a restore of a savepoint over a
+ * rich text and a list beside another device's concurrent writes to both, held to its device's
+ * edit applied at head, drawn once a run;
  * `rivals [seed]` the `rivals` shape ({@link Replay.rivals}), the entered view of a field beside
  * the one a record names, on one snapshot with another device's push and with a fold of the row's
  * other field, its reads the other's writes land in counted, drawn once a run; `stored [seed]` the
@@ -950,6 +953,7 @@ class Tears {
       | "away"
       | "trailed"
       | "beside"
+      | "restore"
       | "rivals"
       | "stored"
       | "pins"
@@ -1098,6 +1102,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "away" ||
     args[0] === "trailed" ||
     args[0] === "beside" ||
+    args[0] === "restore" ||
     args[0] === "rivals" ||
     args[0] === "stored" ||
     args[0] === "pins" ||
@@ -1122,19 +1127,21 @@ const main = async (args: readonly string[]): Promise<number> => {
                   ? await replay.trailed()
                   : args[0] === "beside"
                     ? await replay.beside()
-                    : args[0] === "rivals"
-                      ? await replay.rivals()
-                      : args[0] === "stored"
-                        ? await replay.stored()
-                        : args[0] === "pins"
-                          ? await replay.pins()
-                          : args[0] === "whole"
-                            ? await replay.whole()
-                            : args[0] === "labeled"
-                              ? await replay.labeled()
-                              : args[0] === "relabeled"
-                                ? await replay.labeled("relabel")
-                                : await replay.torn();
+                    : args[0] === "restore"
+                      ? await replay.restore()
+                      : args[0] === "rivals"
+                        ? await replay.rivals()
+                        : args[0] === "stored"
+                          ? await replay.stored()
+                          : args[0] === "pins"
+                            ? await replay.pins()
+                            : args[0] === "whole"
+                              ? await replay.whole()
+                              : args[0] === "labeled"
+                                ? await replay.labeled()
+                                : args[0] === "relabeled"
+                                  ? await replay.labeled("relabel")
+                                  : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1222,6 +1229,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   trails.add(from, await new Replay(from).trailed());
   const besides = new Tears("beside");
   besides.add(from, await new Replay(from).beside());
+  const restores = new Tears("restore");
+  restores.add(from, await new Replay(from).restore());
   const rivals = new Tears("rivals");
   rivals.add(from, await new Replay(from).rivals());
   const stores = new Tears("stored");
@@ -1299,6 +1308,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...aways.lines,
     ...trails.lines,
     ...besides.lines,
+    ...restores.lines,
     ...rivals.lines,
     ...stores.lines,
     ...pinning.lines,
@@ -1339,6 +1349,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !aways.red &&
     !trails.red &&
     !besides.red &&
+    !restores.red &&
     !rivals.red &&
     !stores.red &&
     !pinning.red &&

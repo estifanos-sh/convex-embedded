@@ -45,7 +45,8 @@
  * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
- * made by a nested call of `label` (the `relabeled` shape). Each
+ * made by a nested call of `label` (the `relabeled` shape), and `save` and `restore`: a savepoint
+ * of a row, and a restore of one (the `restore` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -208,6 +209,8 @@ const NAMES = [
   "tag",
   "label",
   "relabel",
+  "save",
+  "restore",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -232,7 +235,8 @@ const manifest = {
   ),
 };
 const embedded = defineEmbedded({ component, manifest: { notes: manifest.notes }, schema });
-const { replicated } = embedded;
+const { replicated, revisions } = embedded;
+const history = revisions("notes");
 
 const FIRST = {
   n: 0,
@@ -604,6 +608,17 @@ const notes = {
     args: { id: v.id("notes"), field: v.string(), value: v.any() },
     handler: async (ctx, { id, field, value }) => {
       await ctx.db.patch("notes", id, { [field === OUTLINE ? OUTLINE : REFS]: value });
+      return null;
+    },
+  }),
+  save: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => (await history.create(ctx, id)).revId,
+  }),
+  restore: replicated.mutation({
+    args: { id: v.id("notes"), revId: v.string() },
+    handler: async (ctx, { id, revId }) => {
+      await history.restore(ctx, id, revId);
       return null;
     },
   }),

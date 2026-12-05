@@ -24,8 +24,9 @@ import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yam
  *    revision); the second drops the list's first item and appends another.
  * 3. `restore`: the first restores the savepoint while the second types and appends beside it.
  *    The text is the saved one plus the second's concurrent keystrokes, the list the saved items
- *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as it stood
- *    before is kept as a `displaced` revision.
+ *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as the
+ *    restore's run read it at head, as it stood before with those of the keystrokes that landed
+ *    ahead of the restore, is kept as a `displaced` revision.
  * 4. `refused`: every refused write's revision holds the row's whole after-image; the first
  *    restores the newest, the note is that after-image, and the deployment holds no `rejected`
  *    revision.
@@ -542,9 +543,11 @@ async function parent(): Promise<void> {
   errors("restore", await ask({ go: "append", n: 101 }, "appended", [1]));
   ({ target } = await agree("restore"));
   const extra = new Set(concurrent[0]!.typed);
-  const kept = Array.from(target.note?.text ?? "")
-    .filter((ch) => !extra.has(marker(ch)))
-    .join("");
+  const without = (text: string | null | undefined) =>
+    Array.from(text ?? "")
+      .filter((ch) => !extra.has(marker(ch)))
+      .join("");
+  const kept = without(target.note?.text);
   if (kept !== saved!.note.text)
     failures.push("restore: the text without the concurrent keystrokes is not the saved text");
   lost = [...extra].filter(
@@ -562,7 +565,7 @@ async function parent(): Promise<void> {
   if (first !== undefined && back !== undefined && back._id === first._id)
     failures.push("restore: the dropped item came back under its old `_id`");
   const displaced = target.revisions.find((revision) => revision.origin === "displaced");
-  if (displaced === undefined || !same(displaced.text, before?.text))
+  if (displaced === undefined || without(displaced.text) !== before?.text)
     failures.push("restore: the note as it stood before is not kept as a displaced revision");
 
   step("refused");

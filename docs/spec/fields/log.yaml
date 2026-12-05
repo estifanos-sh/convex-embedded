@@ -1031,7 +1031,8 @@ Faithful:
     its view renders absent, removed or never stated, `Cell`s its presence (Removed). So a modified
     client cannot commit ops that say other than its handler wrote, a `Cell` left out among them,
     and a run that removes what its device's emptied, or empties what a removal left absent, keeps
-    its write; any other write is a Head. A device whose frontier predates a hosted `Clear` writes
+    its write; any other write is a Head, but for a field a restore wrote last, whose row merges as
+    authored (mutations/revisions.yaml, Patch). A device whose frontier predates a hosted `Clear` writes
     the empty value over the field it read present, authoring no `Cell`: its row renders present, so
     it merges, and the removal stands (fields/merge.yaml, Merged), a no-op diff as writing "abc"
     over a read of "abc" is. A device sends no digest of its value: the component renders its row

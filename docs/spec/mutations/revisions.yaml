@@ -209,10 +209,15 @@ Patch:
   rule: >-
     A restore patches the value over the row, or deletes it: plain fields it lacks are cleared,
     collaborative fields it lacks left, and each collaborative value it holds is the record's write,
-    diffed against `B`, merging with what landed since. A held field's replay runs at head, and its
-    run marks each field the restore's own patch writes, unmarking it at any later write of the
-    field, whatever the value; a nested mutation answers its caller the fields a restore of it wrote
-    last, so a restore inside `ctx.runMutation` is marked alike. A marked field is judged as
+    diffed against `B`, merging with what landed since. A record's replay runs at head
+    (fields/merge.yaml, Reads), and its run marks each collaborative field the restore's own patch
+    writes, unmarking it at any later write of the field, whatever the value; a nested mutation
+    answers its caller the fields a restore of it wrote last, so a restore inside
+    `ctx.runMutation` is marked alike. A marked field the field log holds merges as the record's
+    row, applied at head as its device authored it, whatever the run wrote, and one the record
+    carries no row of is not written, for its device's edit of it is none: its Faithful check, which
+    would take the saved value written over the head for the device's edit and so delete what
+    landed since, is not asked (fields/log.yaml, Faithful). A marked held field is judged as
     `render(S + ops)`, the record's ops applying as authored on `S` as the call's records left it,
     past an earlier record's correction in its run too, and never corrected to what the restore
     wrote (fields/log.yaml, Prepared). The row holds what the restore wrote until the push's hold
@@ -226,7 +231,7 @@ Patch:
     field. A savepoint holds every field as a read
     renders it, an empty or unwritten required collaborative field as its empty value and an absent
     optional one not at all (fields/disclosure.yaml, Absent), and restores the same.
-  from: [Restore, fields/merge.Head, fields/disclosure.Absent]
+  from: [Restore, fields/merge.Head, fields/merge.Reads, fields/disclosure.Absent]
 
 Items:
   rule: >-

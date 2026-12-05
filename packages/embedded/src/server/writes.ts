@@ -20,6 +20,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 export interface Entry {
   readonly table: string;
@@ -135,7 +136,9 @@ export class Writes {
   }
 
   /** {@link WrittenLaw}, {@link Faithful}: a field of a row the record inserted is bare, the row
-   * its one copy, so it takes no verdict and a row carried for it is refused ({@link Born}). */
+   * its one copy, so it takes no verdict and a row carried for it is refused ({@link Born}). A
+   * field a restore wrote last merges as its record's row, or where it carries none is not
+   * written: the restore's write is its device's edit applied at head ({@link Patch}). */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,
@@ -151,6 +154,8 @@ export class Writes {
       if (HeldKind.decode(entry.kind) !== undefined || entry.inserted) continue;
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
+      const restored = this.capture.restored(entry.table, entry.rowId, entry.field);
+      if (held === undefined && restored) continue;
       if (held === undefined && entry.value === undefined) {
         if ((await this.#held(entry)) === undefined) continue;
       }
@@ -158,7 +163,10 @@ export class Writes {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),
         ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),
       };
-      if (held !== undefined && (await this.capture.faithful(held, entry.rowId, entry.value)))
+      if (
+        held !== undefined &&
+        (restored || (await this.capture.faithful(held, entry.rowId, entry.value)))
+      )
         out.push({ ...entry, ...bound, verdict: "merge", at: held.at });
       else
         out.push({

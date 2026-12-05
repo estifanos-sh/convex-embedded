@@ -189,7 +189,8 @@ interface Sent {
     | "block"
     | "tag"
     | "label"
-    | "relabel";
+    | "relabel"
+    | "restore";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -4485,6 +4486,179 @@ export class Replay {
               "a field beside the one a record names",
               `held ${JSON.stringify(held)} of ${JSON.stringify(intended)}`,
             );
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `restore` shape (docs/spec/mutations/revisions.yaml, Restore, Patch, Items; docs/spec/
+   * fields/log.yaml, Reads, Faithful): the device lays `ab` in a row's rich text and `p`, `q` in
+   * its {@link REFS}, both fields the field log holds, and a hosted client saves the row; then the
+   * device writes `abcd`, drops `p` and appends `r`, each settled. At that view it builds a
+   * `restore` of the savepoint, whose handler writes the saved value whole over both fields and
+   * whose rows are its edit from its view to that value. Another device then types `x` at the
+   * start of the rich text and appends `s`, settled, and the restore is pushed: its run reads the
+   * head, which holds them. The restore's effect is its device's edit applied at head: rich `xab`,
+   * items `p` under a fresh `_id`, `q` and `s`, answered merge.
+   */
+  async restore(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const kinds = this.#app.installation.kinds.get(App.TABLE);
+      const richKind = kinds?.get("rich") ?? this.#fail("threw", "oracle restore: no kind rich");
+      const refsKind = kinds?.get(REFS) ?? this.#fail("threw", "oracle restore: no kind refs");
+      const doc = () => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the restore row ${key} is gone`);
+        return found;
+      };
+      const rich = (): string =>
+        Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
+      const items = (value: Value | undefined): Value[] => [...Values.items(value ?? null)];
+      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
+      const id = (item: Value): string => Values.text(Values.get(item, "_id") ?? null);
+      const refs = (): Value[] => items(Registry.value(doc()[REFS] ?? null));
+      const laid = (text: string) => (rows: Map<string, Row>) => {
+        const was = rows.get(key);
+        if (was !== undefined) rows.set(key, { ...was, rich: mirrored(text) });
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const richRef = Lineage.ref(App.TABLE, rowId, "rich");
+          const refsRef = Lineage.ref(App.TABLE, rowId, REFS);
+          /** A record of `replica` writing `value` whole over `field`, as `twin` or `lay` does. */
+          const wrote = (replica: string, field: string, value: Value): Sent => {
+            const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+            const clock = replica === REPLICA ? this.#clock : counter * 1_000;
+            const fold =
+              field === REFS ? this.#folded(refsRef, refsKind) : this.#folded(richRef, richKind);
+            const authored = this.#authored(fold, replica, counter, clock, value);
+            if (replica === REPLICA) this.#clock += authored.minted;
+            const lay = field === REFS;
+            return {
+              ...this.#sent(
+                lay ? "lay" : "twin",
+                lay ? { id: rowId, field, value } : { id: rowId, [field]: value },
+                counter,
+                key,
+                false,
+                [],
+                undefined,
+                lay ? () => undefined : laid(Values.text(Values.get(value, "text"))),
+              ),
+              logged: [
+                {
+                  table: App.TABLE,
+                  rowId,
+                  field,
+                  row: authored.row,
+                  argument: lay ? "value" : field,
+                },
+              ],
+              minted: authored.minted,
+              clock,
+            };
+          };
+          await this.#push([wrote(REPLICA, "rich", mirrored("ab"))]);
+          await this.#push([wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
+          await this.#settle();
+          const savedRich = this.#folded(richRef, richKind).value(undefined);
+          const savedRefs = items(this.#folded(refsRef, refsKind).value(undefined));
+          const revId = Values.text(
+            Registry.value(await this.#registry.mutation("notes:save", { id: rowId })),
+          );
+          const [p, q] = savedRefs;
+          if (p === undefined || q === undefined)
+            this.#fail("threw", `the restore row's items stand ${JSON.stringify(savedRefs)}`);
+          await this.#push([wrote(REPLICA, "rich", mirrored("abcd"))]);
+          await this.#push([wrote(REPLICA, REFS, [q, { t: "r" }])]);
+          await this.#settle();
+          const richView = this.#folded(richRef, richKind);
+          const refsView = this.#folded(refsRef, refsKind);
+          const viewed = items(refsView.value(undefined));
+          const held = new Set(viewed.map(id));
+          const written = savedRefs.map((item) =>
+            held.has(id(item))
+              ? item
+              : Object.fromEntries(
+                  Object.entries(Values.object(item) ?? {}).filter(([name]) => name !== "_id"),
+                ),
+          );
+          this.#counter += 1;
+          const counter = this.#counter;
+          const clock = this.#clock;
+          const richRow = this.#authored(richView, REPLICA, counter, clock, savedRich);
+          const refsRow = this.#authored(
+            refsView,
+            REPLICA,
+            counter,
+            clock + richRow.minted,
+            written,
+          );
+          this.#clock += richRow.minted + refsRow.minted;
+          const restore: Sent = {
+            ...this.#sent(
+              "restore",
+              { id: rowId, revId },
+              counter,
+              key,
+              false,
+              [],
+              undefined,
+              laid("xab"),
+            ),
+            logged: [
+              { table: App.TABLE, rowId, field: "rich", row: richRow.row },
+              { table: App.TABLE, rowId, field: REFS, row: refsRow.row },
+            ],
+            minted: richRow.minted + refsRow.minted,
+            clock,
+          };
+          await this.#push(
+            [wrote(OTHER, "rich", mirrored("xabcd")), wrote(OTHER, REFS, [...viewed, { t: "s" }])],
+            OTHER,
+          );
+          await this.#settle();
+          this.#say(`before the restore: rich "${rich()}", items ${JSON.stringify(refs())}`);
+          await this.#push([restore]);
+          await this.#settle();
+          reads += 1;
+          const answered = this.#answers.get(counter) ?? "none";
+          const stood = refs();
+          const settled = { rich: rich(), refs: stood.map(named), answered };
+          const intended = { rich: "xab", refs: ["p", "q", "s"], answered: "merge" };
+          this.#say(
+            `restore settled: ${JSON.stringify(settled)}, its edit applied at head ${JSON.stringify(intended)}`,
+          );
+          if (JSON.stringify(settled) !== JSON.stringify(intended)) {
+            torn.set("a restore beside another device's concurrent writes", 1);
+            first.set(
+              "a restore beside another device's concurrent writes",
+              `held ${JSON.stringify(settled)} of ${JSON.stringify(intended)}`,
+            );
+          }
+          const back = stood.find((item) => named(item) === "p");
+          if (back !== undefined && id(back) === id(p)) {
+            torn.set("a dropped item restored under its old _id", 1);
+            first.set("a dropped item restored under its old _id", id(p));
           }
         });
         return { reads, torn, first };
