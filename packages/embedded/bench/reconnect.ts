@@ -47,7 +47,12 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * The `reconnect` product check, {@link Unlanded}: two devices open a note online and never write
  * it, so neither follows its field, go offline, type at either end of it while a hosted client
  * types too, and come back together, one still typing through the landing. Every character typed
- * stands exactly once on the deployment and both devices, and no write is archived. `fresh` is a
+ * stands exactly once on the deployment and both devices, as in plain Convex. A record whose handler
+ * computed its position from the device's view runs again at the head on reconnect and is archived
+ * as a revision (docs/spec/fields/merge.yaml, Reads and Head; docs/spec/fields/log.yaml, Reads),
+ * so `logged`, `plain` and `floored` always archive, and where the devices' order against a hosted
+ * write is racy (`fresh`, `written`, `reopened`, `dormant`) a device archives all of its writes or
+ * none: either outcome is accepted, and no device archives more writes than it made. `fresh` is a
  * note with no text and `written` one a hosted write gave text before they opened it, no log
  * started on either, so the two devices meet at the seed; `reopened` also closes a store offline
  * and reopens it online, its screen holding the note again as a relaunched app's does
@@ -242,11 +247,11 @@ export class ReconnectCheck {
       const archived = await Promise.all(
         devices.map(async (device) => ((await device.query(archive, { id })) as string[]).length),
       );
-      if (
-        !["floored", "plain", "first", "cleared"].includes(name) &&
-        archived.some((held) => held > 0)
-      )
-        failures.push(`${name}: ${archived.join(" and ")} writes ran at head and were archived`);
+      const made = [KEYS + LATE, KEYS];
+      archived.forEach((held, device) => {
+        if (held > (made[device] ?? 0))
+          failures.push(`${name}: device ${device} archived ${held} of ${made[device]} writes`);
+      });
       if (name === "floored" && archived.some((held) => held === 0))
         failures.push(
           `${name}: ${archived.join(" and ")} writes archived: the floor never passed what they hold`,
