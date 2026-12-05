@@ -88,6 +88,31 @@ impl Map {
             .ok_or_else(empty)
     }
 
+    /// [`Map::moved`] of the one char at `off` of `run`, a key of the incarnation it replaced:
+    /// `run` rewritten in place to the run it goes to, and its offset there.
+    fn step(&self, run: &mut Vec<El>, off: i64) -> Option<i64> {
+        let first = self.entries.first()?;
+        let key = Key::char(run, off);
+        let below = self
+            .entries
+            .partition_point(|entry| entry.key().raw(&key) != Ordering::Greater);
+        let at = below.checked_sub(1).and_then(|at| self.entries.get(at));
+        if let Some(at) = at.filter(|at| *at.run == *run && off < at.off + count(at.len)) {
+            run.clear();
+            run.push(El::inc(at.inc));
+            return Some(at.to + off - at.off);
+        }
+        let (inc, under) = match at {
+            None => (first.inc, -1),
+            Some(at) => (at.inc, at.to + count(at.below(&key)) - 1),
+        };
+        run.splice(
+            ..1.min(run.len()),
+            [El::inc(inc), El::off(under), El::escape(self.inc)],
+        );
+        Some(off)
+    }
+
     /// One span of the old incarnation in the keys of the incarnations that replaced it. An
     /// unmapped stretch ends at the next entry of any run (k4fix.md, fix 1).
     pub fn moved(&self, span: &Span) -> Result<Vec<Span>, Error> {
@@ -321,6 +346,20 @@ impl Maps {
             self.current_into(each, upto, read, out)?;
         }
         Ok(())
+    }
+
+    /// [`Maps::current`] of the one char at `off` of `run`: `run` rewritten in place to the run it
+    /// stands in through each map that retired its incarnation, and its offset there. A char
+    /// takes one key, so it allocates nothing past `run`'s room.
+    pub fn standing(&self, run: &mut Vec<El>, mut off: i64) -> Option<i64> {
+        while let Some(map) = run
+            .first()
+            .and_then(El::incarnation)
+            .and_then(|inc| self.maps.get(&inc))
+        {
+            off = map.step(run, off)?;
+        }
+        Some(off)
     }
 
     /// The map that retired `span`'s incarnation before version `upto`.

@@ -89,6 +89,7 @@ class Field {
   view(): View {
     return {
       router: this.router,
+      maps: this.maps,
       chunks: this.router.entries.flatMap((entry) => this.store.chunks.get(entry.inc) ?? []),
       ids: [],
       slots: [],

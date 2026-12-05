@@ -56,6 +56,7 @@ impl Fold<'_> {
         let unseen = || Error::mismatch("a chunk the fold's view read");
         Ok(Seen {
             router: &self.router,
+            maps: self.maps,
             chunks: self
                 .router
                 .entries()

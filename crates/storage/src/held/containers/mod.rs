@@ -1029,6 +1029,7 @@ fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
 pub(super) struct Shown<'a> {
     addresses: &'a [Vec<String>],
     routers: Vec<&'a Router>,
+    maps: Vec<&'a Maps>,
     chunks: Vec<Vec<&'a Chunk>>,
     ids: Vec<Vec<&'a Ids>>,
     slots: Vec<Vec<&'a Slots>>,
@@ -1044,18 +1045,22 @@ impl Views for Shown<'_> {
             .ok_or_else(|| sequence::Error::mismatch("a container the held field does not hold"))?;
         match (
             self.routers.get(at),
+            self.maps.get(at),
             self.chunks.get(at),
             self.ids.get(at),
             self.slots.get(at),
             self.values.get(at),
         ) {
-            (Some(router), Some(chunks), Some(ids), Some(slots), Some(values)) => Ok(View {
-                router,
-                chunks,
-                ids,
-                slots,
-                values,
-            }),
+            (Some(router), Some(maps), Some(chunks), Some(ids), Some(slots), Some(values)) => {
+                Ok(View {
+                    router,
+                    maps,
+                    chunks,
+                    ids,
+                    slots,
+                    values,
+                })
+            }
             _ => Err(sequence::Error::mismatch(
                 "a container the held field does not hold",
             )),
@@ -1324,6 +1329,7 @@ impl Containers {
         let mut shown = Shown {
             addresses: &self.addresses,
             routers: Vec::with_capacity(self.head.len()),
+            maps: Vec::with_capacity(self.head.len()),
             chunks: Vec::with_capacity(self.head.len()),
             ids: Vec::with_capacity(self.head.len()),
             slots: Vec::with_capacity(self.head.len()),
@@ -1336,6 +1342,7 @@ impl Containers {
                 .find(|docs| !docs.router.entries().is_empty())
                 .map_or(&head.router, |docs| &docs.router);
             shown.routers.push(router);
+            shown.maps.push(&head.maps);
             shown.chunks.push(
                 router
                     .entries()

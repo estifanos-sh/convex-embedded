@@ -1165,6 +1165,7 @@ export class Field {
     if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
     const view = {
       router: part.fold.router,
+      maps: part.fold.maps,
       chunks,
       ids: [],
       slots: [],

@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Content, Fold};
+use sequence::chunk::fold::{Bound, Content, Fold, View};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Node, Placed};
 use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
 use sequence::chunk::list;
@@ -255,6 +255,31 @@ impl Tree {
             .iter()
             .filter_map(|shelf| self.store.ids.get(&shelf.number))
             .collect()
+    }
+
+    /// [`tree::diff`] of `written` against this tree.
+    fn diff(
+        &self,
+        written: &[Value],
+        author: (Author, sequence::chunk::key::Tie),
+        counter: &mut i64,
+    ) -> Result<Vec<Op>, sequence::Error> {
+        let (chunks, ids) = (self.chunks(), self.shelves());
+        let view = View {
+            router: &self.router,
+            maps: &self.maps,
+            chunks: &chunks,
+            ids: &ids,
+            slots: &[],
+            values: &[],
+        };
+        tree::diff(
+            &view,
+            (written, &Kind::Map(Vec::new())),
+            author,
+            counter,
+            false,
+        )
     }
 
     fn render(&self) -> Out<Vec<Standing<'_>>> {
@@ -830,7 +855,6 @@ impl Dev {
     /// node's subtree), a drop of a subtree, a put, or with odds `sets` one key of a node set.
     /// With `hot`, half the moves and sets take one of the view's first four nodes in pre-order,
     /// and half the moves their new parent among them too.
-    #[expect(clippy::too_many_lines, reason = "one write's edits")]
     fn write(&mut self, world: &mut World, edits: usize, hot: bool, sets: f64) -> Out<()> {
         let view = self.view()?;
         let standing = view.render()?;
@@ -907,15 +931,7 @@ impl Dev {
         }
         world.writes += 1;
         let author = (Author::device(Who::Index(self.own)), self.writer.tie());
-        let ops = match tree::diff(
-            &view.chunks(),
-            &view.shelves(),
-            (&drawn.written(), &Kind::Map(Vec::new())),
-            author,
-            &mut self.counter,
-            &view.router,
-            false,
-        ) {
+        let ops = match view.diff(&drawn.written(), author, &mut self.counter) {
             Ok(ops) => ops,
             Err(sequence::Error::Limit(_)) => {
                 world.refused += 1;
@@ -1313,15 +1329,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
             }
             world.writes += 1;
             let author = (Author::device(Who::Index(d.own)), d.writer.tie());
-            let ops = match tree::diff(
-                &world.tree.chunks(),
-                &world.tree.shelves(),
-                (&drawn.written(), &Kind::Map(Vec::new())),
-                author,
-                &mut d.counter,
-                &world.tree.router,
-                false,
-            ) {
+            let ops = match world.tree.diff(&drawn.written(), author, &mut d.counter) {
                 Ok(ops) => ops,
                 Err(sequence::Error::Limit(_)) => {
                     world.refused += 1;
@@ -1417,21 +1425,11 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
         drawn.attach(node, Some(chosen), 0);
     }
     let written = drawn.written();
-    let (chunks, shelves) = (tree.chunks(), tree.shelves());
     let author = (Author::device(Who::Index(1)), writer(1).tie());
     let looks = tree::looks();
     let steps = sequence::chunk::pages::steps();
     let mut counter = 1;
-    let ops = tree::diff(
-        &chunks,
-        &shelves,
-        (&written, &Kind::Map(Vec::new())),
-        author,
-        &mut counter,
-        &tree.router,
-        false,
-    )
-    .map_err(fault)?;
+    let ops = tree.diff(&written, author, &mut counter).map_err(fault)?;
     let steps = sequence::chunk::pages::steps() - steps;
     let looked = tree::looks();
     let [finds, entries, places] = [0, 1, 2].map(|at| {
@@ -1442,16 +1440,7 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
     for _ in 0..9 {
         let mut counter = 1;
         let start = std::time::Instant::now();
-        tree::diff(
-            &chunks,
-            &shelves,
-            (&written, &Kind::Map(Vec::new())),
-            author,
-            &mut counter,
-            &tree.router,
-            false,
-        )
-        .map_err(fault)?;
+        tree.diff(&written, author, &mut counter).map_err(fault)?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     times.sort_by(f64::total_cmp);
@@ -1461,8 +1450,8 @@ pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json:
         "treediff": case,
         "nodes": n,
         "apart": apart,
-        "segments": chunks.iter().map(|chunk| chunk.text.segs.len()).sum::<usize>(),
-        "indexChunks": shelves.len(),
+        "segments": tree.chunks().iter().map(|chunk| chunk.text.segs.len()).sum::<usize>(),
+        "indexChunks": tree.shelves().len(),
         "ops": ops.len(),
         "finds": finds,
         "entryReads": entries,

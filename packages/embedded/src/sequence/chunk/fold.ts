@@ -85,6 +85,8 @@ export type Address = readonly string[];
  * directory order, and a rich text's value chunks in id order, every one its chunks name. */
 export interface View {
   readonly router: Router;
+  /** The re-key maps a stale key of the index's entries goes through. */
+  readonly maps: KeyMaps;
   readonly chunks: readonly Chunk[];
   readonly ids: readonly Ids[];
   readonly slots: readonly Slots[];
@@ -485,7 +487,7 @@ export class Fold {
       this.#seenValues.set(shelf.number, read);
       return read;
     });
-    return { router: this.router, chunks, ids, slots, values };
+    return { router: this.router, maps: this.maps, chunks, ids, slots, values };
   }
 
   /** The value `id` names, its value chunk's ({@link Held}). */
@@ -1573,7 +1575,7 @@ export class Fold {
 
   /** The views of a field of one container, at its root. */
   static alone(this: void, router: Router, chunks: readonly Chunk[]): Views {
-    const view: View = { router, chunks, ids: [], slots: [], values: [] };
+    const view: View = { router, maps: new KeyMaps(), chunks, ids: [], slots: [], values: [] };
     return {
       view: (address) => {
         if (address.length > 0)
@@ -1863,17 +1865,7 @@ export class Fold {
       case "tree": {
         Fold.#identity(kind.item);
         const items = Fold.#items(written, "a tree's value is an array");
-        return Tree.diff(
-          view.chunks,
-          view.ids,
-          items,
-          author,
-          tie,
-          counter,
-          view.router,
-          born,
-          kind.item,
-        );
+        return Tree.diff(view, items, author, tie, counter, born, kind.item);
       }
       case "map":
       case "set":

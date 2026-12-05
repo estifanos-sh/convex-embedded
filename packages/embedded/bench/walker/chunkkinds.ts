@@ -201,6 +201,7 @@ class Container {
   view(): View {
     return {
       router: this.router,
+      maps: this.maps,
       chunks: this.router.entries.flatMap((entry) => this.store.chunks.get(entry.inc) ?? []),
       ids: this.index.shelves.flatMap((shelf) => this.store.shelves.get(shelf.number) ?? []),
       slots: this.directory.shelves.flatMap((shelf) => this.store.slotted.get(shelf.number) ?? []),

@@ -156,7 +156,7 @@ export class Text {
   place(router: Router, ins: Seg): number | undefined {
     const n = ins.len;
     const at = this.upper(router, ins.key);
-    const before = this.#before(at);
+    const before = this.before(at);
     const prev = this.segs[at - 1];
     if (prev !== undefined) {
       const same = Runs.equal(prev.run, ins.run);
@@ -191,7 +191,7 @@ export class Text {
   }
 
   /** The chars of the segments before segment `index`, summed from the nearer end. */
-  #before(index: number): number {
+  before(index: number): number {
     let n = 0;
     if (2 * index <= this.segs.length) {
       for (let at = 0; at < index; at++) n += this.segs[at]?.len ?? 0;
@@ -256,7 +256,7 @@ export class Text {
     let index = this.upper(router, Key.char(span.run, span.off));
     const prev = this.segs[index - 1];
     if (prev !== undefined && Runs.equal(prev.run, span.run) && span.off < prev.end) index -= 1;
-    let at = this.#before(index);
+    let at = this.before(index);
     const pieces: Piece[] = [];
     let walked = 0;
     for (let seg = this.segs[index]; seg !== undefined; seg = this.segs[++index]) {

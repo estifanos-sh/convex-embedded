@@ -688,13 +688,18 @@ class Dev {
     let ops: Op[];
     try {
       ops = Tree.diff(
-        view.chunks(),
-        view.shelves(),
+        {
+          router: view.router,
+          maps: view.maps,
+          chunks: view.chunks(),
+          ids: view.shelves(),
+          slots: [],
+          values: [],
+        },
         drawn.written(),
         Author.device(this.own),
         this.writer.tie,
         this.counter,
-        view.router,
       );
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;

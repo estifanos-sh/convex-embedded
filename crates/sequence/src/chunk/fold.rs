@@ -154,24 +154,12 @@ fn nested(kind: &Kind, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub router: &'a Router,
+    /// The re-key maps a stale key of the index's entries goes through.
+    pub maps: &'a Maps,
     pub chunks: &'a [&'a Chunk],
     pub ids: &'a [&'a Ids],
     pub slots: &'a [&'a Slots],
     pub values: &'a [&'a Values],
-}
-
-impl<'a> View<'a> {
-    /// The view of a field of one container: its router and chunks alone.
-    #[must_use]
-    pub const fn alone(router: &'a Router, chunks: &'a [&'a Chunk]) -> Self {
-        Self {
-            router,
-            chunks,
-            ids: &[],
-            slots: &[],
-            values: &[],
-        }
-    }
 }
 
 /// What a render and a diff read a field's containers through, each by its address: the declared
@@ -194,6 +182,7 @@ impl Views for View<'_> {
 /// A container as a fold holds it before its finish ([`Fold::view`]): what its [`View`] borrows.
 pub struct Seen<'a> {
     pub router: &'a Router,
+    pub maps: &'a Maps,
     pub chunks: Vec<&'a Chunk>,
     pub ids: Vec<&'a Ids>,
     pub slots: Vec<&'a Slots>,
@@ -205,6 +194,7 @@ impl Seen<'_> {
     pub fn view(&self) -> View<'_> {
         View {
             router: self.router,
+            maps: self.maps,
             chunks: &self.chunks,
             ids: &self.ids,
             slots: &self.slots,
@@ -1432,15 +1422,7 @@ fn ops_of(
         Kind::Tree(item) => {
             identity(item)?;
             let written = items(written, "a tree's value is an array")?;
-            tree::diff(
-                view.chunks,
-                view.ids,
-                (written, item),
-                author,
-                counter,
-                view.router,
-                born,
-            )
+            tree::diff(view, (written, item), author, counter, born)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)

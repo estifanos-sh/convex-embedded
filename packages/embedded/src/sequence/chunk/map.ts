@@ -40,6 +40,13 @@ export class KeyMap {
     readonly entries: readonly Moved[],
   ) {}
 
+  /** {@link KeyMap.moved} of the one char at `off` of `run`, a key of the incarnation it
+   * replaced: the run it goes to and its offset there. */
+  step(run: Run, off: number): [Run, number] | undefined {
+    const [piece] = this.moved({ run, off, len: 1 });
+    return piece === undefined ? undefined : [piece.run, piece.off];
+  }
+
   /** One span of the old incarnation in the keys of the incarnations that replaced it. An
    * unmapped stretch ends at the next entry of any run (k4fix.md, fix 1). */
   moved(span: Span): Span[] {
@@ -125,6 +132,18 @@ export class KeyMaps {
     const out = new KeyMaps();
     for (const map of this.#maps.values()) out.insert(map);
     return out;
+  }
+
+  /** {@link KeyMaps.current} of the one char at `off` of `run`: the run it stands in through
+   * each map that retired its incarnation, and its offset there. */
+  standing(run: Run, off: number): [Run, number] | undefined {
+    let now: [Run, number] | undefined = [run, off];
+    for (;;) {
+      const first: El | undefined = now?.[0][0];
+      const map: KeyMap | undefined = first?.kind === "inc" ? this.#maps.get(first.inc) : undefined;
+      if (now === undefined || map === undefined) return now;
+      now = map.step(now[0], now[1]);
+    }
   }
 
   /** Every span of `span` in the keys of the incarnations that stand at version `upto`, naming in

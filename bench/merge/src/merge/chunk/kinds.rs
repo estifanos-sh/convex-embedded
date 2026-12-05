@@ -211,6 +211,7 @@ struct Container {
 /// A container's chunks, index chunks and keyed chunks as its view reads them.
 struct Held<'a> {
     router: &'a Router,
+    maps: &'a Maps,
     chunks: Vec<&'a Chunk>,
     ids: Vec<&'a Ids>,
     slots: Vec<&'a Slots>,
@@ -282,6 +283,7 @@ impl Container {
     fn held(&self) -> Held<'_> {
         Held {
             router: &self.router,
+            maps: &self.maps,
             chunks: self
                 .router
                 .entries()
@@ -461,6 +463,7 @@ fn views<'a>(held: &'a [(Vec<String>, Held<'a>)]) -> Vec<(Vec<String>, View<'a>)
                 address.clone(),
                 View {
                     router: each.router,
+                    maps: each.maps,
                     chunks: &each.chunks,
                     ids: &each.ids,
                     slots: &each.slots,

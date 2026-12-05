@@ -574,6 +574,7 @@ impl Deployment {
                     address.clone(),
                     View {
                         router: &docs.router,
+                        maps: &docs.maps,
                         chunks,
                         ids,
                         slots,

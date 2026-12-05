@@ -12,9 +12,10 @@
 
 #[cfg(feature = "counters")]
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::Value;
 
 use crate::error::Error;
@@ -23,13 +24,15 @@ use crate::schema::Kind;
 
 use super::bits::Bits;
 use super::codec::Chunk;
+use super::fold::View;
 use super::items::{Ids, Item, ItemId, Placed};
-use super::key::{Author, Key, Run, Tie};
+use super::key::{Author, El, Key, Run, Tie};
 use super::list::{Identity, Lis, assigned, keeps, keyed, nested, unheld};
+use super::map::Maps;
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
-use super::text::{Span, count};
+use super::text::{Seg, Span, count};
 use super::{Chosen, ChosenSet};
 
 /// One node of a tree as it renders: its key, its item and its parent (none: a root).
@@ -128,29 +131,28 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
     Ok(out)
 }
 
-/// The ops that take the tree of `chunks` (in router order, in `router`'s keys) and its index
-/// chunks `ids` to the flat write `written`, minted under `author`'s `counter`, its keys carrying
+/// The ops that take the tree `view` holds (its chunks in router order, in its router's keys, and
+/// its index chunks) to the flat write `written`, minted under `author`'s `counter`, its keys carrying
 /// the author's writer's tie: each sibling array's moves and puts, the write's arrays in
 /// pre-order, then drops, then sets (docs/spec/fields/kinds.yaml, Diff: `tree`).
 ///
 /// The view is read where it stands: each node is found through the id index, one descent a
-/// lookup, and its item and key by its place in key order, one word an entry, and only a sibling
-/// array the write changed is collected, its siblings matched in place from either end of its
+/// lookup, and its item and key by its place in key order, found from its entry's key with a
+/// descent of its chunk, and only a sibling array the write changed is collected, its siblings matched in place from either end of its
 /// run, so a write costs the nodes it reads times a descent and allocates for what it changed
 /// (docs/spec/principles.yaml, Cost). A write in pre-order, as a read gives it, is
 /// walked as written; one in any other order is put in pre-order first ([`crate::flat::preorder`]).
 /// `born`, a first state's adoption (docs/spec/fields/merge.yaml, Born): a new node naming an
 /// `_id` [`keeps`] keeps is put under it.
 pub fn diff(
-    chunks: &[&Chunk],
-    ids: &[&Ids],
+    view: &View<'_>,
     (written, declared): (&[Value], &Kind),
     (author, tie): (Author, Tie),
     counter: &mut i64,
-    router: &Router,
     born: bool,
 ) -> Result<Vec<Op>, Error> {
-    let mut view = Viewed::new(chunks, ids)?;
+    let router = view.router;
+    let mut view = Viewed::new(view)?;
     let order = match Order::checked(written) {
         Some(order) => order,
         None => Order::Sorted(crate::flat::preorder(written)?),
@@ -262,9 +264,9 @@ fn matched(
         if let Some(((_, ends), place)) = array.dirty.and_then(|at| dirty.get_mut(at)).zip(stays) {
             ends.stay(place);
         }
-        if let Some((entry, _)) = found
+        if let Some((_, placed)) = found
             && let Ok(out) = &mut sets
-            && let Some(item) = view.place(entry).and_then(|place| view.item(place))
+            && let Some(item) = view.place(placed).and_then(|place| view.item(place))
             && let Err(error) = assigned(item, node, (NODE, declared), out)
         {
             sets = Err(error);
@@ -456,64 +458,85 @@ enum Under {
 type Held<'a> = (usize, &'a Placed);
 
 /// The view as a diff reads it: the index's entries, and the place in key order of the item each
-/// names, which a standing node's key and item are read at.
+/// names, which a standing node's key and item are read at. An entry's place is found from its key
+/// when it is asked, through the maps where a re-key left the key stale, so a diff holds no place
+/// a node of the view (docs/spec/principles.yaml, Cost).
 struct Viewed<'a> {
     chunks: &'a [&'a Chunk],
+    router: &'a Router,
+    maps: &'a Maps,
     entries: Entries<'a>,
     /// The items before each chunk.
     starts: Vec<usize>,
-    /// By entry, the place its item stands at, [`NOWHERE`] where no chunk holds it.
-    places: Vec<u32>,
     known: Bits,
     standing: Bits,
     climb: Vec<usize>,
+    /// The run of the key a place is found at, through the maps.
+    run: RefCell<Vec<El>>,
 }
 
 const NOWHERE: u32 = u32::MAX;
 
 impl<'a> Viewed<'a> {
-    fn new(chunks: &'a [&'a Chunk], ids: &'a [&'a Ids]) -> Result<Self, Error> {
-        let entries = Entries::new(ids);
-        if ids
+    fn new(view: &View<'a>) -> Result<Self, Error> {
+        let entries = Entries::new(view.ids);
+        if view
+            .ids
             .iter()
             .any(|each| each.entries.iter().any(|entry| entry.node.is_none()))
         {
             return Err(unentered());
         }
-        let mut starts = Vec::with_capacity(chunks.len() + 1);
-        let mut places = vec![NOWHERE; entries.len()];
+        let mut starts = Vec::with_capacity(view.chunks.len() + 1);
         let mut total = 0;
-        for chunk in chunks {
+        for chunk in view.chunks {
             starts.push(total);
-            let Some(items) = &chunk.items else {
-                continue;
-            };
-            let paired = chunk.text.chars().min(items.list.len());
-            for item in items.list.range(0..paired) {
-                let (entry, _) = entries.find(&item.id).ok_or_else(unentered)?;
-                if let Some(slot) = places.get_mut(entry) {
-                    *slot = u32::try_from(total).unwrap_or(NOWHERE);
-                }
-                total += 1;
-            }
+            total += chunk
+                .items
+                .as_ref()
+                .map_or_default(|items| chunk.text.chars().min(items.list.len()));
         }
         starts.push(total);
         Ok(Self {
-            chunks,
+            chunks: view.chunks,
+            router: view.router,
+            maps: view.maps,
             known: Bits::new(entries.len()),
             standing: Bits::new(entries.len()),
             entries,
             starts,
-            places,
             climb: Vec::new(),
+            run: RefCell::default(),
         })
     }
 
-    fn place(&self, entry: usize) -> Option<u32> {
-        self.places
-            .get(entry)
-            .copied()
-            .filter(|place| *place != NOWHERE)
+    /// The place in key order of the item `placed` names: its key, through the maps where a
+    /// re-key retired its chunk, found in its chunk's segments with one descent; none where the
+    /// item does not stand there.
+    fn place(&self, placed: &Placed) -> Option<u32> {
+        look(Look::Place);
+        let mut run = self.run.borrow_mut();
+        run.clear();
+        run.extend_from_slice(&placed.run);
+        let off = self.maps.standing(&mut run, placed.off)?;
+        let run = run.as_slice();
+        let inc = run.first().and_then(El::incarnation)?;
+        let rank = self.router.rank(inc).ok()?;
+        let at = self.chunks.partition_point(|chunk| {
+            self.router
+                .rank(chunk.inc)
+                .is_ok_and(|standing| standing < rank)
+        });
+        let chunk = self.chunks.get(at).filter(|chunk| chunk.inc == inc)?;
+        let segs = &chunk.text.segs;
+        let (index, seg) = segs.search_by(|seg| holding(seg, run, off)).ok()?;
+        let place = segs.chars_before(index) + usize::try_from(off - seg.off).ok()?;
+        let items = chunk.items.as_ref()?;
+        if place >= chunk.text.chars().min(items.list.len()) {
+            return None;
+        }
+        items.list.get(place).filter(|item| item.id == placed.id)?;
+        u32::try_from(self.starts.get(at)? + place).ok()
     }
 
     /// The chunk holding `place` in key order, and the place in it.
@@ -556,7 +579,7 @@ impl<'a> Viewed<'a> {
                 break self.standing.get(at);
             }
             climb.push(at);
-            if self.place(at).is_none() || climb.len() > self.entries.len() {
+            if self.place(placed).is_none() || climb.len() > self.entries.len() {
                 break false;
             }
             match parent(placed) {
@@ -586,25 +609,25 @@ impl<'a> Viewed<'a> {
     }
 
     /// [`Viewed::stays`] of the node an entry the view holds names.
-    fn sits(&self, (entry, placed): Held<'a>, under: Under) -> Option<u32> {
+    fn sits(&self, (_, placed): Held<'a>, under: Under) -> Option<u32> {
         let parent = parent(placed);
         let same = match under {
             Under::Root => parent.is_none(),
             Under::Held(id) => parent == Some(id),
             Under::New => false,
         };
-        same.then(|| self.place(entry)).flatten()
+        same.then(|| self.place(placed)).flatten()
     }
 
     /// A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
     /// view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read
     /// off the nodes climbed, children in key order, so the drops cost the nodes above them.
     fn drops(&self, marked: &Bits, ops: &mut Vec<Op>) {
-        let mut dropped = Bits::new(self.entries.len());
-        let mut climbed = Bits::new(self.entries.len());
+        let mut dropped = FxHashSet::default();
+        let mut climbed = FxHashSet::default();
         let mut nodes: Vec<(usize, u32, usize)> = Vec::new();
         for (entry, placed) in self.entries.iter().enumerate() {
-            if marked.get(entry) || self.place(entry).is_none() {
+            if marked.get(entry) || self.place(placed).is_none() {
                 continue;
             }
             let kept = parent(placed).is_none_or(|parent| {
@@ -615,13 +638,13 @@ impl<'a> Viewed<'a> {
             if !kept {
                 continue;
             }
-            dropped.set(entry);
+            dropped.insert(entry);
             let (mut at, mut placed) = (entry, placed);
-            while !climbed.set(at) {
+            while climbed.insert(at) {
                 let up = parent(placed).and_then(|parent| self.entries.find(&parent));
                 nodes.push((
                     up.map_or_default(|(up, _)| up + 1),
-                    self.place(at).unwrap_or(NOWHERE),
+                    self.place(placed).unwrap_or(NOWHERE),
                     at,
                 ));
                 match up {
@@ -638,13 +661,28 @@ impl<'a> Viewed<'a> {
         };
         let mut stack: Vec<usize> = under(0).iter().rev().map(|node| node.2).collect();
         while let Some(entry) = stack.pop() {
-            if dropped.get(entry)
+            if dropped.contains(&entry)
                 && let Some(placed) = self.entries.get(entry)
             {
                 ops.push(Op::Drop { id: placed.id });
             }
             stack.extend(under(entry + 1).iter().rev().map(|node| node.2));
         }
+    }
+}
+
+/// Where `seg` stands to the char at `off` of `run`, a key of its chunk: holding it, or wholly
+/// before or after it.
+fn holding(seg: &Seg, run: &[El], off: i64) -> Ordering {
+    if *seg.run != *run {
+        return seg.key().raw(&Key::char(run, off));
+    }
+    if off < seg.off {
+        Ordering::Greater
+    } else if off - seg.off >= count(seg.len) {
+        Ordering::Less
+    } else {
+        Ordering::Equal
     }
 }
 

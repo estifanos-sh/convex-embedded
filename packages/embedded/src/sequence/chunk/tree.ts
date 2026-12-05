@@ -20,7 +20,9 @@ import { Values } from "../values";
 import { Bits } from "./bits";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId, type Placed } from "./items";
-import { type Author, Key } from "./key";
+import type { View } from "./fold";
+import { type Author, Key, Runs } from "./key";
+import type { KeyMaps } from "./map";
 import type { Tie } from "./tie";
 import { List, PLAIN } from "./list";
 import { type Counter, Mint } from "./mint";
@@ -154,35 +156,31 @@ interface Standings {
 }
 
 /** The view as a diff reads it: the index's entries, and the place in key order of the item each
- * names, which a standing node's key and item are read at. */
+ * names, which a standing node's key and item are read at. An entry's place is found from its key
+ * when it is asked, through the maps where a re-key left the key stale, so a diff holds no place
+ * a node of the view. */
 class Viewed implements Standings {
   readonly entries: Entries;
+  readonly chunks: readonly Chunk[];
+  readonly #router: Router;
+  readonly #maps: KeyMaps;
   /** The items before each chunk. */
   readonly #starts: number[] = [];
-  /** By entry, the place its item stands at, {@link NOWHERE} where no chunk holds it. */
-  readonly #places: Uint32Array;
   readonly #known: Bits;
   readonly #standing: Bits;
   readonly #climb: number[] = [];
 
-  constructor(
-    readonly chunks: readonly Chunk[],
-    ids: readonly Ids[],
-  ) {
-    this.entries = new Entries(ids);
-    for (const each of ids)
+  constructor(view: View) {
+    this.chunks = view.chunks;
+    this.#router = view.router;
+    this.#maps = view.maps;
+    this.entries = new Entries(view.ids);
+    for (const each of view.ids)
       for (const entry of each.entries) if (entry.node === undefined) unentered();
-    this.#places = new Uint32Array(this.entries.length).fill(NOWHERE);
     let total = 0;
-    for (const chunk of chunks) {
+    for (const chunk of view.chunks) {
       this.#starts.push(total);
-      const items = chunk.items ?? [];
-      const paired = Math.min(chunk.text.chars, items.length);
-      for (let at = 0; at < paired; at++) {
-        const item = items[at];
-        if (item !== undefined) this.#places[this.entries.find(item.id) ?? unentered()] = total;
-        total++;
-      }
+      total += Math.min(chunk.text.chars, chunk.items?.length ?? 0);
     }
     this.#starts.push(total);
     this.#known = new Bits(this.entries.length);
@@ -197,9 +195,34 @@ class Viewed implements Standings {
     return this.entries.find(id);
   }
 
+  /** The place in key order of the item entry `entry` names: its key, through the maps where a
+   * re-key retired its chunk, found in its chunk's segments; none where the item does not stand
+   * there. */
   place(entry: number): number | undefined {
-    const place = this.#places[entry];
-    return place === undefined || place === NOWHERE ? undefined : place;
+    const placed = this.entries.get(entry);
+    const now = placed === undefined ? undefined : this.#maps.standing(placed.run, placed.off);
+    if (placed === undefined || now === undefined) return undefined;
+    const [run, off] = now;
+    const inc = run[0];
+    if (inc?.kind !== "inc" || !this.#router.holds(inc.inc)) return undefined;
+    const rank = this.#router.rank(inc.inc);
+    const router = this.#router;
+    const chunks = this.chunks;
+    const at = partition(0, chunks.length, (index) => {
+      const chunk = chunks[index];
+      return chunk !== undefined && router.holds(chunk.inc) && router.rank(chunk.inc) < rank;
+    });
+    const chunk = chunks[at];
+    if (chunk?.inc !== inc.inc) return undefined;
+    const index = chunk.text.upper(router, Key.char(run, off)) - 1;
+    const seg = chunk.text.segs[index];
+    if (seg === undefined || !Runs.equal(seg.run, run) || off < seg.off) return undefined;
+    if (off - seg.off >= seg.len) return undefined;
+    const place = chunk.text.before(index) + off - seg.off;
+    const items = chunk.items ?? [];
+    if (place >= Math.min(chunk.text.chars, items.length)) return undefined;
+    if (items[place]?.id.name !== placed.id.name) return undefined;
+    return (this.#starts[at] ?? 0) + place;
   }
 
   key(place: number): Span | undefined {
@@ -288,16 +311,17 @@ class Viewed implements Standings {
    * view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read off
    * the nodes climbed, children in key order, so the drops cost the nodes above them. */
   drops(marked: Bits, ops: Op[]): void {
-    const dropped = new Bits(this.entries.length);
-    const climbed = new Bits(this.entries.length);
+    const dropped = new Set<number>();
+    const climbed = new Set<number>();
     const nodes: [number, number, number][] = [];
     for (let entry = 0; entry < this.entries.length; entry++) {
       if (marked.get(entry) || this.place(entry) === undefined) continue;
       const parent = this.parent(entry);
       const at = parent === undefined ? undefined : this.entries.find(parent);
       if (parent !== undefined && (at === undefined || !marked.get(at))) continue;
-      dropped.set(entry);
-      for (let climb = entry; !climbed.set(climb);) {
+      dropped.add(entry);
+      for (let climb = entry; !climbed.has(climb);) {
+        climbed.add(climb);
         const named = this.parent(climb);
         const up = named === undefined ? undefined : this.entries.find(named);
         nodes.push([up === undefined ? 0 : up + 1, this.place(climb) ?? NOWHERE, climb]);
@@ -316,7 +340,7 @@ class Viewed implements Standings {
       .map(([, , entry]) => entry);
     for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
       const placed = this.entries.get(entry);
-      if (dropped.get(entry) && placed !== undefined)
+      if (dropped.has(entry) && placed !== undefined)
         ops.push({ kind: "drop", id: placed.id, spans: [] });
       for (const [, , child] of under(entry + 1).reverse()) stack.push(child);
     }
@@ -718,39 +742,28 @@ export class Tree {
     return out;
   }
 
-  /** The ops that take the tree of `chunks` (in router order, in `router`'s keys) and its index
-   * chunks `ids` to the flat write `written`, minted under `author`'s `counter`: each sibling
+  /** The ops that take the tree `view` holds (its chunks in router order, in its router's keys,
+   * and its index chunks) to the flat write `written`, minted under `author`'s `counter`: each sibling
    * array's moves and puts, the write's arrays in pre-order, then drops, then sets
    * ({@link Diff}: `tree`).
    *
    * The view is read where it stands: each node is found through the id index and its item and
-   * key by its place in key order, one word an entry, and only a sibling array the write changed
+   * key by its place in key order, found from its entry's key, and only a sibling array the write changed
    * is collected, its siblings matched in place from either end of its run, so a write allocates
    * for what it changed. A write in pre-order, as a read gives it, is walked as written; one in
    * any other order is put in pre-order first ({@link Flat.decode}). `born`, a first state's
    * adoption ({@link Born}): a new node naming an `_id` {@link List.keeps} keeps is put under it. */
   static diff(
     this: void,
-    chunks: readonly Chunk[],
-    ids: readonly Ids[],
+    view: View,
     written: readonly Value[],
     author: Author,
     tie: Tie,
     counter: Counter,
-    router: Router,
     born = false,
     declared: Kind = PLAIN,
   ): Op[] {
-    return Tree.#diff(
-      new Viewed(chunks, ids),
-      written,
-      author,
-      tie,
-      counter,
-      router,
-      born,
-      declared,
-    );
+    return Tree.#diff(new Viewed(view), written, author, tie, counter, view.router, born, declared);
   }
 
   /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
