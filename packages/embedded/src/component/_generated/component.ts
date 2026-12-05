@@ -1583,6 +1583,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entered: boolean;
           fields: Array<{
             at?: bigint;
+            dot?: { counter: number; writer: ArrayBuffer };
             field: string;
             holds?: {
               carried?: {
@@ -1598,7 +1599,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               seed?: string;
             };
             kind: any;
-            row: ArrayBuffer;
+            owner?: { rowId: string; table: string };
+            row?: ArrayBuffer;
             tail?: {
               absorbed?: Array<{
                 after: ArrayBuffer;
@@ -1877,6 +1879,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             digest: string;
             field: string;
             kind: any;
+            owner?: { rowId: string; table: string };
             tail?: {
               absorbed?: Array<{
                 after: ArrayBuffer;
@@ -1920,7 +1923,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             clock: number;
             counter: number;
             minted: number;
-            rows: Array<{ field: number; row: ArrayBuffer }>;
+            rows: Array<{ field: number; row?: ArrayBuffer }>;
             seq: number;
           }>;
           writer: ArrayBuffer;
@@ -2105,6 +2108,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }>;
                 shown: ArrayBuffer;
               };
+              unstarted?: true;
             }>
           >;
         },
