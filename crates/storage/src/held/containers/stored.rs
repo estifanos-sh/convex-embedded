@@ -2,8 +2,8 @@
 
 use crate::error::StorageError;
 use crate::held::flush::{
-    Doc, Flush, Stored, Writing, laid, landing_number, mapped, relaid, shape, unlaid, unmapped,
-    unshape,
+    Doc, Flush, Stored, Writing, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
+    unlaid, unmapped, unshape,
 };
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
@@ -339,7 +339,6 @@ impl Containers {
         }
         self.retire_spent();
         self.unsaved_owners = false;
-        self.unsaved_shown = false;
         let mut flush = Flush {
             head: Writing {
                 containers: true,
@@ -352,7 +351,6 @@ impl Containers {
                 origin: self.origin.map(|origin| origin.digest),
                 named: self.origin.is_some_and(|origin| origin.named),
                 sequence: self.sequence,
-                shown: self.shown_at,
             }
             .encode(),
             ..Flush::default()
@@ -401,7 +399,8 @@ impl Containers {
                 | Doc::Page
                 | Doc::Directory
                 | Doc::Raw
-                | Doc::Landing => {
+                | Doc::Landing
+                | Doc::Shown => {
                     vec![(doc, number, None)]
                 }
             };
@@ -436,10 +435,14 @@ impl Containers {
         Ok(flush)
     }
 
-    /// docs/spec/mutations/revisions.yaml, Shown: each landing past the first own record pending,
-    /// or past the state its document shows (docs/spec/fields/base.yaml, Restart), that changed
-    /// since the last flush written, and each its store holds past neither any more taken out.
+    /// docs/spec/mutations/revisions.yaml, Shown: the state its document shows where it changed,
+    /// each landing past the first own record pending, or past that state
+    /// (docs/spec/fields/base.yaml, Restart), that changed since the last flush written, and each
+    /// its store holds past neither any more taken out.
     fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
+        if std::mem::take(&mut self.unsaved_shown) {
+            flush.docs.push(shown_doc(self.shown_at));
+        }
         let first = self
             .records
             .values()
@@ -483,7 +486,7 @@ impl Containers {
         field.writes(&writing.owners, writing.members);
         field.counter = writing.counter;
         field.offs = writing.offs;
-        (field.sequence, field.shown_at) = (writing.sequence, writing.shown);
+        field.sequence = writing.sequence;
         field.origin = writing.origin.map(|digest| Origin {
             digest,
             named: writing.named,
@@ -505,12 +508,6 @@ impl Containers {
             }
         }
         for (at, doc, number, bytes) in &stored.docs {
-            if *doc == Doc::Landing {
-                let landing = Landed::decode(bytes, &field.addresses, &field.contents)?;
-                field.retained.insert(u64::from(*number), landing);
-                field.stored_landings.insert(u64::from(*number));
-                continue;
-            }
             let at = usize::try_from(*at).map_err(|_| lost("container"))?;
             let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
             let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
@@ -537,7 +534,13 @@ impl Containers {
                         .map_err(unread)?;
                     docs.ids.insert(*number, ids);
                 }
-                Doc::Page | Doc::Landing => {}
+                Doc::Page => {}
+                Doc::Landing => {
+                    let landing = Landed::decode(bytes, &field.addresses, &field.contents)?;
+                    field.retained.insert(u64::from(*number), landing);
+                    field.stored_landings.insert(u64::from(*number));
+                }
+                Doc::Shown => field.shown_at = Some(shown_of(bytes)?),
                 Doc::Raw => field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?)),
                 Doc::Slots => {
                     docs.slots

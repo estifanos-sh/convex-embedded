@@ -568,12 +568,27 @@ impl Note {
     /// A record writing the note's held field `field` `value`, its push queued
     /// (docs/spec/fields/merge.yaml, Holds).
     pub(super) fn put_held(&mut self, field: &str, value: Value) -> Out<()> {
-        self.queued_patch(vec![Object::from([(field.to_owned(), value)])])
+        self.queued_patch(vec![Object::from([(field.to_owned(), value)])], None)
             .map(drop)
     }
 
+    /// [`Self::put_held`] by a client handed the store's landing token `handed`, the value its
+    /// function's declared argument of `kind` (docs/spec/fields/base.yaml, Landed, Declared).
+    pub(super) fn put_held_at(
+        &mut self,
+        field: &str,
+        value: Value,
+        (handed, kind): (Option<u64>, &str),
+    ) -> Out<()> {
+        self.queued_patch(
+            vec![Object::from([(field.to_owned(), value)])],
+            handed.map(|handed| (handed, kind)),
+        )
+        .map(drop)
+    }
+
     fn patched(&mut self, shapes: &[Shape], patches: Vec<Object>) -> Out<Vec<Sent>> {
-        let (mutation, push) = self.queued_patch(patches)?;
+        let (mutation, push) = self.queued_patch(patches, None)?;
         let mut sent = Vec::with_capacity(shapes.len());
         for shape in shapes {
             let row = push
@@ -595,14 +610,28 @@ impl Note {
     }
 
     /// One record of `patches`, run and queued: its mutation and push.
-    fn queued_patch(&mut self, patches: Vec<Object>) -> Out<(String, storage::push::Push)> {
+    fn queued_patch(
+        &mut self,
+        patches: Vec<Object>,
+        handed: Option<(u64, &str)>,
+    ) -> Out<(String, storage::push::Push)> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
+        let (args, declared) = match (handed, patches.first()) {
+            (Some((_, kind)), Some(patch)) => (
+                patch.clone(),
+                patch
+                    .keys()
+                    .map(|field| (field.to_owned(), kind.to_owned()))
+                    .collect(),
+            ),
+            _ => (Object::new(), Vec::new()),
+        };
         self.store
             .run()
             .start(RunStart {
                 device: false,
-                args: Some(Value::Object(Object::new())),
+                args: Some(Value::Object(args)),
                 call: None,
                 push: Some(RunPush {
                     mutation_id: mutation.clone(),
@@ -610,8 +639,8 @@ impl Note {
                     id_paths: Vec::new(),
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
-                    handed: None,
-                    declared: Vec::new(),
+                    handed: handed.map(|(handed, _)| handed),
+                    declared,
                 }),
             })
             .map_err(held)?;

@@ -70,7 +70,9 @@ pub struct Written {
 pub struct Holds {
     pub fields: BTreeMap<String, Field>,
     pub places: BTreeMap<String, HeldPlace>,
-    /// Each field's landings as (the store's landing token, the field's own sequence), in order.
+    /// Each field's landings as (the store's landing token, the field's own sequence), in order,
+    /// a field read in from the store first at token 0 with the sequence it reopened at
+    /// (docs/spec/fields/base.yaml, Restart).
     landings: BTreeMap<String, Vec<(u64, u64)>>,
     /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
     /// no client: a field keeps no landing below it, and takes it up as it is next touched.
@@ -281,7 +283,9 @@ impl Holds {
         Ok(())
     }
 
-    /// The field's own sequence at the store's token `handed`: none of its landings past it.
+    /// The field's own sequence at the store's token `handed`: none of its landings past it, and
+    /// the one it reopened at for a token before its first landing since
+    /// (docs/spec/fields/base.yaml, Restart).
     #[must_use]
     pub fn version(&self, name: &str, handed: Option<u64>) -> u64 {
         let Some(field) = self.fields.get(name) else {
@@ -1243,6 +1247,9 @@ impl Txn<'_> {
                 continue;
             };
             let reference = super::reference(&place.table, &place.row, &place.name);
+            holds
+                .landings
+                .insert(reference.clone(), vec![(0, field.sequence())]);
             holds.fields.insert(reference.clone(), field);
             holds.places.insert(reference, place);
         }

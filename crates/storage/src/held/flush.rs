@@ -45,6 +45,10 @@ pub enum Doc {
     /// A landing kept while an own record written before it is pending, at its sequence
     /// (docs/spec/mutations/revisions.yaml, Shown).
     Landing = 9,
+    /// The sequence its document shows while its view waits filed unrendered, at container 0 and
+    /// number 0, written as it changes, apart from the head every flush writes
+    /// (docs/spec/fields/base.yaml, Restart).
+    Shown = 10,
 }
 
 impl Doc {
@@ -61,9 +65,27 @@ impl Doc {
             7 => Some(Self::Raw),
             8 => Some(Self::Values),
             9 => Some(Self::Landing),
+            10 => Some(Self::Shown),
             _ => None,
         }
     }
+}
+
+/// [`Doc::Shown`]'s entry: the sequence its document shows, none to take it out.
+pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
+    (
+        0,
+        Doc::Shown,
+        0,
+        shown.map(|shown| shown.to_be_bytes().to_vec()),
+    )
+}
+
+/// The sequence [`Doc::Shown`]'s entry holds.
+pub(super) fn shown_of(bytes: &[u8]) -> Result<u64, StorageError> {
+    <[u8; 8]>::try_from(bytes)
+        .map(u64::from_be_bytes)
+        .map_err(|_| lost("the sequence a held document shows"))
 }
 
 /// A kept landing's number among a field's documents: its sequence.
@@ -92,9 +114,6 @@ pub struct Writing {
     pub origin: Option<u128>,
     pub named: bool,
     pub sequence: u64,
-    /// docs/spec/fields/base.yaml, Restart: the sequence its document shows while its view waits
-    /// filed unrendered.
-    pub shown: Option<u64>,
 }
 
 impl Writing {
@@ -113,7 +132,6 @@ impl Writing {
         });
         out.byte(u8::from(self.named));
         out.u64(self.sequence);
-        out.option(self.shown.as_ref(), &mut |out, shown| out.u64(*shown));
         out.finish()
     }
 
@@ -130,7 +148,6 @@ impl Writing {
             let origin = reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?;
             let named = reader.bool()?;
             let sequence = reader.u64()?;
-            let shown = reader.option(&mut |reader| reader.u64())?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -143,7 +160,6 @@ impl Writing {
                 origin,
                 named,
                 sequence,
-                shown,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -383,7 +399,6 @@ impl Chars {
             origin: self.origin,
             named: false,
             sequence: self.sequence,
-            shown: self.shown_at,
         }
         .encode()
     }
@@ -422,7 +437,9 @@ impl Chars {
             ..Flush::default()
         };
         self.unsaved.owned = false;
-        self.unsaved.shown = self.shown_at;
+        if std::mem::replace(&mut self.unsaved.shown, self.shown_at) != self.shown_at {
+            flush.docs.push(shown_doc(self.shown_at));
+        }
         if std::mem::take(&mut self.unsaved.routed) {
             flush.docs.push((
                 0,
@@ -507,8 +524,10 @@ impl Saved {
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
         let mut raw = None;
         let mut landings = Vec::new();
+        let mut shown = None;
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
+                Doc::Shown => shown = Some(shown_of(bytes)?),
                 Doc::Landing => landings.push(
                     Landing::decode(bytes).map_err(|refusal| unread("a held landing", &refusal))?,
                 ),
@@ -552,7 +571,7 @@ impl Saved {
             raw,
             origin: writing.origin,
             sequence: writing.sequence,
-            shown: writing.shown,
+            shown,
             landings,
         })
     }

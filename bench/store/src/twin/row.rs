@@ -1333,6 +1333,10 @@ pub(super) struct Held {
     /// over an own record pending.
     pub reopened: [u64; 4],
     pub reopened_pending: u64,
+    /// The stale cases: a count written after a reopen by a client handed a landing token before
+    /// it, and the other writer's landings kept past the device's own pending record.
+    pub stale: u64,
+    pub stale_landings: u64,
 }
 
 impl Held {
@@ -1353,11 +1357,13 @@ impl Held {
             *reopened += other;
         }
         self.reopened_pending += other.reopened_pending;
+        self.stale += other.stale;
+        self.stale_landings += other.stale_landings;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart); {} counts written after a reopen from a token handed before it, over an own record pending and {} landings of another writer's kept past it, adding one increment and none of theirs again (base.yaml, Restart)",
             self.cases,
             self.reads,
             self.rounds,
@@ -1377,7 +1383,9 @@ impl Held {
             self.reopened[1],
             self.reopened[2],
             self.reopened[3],
-            self.reopened_pending
+            self.reopened_pending,
+            self.stale,
+            self.stale_landings
         )
     }
 }
@@ -1586,16 +1594,124 @@ pub(super) fn held(seed: u32, reopened: bool) -> (Held, Option<String>) {
     {
         return (counted, Some(format!("row held: threw {error}")));
     }
+    let stale = dir.join("stale");
+    if let Err(error) = std::fs::create_dir_all(&stale) {
+        return (counted, Some(format!("row held: threw {error}")));
+    }
     let failed = if reopened {
-        based_case(&reopen, seed, &mut counted, true).err()
+        based_case(&reopen, seed, &mut counted, true)
+            .and_then(|()| stale_case(&stale, seed, &mut counted))
+            .err()
     } else {
         held_case(&dir, seed, &mut counted)
             .and_then(|()| based_case(&based, seed, &mut counted, false))
             .and_then(|()| based_case(&reopen, seed, &mut counted, true))
+            .and_then(|()| stale_case(&stale, seed, &mut counted))
             .err()
     };
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
+}
+
+/// docs/spec/fields/base.yaml, Restart: a held count with a record of the device's own pending,
+/// moved by one to three transitions of another writer, which its store keeps past that record.
+/// The store reopens, and a client handed the store's landing token before it writes the count
+/// from the document it read: the write is diffed at the state that token names, so it adds its
+/// one increment and authors none of the other writer's again.
+fn stale_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x7374_616c);
+    let which = 3;
+    let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let landings = 1 + random.below(3);
+    let mut note = Note::new(dir, seed, shape)?;
+    let (field, ..) = HELD[which];
+    note.paged_with(field, held_first(which))?;
+    let (table, row, _) = note.place();
+    let name = storage::reference(&table, &row, field);
+    note.store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            let mut held =
+                storage::held::Field::seed(&held_kind(which), Some(&held_first(which)), &name)?;
+            held.started();
+            holds.fields.insert(name.clone(), held);
+            holds.places.insert(
+                name.clone(),
+                storage::HeldPlace {
+                    table: table.clone(),
+                    row: row.clone(),
+                    name: field.to_owned(),
+                },
+            );
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    note.put_held(field, held_added(which, &note.field_of(field)?, PENDING))?;
+    let mut members = vec![PENDING];
+    for _ in 0..landings {
+        note.store
+            .fields()
+            .held(std::slice::from_ref(&name), |holds| {
+                let held = holds
+                    .fields
+                    .get_mut(&name)
+                    .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?;
+                let theirs = held_added(which, &held.read()?, THEIRS);
+                let sequence = held.sequence();
+                let record = held.write(
+                    &theirs,
+                    sequence,
+                    (7, storage::held::Mutation::default()),
+                    &mut || Ok(true),
+                )?;
+                if let Some(record) = record {
+                    held.fold(record)?;
+                }
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+        members.push(THEIRS);
+    }
+    let shown = note.field_of(field)?;
+    if !held_holds(which, &shown, &members) {
+        return Err(format!(
+            "row held: the stale case's `{field}` shows {shown:?} before the reopen, not {members:?}"
+        ));
+    }
+    let handed = note
+        .store
+        .fields()
+        .landed()
+        .map_err(|error| error.to_string())?;
+    note = note.reopened()?;
+    note.put_held_at(
+        field,
+        held_added(which, &shown, MINE),
+        (Some(handed), "count"),
+    )?;
+    members.push(MINE);
+    let (view, _) = note
+        .store
+        .fields()
+        .held(&[], |holds| {
+            holds
+                .fields
+                .get_mut(&name)
+                .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?
+                .read()
+        })
+        .map_err(|error| error.to_string())?;
+    if !held_holds(which, &view, &members) {
+        return Err(format!(
+            "row held: `{field}`'s view is {view:?} after a write from a token handed before the \
+             reopen, not the count of {members:?}: the write re-authored the other writer's \
+             increments, its base read before the landings its store kept \
+             (docs/spec/fields/base.yaml, Restart)"
+        ));
+    }
+    counted.stale += 1;
+    counted.stale_landings += u64::try_from(landings).unwrap_or(u64::MAX);
+    Ok(())
 }
 
 /// The member the other writer's transition adds, which the row keeps filed unrendered.

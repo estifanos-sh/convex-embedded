@@ -91,16 +91,19 @@ Landed:
 Restart:
   rule: >-
     A held field's own sequence, the version its landings and a call's base are read at, counts the
-    landings since the store opened: a reopen restarts it at 0, with no landing kept and each record
-    it restores at 0, seen by every base. A landing a client was handed is the store's token, which
-    outlasts the reopen, and names a version only through the landings of this open: a token handed
-    before the reopen reads version 0, the field as it reopened, and the window of its call holds
-    the landings since, never fewer. A version is read from a token, or from the field in the
-    transaction that uses it, and no caller keeps one across a reopen. One fact of a held field
-    survives it: while the field's view waits filed unrendered, the sequence its document shows,
-    kept with the field's state with every landing past it, for that document outlasts the reopen
-    and a write of it diffs against the state it shows (fields/merge.yaml, Holds); a reopen that
-    forgot it would diff the write at the head and take out what the filed transition added
+    landings it took, and its store keeps it: a reopen restores it with the field, each landing its
+    store kept and each record pending. A landing a client was handed is the store's token, which
+    outlasts the reopen, and names a version only through the landings of this open: a token before
+    the field's first landing since the reopen, one handed before the reopen among them, reads the
+    sequence the field reopened at, the field as it reopened, and the window of its call holds the
+    landings since, never fewer. It never reads a version before a landing the store kept, for a
+    write diffed there would author that landing's change again (a count's increment). A version is
+    read from a token, or from the field in the transaction that uses it, and no caller keeps one
+    across a reopen. One fact of a held field's view survives it too: while the view waits filed
+    unrendered, the sequence its document shows, kept beside the field's state in an entry of its
+    own written as it changes, with every landing past it, for that document outlasts the reopen and
+    a write of it diffs against the state it shows (fields/merge.yaml, Holds); a reopen that forgot
+    it would diff the write at the head and take out what the filed transition added
     (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`).
   from: [Landed, principles.Deterministic, principles.NoLoss]
 
