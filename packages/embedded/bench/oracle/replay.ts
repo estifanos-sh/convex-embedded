@@ -133,6 +133,8 @@ const JOBS_A_ROW = 8;
 /** The most characters of rows {@link Replay.holds} sends in one push, well within a push's 16 MiB
  * written; the records a call ends before are sent again, as a device sends them. */
 const BORN = 768_000;
+/** The keystrokes the `away` shape's device types offline. */
+const AWAY = 4;
 
 type Row = Record<string, Value>;
 /** A row a record of the call inserted: its local id, whether its insert throws, and what the
@@ -172,6 +174,7 @@ interface Sent {
     | "jot"
     | "span"
     | "twain"
+    | "press"
     | "pin"
     | "lay"
     | "block"
@@ -202,7 +205,7 @@ interface LoggedSent {
   readonly rowId: string;
   readonly field: string;
   readonly row: ArrayBuffer;
-  readonly argument: string;
+  readonly argument?: string;
 }
 
 interface HeldSent {
@@ -3959,6 +3962,122 @@ export class Replay {
               "lost",
               `the reads row settled rich "${text("rich")}", gloss "${text("gloss")}"`,
             );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `away` shape (docs/spec/fields/log.yaml, Reads, Unplaced; docs/spec/fields/merge.yaml,
+   * Head), as the live `reconnect` check's `logged` case plays it: the device types a row's rich
+   * text, `-`, and goes offline with another device; each types {@link AWAY} `press` records over
+   * its own view, the device `a`s at the end, the other `b`s at the start, its rows each naming the
+   * one before, while a hosted `press` types `h`s at the start. Each pushes its records in one call,
+   * and the device types two `A`s at the end online after. Their runs read the head, where a
+   * position the device read lands elsewhere, so they run at head; each character stands exactly as
+   * many times as plain Convex's runs of the same calls write it.
+   */
+  async away(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const doc = () => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the away row ${key} is gone`);
+        return found;
+      };
+      const rich = (): string =>
+        Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
+      const modeled = (): string =>
+        Values.text(Values.get(this.#model.get(key)?.rich ?? null, "text"));
+      const pressed = (pos: number, text: string) => (rows: Map<string, Row>) => {
+        const was = rows.get(key);
+        if (was !== undefined)
+          rows.set(key, {
+            ...was,
+            rich: mirrored(typed(Values.text(Values.get(was.rich ?? null, "text")), pos, text)),
+          });
+      };
+      const press = (
+        device: Typed,
+        rowId: string,
+        pos: number,
+        text: string,
+        replica = REPLICA,
+      ) => {
+        const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+        return {
+          ...this.#sent(
+            "press",
+            { id: rowId, pos, text },
+            counter,
+            key,
+            false,
+            [],
+            undefined,
+            pressed(pos, text),
+          ),
+          logged: [this.#line(device, rowId, "rich", counter, text, counter, replica)],
+          minted: text.length,
+        };
+      };
+      const counts = (text: string): string =>
+        JSON.stringify(
+          Object.fromEntries(
+            ["-", "a", "b", "h", "A"].map((char) => [char, text.split(char).length - 1]),
+          ),
+        );
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const device = new Typed();
+          await this.#push([press(device, rowId, 0, "-")]);
+          await this.#settle();
+          const other = new Typed();
+          const typing: Sent[] = [];
+          const others: Sent[] = [];
+          for (let at = 0; at < AWAY; at += 1) {
+            typing.push(press(device, rowId, 1 + at, "a"));
+            others.push(press(other, rowId, 0, "b", OTHER));
+          }
+          for (let at = 0; at < AWAY; at += 1) {
+            await this.#registry.mutation("notes:press", { id: rowId, pos: 0, text: "h" });
+            pressed(0, "h")(this.#model);
+          }
+          await this.#settle();
+          this.#say(`while away: rich "${rich()}"`);
+          await this.#push(typing);
+          this.#say(`the device's records pushed: rich "${rich()}"`);
+          await this.#push(others, OTHER);
+          this.#say(`the other's records pushed: rich "${rich()}"`);
+          await this.#settle();
+          const end = modeled().length;
+          await this.#push([press(device, rowId, end, "A"), press(device, rowId, end + 1, "A")]);
+          await this.#settle();
+          reads += 1;
+          const held = counts(rich());
+          const intended = counts(modeled());
+          this.#say(
+            `settled: rich "${rich()}", ${held} of ${intended}; the device's typed records answered ${typing.map(({ counter }) => this.#answers.get(counter) ?? "none").join(", ")}`,
+          );
+          if (held !== intended) {
+            torn.set("characters of records typed away", 1);
+            first.set("characters of records typed away", `held ${held} of ${intended}`);
+          }
         });
         return { reads, torn, first };
       } catch (error) {

@@ -122,7 +122,10 @@ Deferred:
     handed it (Fence), so it holds the row against the settle that renders it only by a range that
     passed over the row and did not hand it, and what a call of deferred records spends is flat in
     how many it carries. For a held field, rendering is folding: a record whose transaction holds
-    the row folds in that transaction (Holding).
+    the row folds in that transaction (Holding). A record that names no collaborative row has none
+    to defer or render, so no settle can refuse it: every effect it has commits in its push, and
+    its receipt is logged with its call's deferred records, one component call for them all
+    (mutations/replay.yaml, Runs).
   from: [principles.Convex, principles.Cost, principles.NoLoss]
   source:
     - name: convex-backend writes_overlap_by_index
@@ -1180,17 +1183,17 @@ Lowered:
 Unplaced:
   rule: >-
     A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
-    the push its handler reads the row moved to the rows its frontier names, its own earlier rows'
-    Heads among them, not the row as last rendered, for plain Convex's next mutation reads what the
-    last one wrote, and its write is a Head compiled at that same view, diffed and placed there from
+    the push its handler reads the head (Reads), what is shown with its writer's rows its frontier
+    names on top, its own earlier rows' Heads among them, for plain Convex's next mutation reads
+    what the last one wrote, and its write is a Head compiled at that same view, diffed and placed there from
     what is shown without its writer's rows not yet shown, which the row does not hold and the
-    Head's dot shows by prefix (Rendered), and a Head carrying no row at what is shown with those rows, so a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
+    Head's dot shows by prefix (Rendered), and a Head carrying no row at what is shown with those rows, so a shown row the frontier does not name, read with the head, is never written again, a refused run costs the rows
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
     turn; at a fold, through Settled, and at a call's own fold, by failing the call (Born). A
     frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
     what is shown (Dead): the record is a Head, never refused for a row another write left unplaced.
-    A list's seed is no floor (Listed): a write behind it compiles at its frontier, from the newest
-    seed that frontier covers.
+    A list's seed is no floor (Listed): a write behind it compiles at the head its run read, from
+    the newest seed that head covers.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:

@@ -490,8 +490,7 @@ export class Replays {
     await run.close();
     const beyond = Replays.#beyond(capture, run);
     const rendering =
-      beyond !== undefined ||
-      this.#rendering(capture, verdicts, replay.heads ?? [], run, joined) ||
+      this.#rendering(capture, verdicts, replay.heads ?? [], run, joined, beyond) ||
       unheld.length > 0 ||
       starts.length > 0;
     const tried = new Set((replay.tried ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
@@ -820,28 +819,25 @@ export class Replays {
   }
 
   /** {@link Deferred}: a record defers only where one row's collaborative fields are its whole
-   * effect and it neither writes at head nor holds that row. */
+   * effect and it neither writes at head nor holds that row; one naming no such row renders none. */
   #rendering(
     capture: Capture,
     verdicts: readonly Verdict[],
     heads: readonly { table: string; rowId: string }[],
     run: Run,
     joined: boolean,
+    beyond: Beyond | undefined,
   ): boolean {
-    if (
-      joined ||
-      run.revisions.named().length > 0 ||
-      run.schedules.count > 0 ||
-      run.uploads.count > 0
-    )
-      return true;
+    if (joined || run.revisions.named().length > 0) return true;
     const rows = new Set<string>();
     for (const { verdict, table, rowId } of verdicts) {
       if (verdict === "head" || capture.transacted(table, rowId)) return true;
       rows.add(memberKey(table, rowId));
     }
     for (const { table, rowId } of heads) rows.add(memberKey(table, rowId));
-    if (rows.size > 1) return true;
+    if (rows.size === 0) return false;
+    if (rows.size > 1 || beyond !== undefined || run.schedules.count > 0 || run.uploads.count > 0)
+      return true;
     for (const { inserted } of capture.ledger.rows()) if (inserted) return true;
     return false;
   }

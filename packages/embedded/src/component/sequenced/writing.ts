@@ -317,7 +317,8 @@ export class Writing {
       await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const passed = last > field.shown.get(writer.hex);
-    const stated = pushed === undefined ? field.shown : View.of(pushed.frontier);
+    const stated = field.shown;
+    if (pushed !== undefined) stated.raise(writer.hex, View.of(pushed.frontier).get(writer.hex));
     stated.raise(writer.hex, counter - 1);
     const stood =
       pushed !== undefined && field.below(stated, Log.ranged(pushed)) ? undefined : stated;

@@ -587,13 +587,15 @@ const loggedAnswerValidator = () =>
     admission: admissionValidator(),
   });
 
-/** {@link Deferred}: a record the push defers has no effect beyond one row's collaborative fields. */
+/** {@link Deferred}: a record the push defers has no effect beyond one row's collaborative fields,
+ * or names none. */
 const ensureDeferred = ({
   effects,
   fields,
   beyond,
 }: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields" | "beyond">): void => {
   const rows = new Set(fields.map(({ owner }) => `${owner.table}\u0000${owner.rowId}`));
+  if (rows.size === 0) return;
   if (
     rows.size > 1 ||
     beyond !== undefined ||
