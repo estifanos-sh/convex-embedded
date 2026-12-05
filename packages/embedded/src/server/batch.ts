@@ -626,6 +626,11 @@ export const replayValidator = () =>
      * holds: a run writing any column of one ends before the record, which is tried with it
      * (docs/spec/fields/log.yaml, Holding). */
     tried: v.optional(v.array(rowValidator())),
+    /** The rows a record of the call before it wrote by a held field the call did not try, whose
+     * fold the hold at the call's end makes beside the row's other columns: a run writing a plain
+     * column of one ends before the record, which is tried with it (docs/spec/fields/log.yaml,
+     * Holding). */
+    deferred: v.optional(v.array(rowValidator())),
     /** `chunks.hold`'s trial of the rows a record replayed alone wrote of those its call tried,
      * which its replay makes once its run wrote them and before it ends, thrown out whole where it
      * does not hold (docs/spec/fields/log.yaml, Holding). The component checks it. */
@@ -656,8 +661,11 @@ export type Replay = Infer<ReturnType<typeof replayValidator>>;
  * does not name reads. A shared run holds one of each for all its records and adds to them as each
  * returns.
  */
-export type Replaying = Omit<Replay, "written" | "holds" | "woken" | "stood"> & {
+export type Replaying = Omit<Replay, "written" | "holds" | "woken" | "stood" | "deferred"> & {
   readonly written: ReadonlySet<string>;
+  /** {@link Replay}'s `deferred`, by `table\u0000rowId`, which a shared run adds each of its
+   * records' to as it returns. */
+  readonly deferred?: ReadonlySet<string>;
   readonly holds?: ReadonlySet<string>;
   readonly woken: ReadonlyMap<string, string>;
   readonly stood: Stands;

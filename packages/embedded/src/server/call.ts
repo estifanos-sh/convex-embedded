@@ -200,6 +200,10 @@ export class Call {
   /** {@link Holding}: each record, by its counter, whose run wrote a row the call tried and its
    * trial did not hold ({@link Unjudged}), with those rows, which its trial holds since. */
   readonly #touched = new Map<number, { table: string; rowId: string }[]>();
+  /** {@link Holding}: the rows a record of the call wrote by a held field and no trial held, whose
+   * fold the hold at the call's end makes beside every column the call's records left in the row,
+   * which every later record writing a plain column of one is tried with ({@link #judging}). */
+  readonly #deferred = new Map<string, Miss>();
   /** {@link RunsLaw}: the most records the call hands its next run. */
   #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
@@ -607,6 +611,7 @@ export class Call {
       Transport.why("record", at, "alone");
       await this.#settled(pushed, replayed, await this.#judged(holdingRecord, replayed));
       for (const [key, row] of trying) this.#tried.set(key, row);
+      this.#defer(pushed, trying);
       return 0;
     } catch (error) {
       return await this.#failed(error, at, pushed, shared, failed, fields);
@@ -803,6 +808,8 @@ export class Call {
     );
     this.#marks.add("run", running);
     for (const [key, row] of trying) this.#tried.set(key, row);
+    for (const { pushed: record } of held.slice(0, done.answers.length))
+      this.#defer(record, trying);
     this.#reach =
       done.answers.length < records.length
         ? 2 * Math.max(1, done.answers.length)
@@ -888,7 +895,13 @@ export class Call {
       this.#unjudged.add(record.counter);
       if (unjudged.rows.length > 0) this.#touched.set(record.counter, unjudged.rows);
       this.#plan.prepared.clear();
-      this.#bound = at + unjudged.at;
+      // A record naming no held field, which never renders unjudged, heads the next run, whose
+      // trial holds the rows it wrote once its records ran, so the records after it writing them
+      // share that trial rather than each a run of its own.
+      this.#bound =
+        unjudged.at === 0 && unjudged.rows.length > 0 && (record.held ?? []).length === 0
+          ? Number.POSITIVE_INFINITY
+          : at + unjudged.at;
       return -1;
     }
     const untried = Untried.decode(error);
@@ -930,7 +943,10 @@ export class Call {
     }
     const limit = failing === undefined ? await Runs.limit(this.#meter, error) : failing.limit;
     if (shared && failing === undefined && (limit === undefined || at === 0)) throw error;
-    if (limit !== undefined && at > 0) return "cut";
+    if (limit !== undefined && at > 0) {
+      if (failed !== undefined) this.#fold(this.#deferred.values());
+      return "cut";
+    }
     this.#opened.count =
       LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(this.#born.size / LIMITS.arrayItems);
     await this.#refuse(
@@ -978,9 +994,10 @@ export class Call {
   }
 
   /** {@link Deferred}, {@link Holding}: whether the call tries the hold of `pushed`'s rows with
-   * the run that carries it: its run wrote any column of a row the call tried ({@link Unjudged}),
-   * whose hold at the call's end folds that row with every column the call's records left in it
-   * (`call_holds`); or it names a held field of a row no record of the call inserts, and its run
+   * the run that carries it: its run wrote any column of a row the call tried, or a plain column of
+   * one an earlier record's held write deferred ({@link Unjudged}), whose hold at the call's end
+   * folds that row with every column the call's records left in it (`call_holds`,
+   * `plain_apart`); or it names a held field of a row no record of the call inserts, and its run
    * rendered unjudged once, its entry says it renders, inserting a row or naming two rows'
    * collaborative fields, or that row is one the call tried. */
   #judging(pushed: Entry): boolean {
@@ -1013,14 +1030,44 @@ export class Call {
   }
 
   /** {@link Holding}: the rows the call tried that a run's trial of `trying` does not hold, which
-   * a record of the run writing any column of one ends it before that record. */
-  #untried(trying: ReadonlyMap<string, Miss>): { tried?: Miss[] } {
+   * a record of the run writing any column of one ends it before that record, and those a record's
+   * held write deferred, which one writing a plain column of ends it so. */
+  #untried(trying: ReadonlyMap<string, Miss>): { tried?: Miss[]; deferred?: Miss[] } {
     const tried = [...this.#tried].flatMap(([key, row]) => (trying.has(key) ? [] : [row]));
-    return tried.length === 0 ? {} : { tried };
+    const deferred = [...this.#deferred].flatMap(([key, row]) =>
+      trying.has(key) || this.#tried.has(key) ? [] : [row],
+    );
+    return {
+      ...(tried.length === 0 ? {} : { tried }),
+      ...(deferred.length === 0 ? {} : { deferred }),
+    };
   }
 
-  /** {@link Holding}: `pushed`, run alone, whose trial did not hold: the call ends before it, or,
-   * as the call's first, it waits ({@link #wait}) or is refused as the fold refused its rows. */
+  /** {@link Holding}: of `rows`, those a record's held write deferred, which the hold at the call's
+   * end folds as it folds a row the call wrote: the call ends before a record whose run met them
+   * beside its deferred ops (its trial, or a run that refused it past its writes, read them
+   * there), which its device sends first in its next call, its run then meeting them as Convex's
+   * run meets them. */
+  #fold(rows: Iterable<Miss>): void {
+    for (const row of rows) {
+      const key = Call.#at(row);
+      if (this.#deferred.has(key)) this.#written.set(key, row);
+    }
+  }
+
+  /** {@link Holding}: `pushed`'s held rows no record of the call inserts, which no trial of
+   * `trying` held, as deferred: the hold at the call's end folds them. */
+  #defer(pushed: Entry, trying: ReadonlyMap<string, Miss>): void {
+    for (const { table, rowId } of this.#unborn(pushed)) {
+      const key = Call.#at({ table, rowId });
+      if (!trying.has(key) && !this.#tried.has(key)) this.#deferred.set(key, { table, rowId });
+    }
+  }
+
+  /** {@link Holding}: `pushed`, run alone, whose trial did not hold: the call ends before it, its
+   * hold folding the rows the trial named that an earlier record's held write deferred, so its
+   * device's next call meets them as Convex's run meets them; or, as the call's first, it waits
+   * ({@link #wait}) or is refused as the fold refused its rows. */
   async #unheld(
     at: number,
     pushed: Entry,
@@ -1029,6 +1076,7 @@ export class Call {
     Transport.why("trial", at, "unheld");
     await this.#heads?.unrun();
     if (at > 0) {
+      this.#fold(this.#touched.get(pushed.counter) ?? []);
       this.#overtaken = at;
       return "end";
     }

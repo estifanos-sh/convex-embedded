@@ -40,7 +40,8 @@
  * another table, and `lay`: one of them patched by its id unread (the `pins` shape), and `tag`: a
  * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
- * unread, a write of no collaborative field (the `labeled` shape). Each
+ * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
+ * made by a nested call of `label` (the `relabeled` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -172,11 +173,15 @@ const NAMES = [
   "lay",
   "tag",
   "label",
+  "relabel",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
+);
+const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
+  "notes:label",
 );
 
 const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
@@ -470,6 +475,13 @@ const notes = {
     args: { id: v.id("notes"), label: v.string() },
     handler: async (ctx, { id, label }) => {
       await ctx.db.patch("notes", id, { label });
+      return null;
+    },
+  }),
+  relabel: replicated.mutation({
+    args: { id: v.id("notes"), label: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.runMutation(labelled, args);
       return null;
     },
   }),

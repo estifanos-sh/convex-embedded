@@ -196,6 +196,9 @@ export class Replays {
       {
         ...replay,
         written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
+        deferred: new Set(
+          (replay.deferred ?? []).map(({ table, rowId }) => memberKey(table, rowId)),
+        ),
         holds: new Set(replay.holds),
         woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
         stood,
@@ -492,12 +495,14 @@ export class Replays {
       unheld.length > 0 ||
       starts.length > 0;
     const tried = new Set((replay.tried ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
+    const deferring = replay.deferred ?? new Set<string>();
     const wrote =
-      tried.size === 0
+      tried.size === 0 && deferring.size === 0
         ? []
-        : [...capture.ledger.rows()].flatMap(({ table, id }) =>
-            tried.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
-          );
+        : [...capture.ledger.rows()].flatMap(({ table, id, plain }) => {
+            const row = memberKey(table, id);
+            return tried.has(row) || (plain && deferring.has(row)) ? [{ table, rowId: id }] : [];
+          });
     if (
       wrote.length > 0 ||
       (rendering && replay.judged !== true && (replay.heads?.length ?? 0) > 0)

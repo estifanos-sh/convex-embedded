@@ -868,6 +868,18 @@ Holding:
     every record writing the row reaches the row its run left, the fold reaches each in turn and
     flips none (`judged_holds`), and a plain write whose row would not is tried with the row and
     refused, as Convex refuses it, not the earlier record its write would flip (`plain_apart`).
+    A record whose held write defers its fold (Deferred) leaves its row untried, yet the hold at the
+    call's end folds its ops beside the columns a later record of the call wrote plainly, which
+    that record's run never met beside them: so a later record writing a plain column of such a row
+    is tried with it as with a tried row, the deferred record's records counted and the row as its
+    run left it, and one whose trial does not hold ends the call before it, the call's hold folding
+    the deferred row, so the device's next call meets the row as Convex's run meets it and refuses
+    the plain write, not the earlier record (`deferred_apart`); so does a call that ends before a
+    record a run refused past its writes, its rows met beside the deferred ops. A write by a nested
+    call of a record is the record's own (mutations/nested.yaml, Seated), so it is tried alike. A
+    record naming no held field, which never renders, that threw so at a run's head heads the next
+    run, whose trial holds the rows it wrote, so the records after it writing them share one trial
+    (`per_run_applies`).
     The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the

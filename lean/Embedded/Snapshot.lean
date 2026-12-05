@@ -1578,6 +1578,18 @@ theorem plain_apart :
       ¬ Judges rowStep (0, 0) [(.inl 2, (2, 0)), (.inr 1, (0, 1))] :=
   ⟨by simp [Judges, rowStep], by simp [foldOps, rowStep], by simp [Judges, rowStep]⟩
 
+/-- The held record of `plain_apart` defers its fold (`fields/log.yaml, Deferred`), so no trial
+judged its row before the later record's plain write. Run untried, the plain write passes on the
+row its run met, which holds no held value yet, and the hold at the call's end folds the held op on
+the row the plain write left and flips the earlier record; tried with the deferred record's
+pending fold counted and the row as its run left it, the plain write is the step that flips, the
+record Convex refuses (lane wjudgelate). -/
+theorem deferred_apart :
+    rowStep (0, 0) (.inr 1) = some (0, 1) ∧ rowStep (0, 1) (.inl 2) = none ∧
+      foldOps rowStep (0, 0) [.inl 2] = some (2, 0) ∧
+      foldOps rowStep (0, 0) [.inl 2, .inr 1] = none :=
+  ⟨by simp [rowStep], by simp [rowStep], by simp [foldOps, rowStep], by simp [foldOps, rowStep]⟩
+
 end Ends
 
 /-! ## A write after a reopen while a held view waits filed (lane wheldreopen)

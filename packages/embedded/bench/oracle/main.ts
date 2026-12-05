@@ -917,7 +917,8 @@ class Tears {
       | "reads"
       | "pins"
       | "whole"
-      | "labeled" = "torn",
+      | "labeled"
+      | "relabeled" = "torn",
   ) {}
 
   add(seed: number, ran: Torn): void {
@@ -975,10 +976,12 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (
     args[0] === "growth" &&
-    (args[2] === "answered" || args[2] === "args" || args[2] === "judged")
+    (args[2] === "answered" || args[2] === "args" || args[2] === "judged" || args[1] === "labels")
   ) {
     let red = 0;
-    await (args[2] === "judged" ? Growth.judged : Growth.answered)(
+    await (
+      args[1] === "labels" ? Growth.labels : args[2] === "judged" ? Growth.judged : Growth.answered
+    )(
       (found) => {
         red += 1;
         process.stdout.write(`${Growth.line(found)}\n`);
@@ -1051,7 +1054,8 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "reads" ||
     args[0] === "pins" ||
     args[0] === "whole" ||
-    args[0] === "labeled"
+    args[0] === "labeled" ||
+    args[0] === "relabeled"
   ) {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
@@ -1070,7 +1074,9 @@ const main = async (args: readonly string[]): Promise<number> => {
                   ? await replay.whole()
                   : args[0] === "labeled"
                     ? await replay.labeled()
-                    : await replay.torn();
+                    : args[0] === "relabeled"
+                      ? await replay.labeled("relabel")
+                      : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1145,6 +1151,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   wholes.add(from, await new Replay(from).whole());
   const labels = new Tears("labeled");
   labels.add(from, await new Replay(from).labeled());
+  const relabels = new Tears("relabeled");
+  relabels.add(from, await new Replay(from).labeled("relabel"));
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1209,6 +1217,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...pinning.lines,
     ...wholes.lines,
     ...labels.lines,
+    ...relabels.lines,
   ])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
@@ -1242,6 +1251,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !pinning.red &&
     !wholes.red &&
     !labels.red &&
+    !relabels.red &&
     carried &&
     rerun &&
     behinds &&

@@ -9,10 +9,11 @@ type Row = { table: string; rowId: string };
 /**
  * {@link Deferred}, {@link Holding}: the throw that ends a record's replay once its run renders a
  * row of a held field it names and its call has not tried that row's hold, or writes any column of
- * a row its call tried and its trial does not hold: the hold folds at the call's end, after the run
- * commits, with every column the call's records left in the row, so a hold that would not finish
- * there would leave the record's held rows, or an earlier record's, to the settle beside committed
- * effects. It names the record's place in its run and the tried rows it wrote, the run's
+ * a row its call tried and its trial does not hold, or a plain column of one an earlier record's
+ * held write deferred, its own run's or a nested call's: the hold folds at the call's end, after
+ * the run commits, with every column the call's records left in the row, so a hold that would not
+ * finish there would leave the record's held rows, or an earlier record's, to the settle beside
+ * committed effects. It names the record's place in its run and the tried rows it wrote, the run's
  * transaction rolls back, and the call tries the hold before it runs the record again. Its data is
  * the deployment's own, never a client's, as `embeddedOvertaken` is.
  */

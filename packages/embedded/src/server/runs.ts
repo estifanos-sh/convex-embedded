@@ -47,7 +47,7 @@ import type {
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Deferred, Fence, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Fence, Holding, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -130,6 +130,13 @@ export class Runs {
         fences,
       );
     const written = new Set(common.written.map((row) => Runs.#key(row)));
+    const tried = new Set([
+      ...(common.tried ?? []).map((row) => Runs.#key(row)),
+      ...(trying?.fields.flatMap((page) => page.map((field) => Runs.#key(field))) ?? []),
+    ]);
+    /** {@link Holding}: the rows a record of the call wrote by a held field and no trial holds,
+     * the call's before the run and each of the run's records' as it returns. */
+    const deferred = new Set((common.deferred ?? []).map((row) => Runs.#key(row)));
     const logs = new Set(common.holds);
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
     const stood = new Stands();
@@ -280,6 +287,7 @@ export class Runs {
           {
             ...common,
             written,
+            deferred,
             holds: logs,
             woken,
             named: behind.length === 0 ? named : [...named, ...behind],
@@ -317,6 +325,11 @@ export class Runs {
         marks.add("replay", replaying);
         costliest = Math.max(costliest, opened.count - opening);
         ran += 1;
+        if (record.judged !== true)
+          for (const row of record.pushed.held ?? []) {
+            const key = Runs.#key(row);
+            if (!tried.has(key)) deferred.add(key);
+          }
         chain.step(record, from);
         for (const { table, rowId, name } of record.heads ?? [])
           logs.add(Lineage.ref(table, rowId, name));

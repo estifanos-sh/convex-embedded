@@ -518,6 +518,65 @@ export class Growth {
     return { pairs: 1, failed: 1 };
   }
 
+  /** docs/spec/fields/log.yaml, Holding: a call of a `jot`, which defers its held write's fold,
+   * then {@link CHAINED} and `10x` as many plain `label`s of its row, each tried with the row as its
+   * run left it. `calls`: the function calls the pushes committed, per record (a trial throws, so
+   * it rolls back uncounted); `applies`: the records the chunk fields apply, per record. */
+  static async labels(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const counted = async (records: number) => {
+      const applies = new Applies();
+      const left = await new Replay(SEED).labels(records, applies);
+      let calls = 0;
+      for (const crossed of left.crossed.values()) calls += crossed.calls;
+      const runs = left.crossed.get(ANSWER[1] ?? "")?.calls ?? 0;
+      const trials = [...left.crossed].reduce(
+        (sum, [name, { calls }]) => (name.endsWith("chunks:hold") ? sum + calls : sum),
+        0,
+      );
+      return { failure: left.failure, applies: applies.count, calls, runs, trials };
+    };
+    const [small, big] = [await counted(CHAINED), await counted(10 * CHAINED)];
+    for (const [n, ran] of [
+      [CHAINED, small],
+      [10 * CHAINED, big],
+    ] as const)
+      if (ran.failure !== undefined) {
+        print(
+          `growth: RED deployment labels: at ${n} labels ${ran.failure.check}: ${ran.failure.message}; replay: oracle growth labels`,
+        );
+        return { pairs: 0, failed: 1 };
+      }
+    let failed = 0;
+    for (const counter of ["calls", "applies"] as const) {
+      const judged = new Judged(
+        [[small[counter], CHAINED + 1]],
+        [[big[counter], 10 * CHAINED + 1]],
+      );
+      print(
+        `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.trials} -> ${big.trials} committed hold call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
+      );
+      if (!judged.red) continue;
+      failed += 1;
+      found({
+        side: "deployment",
+        kind: "text",
+        axis: "labels",
+        op: "push",
+        counter,
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      });
+    }
+    return { pairs: 2, failed };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -652,6 +711,8 @@ export class Growth {
       reds += answered.failed;
       const judged = await Growth.judged(report, print);
       reds += judged.failed;
+      const labels = await Growth.labels(report, print);
+      reds += labels.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const carried = await Growth.carried(report);

@@ -176,7 +176,8 @@ interface Sent {
     | "lay"
     | "block"
     | "tag"
-    | "label";
+    | "label"
+    | "relabel";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -4498,16 +4499,17 @@ export class Replay {
   /**
    * The `labeled` shape (docs/spec/fields/log.yaml, Holding; docs/spec/principles.yaml, NoLoss,
    * Convex): one call of two records over a row whose held `body` was grown and settled to
-   * {@link GROWN} characters. The first, a `tag`, inserts a `parents` row and sets `body` to
-   * {@link FILLED} characters by the row's id unread, which fit a document beside the row's other
-   * fields; the second, a `label`, sets the row's plain `label` to {@link LABEL} characters, which
-   * beside that body do not. Plain Convex applies the first and refuses the second, whose patch
-   * would leave the row past a document's bytes. A read where the inserted row and the body's
-   * append are not both there or both absent counts under its class, and so does an answer that
-   * refuses the first record or applies the second. Then the same call with a `jot` first, which
-   * writes the body alone and defers its fold, its answers and the row it leaves said.
+   * {@link GROWN} characters. The first sets `body` to {@link FILLED} characters by the row's id
+   * unread, which fit a document beside the row's other fields: a `tag`, which inserts a `parents`
+   * row too, or a `jot`, which writes the body alone and defers its fold. The second sets the row's
+   * plain `label` to {@link LABEL} characters, which beside that body do not: a `label`, or with
+   * `via` `relabel`, a `relabel` whose nested `label` call writes it (docs/spec/mutations/nested.yaml,
+   * Seated). Plain Convex applies the first and refuses the second, whose patch would leave the row
+   * past a document's bytes. A read where the inserted row and the body's append are not both there
+   * or both absent counts under its class, and so does an answer that refuses the first record or
+   * applies the second, or a settled row whose body holds no append or whose label is written.
    */
-  async labeled(): Promise<Torn> {
+  async labeled(via: "label" | "relabel" = "label"): Promise<Torn> {
     return await this.#quiet(async () => {
       const torn = new Map<string, number>();
       const first = new Map<string, string>();
@@ -4521,11 +4523,13 @@ export class Replay {
         if (doc === undefined) this.#fail("lost", `the labeled row ${key} is gone`);
         return doc;
       };
+      const appended = (key: string): boolean =>
+        Values.text(Registry.value(row(key).body ?? "")).includes("b");
+      const labeled = (key: string): number =>
+        Values.text(Registry.value(row(key).label ?? "")).length;
       const shown = (key: string): string => {
-        const doc = row(key);
-        const body = Values.text(Registry.value(doc.body ?? ""));
-        const label = Values.text(Registry.value(doc.label ?? ""));
-        return `body ${body.length} characters (${body.includes("b") ? "appended" : "unappended"}), label ${label.length}`;
+        const body = Values.text(Registry.value(row(key).body ?? ""));
+        return `body ${body.length} characters (${appended(key) ? "appended" : "unappended"}), label ${labeled(key)}`;
       };
       const settle = async (read: (where: string) => void): Promise<void> => {
         for (let runs = 0; ; runs += 1) {
@@ -4536,39 +4540,6 @@ export class Replay {
           if (this.#registry.job === before) break;
           read(`after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
         }
-      };
-      const grown = async (): Promise<{ key: string; id: string; viewed: string }> => {
-        const key = this.#key();
-        const local = this.#local();
-        this.#counter += 1;
-        await this.#push([
-          this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
-            rows.set(key, { ...EMPTY, key });
-          }),
-        ]);
-        await this.#settle();
-        await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
-        await this.#settle();
-        const id = this.#ids.get(key);
-        if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-        const viewed = await this.#view(key, "body", new Map(), new Map());
-        return { key, id, viewed: Values.text(await viewed.field.render()) };
-      };
-      const label = (key: string, id: string): Sent => {
-        this.#counter += 1;
-        return {
-          ...this.#sent(
-            "label",
-            { id, label: "l".repeat(LABEL) },
-            this.#counter,
-            key,
-            false,
-            [],
-            undefined,
-            () => undefined,
-          ),
-          asked: true,
-        };
       };
       // The shape judges the call's answers itself; the model takes the body the row was left.
       const kept = (key: string): void => {
@@ -4583,59 +4554,95 @@ export class Replay {
       const applied = (counter: number): boolean =>
         ["merge", "head", "none"].includes(answered(counter).split(" ")[0] ?? "");
       try {
+        for (const writer of ["tag", "jot"] as const)
+          await this.#guard(async () => {
+            const { key, id, viewed } = await this.#grown();
+            const inserted = this.#key();
+            const read = (where: string): void => {
+              reads += 1;
+              if (writer === "jot") return;
+              const there = [
+                this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
+                appended(key),
+              ];
+              if (there[0] !== there[1])
+                count(where, `inserted ${there[0]}, the held text's append ${there[1]}`);
+            };
+            const value = `${viewed}${"b".repeat(FILLED - viewed.length)}`;
+            const viewing = await this.#view(key, "body", new Map(), new Map());
+            const parent = writer === "tag" ? this.#local(App.PARENTS) : undefined;
+            this.#counter += 1;
+            const written: Sent = {
+              ...this.#sent(
+                writer,
+                writer === "tag" ? { key: inserted, id, body: value } : { id, body: value },
+                this.#counter,
+                writer === "tag" ? inserted : key,
+                false,
+                [
+                  {
+                    ...(await this.#held(viewing, "body", value, this.#counter)),
+                    argument: "body",
+                  },
+                ],
+                parent,
+                () => undefined,
+              ),
+              asked: true,
+            };
+            const labeling = this.#labeling(via, key, id, "l".repeat(LABEL));
+            for (let left: Sent[] = [written, labeling]; left.length > 0;) {
+              left = left.slice((await this.#push(left)).answered);
+              read(`after a push of ${left.length} record(s) left`);
+            }
+            const answers = `${writer} #${written.counter} answered ${answered(written.counter)}, ${via} #${labeling.counter} answered ${answered(labeling.counter)}`;
+            this.#say(`${writer} then ${via}: ${answers}; the row ${shown(key)}`);
+            await settle(read);
+            read("settled");
+            this.#say(`${writer} then ${via} settled: the row ${shown(key)}`);
+            kept(key);
+            if (
+              !applied(written.counter) ||
+              applied(labeling.counter) ||
+              !appended(key) ||
+              labeled(key) > 0
+            )
+              count(
+                `${writer} then ${via} apart from plain Convex`,
+                `${answers}, the settled row ${shown(key)}, where plain Convex applies the ${writer} and refuses the ${via}`,
+              );
+          });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * docs/spec/fields/log.yaml, Holding: one call of a `jot` setting a row's held `body`, which
+   * defers its fold, then `n` `label`s of the same row, each a plain write that fits beside it, as
+   * plain Convex applies them all. `applies` counts the records the chunk fields apply and
+   * `crossed` every function call the pushes made, by name.
+   */
+  async labels(
+    n: number,
+    applies?: Applies,
+  ): Promise<{
+    failure?: Failure;
+    crossed: ReadonlyMap<string, { calls: number; args: number; result: number }>;
+  }> {
+    return await this.#quiet(async () => {
+      const crossed = new Map<string, { calls: number; args: number; result: number }>();
+      try {
         await this.#guard(async () => {
-          const { key, id, viewed } = await grown();
-          const inserted = this.#key();
-          const read = (where: string): void => {
-            const there = [
-              this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
-              Values.text(Registry.value(row(key).body ?? "")).includes("b"),
-            ];
-            reads += 1;
-            if (there[0] !== there[1])
-              count(where, `inserted ${there[0]}, the held text's append ${there[1]}`);
-          };
-          const value = `${viewed}${"b".repeat(FILLED - viewed.length)}`;
-          const viewing = await this.#view(key, "body", new Map(), new Map());
-          const parent = this.#local(App.PARENTS);
-          this.#counter += 1;
-          const tag: Sent = {
-            ...this.#sent(
-              "tag",
-              { key: inserted, id, body: value },
-              this.#counter,
-              inserted,
-              false,
-              [{ ...(await this.#held(viewing, "body", value, this.#counter)), argument: "body" }],
-              parent,
-              () => undefined,
-            ),
-            asked: true,
-          };
-          const labeling = label(key, id);
-          for (let left: Sent[] = [tag, labeling]; left.length > 0;) {
-            left = left.slice((await this.#push(left)).answered);
-            read(`after a push of ${left.length} record(s) left`);
-          }
-          const answers = `tag #${tag.counter} answered ${answered(tag.counter)}, label #${labeling.counter} answered ${answered(labeling.counter)}`;
-          this.#say(`tag then label: ${answers}; the row ${shown(key)}`);
-          await settle(read);
-          read("settled");
-          this.#say(`tag then label settled: the row ${shown(key)}`);
-          kept(key);
-          if (!applied(tag.counter) || applied(labeling.counter))
-            count(
-              "answered apart from plain Convex",
-              `${answers}, where plain Convex applies the tag and refuses the label`,
-            );
-        });
-        await this.#guard(async () => {
-          const { key, id, viewed } = await grown();
-          const value = `${viewed}${"b".repeat(FILLED - viewed.length)}`;
+          const { key, id, viewed } = await this.#grown();
+          const value = `${viewed}${"b".repeat(1_000)}`;
           const viewing = await this.#view(key, "body", new Map(), new Map());
           this.#counter += 1;
-          const jot: Sent = {
-            ...this.#sent(
+          const sent: Sent[] = [
+            this.#sent(
               "jot",
               { id, body: value },
               this.#counter,
@@ -4645,24 +4652,83 @@ export class Replay {
               undefined,
               () => undefined,
             ),
-            asked: true,
-          };
-          const labeling = label(key, id);
-          for (let left: Sent[] = [jot, labeling]; left.length > 0;)
-            left = left.slice((await this.#push(left)).answered);
-          this.#say(
-            `jot then label: jot #${jot.counter} answered ${answered(jot.counter)}, label #${labeling.counter} answered ${answered(labeling.counter)}; the row ${shown(key)}`,
+          ];
+          for (let at = 0; at < n; at += 1)
+            sent.push(this.#labeling("label", key, id, `label ${at}`));
+          this.#registry.crossings = crossed;
+          applies?.open();
+          try {
+            for (let left = sent, pushes = 0; left.length > 0; pushes += 1) {
+              if (pushes >= 8 + n) this.#fail("threw", `the ${n} labels never answered`);
+              left = left.slice((await this.#push(left)).answered);
+            }
+          } finally {
+            applies?.close();
+            this.#registry.crossings = undefined;
+          }
+          const modeled = this.#model.get(key);
+          if (modeled !== undefined) this.#model.set(key, { ...modeled, body: value });
+          await this.#settle();
+          const refused = sent.filter(
+            ({ counter }) =>
+              !["merge", "head", "none"].includes(
+                (this.#answers.get(counter) ?? "none").split(" ")[0] ?? "",
+              ),
           );
-          await settle(() => undefined);
-          this.#say(`jot then label settled: the row ${shown(key)}`);
-          kept(key);
+          const label = Values.text(Registry.value(this.#row(key).label ?? ""));
+          const body = Values.text(Registry.value(this.#row(key).body ?? ""));
+          this.#say(
+            `jot then ${n} labels: ${refused.length} refused, label ${JSON.stringify(label)}, body ${body.length} characters`,
+          );
+          if (refused.length > 0 || label !== `label ${n - 1}` || body !== value)
+            this.#fail(
+              "refused",
+              `jot then ${n} labels: ${refused.map(({ name, counter }) => `${name} #${counter} ${this.#answers.get(counter) ?? ""}`).join(", ")}; label ${JSON.stringify(label)}, body ${body.length} characters, plain Convex applies each`,
+            );
         });
-        return { reads, torn, first };
+        return { crossed };
       } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        if (error instanceof Stop) return { failure: error.failure, crossed };
         throw error;
       }
     });
+  }
+
+  /** The deployment's `notes` row of `key`. */
+  #row(key: string): Doc {
+    const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+    if (doc === undefined) this.#fail("lost", `the row ${key} is gone`);
+    return doc;
+  }
+
+  /** A row inserted and its held `body` grown to {@link GROWN} characters, settled: its key, its
+   * hosted id and the body a view of it renders. */
+  async #grown(): Promise<{ key: string; id: string; viewed: string }> {
+    const key = this.#key();
+    const local = this.#local();
+    this.#counter += 1;
+    await this.#push([
+      this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+        rows.set(key, { ...EMPTY, key });
+      }),
+    ]);
+    await this.#settle();
+    await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+    await this.#settle();
+    const id = this.#ids.get(key);
+    if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+    const viewed = await this.#view(key, "body", new Map(), new Map());
+    return { key, id, viewed: Values.text(await viewed.field.render()) };
+  }
+
+  /** A record setting the plain `label` of `key`'s row, `id`, to `label`: a `label`, or a
+   * `relabel` whose nested call writes it. Its answer is its shape's to judge. */
+  #labeling(via: "label" | "relabel", key: string, id: string, label: string): Sent {
+    this.#counter += 1;
+    return {
+      ...this.#sent(via, { id, label }, this.#counter, key, false, [], undefined, () => undefined),
+      asked: true,
+    };
   }
 
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
@@ -5216,6 +5282,7 @@ export class Replay {
       record.name === "span" ||
       record.name === "tag" ||
       record.name === "label" ||
+      record.name === "relabel" ||
       record.name === "parent" ||
       record.name === "pin" ||
       record.name === "lay"
