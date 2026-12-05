@@ -24,7 +24,10 @@
  * rich texts of one row that another device's settled record moved, drawn once a run
  * (docs/spec/fields/log.yaml, Reads); `away [seed]` the `away` shape ({@link Replay.away}), a
  * device's records typed offline over another device's and a hosted client's settled writes,
- * pushed together and held to plain Convex's characters, drawn once a run; `whole [seed]` the `whole` shape ({@link Replay.whole}), a
+ * pushed together and held to plain Convex's characters, drawn once a run; `trailed [seed]` the
+ * `trailed` shape ({@link Replay.trailed}), a device's call of a list insert that defers and a
+ * range taken out behind the list's seed, held to plain Convex's items, drawn once a run;
+ * `whole [seed]` the `whole` shape ({@link Replay.whole}), a
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
  * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Holding); `wait` the
  * `wait` shape ({@link Replay.wait}), a record held on its row's backlog and sent again, run once a
@@ -936,6 +939,7 @@ class Tears {
       | "beyond"
       | "reads"
       | "away"
+      | "trailed"
       | "pins"
       | "whole"
       | "labeled"
@@ -1080,6 +1084,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "beyond" ||
     args[0] === "reads" ||
     args[0] === "away" ||
+    args[0] === "trailed" ||
     args[0] === "pins" ||
     args[0] === "whole" ||
     args[0] === "labeled" ||
@@ -1098,15 +1103,17 @@ const main = async (args: readonly string[]): Promise<number> => {
               ? await replay.reads()
               : args[0] === "away"
                 ? await replay.away()
-                : args[0] === "pins"
-                  ? await replay.pins()
-                  : args[0] === "whole"
-                    ? await replay.whole()
-                    : args[0] === "labeled"
-                      ? await replay.labeled()
-                      : args[0] === "relabeled"
-                        ? await replay.labeled("relabel")
-                        : await replay.torn();
+                : args[0] === "trailed"
+                  ? await replay.trailed()
+                  : args[0] === "pins"
+                    ? await replay.pins()
+                    : args[0] === "whole"
+                      ? await replay.whole()
+                      : args[0] === "labeled"
+                        ? await replay.labeled()
+                        : args[0] === "relabeled"
+                          ? await replay.labeled("relabel")
+                          : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1177,6 +1184,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   read.add(from, await new Replay(from).reads());
   const aways = new Tears("away");
   aways.add(from, await new Replay(from).away());
+  const trails = new Tears("trailed");
+  trails.add(from, await new Replay(from).trailed());
   const pinning = new Tears("pins");
   pinning.add(from, await new Replay(from).pins());
   const wholes = new Tears("whole");
@@ -1248,6 +1257,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...beyonds.lines,
     ...read.lines,
     ...aways.lines,
+    ...trails.lines,
     ...pinning.lines,
     ...wholes.lines,
     ...labels.lines,
@@ -1284,6 +1294,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !beyonds.red &&
     !read.red &&
     !aways.red &&
+    !trails.red &&
     !pinning.red &&
     !wholes.red &&
     !labels.red &&

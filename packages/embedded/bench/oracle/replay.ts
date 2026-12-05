@@ -182,6 +182,7 @@ interface Sent {
     | "span"
     | "twain"
     | "press"
+    | "trim"
     | "pin"
     | "lay"
     | "block"
@@ -4219,6 +4220,161 @@ export class Replay {
   }
 
   /**
+   * The `trailed` shape (docs/spec/fields/log.yaml, Listed, Unplaced, Reads; docs/spec/fields/
+   * merge.yaml, Head): the device lays `abcd` and `r` in a row's {@link REFS}; another device lays
+   * `x`, then `y`, each settled, so the list's seed passes the device's view. The device, still at
+   * that view, pushes in one call a `trim` putting `n` first, a merge that defers, and a `trim`
+   * cutting `bc` from `abcd`, a range behind the seed, which its run reads, and its Head compiles,
+   * at what is shown. Every item stands as plain Convex's runs of the same records leave it.
+   */
+  async trailed(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const kind =
+        this.#app.installation.kinds.get(App.TABLE)?.get(REFS) ??
+        this.#fail("threw", "oracle trailed: no kind");
+      const texts = (): string[] => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the trailed row ${key} is gone`);
+        return Values.items(Registry.value(found[REFS] ?? null)).map((item) =>
+          Values.text(Values.get(item, "t") ?? null),
+        );
+      };
+      const items = (fold: Fold): Value[] => [...Values.items(fold.value(undefined))];
+      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
+      const trim = (
+        fold: Fold,
+        rowId: string,
+        add: string | undefined,
+        cut: string | undefined,
+      ): Sent => {
+        this.#counter += 1;
+        const kept = items(fold).map((item) => {
+          const fields = Values.object(item) ?? {};
+          return cut === undefined ? item : { ...fields, t: named(item).replace(cut, "") };
+        });
+        const written = add === undefined ? kept : [{ t: add }, ...kept];
+        const clock = this.#clock;
+        const logged = this.#authored(fold, REPLICA, this.#counter, clock, written);
+        this.#clock += logged.minted;
+        fold.apply(LogRow.decode(new Uint8Array(logged.row)));
+        return {
+          ...this.#sent(
+            "trim",
+            {
+              id: rowId,
+              ...(add === undefined ? {} : { add }),
+              ...(cut === undefined ? {} : { cut }),
+            },
+            this.#counter,
+            key,
+            false,
+            [],
+            undefined,
+            () => undefined,
+          ),
+          logged: [{ table: App.TABLE, rowId, field: REFS, row: logged.row }],
+          minted: logged.minted,
+          clock,
+        };
+      };
+      const lay = (
+        rowId: string,
+        ref: string,
+        replica: string,
+        laying: readonly string[],
+      ): Sent => {
+        const fold = this.#folded(ref, kind);
+        const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+        const clock = replica === REPLICA ? this.#clock : counter * 1_000;
+        const value = [...items(fold), ...laying.map((t) => ({ t }))];
+        const laid = this.#authored(fold, replica, counter, clock, value);
+        if (replica === REPLICA) this.#clock += laid.minted;
+        return {
+          ...this.#sent(
+            "lay",
+            { id: rowId, field: REFS, value },
+            counter,
+            key,
+            false,
+            [],
+            undefined,
+            () => undefined,
+          ),
+          logged: [{ table: App.TABLE, rowId, field: REFS, row: laid.row, argument: "value" }],
+          minted: laid.minted,
+          clock,
+        };
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          const clock = this.#clock;
+          this.#clock += 1;
+          await this.#push([
+            {
+              ...this.#sent(
+                "born",
+                { key, field: REFS, value: [] },
+                this.#counter,
+                key,
+                false,
+                [],
+                local,
+                (rows) => {
+                  rows.set(key, { ...EMPTY, key });
+                },
+              ),
+              clock,
+              minted: 1,
+            },
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const ref = Lineage.ref(App.TABLE, rowId, REFS);
+          await this.#push([lay(rowId, ref, REPLICA, ["abcd", "r"])]);
+          await this.#settle();
+          const viewed = this.#folded(ref, kind);
+          for (const text of ["x", "y"]) {
+            await this.#push([lay(rowId, ref, OTHER, [text])], OTHER);
+            await this.#settle();
+          }
+          const root = this.#store.docs("fieldRoots").find((doc) => doc.field === ref);
+          const seeded = root?.seeded instanceof ArrayBuffer ? root.seeded.byteLength : 0;
+          this.#say(
+            `trailed before the device's call: ${JSON.stringify(texts())}, seeded ${seeded} bytes, the device's frontier ${JSON.stringify(viewed.frontier().entries.map(([writer, counter]) => [writer.hex.slice(0, 4), counter]))}`,
+          );
+          const put = trim(viewed, rowId, "n", undefined);
+          const taken = trim(viewed, rowId, undefined, "bc");
+          await this.#push([put, taken]);
+          await this.#settle();
+          reads += 1;
+          const held = texts();
+          const intended = ["ad", "n", "r", "x", "y"];
+          this.#say(
+            `trailed settled: ${JSON.stringify(held)}, plain Convex ${JSON.stringify(intended)}; answered ${[put, taken].map(({ counter }) => this.#answers.get(counter) ?? "none").join(", ")}`,
+          );
+          if (JSON.stringify([...held].sort()) !== JSON.stringify(intended)) {
+            torn.set("items of a call behind the seed", 1);
+            first.set(
+              "items of a call behind the seed",
+              `held ${JSON.stringify(held)} of ${JSON.stringify(intended)}`,
+            );
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
    * The `pins` shape (docs/spec/fields/log.yaml, Reads; docs/spec/fields/lineage.yaml, Row;
    * docs/spec/fields/kinds.yaml, Opaque), over {@link REFS} and {@link OUTLINE} in turn: the device
    * inserts a `blocks` row and, in the same call, a `pin` record writing two items, each nesting a
@@ -4277,31 +4433,6 @@ export class Replay {
       return Object.fromEntries(
         Object.entries(fields).map(([name, item]) => [name, spelled(item ?? null, from, to)]),
       );
-    };
-    const author = (
-      fold: Fold,
-      replica: string,
-      counter: number,
-      clock: number,
-      written: Value,
-    ): { row: ArrayBuffer; minted: number } => {
-      const writer = Writer.replica(replica);
-      const frontier = fold.frontier();
-      const ops = fold.write(frontier, [writer, counter + 1], [writer, clock], written);
-      let minted = 0;
-      for (const { form } of ops)
-        minted +=
-          form.kind === "insert"
-            ? Array.from(form.text).length
-            : form.kind === "place"
-              ? form.values.length
-              : form.kind === "move"
-                ? 1
-                : 0;
-      return {
-        row: buffer(new LogRow(writer, counter + 1, UNLANDED, frontier, ops).encode()),
-        minted,
-      };
     };
     const pin = (
       rowId: string,
@@ -4389,7 +4520,13 @@ export class Replay {
             { t: "b", parent: 0, ref: minted },
           ]
         : [{ t: "a", ref: minted }, { t: "b" }];
-      const once = author(this.#folded(ref, kind), REPLICA, this.#counter + 1, clock, written);
+      const once = this.#authored(
+        this.#folded(ref, kind),
+        REPLICA,
+        this.#counter + 1,
+        clock,
+        written,
+      );
       const pinnedOnce = `${key}:1`;
       const opening = pin(rowId, pinnedOnce, written, "a", once, clock);
       clock += once.minted;
@@ -4408,7 +4545,7 @@ export class Replay {
           }
         : { t: "c" };
       const argued = spelled([...seen, added], minted, hosted);
-      const twice = author(viewed, REPLICA, this.#counter + 1, clock, argued);
+      const twice = this.#authored(viewed, REPLICA, this.#counter + 1, clock, argued);
       this.#say(`${field} the device's second pin argues ${JSON.stringify(argued)}`);
       const pinnedTwice = `${key}:2`;
       const second = pin(rowId, pinnedTwice, argued, pick, twice, clock);
@@ -4418,7 +4555,7 @@ export class Replay {
       this.#others += 1;
       const turn = this.#others;
       const laying = spelled([...shown, { t: "x" }], minted, hosted);
-      const laid = author(other, OTHER, turn, turn * 1_000, laying);
+      const laid = this.#authored(other, OTHER, turn, turn * 1_000, laying);
       await this.#push(
         [
           {
@@ -4462,6 +4599,34 @@ export class Replay {
       });
     });
     return { reads, torn, first };
+  }
+
+  /** `replica`'s row of its record `counter` writing `written` over `fold`, at `fold`'s frontier,
+   * its ids minted from `clock`, and how many ids it mints. */
+  #authored(
+    fold: Fold,
+    replica: string,
+    counter: number,
+    clock: number,
+    written: Value,
+  ): { row: ArrayBuffer; minted: number } {
+    const writer = Writer.replica(replica);
+    const frontier = fold.frontier();
+    const ops = fold.write(frontier, [writer, counter + 1], [writer, clock], written);
+    let minted = 0;
+    for (const { form } of ops)
+      minted +=
+        form.kind === "insert"
+          ? Array.from(form.text).length
+          : form.kind === "place"
+            ? form.values.length
+            : form.kind === "move"
+              ? 1
+              : 0;
+    return {
+      row: buffer(new LogRow(writer, counter + 1, UNLANDED, frontier, ops).encode()),
+      minted,
+    };
   }
 
   /** The device's fold of the field `ref` names, every row the log holds of it applied in log

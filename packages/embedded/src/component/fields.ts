@@ -267,12 +267,10 @@ export const viewed = async (
     };
   };
   if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
-  if (held.below(stated, Log.ranged(decoded))) return answer([], { below: true });
-  const head = held.shown;
-  head.raise(pushed.writer.hex, stated.get(pushed.writer.hex));
-  const cuts = await held.through(head, undefined, pushed.writer.hex);
-  if (cuts === undefined) return answer([], { below: true });
-  const past = head.copy;
+  const head = await held.head(pushed);
+  if (head === undefined) return answer([], { below: true });
+  const { view, cuts } = head;
+  const past = view.copy;
   past.raise(pushed.writer.hex, pushed.counter);
   const through = await held.through(past, pushed);
   if (through === undefined) return answer(cuts, { below: true });
@@ -588,23 +586,22 @@ const loggedAnswerValidator = () =>
     admission: admissionValidator(),
   });
 
-/** {@link Deferred}: a record the push defers has no effect beyond one row's collaborative fields,
- * or names none. */
+/** {@link Deferred}: a record the push defers writes at head nowhere and names no revision, and one
+ * naming a collaborative row has no effect beyond that row's collaborative fields. */
 const ensureDeferred = ({
   effects,
   fields,
   beyond,
 }: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields" | "beyond">): void => {
+  if ((effects?.revisions.length ?? 0) > 0 || fields.some(({ compile }) => compile !== undefined))
+    throw hostedError("EMBEDDED_INVARIANT", "a deferred record writes at head or names a revision");
   const rows = new Set(fields.map(({ owner }) => `${owner.table}\u0000${owner.rowId}`));
-  if (rows.size === 0) return;
   if (
     rows.size > 1 ||
-    beyond !== undefined ||
-    (effects !== undefined &&
-      (effects.inserts !== "" ||
-        effects.schedules.length > 0 ||
-        effects.uploads.length > 0 ||
-        effects.revisions.length > 0))
+    (rows.size === 1 &&
+      (beyond !== undefined ||
+        (effects !== undefined &&
+          (effects.inserts !== "" || effects.schedules.length > 0 || effects.uploads.length > 0))))
   )
     throw hostedError("EMBEDDED_INVARIANT", "a deferred record's effect lies beyond one row");
 };

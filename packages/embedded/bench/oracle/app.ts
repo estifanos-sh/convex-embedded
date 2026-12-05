@@ -36,7 +36,8 @@
  * by its id with its argument, and its plain number set to which of its rich text and `gloss` held
  * `seen` as the run read them (the `reads` shape), and `press`: text typed into a row's rich
  * text at a position, as the run reads it, as `bench/linear/convex/notes.ts`'s `edit` does (the
- * `away` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
+ * `away` shape), and `trim`: a row's {@link REFS} read, the text its argument names cut from
+ * each item's text and an item put first, as the run reads it (the `trailed` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
  * patched by its id with its argument, and a `parents` row inserted holding the `_id`, `ref` and
  * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
  * another table, and `lay`: one of them patched by its id unread (the `pins` shape), and `tag`: a
@@ -176,6 +177,7 @@ const NAMES = [
   "span",
   "twain",
   "press",
+  "trim",
   "pin",
   "lay",
   "tag",
@@ -523,6 +525,18 @@ const notes = {
       await ctx.db.patch("notes", id, {
         rich: { text: typed(row.rich.text, pos, text), marks: row.rich.marks },
       });
+      return null;
+    },
+  }),
+  trim: replicated.mutation({
+    args: { id: v.id("notes"), add: v.optional(v.string()), cut: v.optional(v.string()) },
+    handler: async (ctx, { id, add, cut }) => {
+      const row = await ctx.db.get("notes", id);
+      if (row === null) throw new ConvexError("oracle: no note");
+      const kept = (row.refs ?? []).map((item) =>
+        cut === undefined ? item : { ...item, t: item.t.replace(cut, "") },
+      );
+      await ctx.db.patch("notes", id, { refs: add === undefined ? kept : [{ t: add }, ...kept] });
       return null;
     },
   }),

@@ -98,17 +98,21 @@ Spliced:
 
 Deferred:
   rule: >-
-    A record defers the rows its collaborative fields name only when they are its whole effect and
-    lie in one row: it writes no plain field and no collaborative field of another row, inserts or
-    deletes no row, schedules or cancels nothing, and makes no upload and stores or deletes no
-    file; and even then not where it writes
-    at head, names a revision, or its transaction holds the row: read it, by a query that handed it,
-    by a `get` the stale snapshot did not answer (Snapshot), or by a nested call in the transaction,
-    whose reads the run never sees and Convex joins to its caller's, a nested query on the stale
-    snapshot reading none; or wrote it, plainly, by insert or delete, or by a seat
-    (mutations/nested.yaml, Seated). It inserts their log rows and leaves their rendering to the
-    row's settle (fields/sequencer.yaml, Lag), which refuses the record, where it does, in every
-    field of the row (fields/merge.yaml, Cut), so whole. Any other record renders every row it
+    A record defers only where no settle could refuse it after another of its effects committed:
+    where it names no collaborative row, whatever else it writes, or where the collaborative fields
+    of one row are its whole effect: it writes no plain field and no collaborative field of another
+    row, inserts or deletes no row, schedules or cancels nothing, and makes no upload and stores or
+    deletes no file. Neither defers where it writes at head, names a revision, or joins a nested
+    call to its transaction, a nested mutation or a nested query not on the stale snapshot, whose
+    reads the run never sees and Convex joins to its caller's; nor the second where its
+    transaction holds the row: read it, by a query that handed it or by a `get` the stale snapshot
+    did not answer (Snapshot), or wrote it, plainly, by insert or delete, or by a seat
+    (mutations/nested.yaml, Seated). A deferred record's receipt is logged with its call's other
+    deferred records, one component call for them all (mutations/replay.yaml, Runs). One naming a
+    row inserts its log rows and leaves their rendering to the row's settle (fields/sequencer.yaml,
+    Lag), which refuses the record, where it does, in every field of the row (fields/merge.yaml,
+    Cut), so whole; one naming none has nothing to render, and every effect it has commits in its
+    push. Any other record renders every row it
     writes in its own transaction, so every limit its rows meet is judged in its push and a failure
     refuses the record whole, as Convex refuses a mutation, and no settle refuses a record whose
     push committed another effect (principles.NoLoss): a held field's hold of such a record is
@@ -122,10 +126,7 @@ Deferred:
     handed it (Fence), so it holds the row against the settle that renders it only by a range that
     passed over the row and did not hand it, and what a call of deferred records spends is flat in
     how many it carries. For a held field, rendering is folding: a record whose transaction holds
-    the row folds in that transaction (Holding). A record that names no collaborative row has none
-    to defer or render, so no settle can refuse it: every effect it has commits in its push, and
-    its receipt is logged with its call's deferred records, one component call for them all
-    (mutations/replay.yaml, Runs).
+    the row folds in that transaction (Holding).
   from: [principles.Convex, principles.Cost, principles.NoLoss]
   source:
     - name: convex-backend writes_overlap_by_index
@@ -1193,7 +1194,11 @@ Unplaced:
     frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
     what is shown (Dead): the record is a Head, never refused for a row another write left unplaced.
     A list's seed is no floor (Listed): a write behind it compiles at the head its run read, from
-    the newest seed that head covers.
+    the newest seed that head covers, but one holding a range the seed passed reads and compiles at
+    what is shown, as a frontier below the floor does. Either way the Head's base is the state its
+    run read, the field's one answer to both (Reads): where the run read the row as stored, a row
+    of its writer not yet shown is no part of the base, and the Head, concurrent with it, leaves
+    it standing.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
@@ -2045,10 +2050,9 @@ Listed:
     and one silent for any span costs the others nothing. A fold from a seed takes a row that does
     not name it as naming it (fields/merge.yaml, Seed), which only a range could tell from what its
     author saw, so a range after the prefix holds the seed behind it, a row holding a range the seed
-    passed on its snapshot is read at what is shown, a Head (Dead), and a Head compiled at a frontier
-    the seed passed whose diff authors a range is folded at that frontier and compiled again, at what
-    is shown, to what that fold renders, so no range spans a scalar its author did not see and every
-    fold reads it alike. The rest stays in its log position past the seed until a later settle's
+    passed on its snapshot is read at what is shown, a Head (Dead) compiled there too, and every
+    other Head compiles at a head covering what is shown, which covers every seed, so no range spans
+    a scalar its author did not see and every fold reads it alike. The rest stays in its log position past the seed until a later settle's
     prefix takes it, and a stored row keeps its log position. No committed row is held out of a
     seed: the log takes a row only once every row its closed frontier names is logged, so a settle
     folds each in log order, and a row the seed cannot fold refuses the seed, which stays where it

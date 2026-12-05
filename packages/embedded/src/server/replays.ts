@@ -818,8 +818,9 @@ export class Replays {
     return plain + deleted + beyond.files + beyond.removed === 0 ? undefined : beyond;
   }
 
-  /** {@link Deferred}: a record defers only where one row's collaborative fields are its whole
-   * effect and it neither writes at head nor holds that row; one naming no such row renders none. */
+  /** {@link Deferred}: a record defers where it writes at head nowhere, names no revision and
+   * joins no nested call, and names no collaborative row, or one row's whose collaborative fields
+   * are its whole effect and which its transaction does not hold. */
   #rendering(
     capture: Capture,
     verdicts: readonly Verdict[],

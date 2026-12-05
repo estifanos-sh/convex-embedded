@@ -10,7 +10,6 @@ import { Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
-import { Cuts } from "./cut";
 import type { Field } from "./field";
 import { Lists } from "./lists";
 import type { Logged } from "./log";
@@ -19,7 +18,7 @@ import { Routes } from "./route";
 import { Scalars } from "./fragment";
 import type { Ranks } from "./ranks";
 import { View } from "./view";
-import type { Listed, Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
@@ -62,22 +61,6 @@ export class Compile {
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
   }
 
-  /** {@link Listed}: `row` diffed at what is shown to what its own frontier folds it to. */
-  static async shown(
-    this: void,
-    field: Field,
-    head: Value | undefined,
-    row: Row,
-    stamp: number,
-  ): Promise<Row> {
-    const dot = [row.writer, row.counter] as const;
-    const after = field.shown;
-    after.raise(row.writer.hex, row.counter);
-    const folded = Cuts.apply(head, await field.view(after, row));
-    const unminted = Compile.#unminted(folded, Writer.head(...dot));
-    return await Compile.row(field, head, unminted, dot, stamp);
-  }
-
   /** {@link Deployed} */
   static #next(this: void, field: Field, tail: readonly Logged[], deployment: Writer): number {
     const { hex } = deployment;
@@ -89,20 +72,6 @@ export class Compile {
           if (run?.[1].writer.hex === hex) highest = Math.max(highest, run[1].clock);
         }
     return highest + 1;
-  }
-
-  static #unminted<Held extends Value | undefined>(this: void, value: Held, minter: Writer): Held;
-  static #unminted(this: void, value: Value | undefined, minter: Writer): Value | undefined {
-    if (Array.isArray(value)) return value.map((item) => Compile.#unminted(item, minter));
-    const fields = Values.object(value ?? null);
-    if (fields === undefined) return value;
-    return Object.fromEntries(
-      Object.entries(fields).flatMap(([key, held]) => {
-        const minted =
-          key === "_id" && typeof held === "string" ? Id.parse(held)?.writer : undefined;
-        return minted?.hex === minter.hex ? [] : [[key, Compile.#unminted(held, minter)]];
-      }),
-    );
   }
 
   static #typed(this: void, error: unknown): never {

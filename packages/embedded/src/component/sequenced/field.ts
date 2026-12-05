@@ -37,6 +37,7 @@ import type {
   Listed,
   Located,
   Moved,
+  Reads,
   Released,
   Removed,
   Rendered as RenderedLaw,
@@ -311,6 +312,23 @@ export class Field {
   /** {@link Dead}, {@link Listed} */
   below(stated: View, ranged: boolean): boolean {
     return this.floor.past(stated).length > 0 || (ranged && this.seeded.past(stated).length > 0);
+  }
+
+  /** {@link Reads}, {@link Dead}, {@link Listed}: the head a run of `pushed` reads; none where it
+   * reads the row as stored, its frontier below the floor or a range of it behind the seed. */
+  async head(pushed: Row): Promise<{ view: View; cuts: Cut[] } | undefined> {
+    const stated = View.of(pushed.frontier);
+    if (this.below(stated, Log.ranged(pushed))) return undefined;
+    return await this.raised(pushed.writer.hex, stated.get(pushed.writer.hex));
+  }
+
+  /** {@link Unplaced}: what is shown with `writer`'s rows through `counter` on top, and the cuts
+   * that move what is shown there; none where a row it names cannot be placed. */
+  async raised(writer: string, counter: number): Promise<{ view: View; cuts: Cut[] } | undefined> {
+    const view = this.shown;
+    view.raise(writer, counter);
+    const cuts = await this.through(view, undefined, writer);
+    return cuts === undefined ? undefined : { view, cuts };
   }
 
   /** {@link Dead}, {@link Released} */

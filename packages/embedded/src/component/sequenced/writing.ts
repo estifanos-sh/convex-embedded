@@ -317,20 +317,10 @@ export class Writing {
       await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const passed = last > field.shown.get(writer.hex);
-    const stated = field.shown;
-    if (pushed !== undefined) stated.raise(writer.hex, View.of(pushed.frontier).get(writer.hex));
-    stated.raise(writer.hex, counter - 1);
-    const stood =
-      pushed !== undefined && field.below(stated, Log.ranged(pushed)) ? undefined : stated;
-    const placed =
-      stood === undefined ? undefined : await field.through(stood, undefined, writer.hex);
-    const read = placed === undefined ? undefined : stood;
-    const based = placed === undefined ? head : Cuts.apply(head, placed);
-    const compiled = await Compile.row(field, based, written, dot, this.now, read);
-    const row =
-      read !== undefined && field.below(read, Log.ranged(compiled))
-        ? await Compile.shown(field, head, compiled, this.now)
-        : compiled;
+    const read =
+      pushed === undefined ? await field.raised(writer.hex, counter - 1) : await field.head(pushed);
+    const based = read === undefined ? head : Cuts.apply(head, read.cuts);
+    const row = await Compile.row(field, based, written, dot, this.now, read?.view);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);
