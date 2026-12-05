@@ -904,15 +904,33 @@ export class Capture implements HostedWriter {
     return found === null ? null : this.row(table, found);
   }
 
-  /** {@link Faithful} */
+  /** {@link Patch}: the record's rows of `pushed`, fields a restore wrote last, each applied at
+   * its frontier, read in one view before their verdicts ask them. */
+  async frame(
+    pushed: readonly {
+      readonly table: string;
+      readonly rowId: string;
+      readonly field: string;
+      readonly hosted: string;
+    }[],
+  ): Promise<void> {
+    if (this.source === undefined || pushed.length === 0) return;
+    const asked = [];
+    for (const { hosted, ...field } of pushed)
+      asked.push({ pushed: field, row: await this.base(field.table, hosted) });
+    await this.source.frame(asked);
+  }
+
+  /** {@link Faithful}, {@link Patch} */
   async faithful(
     pushed: { readonly table: string; readonly rowId: string; readonly field: string },
     rowId: string,
     expected: ConvexValue | undefined,
+    restored = false,
   ): Promise<boolean> {
     if (this.source === undefined) return true;
     const row = await this.base(pushed.table, rowId);
-    return await this.source.faithful(pushed, rowId, row, expected);
+    return await this.source.faithful(pushed, rowId, row, expected, restored);
   }
 
   #unkeyed(

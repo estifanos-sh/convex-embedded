@@ -39,8 +39,10 @@ export class Ids {
     return k;
   }
 
+  /** {@link Highest}: the root's clocks hold no clock 0, so a writer they do not name may have
+   * folded its clock 0. */
   async key(id: Id): Promise<string | undefined> {
-    if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? -1))
+    if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? 0))
       return undefined;
     if (this.#known.has(id.key)) return this.#known.get(id.key);
     const reading = this.#reading.get(id.key) ?? this.#read(id);

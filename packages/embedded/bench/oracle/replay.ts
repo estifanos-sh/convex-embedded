@@ -190,7 +190,8 @@ interface Sent {
     | "tag"
     | "label"
     | "relabel"
-    | "restore";
+    | "restore"
+    | "keep";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -4505,9 +4506,12 @@ export class Replay {
    * whose rows are its edit from its view to that value. Another device then types `x` at the
    * start of the rich text and appends `s`, settled, and the restore is pushed: its run reads the
    * head, which holds them. The restore's effect is its device's edit applied at head: rich `xab`,
-   * items `p` under a fresh `_id`, `q` and `s`, answered merge.
+   * items `p` under a fresh `_id`, `q` and `s`, answered merge. `forged`, the device's client is
+   * modified and its rich text row adds `zz` the restore never wrote: the row is not the edit at
+   * its frontier that the run's write is, so the rich text is a Head, `ab` as the run wrote it at
+   * head, never `zz` (docs/spec/principles.yaml, Authorization), and the items merge as before.
    */
-  async restore(): Promise<Torn> {
+  async restore(forged = false): Promise<Torn> {
     return await this.#quiet(async () => {
       const torn = new Map<string, number>();
       const first = new Map<string, string>();
@@ -4605,7 +4609,13 @@ export class Replay {
           this.#counter += 1;
           const counter = this.#counter;
           const clock = this.#clock;
-          const richRow = this.#authored(richView, REPLICA, counter, clock, savedRich);
+          const richRow = this.#authored(
+            richView,
+            REPLICA,
+            counter,
+            clock,
+            forged ? mirrored("abzz") : savedRich,
+          );
           const refsRow = this.#authored(
             refsView,
             REPLICA,
@@ -4623,7 +4633,7 @@ export class Replay {
               false,
               [],
               undefined,
-              laid("xab"),
+              laid(forged ? "ab" : "xab"),
             ),
             logged: [
               { table: App.TABLE, rowId, field: "rich", row: richRow.row },
@@ -4644,21 +4654,175 @@ export class Replay {
           const answered = this.#answers.get(counter) ?? "none";
           const stood = refs();
           const settled = { rich: rich(), refs: stood.map(named), answered };
-          const intended = { rich: "xab", refs: ["p", "q", "s"], answered: "merge" };
+          const intended = forged
+            ? { rich: "ab", refs: ["p", "q", "s"], answered: "head" }
+            : { rich: "xab", refs: ["p", "q", "s"], answered: "merge" };
           this.#say(
             `restore settled: ${JSON.stringify(settled)}, its edit applied at head ${JSON.stringify(intended)}`,
           );
           if (JSON.stringify(settled) !== JSON.stringify(intended)) {
-            torn.set("a restore beside another device's concurrent writes", 1);
-            first.set(
-              "a restore beside another device's concurrent writes",
-              `held ${JSON.stringify(settled)} of ${JSON.stringify(intended)}`,
-            );
+            const torned = forged
+              ? "a restore's row carrying ops its run never wrote"
+              : "a restore beside another device's concurrent writes";
+            torn.set(torned, 1);
+            first.set(torned, `held ${JSON.stringify(settled)} of ${JSON.stringify(intended)}`);
           }
           const back = stood.find((item) => named(item) === "p");
           if (back !== undefined && id(back) === id(p)) {
             torn.set("a dropped item restored under its old _id", 1);
             first.set("a dropped item restored under its old _id", id(p));
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `rewrite` shape (docs/spec/fields/merge.yaml, Reads, Head; docs/spec/fields/log.yaml,
+   * Unplaced, Faithful): the device lays `abcd` in a row's rich text and `p`, `q` in its
+   * {@link REFS}, settled, and at that view builds a `keep` record, whose handler reads both and
+   * writes the last character and the first item, its rows its edit from its view to `d` and
+   * `[p]`. Another device then types `x` at the start of the rich text and appends `s`, settled,
+   * and the record is pushed: its run reads the head, which holds them, and writes `d` and `[p]`,
+   * deleting the other device's `x` and `s`, which its frontier does not name, `x` its first id, at
+   * clock 0, which the root's clocks cannot hold (docs/spec/fields/log.yaml, Highest). Its rows applied at
+   * head render `xd` and `[p, s]`, not what the run wrote, so it is a Head: rich `d`, items `[p]`
+   * under `p`'s own `_id`, answered head, as plain Convex's run of it at head writes.
+   */
+  async rewrite(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const kinds = this.#app.installation.kinds.get(App.TABLE);
+      const richKind = kinds?.get("rich") ?? this.#fail("threw", "oracle rewrite: no kind rich");
+      const refsKind = kinds?.get(REFS) ?? this.#fail("threw", "oracle rewrite: no kind refs");
+      const doc = () => {
+        const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (found === undefined) this.#fail("lost", `the rewrite row ${key} is gone`);
+        return found;
+      };
+      const rich = (): string =>
+        Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
+      const items = (value: Value | undefined): Value[] => [...Values.items(value ?? null)];
+      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
+      const id = (item: Value): string => Values.text(Values.get(item, "_id") ?? null);
+      const refs = (): Value[] => items(Registry.value(doc()[REFS] ?? null));
+      const laid = (text: string) => (rows: Map<string, Row>) => {
+        const was = rows.get(key);
+        if (was !== undefined) rows.set(key, { ...was, rich: mirrored(text) });
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const rowId = this.#ids.get(key) ?? "";
+          const richRef = Lineage.ref(App.TABLE, rowId, "rich");
+          const refsRef = Lineage.ref(App.TABLE, rowId, REFS);
+          /** A record of `replica` writing `value` whole over `field`, as `twin` or `lay` does. */
+          const wrote = (replica: string, field: string, value: Value): Sent => {
+            const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+            const clock = replica === REPLICA ? this.#clock : counter * 1_000;
+            const fold =
+              field === REFS ? this.#folded(refsRef, refsKind) : this.#folded(richRef, richKind);
+            const authored = this.#authored(fold, replica, counter, clock, value);
+            if (replica === REPLICA) this.#clock += authored.minted;
+            const lay = field === REFS;
+            return {
+              ...this.#sent(
+                lay ? "lay" : "twin",
+                lay ? { id: rowId, field, value } : { id: rowId, [field]: value },
+                counter,
+                key,
+                false,
+                [],
+                undefined,
+                lay ? () => undefined : laid(Values.text(Values.get(value, "text"))),
+              ),
+              logged: [
+                {
+                  table: App.TABLE,
+                  rowId,
+                  field,
+                  row: authored.row,
+                  argument: lay ? "value" : field,
+                },
+              ],
+              minted: authored.minted,
+              clock,
+            };
+          };
+          await this.#push([wrote(REPLICA, "rich", mirrored("abcd"))]);
+          await this.#push([wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
+          await this.#settle();
+          const richView = this.#folded(richRef, richKind);
+          const refsView = this.#folded(refsRef, refsKind);
+          const viewed = items(refsView.value(undefined));
+          const [p] = viewed;
+          if (p === undefined)
+            this.#fail("threw", `the rewrite row's items stand ${JSON.stringify(viewed)}`);
+          this.#counter += 1;
+          const counter = this.#counter;
+          const clock = this.#clock;
+          const richRow = this.#authored(richView, REPLICA, counter, clock, mirrored("d"));
+          const refsRow = this.#authored(refsView, REPLICA, counter, clock + richRow.minted, [p]);
+          this.#clock += richRow.minted + refsRow.minted;
+          const keep: Sent = {
+            ...this.#sent(
+              "keep",
+              { id: rowId, n: 1 },
+              counter,
+              key,
+              false,
+              [],
+              undefined,
+              laid("d"),
+            ),
+            logged: [
+              { table: App.TABLE, rowId, field: "rich", row: richRow.row },
+              { table: App.TABLE, rowId, field: REFS, row: refsRow.row },
+            ],
+            minted: richRow.minted + refsRow.minted,
+            clock,
+          };
+          await this.#push(
+            [wrote(OTHER, "rich", mirrored("xabcd")), wrote(OTHER, REFS, [...viewed, { t: "s" }])],
+            OTHER,
+          );
+          await this.#settle();
+          this.#say(`before the rewrite: rich "${rich()}", items ${JSON.stringify(refs())}`);
+          await this.#push([keep]);
+          await this.#settle();
+          reads += 1;
+          const answered = this.#answers.get(counter) ?? "none";
+          const stood = refs();
+          const settled = { rich: rich(), refs: stood.map(named), answered };
+          const intended = { rich: "d", refs: ["p"], answered: "head" };
+          this.#say(
+            `rewrite settled: ${JSON.stringify(settled)}, plain Convex at head ${JSON.stringify(intended)}`,
+          );
+          if (JSON.stringify(settled) !== JSON.stringify(intended)) {
+            torn.set("a Head deleting another device's newer ids", 1);
+            first.set(
+              "a Head deleting another device's newer ids",
+              `held ${JSON.stringify(settled)} of ${JSON.stringify(intended)}`,
+            );
+          }
+          const kept = stood.find((item) => named(item) === "p");
+          if (kept !== undefined && id(kept) !== id(p)) {
+            torn.set("a kept item under a fresh _id", 1);
+            first.set("a kept item under a fresh _id", `${id(kept)} of ${id(p)}`);
           }
         });
         return { reads, torn, first };

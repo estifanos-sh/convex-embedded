@@ -114,6 +114,7 @@ import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
@@ -131,6 +132,7 @@ const askValidator = () =>
     dot: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
     owner: v.optional(v.object({ table: v.string(), rowId: v.string() })),
     at: v.optional(v.int64()),
+    framed: v.optional(v.literal(true)),
     holds: v.optional(
       v.object({
         digest: v.string(),
@@ -181,10 +183,12 @@ const unseeding = async (
   return seeded ? {} : { unseeded: true };
 };
 
+/** `framed` asks the record's row applied at its frontier, where a restore's device built its
+ * edit, in place of the head ({@link Patch}); a floor past the frontier answers it below. */
 export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
-  { field, kind, tail, row, dot, at, holds }: Infer<ReturnType<typeof askValidator>>,
+  { field, kind, tail, row, dot, at, framed, holds }: Infer<ReturnType<typeof askValidator>>,
   inserting: ReadonlySet<string>,
   started?: Begun,
 ): Promise<Infer<ReturnType<typeof seenValidator>>> => {
@@ -312,6 +316,13 @@ export const viewed = async (
   const pushed = Log.closed(decoded, prior);
   const stated = View.of(pushed.frontier);
   if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
+  if (framed === true) {
+    if (held.below(stated, Log.ranged(pushed))) return answer([], { below: true });
+    const past = stated.copy;
+    past.raise(pushed.writer.hex, pushed.counter);
+    const through = await held.through(past, pushed);
+    return through === undefined ? answer([], { below: true }) : answer([], { through });
+  }
   const head = await held.head(pushed.writer.hex, pushed.counter, pushed);
   if (head === undefined) return answer([], { below: true });
   const { view, cuts } = head;

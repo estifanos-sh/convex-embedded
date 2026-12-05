@@ -137,8 +137,9 @@ export class Writes {
 
   /** {@link WrittenLaw}, {@link Faithful}: a field of a row the record inserted is bare, the row
    * its one copy, so it takes no verdict and a row carried for it is refused ({@link Born}). A
-   * field a restore wrote last merges as its record's row, or where it carries none is not
-   * written: the restore's write is its device's edit applied at head ({@link Patch}). */
+   * field a restore wrote last merges as its record's row where that row is the restore's edit at
+   * its frontier, or where it carries none is not written: the restore's write is its device's
+   * edit applied at head ({@link Patch}). */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,
@@ -150,8 +151,18 @@ export class Writes {
       ]),
     );
     const out: Verdict[] = [];
-    for (const entry of await this.entries()) {
-      if (HeldKind.decode(entry.kind) !== undefined || entry.inserted) continue;
+    const entries = (await this.entries()).filter(
+      (entry) => HeldKind.decode(entry.kind) === undefined && !entry.inserted,
+    );
+    await this.capture.frame(
+      entries.flatMap(({ table, rowId, field, ref }) => {
+        const held = carried.get(ref);
+        return held === undefined || !this.capture.restored(table, rowId, field)
+          ? []
+          : [{ table: held.table, rowId: held.rowId, field: held.field, hosted: rowId }];
+      }),
+    );
+    for (const entry of entries) {
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
       const restored = this.capture.restored(entry.table, entry.rowId, entry.field);
@@ -165,7 +176,7 @@ export class Writes {
       };
       if (
         held !== undefined &&
-        (restored || (await this.capture.faithful(held, entry.rowId, entry.value)))
+        (await this.capture.faithful(held, entry.rowId, entry.value, restored))
       )
         out.push({ ...entry, ...bound, verdict: "merge", at: held.at });
       else

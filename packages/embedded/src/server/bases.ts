@@ -43,6 +43,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Calls, Owned, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
@@ -116,6 +117,8 @@ export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #beside = new Map<string, Beside[]>();
   readonly #based = new Map<string, Promise<Based>>();
+  /** {@link Patch} */
+  readonly #framed = new Map<string, Value | undefined>();
   readonly #written: ReadonlySet<string>;
   /** The rows the record's held fields name, which no view reads and the snapshot answers. */
   readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
@@ -549,12 +552,15 @@ export class Bases {
     return this.#device(table, field, value, through);
   }
 
-  /** {@link Faithful} */
+  /** {@link Faithful}; `restored`, a field a restore wrote last, is judged by the record's row
+   * applied at its frontier, the view its device built the restore's edit at, so its row merges
+   * only where it is that edit ({@link Patch}). */
   async faithful(
     pushed: { readonly table: string; readonly rowId: string; readonly field: string },
     rowId: string,
     row: GenericDocument | null,
     expected: Value | undefined,
+    restored = false,
   ): Promise<boolean> {
     const { table, field } = pushed;
     const kind = this.installation.kinds.get(table)?.get(field);
@@ -562,14 +568,50 @@ export class Bases {
     if (kind === undefined || named === undefined) return false;
     const {
       value,
-      through: lineaged,
+      through: head,
       below,
     } = row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
-    if (this.#unseeded.has(named.ref)) return false;
+    if (this.#unseeded.has(named.ref) || below === true) return false;
+    if (restored && !this.#framed.has(named.ref)) await this.frame([{ pushed, row }]);
+    const lineaged = restored ? this.#framed.get(named.ref) : head;
+    if (restored && lineaged === undefined) return false;
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
-    return (
-      below !== true && Same.present(kind, this.#device(table, field, value, through), expected)
+    return Same.present(kind, this.#device(table, field, value, through), expected);
+  }
+
+  /** {@link Patch}: each of the record's rows of `asked` applied at its frontier, in one view, in
+   * lineage ids; none where a floor passed the frontier, or of a row the snapshot does not hold. */
+  async frame(
+    asked: readonly {
+      readonly pushed: { readonly table: string; readonly rowId: string; readonly field: string };
+      readonly row: GenericDocument | null;
+    }[],
+  ): Promise<void> {
+    const framing: { named: RecordField; value: Value | undefined }[] = [];
+    for (const { pushed, row } of asked) {
+      const named = this.#named(pushed.table, pushed.rowId, pushed.field);
+      if (named === undefined || this.#framed.has(named.ref)) continue;
+      this.#framed.set(named.ref, undefined);
+      if (row === null) continue;
+      const from = this.prepared?.from?.find(({ field }) => field === named.ref);
+      framing.push({
+        named,
+        value: from !== undefined ? from.value : Bases.#value(row, named.field),
+      });
+    }
+    if (framing.length === 0) return;
+    await this.#caught();
+    const seen = await this.#read(
+      true,
+      framing.map(({ named, value }) => ({ ...this.#asking(true, named, value), framed: true })),
     );
+    for (const [at, { named, value }] of framing.entries()) {
+      const view = seen[at] ?? Bases.#missing();
+      this.named(view.named ?? []);
+      this.#take(named.ref, view.tail);
+      if (!view.below && view.through !== undefined)
+        this.#framed.set(named.ref, Cuts.apply(value, view.through));
+    }
   }
 
   /** {@link Reads}: `through` as the device's handler wrote it, each item the record's row
@@ -597,33 +639,8 @@ export class Bases {
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
   async #views(asked: readonly { named: Asked; value: Value | undefined }[]): Promise<Based[]> {
-    const dot = this.#dot;
     const ask = (entered: boolean, of: typeof asked) =>
-      of.map(({ named, value }) => {
-        const { table, rowId, field, ref, row, seed } = named;
-        const tail = this.#tails.get(ref)?.wire;
-        const placed =
-          !entered || value === undefined ? undefined : this.placed(table, field, value);
-        return {
-          field: ref,
-          kind: this.installation.kinds.get(table)?.get(field),
-          holds: {
-            digest: this.digest(ref, value),
-            ...(seed === undefined ? {} : { seed }),
-            ...(entered
-              ? {
-                  carried: {
-                    ...(placed === undefined ? {} : { value: placed.value }),
-                    ...(placed === undefined || placed.ids.length === 0 ? {} : { ids: placed.ids }),
-                  },
-                }
-              : {}),
-          },
-          ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
-          ...(tail === undefined ? {} : { tail }),
-          ...(row === undefined ? { dot, owner: { table, rowId } } : { row }),
-        };
-      });
+      of.map(({ named, value }) => this.#asking(entered, named, value));
     const answered = new Map<(typeof asked)[number], Seen>();
     const walked = new Set<(typeof asked)[number]>();
     let pending = asked;
@@ -662,6 +679,33 @@ export class Bases {
         ),
       );
     return out;
+  }
+
+  /** {@link Stated}, {@link Adopted}: the view of `named` over `value`, the field as the record's
+   * run found it. */
+  #asking(entered: boolean, named: Asked, value: Value | undefined): Ask {
+    const { table, rowId, field, ref, row, seed } = named;
+    const tail = this.#tails.get(ref)?.wire;
+    const placed = !entered || value === undefined ? undefined : this.placed(table, field, value);
+    return {
+      field: ref,
+      kind: this.installation.kinds.get(table)?.get(field),
+      holds: {
+        digest: this.digest(ref, value),
+        ...(seed === undefined ? {} : { seed }),
+        ...(entered
+          ? {
+              carried: {
+                ...(placed === undefined ? {} : { value: placed.value }),
+                ...(placed === undefined || placed.ids.length === 0 ? {} : { ids: placed.ids }),
+              },
+            }
+          : {}),
+      },
+      ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
+      ...(tail === undefined ? {} : { tail }),
+      ...(row === undefined ? { dot: this.#dot, owner: { table, rowId } } : { row }),
+    };
   }
 
   /** {@link Reads}: the record's writer and counter, which every row it names carries. */

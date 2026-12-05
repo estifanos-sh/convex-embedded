@@ -214,10 +214,15 @@ Patch:
     writes, unmarking it at any later write of the field, whatever the value; a nested mutation
     answers its caller the fields a restore of it wrote last, so a restore inside
     `ctx.runMutation` is marked alike. A marked field the field log holds merges as the record's
-    row, applied at head as its device authored it, whatever the run wrote, and one the record
-    carries no row of is not written, for its device's edit of it is none: its Faithful check, which
-    would take the saved value written over the head for the device's edit and so delete what
-    landed since, is not asked (fields/log.yaml, Faithful). A marked held field is judged as
+    row, applied at head as its device authored it, where that row applied at its frontier, the
+    view its device built the restore's edit at, renders what the run wrote; and one the record
+    carries no row of is not written, for its device's edit of it is none. Its Faithful check is
+    asked at the frontier, not at the head, where the saved value written over the head would be
+    taken for the device's edit and so delete what landed since (fields/log.yaml, Faithful): a
+    marked row of other ops than that edit, a modified client's, or whose frontier a floor passed,
+    which no view answers, is a Head of what the run wrote (fields/merge.yaml, Head), so no op its
+    handler did not write merges (principles.yaml, Authorization). The push asks every marked
+    row's frontier view of the record in one view of the component. A marked held field is judged as
     `render(S + ops)`, the record's ops applying as authored on `S` as the call's records left it,
     past an earlier record's correction in its run too, and never corrected to what the restore
     wrote (fields/log.yaml, Prepared). The row holds what the restore wrote until the push's hold
@@ -231,7 +236,14 @@ Patch:
     field. A savepoint holds every field as a read
     renders it, an empty or unwritten required collaborative field as its empty value and an absent
     optional one not at all (fields/disclosure.yaml, Absent), and restores the same.
-  from: [Restore, fields/merge.Head, fields/merge.Reads, fields/disclosure.Absent]
+  from:
+    [
+      Restore,
+      fields/merge.Head,
+      fields/merge.Reads,
+      fields/disclosure.Absent,
+      principles.Authorization,
+    ]
 
 Items:
   rule: >-

@@ -703,7 +703,8 @@ Highest:
     render place every row past the root, its tail's among them, and those rows name the ids kept: a
     push reads an id once however many of its records resolve it, so what a record reads does not grow
     with the records before it, and reads ids only where a page splits, with a moving key's moves once
-    (Split). Only a replica writer's ids are
+    (Split). A writer the root's clocks do not name has folded at most its clock 0, which they
+    cannot hold, so a replica's id at clock 0 is looked up. Only a replica writer's ids are
     skipped by the map: a Head writer's clock names no record, and its origins and the deployment's
     are always looked up. A placing resolves its origins in turn: an origin a page this placing
     already read holds takes that page's key, kept in the tail as a lookup is, for a page body is
@@ -1031,8 +1032,9 @@ Faithful:
     its view renders absent, removed or never stated, `Cell`s its presence (Removed). So a modified
     client cannot commit ops that say other than its handler wrote, a `Cell` left out among them,
     and a run that removes what its device's emptied, or empties what a removal left absent, keeps
-    its write; any other write is a Head, but for a field a restore wrote last, whose row merges as
-    authored (mutations/revisions.yaml, Patch). A device whose frontier predates a hosted `Clear` writes
+    its write; any other write is a Head. A field a restore wrote last is judged at its row's
+    frontier instead, its row applied at the view its device built the restore at rendering what
+    the run wrote, and merges as authored at head (mutations/revisions.yaml, Patch). A device whose frontier predates a hosted `Clear` writes
     the empty value over the field it read present, authoring no `Cell`: its row renders present, so
     it merges, and the removal stands (fields/merge.yaml, Merged), a no-op diff as writing "abc"
     over a read of "abc" is. A device sends no digest of its value: the component renders its row

@@ -46,7 +46,8 @@
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `save` and `restore`: a savepoint
- * of a row, and a restore of one (the `restore` shape). Each
+ * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
+ * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -211,6 +212,7 @@ const NAMES = [
   "relabel",
   "save",
   "restore",
+  "keep",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -608,6 +610,18 @@ const notes = {
     args: { id: v.id("notes"), field: v.string(), value: v.any() },
     handler: async (ctx, { id, field, value }) => {
       await ctx.db.patch("notes", id, { [field === OUTLINE ? OUTLINE : REFS]: value });
+      return null;
+    },
+  }),
+  keep: replicated.mutation({
+    args: { id: v.id("notes"), n: v.number() },
+    handler: async (ctx, { id, n }) => {
+      const row = await ctx.db.get("notes", id);
+      if (row === null) throw new ConvexError("oracle: no note");
+      await ctx.db.patch("notes", id, {
+        rich: mirrored(row.rich.text.slice(-n)),
+        refs: (row.refs ?? []).slice(0, n),
+      });
       return null;
     },
   }),
