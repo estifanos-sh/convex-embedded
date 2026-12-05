@@ -356,6 +356,11 @@ impl Calls {
         matches!(self.verdict(stand), Verdict::Serve)
     }
 
+    /// docs/spec/sync/auth/admit.yaml, First
+    pub(crate) fn refuses(&self, stand: &Stand) -> bool {
+        matches!(self.verdict(stand), Verdict::Offline)
+    }
+
     pub(crate) const fn moves(&self) -> u32 {
         self.moves
     }
@@ -464,8 +469,16 @@ impl Calls {
 #[optimize(size)]
 #[inline(never)]
 pub(crate) fn offline() -> CoreAnswer {
-    crate::failed(&binding::Failure::coded(
+    crate::failed(&unadmitted())
+}
+
+/// What [`offline`] refuses with, which a watch made as that provider answers too.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn unadmitted() -> binding::Failure {
+    binding::Failure::coded(
         "EMBEDDED_OFFLINE",
         "The token provider names an identity this device has not accepted, and no deployment is configured to accept it.",
-    ))
+    )
 }

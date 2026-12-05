@@ -75,7 +75,16 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
             val pins = workspace.pins.results.filter { it.trashedAt == null }
             val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
             val bare = compact && !workspace.locked && pins.isEmpty() && recent.isEmpty() && workspace.spaces.results.isEmpty()
-            if (bare && workspace.spaces.status == Pages.Status.LoadingFirstPage) {
+            val unavailable = workspace.spaces.failure
+            if (bare && unavailable != null) {
+                Empty(
+                    Icon.refused,
+                    "Your spaces are unavailable",
+                    unavailable,
+                    Modifier.weight(1f).padding(bottom = fabRoom),
+                    action = "Try again" to workspace.spaces::reopen,
+                )
+            } else if (bare && workspace.spaces.status == Pages.Status.LoadingFirstPage) {
                 Waiting(Modifier.weight(1f).padding(bottom = fabRoom))
             } else if (bare) {
                 Empty(
@@ -128,6 +137,11 @@ fun Sidebar(workspace: Workspace, modifier: Modifier = Modifier, compact: Boolea
                 }
                 item(key = "spaces") {
                     when {
+                        unavailable != null && workspace.spaces.results.isEmpty() -> Column(Modifier.padding(12.dp)) {
+                            Text("Your spaces are unavailable", style = Type.headline, color = palette.contentPrimary)
+                            Spacer(Modifier.height(Theme.spaceXs))
+                            Text(unavailable, style = Type.body, color = palette.contentSecondary)
+                        }
                         workspace.spaces.status == Pages.Status.LoadingFirstPage -> Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
                         workspace.spaces.results.isEmpty() -> Column(Modifier.padding(12.dp)) {
                             Text("No spaces yet", style = Type.headline, color = palette.contentPrimary)

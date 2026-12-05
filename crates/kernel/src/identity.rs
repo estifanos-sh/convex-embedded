@@ -311,6 +311,8 @@ impl Identity {
         } else {
             entry.state = State::Offline;
             gate(&mut self.claims, provider, Gate::Offline, stage);
+            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            stage.tally.reread(rereads);
         }
     }
 

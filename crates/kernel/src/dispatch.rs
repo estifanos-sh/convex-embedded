@@ -538,6 +538,9 @@ impl Core {
                     } = settled.ran;
                     (done, value, reads.unwrap_or_else(Reads::empty))
                 })
+            } else if self.calls.refuses(&due.request.stand) {
+                let refused = Box::new(crate::calls::unadmitted());
+                Some((Done::Failed(refused), None, Reads::empty()))
             } else {
                 None
             };

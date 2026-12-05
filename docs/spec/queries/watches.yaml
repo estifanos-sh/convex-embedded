@@ -145,7 +145,7 @@ Holds:
     queries show it in; the session ends that wait by the answer, a refusal, or a move off
     `online`, which runs the watch again from the store. A run that met a file whose bytes are
     pending, which a standing session may never read (files/hosted.yaml, Missing), and a run of an
-    identity not admitted wait for no answer of the deployment's: they load (files/reads.yaml,
+    identity awaiting admission (sync/auth/admit.yaml, First) wait for no answer of the deployment's: they load (files/reads.yaml,
     Pending) and hold no write. A watch is one query under one set of arguments, as Convex's query
     token is, so one opened under other arguments has answered nothing.
   from:
