@@ -28,7 +28,10 @@
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
  * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Holding); `wait` the
  * `wait` shape ({@link Replay.wait}), a record held on its row's backlog and sent again, run once a
- * run; `seeks` what a
+ * run; `raw` the `raw` shape ({@link Replay.raw}), an operator's plain write of a held list past
+ * half a document, then a device's append, each settled, the device's settle carrying the list
+ * into the row's fold and out of it once, drawn once a run (docs/spec/fields/log.yaml, Unmoved);
+ * `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks}).
  */
 import { performance } from "node:perf_hooks";
@@ -903,6 +906,21 @@ const bulked = async (
   return held;
 };
 
+/** `raw`: an operator's plain write of a held list, its item past half a document at the list's
+ * head, past it, or none so large, then a device's append over it, each settled
+ * ({@link Replay.raw}); with `said`, each place's log. */
+const raw = async (seed: number, said: boolean): Promise<Tears> => {
+  const raws = new Tears("raw");
+  for (const place of ["small", "head", "tail"] as const) {
+    const replay = new Replay(seed);
+    const ran = await replay.raw(place);
+    raws.add(seed, ran);
+    if (said || ran.failure !== undefined || ran.torn.size > 0)
+      for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  }
+  return raws;
+};
+
 /** The `torn` (or `cut`) shape's reads of each class whose two fields differ, and the seeds they
  * came from, across a run's seeds. */
 class Tears {
@@ -921,7 +939,8 @@ class Tears {
       | "pins"
       | "whole"
       | "labeled"
-      | "relabeled" = "torn",
+      | "relabeled"
+      | "raw" = "torn",
   ) {}
 
   add(seed: number, ran: Torn): void {
@@ -994,6 +1013,11 @@ const main = async (args: readonly string[]): Promise<number> => {
     return red === 0 ? 0 : 1;
   }
   if (args[0] === "reset") return (await reset()) ? 0 : 1;
+  if (args[0] === "raw") {
+    const raws = await raw(Number(args[1] ?? 1), true);
+    for (const line of raws.lines) process.stdout.write(`${line}\n`);
+    return raws.red ? 1 : 0;
+  }
   if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
   if (args[0] === "child") return (await child()) ? 0 : 1;
@@ -1161,6 +1185,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   labels.add(from, await new Replay(from).labeled());
   const relabels = new Tears("relabeled");
   relabels.add(from, await new Replay(from).labeled("relabel"));
+  const raws = await raw(from, false);
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1227,6 +1252,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...wholes.lines,
     ...labels.lines,
     ...relabels.lines,
+    ...raws.lines,
   ])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
@@ -1262,6 +1288,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !wholes.red &&
     !labels.red &&
     !relabels.red &&
+    !raws.red &&
     carried &&
     rerun &&
     behinds &&

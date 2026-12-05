@@ -101,6 +101,7 @@ import type {
   Spent as SpentLaw,
   Split,
   Unlanded,
+  Unmoved,
   Unshown,
   Stated,
   Walk,
@@ -1244,8 +1245,9 @@ const heldValidator = () =>
 type Kept = Infer<ReturnType<typeof heldValidator>>;
 
 /** {@link Exit}, {@link Idle}: the row's control and its oldest line past the control's cut, one
- * seek of each log whatever the row's fields; a row whose held fields logged lines before its
- * first fold, which writes its control, answers its oldest line at term 0. */
+ * seek of each log whatever the row's fields, and whether a held field holds a line past it
+ * ({@link Unmoved}); a row whose held fields logged lines before its first fold, which writes its
+ * control, answers its oldest line at term 0. */
 export const driving = query({
   get args() {
     return { table: v.string(), rowId: v.string(), logs: v.optional(logsValidator()) };
@@ -1261,7 +1263,13 @@ export const driving = query({
         failure: v.optional(v.string()),
         wedge: v.optional(v.string()),
         stepping: v.boolean(),
-        next: v.optional(v.object({ ts: v.int64(), wake: v.optional(v.string()) })),
+        next: v.optional(
+          v.object({
+            ts: v.int64(),
+            wake: v.optional(v.string()),
+            held: v.optional(v.literal(true)),
+          }),
+        ),
       }),
     );
   },
@@ -1272,14 +1280,15 @@ export const driving = query({
       rowId,
       held === null ? ORIGIN : Controls.through(held),
     );
-    if (held === null)
-      return first === null
-        ? null
+    const next =
+      first === null
+        ? undefined
         : {
-            term: 0,
-            stepping: false,
-            next: { ts: first.key.ts, ...(first.wake === undefined ? {} : { wake: first.wake }) },
+            ts: first.key.ts,
+            ...(first.wake === undefined ? {} : { wake: first.wake }),
+            ...(first.held === undefined ? {} : { held: first.held }),
           };
+    if (held === null) return next === undefined ? null : { term: 0, stepping: false, next };
     return {
       control: held._id,
       term: held.term,
@@ -1288,14 +1297,7 @@ export const driving = query({
       ...(held.failure === undefined ? {} : { failure: held.failure.message }),
       ...(held.failure?.digest === undefined ? {} : { wedge: held.failure.digest }),
       stepping: (held.moved?.length ?? 0) > 0 || held.narrowed !== undefined,
-      ...(first === null
-        ? {}
-        : {
-            next: {
-              ts: first.key.ts,
-              ...(first.wake === undefined ? {} : { wake: first.wake }),
-            },
-          }),
+      ...(next === undefined ? {} : { next }),
     };
   },
 });

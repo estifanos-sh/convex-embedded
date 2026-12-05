@@ -92,8 +92,11 @@ export const BLOCKS = "blocks";
  * no draw writes and only the `pins` shape does. */
 export const REFS = "refs";
 export const OUTLINE = "outline";
+/** A list of int64 grids, whose codec passes Convex's measure of it, which no draw writes and only
+ * the `raw` shape does. */
+export const GRID = "grid";
 /** A field a device views: a drawn held field, or {@link NOTE}. */
-export type Viewable = Held | typeof NOTE | (typeof TEXTS)[number];
+export type Viewable = Held | typeof NOTE | (typeof TEXTS)[number] | typeof GRID;
 export type Column = Held | "n";
 
 const schema = defineEmbeddedSchema({
@@ -123,6 +126,7 @@ const schema = defineEmbeddedSchema({
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
     refs: v.optional(e.list(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
     outline: v.optional(e.tree(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
+    grid: v.optional(e.list(v.array(v.array(v.int64())))),
     label: v.optional(v.string()),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
@@ -303,7 +307,8 @@ const notes = {
         .withIndex("by_key", (q) => q.eq("key", args.key))
         .unique();
       if (row === null) throw new ConvexError("oracle: no note");
-      if (args.field === BLOCKS) await ctx.db.patch("notes", row._id, { [BLOCKS]: args.value });
+      if (args.field === BLOCKS || args.field === GRID)
+        await ctx.db.patch("notes", row._id, { [args.field]: args.value });
       else {
         const field = column(args.field);
         await ctx.db.patch("notes", row._id, {
@@ -762,7 +767,7 @@ export class App {
 
   constructor() {
     const kinds = this.installation.kinds.get(App.TABLE);
-    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS];
+    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS, GRID];
     this.kinds = new Map(
       viewed.map((name): [Viewable, Kind] => {
         const kind = kinds?.get(name);

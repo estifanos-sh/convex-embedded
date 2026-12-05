@@ -1575,8 +1575,8 @@ Control:
     below its snapshot, and a row a later push logs carries its commit timestamp, past every snapshot a
     running transaction holds, so no push's insert enters a fold's read set. The root and the rendered
     document are read in the transaction and a push writes neither. The application's row is read on
-    the snapshot, and in the transaction only by a fold that adopts or renders, a settle that finds it
-    absent there, and the successor a stale fold hands (Unmoved), so a push or a plain mutation that
+    the snapshot, and in the transaction only by a fold that adopts or renders, one that folds a held
+    field's line, a settle that finds it absent there, and the successor a stale fold hands (Unmoved), so a push or a plain mutation that
     writes the row conflicts that fold, as two plain mutations of one document conflict, and no other;
     a hosted run meets a fold by the row, and by what it compiled from only where its compile's
     snapshot was older than its own (Hosted). A fold that folds a row, files a moving key, buries pages
@@ -1629,8 +1629,12 @@ Idle:
 Unmoved:
   rule: >-
     A settle's fold judges the application's row on its stale snapshot, off its read set, as the
-    query that reads its control there hands it (Exit), and a row absent there, or one that query
-    answers on an older snapshot, on its transaction (Snapshot). A fold that adopts takes the value and digest
+    query that reads its control there hands it (Exit), and a row absent there, one that query
+    answers on an older snapshot, or one a held field of which holds a line past its `through`, on
+    its transaction (Snapshot): a held field's fold takes the row's value into the component's call
+    and renders the row from its answer, so that row is read once, in the transaction, and its value
+    crosses only that call, in and out, as Convex carries a call's arguments and answer as their
+    JSON under the user timeout of the call that settles. A fold that adopts takes the value and digest
     of the row its transaction reads, and one that shows a row renders onto the row its
     transaction reads, writing nothing and handing a successor, `EMBEDDED_SNAPSHOT_STALE`, when
     that row's value is not the one it judged or is gone, for its cuts move only the value it
@@ -1641,16 +1645,16 @@ Unmoved:
     rendered) writes neither the row nor its shown digest, which already names that value, and
     commits on the root and the control alone: the row's writers, a push among them, take no
     conflict from a fold that changed nothing they read, and a plain write it missed is the next
-    read's to adopt (Adopted). Only a fold that shows a row, or that adopts, reads the row in the
-    transaction.
+    read's to adopt (Adopted). Only a fold that shows a row, that adopts, or that folds a held
+    field's line reads the row in the transaction.
   from: [Settled, Rendered, Shown, Snapshot]
 
 Exit:
   rule: >-
     A settle reads the row's control document and the row's oldest line past its `through`, a seek
     of the index `["table", "rowId", "ts", "seq"]` over every field-log field and one of
-    `["rowId", "ts", "seq"]` over its held fields' chunk rows (Cursor), with
-    `useStaleSnapshot`, and the jobs they name; a step the control names, and a narrowing it
+    `["rowId", "ts", "seq"]` over its held fields' chunk rows (Cursor), which shows whether a held
+    field holds a line past it (Unmoved), with `useStaleSnapshot`, and the jobs they name; a step the control names, and a narrowing it
     records (Slice), holds as an unfolded row does, and the decision is the row's, as below for a
     field's: a link whose narrowed slice's rows ran out runs its fold, which finds no row and ends
     the narrowing, for a push folds none of its own records into a narrowed row (Holding). A row of a field its own fold

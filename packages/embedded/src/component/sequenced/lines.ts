@@ -1,7 +1,7 @@
 import type { Doc, QueryCtx } from "../server";
 import { Records } from "../chunked/records";
 import { Log, type Past } from "./log";
-import type { Cursor, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import type { Cursor, Slice, Unmoved } from "../../../../../docs/spec/fields/log.yaml";
 
 /** A line of an application row's log: a field-log row, or one record of a held field's chunk
  * row, each at its key in the row's one order ({@link Cursor}). */
@@ -79,12 +79,13 @@ export class Lines {
     }
   }
 
-  /** {@link Slice}: the row's oldest line past `past`, its key and the wake it names. */
+  /** {@link Slice}: the row's oldest line past `past`, its key and the wake it names, and `held`
+   * where a held field's chunk row holds a line past it ({@link Unmoved}). */
   async first(
     table: string,
     rowId: string,
     past: Past,
-  ): Promise<{ key: Past; wake?: string } | null> {
+  ): Promise<{ key: Past; wake?: string; held?: true } | null> {
     const logged = this.logs.logged ? await Log.after(this.db, table, rowId, past) : null;
     const key = logged === null ? undefined : Log.past(logged);
     let first: { key: Past; wake?: string } | null =
@@ -92,14 +93,16 @@ export class Lines {
         ? null
         : { key, ...(logged.wake === undefined ? {} : { wake: logged.wake }) };
     if (!this.logs.held) return first;
+    let held = false;
     for await (const row of this.#rows(rowId, past)) {
       const at = Lines.keys(row).find((each) => Log.order(each, past) > 0);
       if (at === undefined) continue;
+      held = true;
       if (first === null || Log.order(at, first.key) < 0)
         first = { key: at, ...(row.wake === undefined ? {} : { wake: row.wake }) };
       if (Log.order(Log.past(row), past) > 0) break;
     }
-    return first;
+    return first === null || !held ? first : { ...first, held: true };
   }
 
   /** {@link Cursor}: the row's chunk rows from `past`'s transaction on, or past it where `past` is

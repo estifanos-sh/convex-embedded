@@ -35,7 +35,7 @@
  * every list and tree item's `_id` aside), so a record answered applied whose value its row does
  * not hold is a lost write; no scheduled job fails, and nothing answers `EMBEDDED_INVARIANT`.
  */
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, type Value, convexToJson } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
@@ -88,6 +88,7 @@ import {
   stamped,
   typed,
   BLOCKS,
+  GRID,
   OUTLINE,
   REFS,
 } from "./app";
@@ -125,6 +126,9 @@ const LABEL = 16_000;
 const POISON = 300_000;
 /** A third device, beside {@link OTHER}, of the `wait` shape. */
 const THIRD = "f3".repeat(16);
+/** What a settle's calls of the `raw` shape carry beside its list's value into the row's fold
+ * and out of it: controls, keys and the row's other fields. */
+const CROSSED = 64 * 1024;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 /** Past {@link JOBS}, the most job runs a settle takes a row its pushes left logged: its row's
@@ -137,6 +141,9 @@ const BORN = 768_000;
 const AWAY = 4;
 
 type Row = Record<string, Value>;
+/** A `JSON.stringify` replacer spelling an int64 as Convex's JSON does not, for a log line. */
+const int64s = (_: string, each: unknown): unknown =>
+  typeof each === "bigint" ? `${each}n` : each;
 /** A row a record of the call inserted: its local id, whether its insert throws, and what the
  * record wrote of it. */
 interface Born {
@@ -2470,6 +2477,130 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, before: [...before], after: named(items()), stale };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The live `raw` check's list stage (`bench/linear/large.ts`; docs/spec/sync/drift.yaml, Raw;
+   * docs/spec/fields/log.yaml, Parted, Adopted): a row's held {@link GRID}, started by a hosted
+   * run, written plainly by an operator, `place` an item of 14 arrays of 8,192 int64s near −2⁶³
+   * (its codec past a document's bytes, Convex's measure of it within) at the list's head, past
+   * it, or none so large, and its row settled as `fieldlog:kick` settles it; then a device appends
+   * an item over the row it reads and its push settles. The row holds the operator's items and the
+   * device's after them, as plain Convex's run of the two writes does; a read after each settle
+   * where it does not counts under its class. The device's settle hands the list across its calls
+   * once into the row's fold and once out of it, {@link CROSSED} bytes beside them at most
+   * (docs/spec/fields/log.yaml, Unmoved): Convex carries a call's arguments and answer as its
+   * JSON, an int64 an object of its own, under the user timeout of the call that settles.
+   */
+  async raw(place: "head" | "tail" | "small"): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const large = Array.from({ length: 14 }, (_, at) =>
+        Array.from({ length: 8192 }, (_, n) => -(2n ** 63n) + BigInt(at * 8192 + n)),
+      );
+      const written: Value[] =
+        place === "head" ? [large] : place === "tail" ? [[[0n]], large] : [[[0n]]];
+      const edited: Value[] = [...written, [[1n]]];
+      const grid = (): Value =>
+        Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.grid ?? null);
+      const shown = (value: Value): string =>
+        JSON.stringify(
+          Values.items(value).map((item) =>
+            Values.items(item)
+              .map((array) => Values.items(array).length)
+              .join("+"),
+          ),
+        );
+      const read = (where: string, want: Value): void => {
+        reads += 1;
+        const held = grid();
+        this.#say(`${where}: the row holds ${shown(held)}`);
+        if (Values.equal(held, want)) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where))
+          first.set(where, `holds ${shown(held)}, plain Convex ${shown(want)}`);
+      };
+      const settle = async (want: Value, what: string): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+        }
+        read(`${place} ${what} settled`, want);
+      };
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:note", { key, insert: true });
+          const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+          if (doc === undefined) this.#fail("threw", `the hosted insert of ${key} wrote no row`);
+          const id = String(doc._id);
+          this.#ids.set(key, id);
+          await this.#registry.mutation("notes:edit", { key, field: GRID, value: [] });
+          await settle([], "hosted");
+          await this.#store.write(async (ctx) => {
+            await ctx.db.patch(App.TABLE, id, { [GRID]: written });
+            await ctx.db.insert("_scheduled_functions", {
+              name: `${SETTLES}run`,
+              args: { table: App.TABLE, rowId: id },
+              scheduledTime: 0,
+              state: { kind: "pending" },
+            });
+          });
+          await settle(written, "operator");
+          const viewed = await this.#view(key, GRID, new Map(), new Map());
+          const value = [...Values.items(await viewed.field.render()), [[1n]]];
+          this.#counter += 1;
+          const counter = this.#counter;
+          await this.#push([
+            this.#sent(
+              "edit",
+              { key, field: GRID, value },
+              counter,
+              key,
+              false,
+              [await this.#held(viewed, GRID, value, counter)],
+              undefined,
+              () => undefined,
+            ),
+          ]);
+          this.#say(`edit #${counter} answered ${this.#answers.get(counter) ?? "none"}`);
+          const crossings = new Map<string, { calls: number; args: number; result: number }>();
+          this.#registry.crossings = crossings;
+          try {
+            await settle(edited, "device");
+          } finally {
+            this.#registry.crossings = undefined;
+          }
+          const sized = (value: Value): number => JSON.stringify(convexToJson(value)).length;
+          const crossed = [...crossings.values()].reduce(
+            (sum, { args, result }) => sum + args + result,
+            0,
+          );
+          const floor = sized(written) + sized(edited);
+          this.#say(
+            `${place} device settle: its calls carried ${crossed} B, the list ${sized(written)} B in and ${sized(edited)} B out (${(crossed / floor).toFixed(2)}x): ${[...crossings].map(([name, { calls, args, result }]) => `${name} ${calls} call(s) ${args}+${result} B`).join(", ")}`,
+          );
+          reads += 1;
+          if (crossed > floor + CROSSED) {
+            const where = `${place} device settle crossed`;
+            torn.set(where, (torn.get(where) ?? 0) + 1);
+            first.set(
+              where,
+              `its calls carried ${crossed} B, ${crossed - floor} B past the list in and out`,
+            );
+          }
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
         throw error;
       }
     });
@@ -5503,7 +5634,7 @@ export class Replay {
     );
     this.#acked = Math.max(this.#acked, record.counter);
     this.#say(
-      `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,
+      `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args, int64s).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
@@ -5814,7 +5945,7 @@ export class Replay {
     views.set(at, viewed);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
-        `debug view ${key}.${field} (${ref.slice(-12)}; rows ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [String(row.field).slice(-12), row.rowId]))}): ${viewed.stored ? `stored at ${JSON.stringify(viewed.field.control.version)}` : `seeded ${JSON.stringify(seed)}`}, renders ${JSON.stringify(await viewed.field.render())}`,
+        `debug view ${key}.${field} (${ref.slice(-12)}; rows ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [String(row.field).slice(-12), row.rowId]))}): ${viewed.stored ? `stored at ${JSON.stringify(viewed.field.control.version)}` : `seeded ${JSON.stringify(seed, int64s)}`}, renders ${JSON.stringify(await viewed.field.render(), int64s)}`,
       );
     return viewed;
   }
@@ -5923,7 +6054,7 @@ export class Replay {
   ): Promise<HeldSent> {
     this.#origins.set(
       counter,
-      `${field} ${viewed.stored ? "stored" : `seeded ${JSON.stringify(viewed.seed)}`}`,
+      `${field} ${viewed.stored ? "stored" : `seeded ${JSON.stringify(viewed.seed, int64s)}`}`,
     );
     const tie = writerTie(viewed.writer);
     const { field: opened, own } = viewed;

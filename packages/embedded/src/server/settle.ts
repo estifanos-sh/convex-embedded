@@ -35,6 +35,7 @@ import type { Logs } from "../component/sequenced/lines";
 import { HeldKind } from "./held";
 import { entryOf, shows, valueOf } from "./settles";
 import type { Kind } from "../sequence/schema";
+import { Values } from "../sequence/values";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Settles } from "./settles";
@@ -231,7 +232,8 @@ export class Settle {
             return { exit: true };
         }
         if (snapshot < at) return { exit: false, term: held };
-        const judged = entered !== true && !(flip === true && term === held);
+        const judged =
+          entered !== true && !(flip === true && term === held) && next?.held === undefined;
         const id = judged ? ctx.db.normalizeId(table, rowId) : null;
         const row = id === null ? null : await ctx.db.get(table, id);
         return { exit: false, term: held, ...(row === null ? {} : { row }) };
@@ -283,7 +285,7 @@ export class Settle {
               table,
               rowId,
               fields,
-              ...(stored === null ? {} : { holds: Settle.#holds(stored, holding).holds }),
+              ...(stored === null ? {} : { holds: Settle.#holds(stored, holding) }),
               logs,
               refused: code ?? LIMIT,
               term: asked,
@@ -355,14 +357,15 @@ export class Settle {
               heads: lineages.placed(table, name, value).ids,
             },
           })),
-          ...(handed.holds.length === 0 ? {} : { holds: handed.holds }),
+          ...(handed.length === 0 ? {} : { holds: handed }),
           job,
           ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
         });
         for (const { cuts, named } of folded.fields) lineages.answered(cuts, named);
         if (
-          folded.held.length > 0 ||
-          folded.fields.some(({ shows, adopted }) => shows === true || adopted === true)
+          judged !== undefined &&
+          (folded.held.length > 0 ||
+            folded.fields.some(({ shows, adopted }) => shows === true || adopted === true))
         ) {
           row = await ctx.db.get(table, id);
           if (row === null)
@@ -372,15 +375,12 @@ export class Settle {
           ))
             if (hashValue(Domain.PLAIN, fieldValue(row, name) ?? null) !== seen)
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
-          for (const { name } of folded.held) {
-            const read = handed.seen.get(name);
+          for (const { name } of folded.held)
             if (
-              read === undefined ||
-              hashValue(Domain.PLAIN, fieldValue(row, name) ?? null) !== read.seen ||
-              !sameVersion(entryOf(row, name), read.entry)
+              !Values.equal(fieldValue(row, name) ?? null, fieldValue(judged, name) ?? null) ||
+              !sameVersion(entryOf(row, name), entryOf(judged, name))
             )
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
-          }
         }
         const shown = Settle.#shown(row, folded.held, holding);
         const digests = await Settle.#render(
@@ -575,30 +575,22 @@ export class Settle {
     };
   }
 
-  /** {@link Slice}: each held field of `row` as its fold takes the row's, and what a fold's check
-   * of the row compares it against after: its value's digest and its version entry. */
+  /** {@link Slice}: each held field of `row` as its fold takes the row's. */
   static #holds(
     this: void,
     row: GenericDocument,
     fields: readonly { name: string; kind: Kind }[],
-  ): {
-    holds: { name: string; kind: Kind; value: Value; rest: number; entry?: Version }[];
-    seen: Map<string, { seen: string; entry: Version | undefined }>;
-  } {
-    const holds = [];
-    const seen = new Map<string, { seen: string; entry: Version | undefined }>();
-    for (const { name, kind } of fields) {
+  ): { name: string; kind: Kind; value: Value; rest: number; entry?: Version }[] {
+    return fields.map(({ name, kind }) => {
       const entry = entryOf(row, name);
-      holds.push({
+      return {
         name,
         kind,
         value: valueOf(row, name, kind),
         rest: Folds.rest(row, name),
         ...(entry === undefined ? {} : { entry }),
-      });
-      seen.set(name, { seen: hashValue(Domain.PLAIN, fieldValue(row, name) ?? null), entry });
-    }
-    return { holds, seen };
+      };
+    });
   }
 
   /** {@link Versioned}: what the row shows of its held fields' folds, each value that moved and its
