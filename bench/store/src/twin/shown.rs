@@ -7,7 +7,9 @@
 //! half the time a power cut between them, the later record its retired writer's and a write of
 //! the fresh writer over it pending too (docs/spec/sync/reclaim.yaml, Fresh); half the time
 //! another writer's row lands first. Every later record is then refused, and its archive must be
-//! what its write showed; the note then lands the head and must read as the deployment's.
+//! what its write showed; the note then lands the head and must read as the deployment's. A
+//! second case a seed (`over`) refuses a record while two later ones typed over it are pending,
+//! each then run at head, the refused row's page fed before or after its answer.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -789,6 +791,14 @@ impl Note {
         fed
     }
 
+    /// The last feed page of an answer, each of `rows` with its refused flag.
+    pub(super) fn feed_marked(&mut self, rows: &[(&Row, bool)]) -> Out<()> {
+        let mut bases = std::mem::take(&mut self.bases);
+        let fed = self.fed(self.shape, &mut bases, rows, false);
+        self.bases = bases;
+        fed
+    }
+
     /// A feed page of `rows` to `shape`'s field, spelled against `bases`, that field's own.
     pub(super) fn feed_to(
         &mut self,
@@ -797,13 +807,24 @@ impl Note {
         rows: &[&Row],
         more: bool,
     ) -> Out<()> {
+        let rows: Vec<_> = rows.iter().map(|row| (*row, false)).collect();
+        self.fed(shape, bases, &rows, more)
+    }
+
+    fn fed(
+        &mut self,
+        shape: Shape,
+        bases: &mut Bases,
+        rows: &[(&Row, bool)],
+        more: bool,
+    ) -> Out<()> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
                 .iter()
-                .map(|row| TailRow {
+                .map(|(row, refused)| TailRow {
                     row: bases.log(row),
-                    refused: false,
+                    refused: *refused,
                 })
                 .collect(),
             prefix: usize::MAX,
@@ -1086,6 +1107,114 @@ fn case(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
     Ok(())
 }
 
+/// The live `revisions` check's keystrokes: a record refused while a later record of the same
+/// writer, typed over the first's chars, is pending; the deployment logs the first empty and
+/// refused and runs the later at head under its dot, its frontier naming the refused counter
+/// (docs/spec/fields/log.yaml, Refused, Written). The feed brings both and the device's note must
+/// read as the deployment's (docs/spec/fields/merge.yaml, Ready).
+fn over(dir: &Path, seed: u32, counted: &mut Shown) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x6f76_6572);
+    let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let mut note = Note::new(dir, seed.wrapping_add(1 << 31), shape)?;
+    let mut model = Fold::new(shape.kind(), Fold::TOP);
+    let mut value = shape.empty();
+    for _ in 0..=random.below(6) {
+        value = shape.edited(&mut random, &value);
+    }
+    let first = note.put(value)?;
+    note.merged(&first, 1)?;
+    let writer = note.writer()?;
+    let Some(row) = &first.row else {
+        return Err("shown: the first write carried no row".to_owned());
+    };
+    let base = Row {
+        stamp: 1,
+        ..row.clone()
+    };
+    model.apply(&base).map_err(|error| engine(&error))?;
+    note.feed(&[&base], false)?;
+    let refused = note.put(shape.edited(&mut random, &first.shown))?;
+    let later = note.put(shape.edited(&mut random, &refused.shown))?;
+    let early = random.next() < 0.5;
+    let last = note.put(shape.edited(&mut random, &later.shown))?;
+    let Some(sent) = &refused.row else {
+        return Err("shown: the refused write carried no row".to_owned());
+    };
+    let empty = Row {
+        stamp: 2,
+        ops: Vec::new(),
+        ..sent.clone()
+    };
+    model
+        .spend(&writer, refused.dot)
+        .map_err(|error| engine(&error))?;
+    if early {
+        note.feed_marked(&[(&empty, true)])?;
+    }
+    note.rejected(&refused)?;
+    let at = model.value(None).map_err(|error| engine(&error))?;
+    let wrote = shape.marked(&at, "z");
+    let mut frontier = model.frontier();
+    frontier.raise(writer, refused.dot);
+    let ops = model
+        .write(
+            None,
+            (&writer, later.dot),
+            (&Writer::head(writer, later.dot), 0),
+            &wrote,
+        )
+        .map_err(|error| engine(&error))?;
+    model
+        .settle(&writer, later.dot, 3)
+        .map_err(|error| engine(&error))?;
+    let head = Row {
+        writer,
+        counter: later.dot,
+        stamp: 3,
+        frontier,
+        ops,
+    };
+    note.replaced(&later)?;
+    counted.replaced += 1;
+    note.feed_marked(&[(&empty, true), (&head, false)])?;
+    let at = model.value(None).map_err(|error| engine(&error))?;
+    let wrote = shape.marked(&at, "y");
+    let mut frontier = model.frontier();
+    frontier.raise(writer, later.dot);
+    let ops = model
+        .write(
+            None,
+            (&writer, last.dot),
+            (&Writer::head(writer, last.dot), 0),
+            &wrote,
+        )
+        .map_err(|error| engine(&error))?;
+    model
+        .settle(&writer, last.dot, 4)
+        .map_err(|error| engine(&error))?;
+    let tail = Row {
+        writer,
+        counter: last.dot,
+        stamp: 4,
+        frontier,
+        ops,
+    };
+    note.replaced(&last)?;
+    note.feed_marked(&[(&tail, false)])?;
+    let want = model.value(None).map_err(|error| engine(&error))?;
+    let read = note.value()?;
+    if shape.compared(&read) != shape.compared(&want) {
+        return Err(format!(
+            "shown: over a refused record (early {early}), the note's head: read {read:?}, the deployment's {want:?}"
+        ));
+    }
+    counted.cases += 1;
+    if let Some(held) = counted.shapes.get_mut(shape as usize) {
+        *held += 1;
+    }
+    Ok(())
+}
+
 /// Seed `seed`'s field-log case: what it counted, and its failure.
 pub(super) fn shown(seed: u32) -> (Shown, Option<String>) {
     let dir = std::env::temp_dir()
@@ -1096,7 +1225,9 @@ pub(super) fn shown(seed: u32) -> (Shown, Option<String>) {
     if let Err(error) = std::fs::create_dir_all(&dir) {
         return (counted, Some(format!("shown: threw {error}")));
     }
-    let failed = case(&dir, seed, &mut counted).err();
+    let cased = case(&dir, seed, &mut counted).err();
+    let overed = over(&dir, seed, &mut counted).err();
+    let failed = cased.or(overed);
     std::fs::remove_dir_all(&dir).ok();
     (counted, failed)
 }
