@@ -1,7 +1,7 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
-//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin followed`: an `_id` a read gave
+//! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
 //! written after a rename of its writer, `twin/followed.rs`; `twin sealed`: a retired writer sealed
 //! while a field log owes its row, `twin/sealed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
@@ -64,6 +64,7 @@ mod model;
 mod paged;
 mod pairs;
 mod pending;
+mod raw;
 mod read;
 mod removed;
 mod row;
@@ -3037,6 +3038,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("raw") {
+        return if raw::raw() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("removed") {
         return if removed::removed() {
             ExitCode::SUCCESS
@@ -3342,6 +3350,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let named = declared::declared();
     let refiled = settled::settled();
     let renamed = followed::followed();
+    let unraw = raw::raw();
     let repointed = match pairs::repointed() {
         Ok(line) => {
             println!("repointed: {line}");
@@ -3352,7 +3361,7 @@ pub fn run(args: &[String]) -> ExitCode {
             false
         }
     };
-    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed && repointed {
+    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed && unraw && repointed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

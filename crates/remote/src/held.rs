@@ -475,7 +475,10 @@ type Respelled = (u32, u32);
 
 /// What this writer holds of a field beside the field itself.
 struct Holding {
-    /// The pair the last applied chunk answer read; none before the first.
+    /// The control version the head stands at, which the field's records key against and its
+    /// chunk read asks past, beside the page the last applied chunk answer read; none before the
+    /// first. A raw answer lands no chunks, so it keeps the version before it, none where the head
+    /// holds at most its seed (docs/spec/fields/log.yaml, Raw).
     answered: Option<(Option<Version>, Page)>,
     page: Option<Page>,
     /// The transition a page answer last moved `page` at.
@@ -617,9 +620,10 @@ impl Holding {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the last applied
-    /// chunk answer's control and row versions and, while none named a control, the digest of the
-    /// value the head was seeded from, which the push judges the field's first state by.
+    /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the control
+    /// version its head stands at, the row version the last applied chunk answer read and, while
+    /// the head stands at no control, the digest of the value it was seeded from, which the push
+    /// judges the field's first state by.
     fn pair(&self, held: &Field) -> Pair {
         let (control, row) = self
             .answered
@@ -2278,7 +2282,8 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
 /// deployment holds raw keeps its head and shows the row's value the answer carries in place of
-/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw). An answer
+/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw), keeping the
+/// control version its head stood at, for the answer lands none of its chunks. An answer
 /// landing as any writer's (`current` none) takes no index (docs/spec/sync/reclaim.yaml, Ahead).
 fn land(
     holding: &mut Holding,
@@ -2328,9 +2333,14 @@ fn land(
             if retired {
                 field.whole();
             }
+            let head = if raw.is_none() {
+                Some(control)
+            } else {
+                holding.answered.and_then(|(control, _)| control)
+            };
             field.raw_as(raw);
             field.started();
-            holding.answered = Some((Some(control), page));
+            holding.answered = Some((head, page));
         }
     }
     Ok(unkeyed)

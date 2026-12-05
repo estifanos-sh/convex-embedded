@@ -77,6 +77,9 @@ pub(super) struct Deployment {
     /// The row's value: the seed until the field starts, the head's render after.
     pub value: Value,
     started: bool,
+    /// docs/spec/fields/log.yaml, Raw: an outside write of a value the kind does not take, which
+    /// the field adopted whole, its containers standing as the last value of its kind left them.
+    raw: Option<Value>,
     /// The digest of the value the field started from, which a pair keyed on another seed runs
     /// at head against, as the deployment's `Head.moved` does.
     first: Option<u128>,
@@ -139,6 +142,7 @@ impl Deployment {
             name: name.to_owned(),
             value,
             started: false,
+            raw: None,
             first: None,
             addresses: Vec::new(),
             contents: Vec::new(),
@@ -323,8 +327,9 @@ impl Deployment {
     }
 
     /// The chunk answer the field's read gives the writer at `index`, as `writer`: with `since`,
-    /// the control version the device last landed, only the chunks a later fold wrote and none at
-    /// all at the current version, as the component's `Answers.chunks` does.
+    /// the control version the device last landed, only the chunks and the re-key maps a later
+    /// fold wrote, a map only of an incarnation no router holds, and none at all at the current
+    /// version or while the field stands raw, as the component's `Answers.chunks` does.
     pub(super) fn chunks(&self, writer: Writer, index: u32, since: Option<u32>) -> Out<Chunks> {
         if !self.started {
             return Ok(Chunks::Unstarted {
@@ -350,6 +355,9 @@ impl Deployment {
                 router: docs.router.clone(),
                 shelves: Some(shelves.finish()),
             });
+            if self.raw.is_some() {
+                continue;
+            }
             for chunk in docs.chunks.values() {
                 let written = docs
                     .router
@@ -391,12 +399,19 @@ impl Deployment {
             }),
             containers,
             docs: encoded,
-            maps: if since == Some(self.version) {
+            maps: if self.raw.is_some() || since == Some(self.version) {
                 Vec::new()
             } else {
-                self.maps.clone()
+                self.maps
+                    .iter()
+                    .filter(|map| {
+                        since.is_none_or(|since| map.at > since)
+                            && self.docs.iter().all(|docs| !docs.router.holds(map.inc))
+                    })
+                    .cloned()
+                    .collect()
             },
-            raw: None,
+            raw: self.raw.clone().map(Box::new),
         })
     }
 
@@ -490,10 +505,23 @@ impl Deployment {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Raw: a plain write under `schemaValidation: false` of `value`,
+    /// which the started field's kind does not take: adopted whole, a fold that writes nothing but
+    /// the control, its answers carrying the value in place of the chunks.
+    pub(super) fn raw(&mut self, value: Value) -> Out<()> {
+        self.start()?;
+        self.raw = Some(value.clone());
+        self.value = value;
+        self.version += 1;
+        Ok(())
+    }
+
     /// A server mutation's write of the whole field, `write` drawn over the head's render: the
-    /// component diffs the render to it under the outside writer's index and folds it.
+    /// component diffs the render to it under the outside writer's index and folds it, which ends
+    /// a raw value, adopted from the containers as they stand.
     pub(super) fn outside(&mut self, write: &mut dyn FnMut(&Value) -> Value) -> Out<()> {
         self.start()?;
+        self.raw = None;
         self.outside += 1;
         let index = OUTSIDE + self.outside;
         let outside = Writer::replica(&format!("twin outside {index}"));

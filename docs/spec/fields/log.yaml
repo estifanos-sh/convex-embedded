@@ -501,10 +501,11 @@ Repointed:
     router only where a re-key seats in its place the incarnations its map names, the deployment
     keeps that map, at the control version of the fold that wrote it, until it collects the field,
     and an answer carries every container's router and every map no router holds that a fold past
-    the device's version wrote, every map for a device with none, so each map's chain ends in a
-    router: an incarnation such a map retired stood at the device's version in the device's head,
-    or was made past it by a map the answer carries, and what an answer reads of the maps is the
-    folds since the device's last, never the field's history. An answer with a map whose
+    the device's version wrote, every map for a device with none, the device's version being the
+    control version its head stands at, never one a raw answer named (Raw), so each map's chain
+    ends in a router: an incarnation such a map retired stood at the device's version in the
+    device's head, or was made past it by a map the answer carries, and what an answer reads of the
+    maps is the folds since the device's last, never the field's history. An answer with a map whose
     chain ends in none is malformed and refused, never placed in a guessed container. A container
     taken back over a landing that replaced its router (a record's after-image, a write's base
     before the landing) folds through the maps that stood with that router, every map retiring an
@@ -1140,7 +1141,11 @@ Raw:
     chunks, and a device that seeds the field from a column its kind does not take holds it raw
     from the seed, its view and a refused record's view that value, which no record folds into and
     its store keeps beside the head across a reopen, the head standing until an answer of its kind
-    lands. While it stands raw, a device record's
+    lands. A raw answer lands no chunk, so the device's version, which its records key against and
+    its chunk read asks past, stays the control version its head stood at, none where the head holds
+    at most its seed: the answer of its kind that ends it carries every chunk and re-key map the
+    folds past the head wrote, a re-key before the field went raw among them (Repointed), and the
+    view never keeps a chunk against a router that retired it. While it stands raw, a device record's
     edit on the field is refused `EMBEDDED_REJECTED`, at the push's check or flipped by the fold
     with its marker, and kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
     value its kind takes ends it: the next read adopts that value from the containers as they stand,
