@@ -8,10 +8,17 @@
 //! Two shapes: a held page's write, 17 records of about 58 bytes over 12 keys, five rewritten by
 //! a later commit (docs/spec/sync/pages.yaml, Held), and replicated inserts, a 100-byte row and
 //! eleven index keys a row, 1,000 rows a commit. Reported, never gated.
+//! And what a memtable costs before its first value: the bytes an open store holds resident, and
+//! the allocations of the commits after a sort, of which the first touches a fresh memtable, each
+//! one 20-byte value, so a first commit that pays for more than it stores shows apart from the
+//! ones after it.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use lsm::{Batch, Error, Probe};
+use lsm::{Batch, Engine, Error, MemoryIo, Probe};
+
+use crate::HEAP;
 
 const LOG: u64 = 4 * 1024 * 1024;
 const ROUNDS: usize = 9;
@@ -153,7 +160,43 @@ fn print(shape: &str, probe: &Probe) {
     );
 }
 
+/// The bytes an open store holds resident, and after its first commit, which sorts into the
+/// run it starts and leaves a fresh memtable; then the allocations of the commits after it.
+fn touched() -> Result<(), Error> {
+    let (opened, engine) = HEAP.measure(|| Engine::open(Arc::new(MemoryIo::new()), "touched"));
+    let engine = Arc::new(engine?);
+    let (sorted, committed) = HEAP.measure(|| {
+        let mut txn = engine.transaction();
+        for at in 0..100u32 {
+            txn.write(format!("k{at:08}").into_bytes(), vec![0x61; 20]);
+        }
+        txn.commit(false)
+    });
+    committed?;
+    println!(
+        "memtable first touch: open holds {} B in {} blocks; the first commit, 100 values and a sort, {} B more",
+        opened.live, opened.blocks, sorted.live,
+    );
+    for at in 0..4u32 {
+        let (usage, committed) = HEAP.measure(|| {
+            let mut txn = engine.transaction();
+            txn.write(format!("t{at:08}").into_bytes(), vec![0x62; 20]);
+            txn.commit(false)
+        });
+        committed?;
+        println!(
+            "memtable first touch: commit {} after the sort, one 20 B value: {} B allocated in {} blocks, {} B live",
+            at + 1,
+            usage.allocated,
+            usage.blocks,
+            usage.live,
+        );
+    }
+    Ok(())
+}
+
 fn measured() -> Result<(), Error> {
+    touched()?;
     for (shape, batches) in [("held", held()), ("inserts", inserts())] {
         let probe = lsm::probe(batches, &instructions, ROUNDS)?;
         print(shape, &probe);

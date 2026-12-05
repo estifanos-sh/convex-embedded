@@ -116,10 +116,13 @@ no read touches the log. A commit's values are copied once, one after another, i
 its slot before any of its versions is published, and each version names its shelf and offset: a
 point read hands the value to its reader borrowed. The memtable's values are then one block a
 commit, freed with it, never one small block a value left among the commit's transient allocations,
-where it would keep the allocator's pages dirty after the commit freed its own. Its arena chunks and
-the racks of its shelves' slots are sized to a page allocator's size classes (7 KiB, nine to a 64
-KiB span; 256 slots), so each takes what it holds and not the next class up, and a memtable a sort
-has just emptied costs a few KiB, not a span.
+where it would keep the allocator's pages dirty after the commit freed its own. Its arena chunks are
+sized to a page allocator's size classes (7 KiB, nine to a 64 KiB span), so each takes what it holds
+and not the next class up. The tables naming its chunks and its shelves' slots are racks that never
+move, the `k`th holding `1 << k` entries and made when its first entry is taken, so a table costs
+under twice what it has taken and its first entry costs one: a memtable a sort has just emptied
+costs its first chunk, and the commit that first touches it what it stores, whichever commit that
+is, so no count of a commit's work moves with where the sorts fall.
 
 ## Sorted
 

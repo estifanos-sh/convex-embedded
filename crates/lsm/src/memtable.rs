@@ -44,9 +44,8 @@ const MASK: usize = (1 << OFFSET) - 1;
 /// the largest of a page allocator's size classes (`value::region`) nine of which fill a 64 KiB
 /// span, so a memtable a sort has just emptied costs a few KiB, not a span.
 const CHUNK: usize = 7 * 1024 / size_of::<AtomicU32>();
-/// Chunks a directory holds, and directories a memtable may make: 65,536 chunks, 448 MiB, past
-/// what three backlogs hold.
-const SPAN: usize = 256;
+/// Racks a table makes, the `k`th holding `1 << k` places, so its places number every `u32`.
+const RACKS: usize = 32;
 /// Levels of the skip list. A node reaches each level above its first with probability one in
 /// four, so the top level is about `log4` of the keys and 16 index any memtable addressable.
 const LEVELS: usize = 16;
@@ -70,13 +69,8 @@ const VERSION_OLDER: usize = 3;
 const VERSION_VALUE: usize = 4;
 const VERSION_AT: usize = 5;
 const VERSION_WORDS: usize = 6;
-/// Bits of a slot number that name a slot in its rack; the rest name the rack. A rack of 256
-/// slots is 6 KiB, within an allocator's size classes, where 1,024 took a 64 KiB span.
-const SHELF: u32 = 8;
-
 const WRITE: u32 = 1 << 31;
 
-type Directory<T> = Box<[OnceLock<Box<[T]>>]>;
 /// What [`Memtable::newest`] hands each key's newest version to: the key, its stamp and its value,
 /// `None` for a deletion.
 pub(crate) type Newest<'a> = dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<(), Error> + 'a;
@@ -125,6 +119,55 @@ pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<
     packed.into_boxed_slice()
 }
 
+/// Places numbered from zero, each set once, in racks that never move: the `k`th rack holds
+/// `1 << k` places and is made when its first place is taken, so a table costs under twice the
+/// places it has taken, and the first costs one place, whichever commit takes it
+/// (docs/spec/storage/segments.md, Memtable).
+struct Racks<T> {
+    racks: [OnceLock<Box<[OnceLock<T>]>>; RACKS],
+}
+
+/// The rack place `at` lies in and its index there; none for `usize::MAX`, which a 32-bit
+/// target's `NIL` slot reads as.
+const fn place(at: usize) -> Option<(usize, usize)> {
+    let Some(next) = at.checked_add(1) else {
+        return None;
+    };
+    let rack = next.ilog2() as usize;
+    Some((rack, next - (1 << rack)))
+}
+
+/// Places the racks hold once `taken` are taken.
+#[cfg(feature = "counters")]
+const fn made(taken: usize) -> usize {
+    match taken.checked_sub(1) {
+        Some(last) => (1 << (last + 1).ilog2() << 1) - 1,
+        None => 0,
+    }
+}
+
+impl<T> Racks<T> {
+    fn new() -> Self {
+        Self {
+            racks: std::array::from_fn(|_| OnceLock::new()),
+        }
+    }
+
+    fn get(&self, at: usize) -> Option<&OnceLock<T>> {
+        let (rack, index) = place(at)?;
+        self.racks.get(rack)?.get()?.get(index)
+    }
+
+    /// Place `at`, its rack made if none is yet.
+    fn take(&self, at: usize) -> Option<&OnceLock<T>> {
+        let (rack, index) = place(at)?;
+        self.racks
+            .get(rack)?
+            .get_or_init(|| (0..1usize << rack).map(|_| OnceLock::new()).collect())
+            .get(index)
+    }
+}
+
 /// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
 /// written last, so a write near it, as a sorted commit's next key is, starts its search there.
@@ -144,9 +187,9 @@ struct Cursor {
 }
 
 pub(crate) struct Memtable {
-    chunks: Box<[OnceLock<Directory<AtomicU32>>]>,
-    /// Slots of value shelves, `SPAN` directories of `SPAN` racks of `1 << SHELF` slots.
-    values: Box<[OnceLock<Directory<Slot>>]>,
+    chunks: Racks<Box<[AtomicU32]>>,
+    /// Slots of value shelves.
+    values: Racks<Box<[u8]>>,
     /// Levels some node reaches: a search starts at the highest.
     top: AtomicUsize,
     /// Keys it holds a version of, deletions among them.
@@ -163,8 +206,8 @@ pub(crate) struct Memtable {
 impl Default for Memtable {
     fn default() -> Self {
         let memtable = Self {
-            chunks: (0..SPAN).map(|_| OnceLock::new()).collect(),
-            values: (0..SPAN).map(|_| OnceLock::new()).collect(),
+            chunks: Racks::new(),
+            values: Racks::new(),
             top: AtomicUsize::new(1),
             len: AtomicUsize::new(0),
             work: AtomicU64::new(0),
@@ -199,13 +242,7 @@ impl Memtable {
     }
 
     fn chunk(&self, chunk: usize) -> Option<&[AtomicU32]> {
-        Some(
-            self.chunks
-                .get(chunk / SPAN)?
-                .get()?
-                .get(chunk % SPAN)?
-                .get()?,
-        )
+        Some(self.chunks.get(chunk)?.get()?)
     }
 
     /// The words from the record at `address` to its chunk's end.
@@ -229,14 +266,7 @@ impl Memtable {
 
     /// The shelf slot numbered `slot`.
     fn slot(&self, slot: u32) -> Option<&Slot> {
-        let slot = usize::try_from(slot).ok()?;
-        let rack = slot >> SHELF;
-        self.values
-            .get(rack / SPAN)?
-            .get()?
-            .get(rack % SPAN)?
-            .get()?
-            .get(slot & ((1 << SHELF) - 1))
+        self.values.get(usize::try_from(slot).ok()?)
     }
 
     /// Sets the next slot to `values`, one commit's values one after another, which the versions
@@ -252,16 +282,8 @@ impl Memtable {
     fn shelved(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
         let taken = cursor.slots;
         cursor.shelved += value.len();
-        let rack = taken >> SHELF;
-        if let Some(directory) = self.values.get(rack / SPAN) {
-            let racks = directory.get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect());
-            if let Some(slots) = racks.get(rack % SPAN) {
-                let slots =
-                    slots.get_or_init(|| (0..1 << SHELF).map(|_| OnceLock::new()).collect());
-                if let Some(slot) = slots.get(taken & ((1 << SHELF) - 1)) {
-                    drop(slot.set(value));
-                }
-            }
+        if let Some(slot) = self.values.take(taken) {
+            drop(slot.set(value));
         }
         cursor.slots += 1;
         u32::try_from(taken).unwrap_or(NIL)
@@ -276,13 +298,8 @@ impl Memtable {
         }
         let room = words.max(CHUNK);
         let made = cursor.chunks;
-        if let Some(directory) = self.chunks.get(made / SPAN) {
-            let slot = directory
-                .get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect())
-                .get(made % SPAN);
-            if let Some(slot) = slot {
-                slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
-            }
+        if let Some(slot) = self.chunks.take(made) {
+            slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
         }
         cursor.chunks += 1;
         cursor.words += room;
@@ -751,7 +768,7 @@ impl Memtable {
     pub(crate) fn tally(&self) -> [u64; 2] {
         let values = self.values();
         let cursor = self.writer();
-        let shelves = cursor.slots.div_ceil(1 << SHELF) << SHELF;
+        let shelves = made(cursor.slots);
         let filled = cursor.words - (cursor.room - cursor.used);
         [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
             (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
