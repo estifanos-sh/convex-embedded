@@ -234,11 +234,13 @@ impl Core {
 
     /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
     /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
-    /// the next turn when it queued one: a move nothing reads owes none, so no exchange comes back
-    /// to find nothing (docs/spec/sync/keys.yaml, Recovery, Unlocked;
-    /// docs/spec/storage/maintenance.md, Unit).
+    /// the next turn when it queued one, or when the code it handed is the one the account's root
+    /// waited on, which the next turn's keyring advance signs whether or not anything reads the
+    /// keys: a move with no work owes none, so no exchange comes back to find nothing
+    /// (docs/spec/sync/keys.yaml, Recovery, Unlocked; docs/spec/storage/maintenance.md, Unit).
     #[inline(never)]
     pub(super) fn recovery(&mut self) -> bool {
+        let mut rooting = false;
         match self.outbox.sealer.recovery_wanted() {
             Some(wanted @ (sealer::Wanted::Mint(root) | sealer::Wanted::Show(root))) => {
                 let mint = matches!(wanted, sealer::Wanted::Mint(_));
@@ -249,7 +251,7 @@ impl Core {
                     &mut self.sealing,
                     &mut self.outbox,
                 );
-                self.outbox.sealer.slotted(&root, code);
+                rooting = self.outbox.sealer.slotted(&root, code);
             }
             Some(sealer::Wanted::Renew(root)) => self.slot.renew(&root, &mut self.outbox),
             Some(sealer::Wanted::Forget(root)) => self.slot.forget(&root, &mut self.outbox),
@@ -257,7 +259,7 @@ impl Core {
             None => {}
         }
         if !self.outbox.sealer.restated() {
-            return false;
+            return rooting;
         }
         let change = binding::WatchChange {
             tables: vec![sealer::KEYS.to_owned()],
@@ -265,7 +267,7 @@ impl Core {
         };
         self.watches.commit(&change, &mut self.outbox);
         self.calls.landed();
-        self.watches.owing() || self.calls.owed()
+        rooting || self.watches.owing() || self.calls.owed()
     }
 
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the

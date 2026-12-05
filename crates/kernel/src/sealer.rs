@@ -1210,14 +1210,15 @@ impl Sealer {
         self.keys.as_mut()?.recovery_wanted()
     }
 
-    /// The recovery slot holds `code` for the account root `root`, or none.
-    pub(crate) fn slotted(&mut self, root: &value::Digest, code: Option<&seal::Code>) {
-        if let Some(keys) = self.keys.as_mut() {
-            if let Some(code) = code {
-                keys.recover(root, code);
-            }
-            keys.slotted(root, code);
-        }
+    /// The recovery slot holds `code` for the account root `root`, or none; whether the keys took
+    /// it as the code their account's root waited on, which the next keyring advance signs.
+    pub(crate) fn slotted(&mut self, root: &value::Digest, code: Option<&seal::Code>) -> bool {
+        let Some(keys) = self.keys.as_mut() else {
+            return false;
+        };
+        let rooting = code.is_some_and(|code| keys.recover(root, code));
+        keys.slotted(root, code);
+        rooting
     }
 
     /// The shown recovery code's slot was emptied, or failed to be.

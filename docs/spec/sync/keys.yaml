@@ -470,7 +470,9 @@ Recovery:
     emptied, then filled; an empty one is filled with a code drawn from the sealing stream and that
     root's first 16 bytes. Only once the fill is written does it append the root's record, with
     the `Add` of the recovery member the code derives (Codes) after the `Root` and before the first
-    `Key`, whose members it commits to and which is wrapped to it; a read, fill or empty that fails
+    `Key`, whose members it commits to and which is wrapped to it, whether or not anything reads
+    `_embedded/keys`: the code the slot answers owes the turn that signs the record, as a device
+    of the same user finds no account until it lands; a read, fill or empty that fails
     appends nothing and is not asked again until the store opens again or stands elsewhere. A
     reset mints the same way, on its kept device, before its record: a slot holding the code the
     reset was typed with is emptied, then filled. The device that signed the `Add` of its

@@ -16,6 +16,12 @@
 //! - `signed in at once`: the provider's first token names the user, as a page that remembers its
 //!   sign-in sets it.
 //!
+//! - `signed in, unread`: signed in at once, its recovery slot filled, and `_embedded/keys` never
+//!   read: nothing watches the keys or waits on them, yet the slot's code is what lets them root
+//!   the account, so the core owes the turn that signs the root, and the next sends its append
+//!   (docs/spec/sync/keys.yaml, Recovery). A device whose root waited on a read would leave
+//!   another device of its user finding no account, which refuses the link it shows.
+//!
 //! Three sessions signed in at once whose keys can never root the account, each answered typed
 //! rather than loading online (docs/spec/sync/keys.yaml, Unlocked):
 //!
@@ -26,7 +32,7 @@
 //!
 //! Held: signed out, the keys end `pending`; once signed in, either way, they reach the recovery
 //! slot and never report `pending` on the way; each refused session's `_embedded/keys:state`
-//! answers its typed failure, never loading.
+//! answers its typed failure, never loading; unread, the keys still send the account root's append.
 //!
 //! Counted: the sessions, the `find` reads the deployment answered, the slots the core asked and
 //! whether one was asked after the first `find` answer (the recovery slot), and each state the
@@ -83,6 +89,8 @@ struct Played {
     held: Vec<u64>,
     /// The account root appends refused.
     roots: u64,
+    /// The `_embedded/keyrings:append` mutations the device sent.
+    appends: u64,
 }
 
 impl Played {
@@ -131,6 +139,9 @@ impl Played {
 
     fn reply(&mut self, message: &str) -> Result<Vec<String>, String> {
         let frame: Json = serde_json::from_str(message).map_err(|error| error.to_string())?;
+        if frame["type"] == "Mutation" && frame["udfPath"] == "_embedded/keyrings:append" {
+            self.appends += 1;
+        }
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
                 let new = frame["newVersion"].as_u64().unwrap_or(0);
@@ -192,6 +203,8 @@ struct Counted {
     states: Vec<String>,
     /// The root appends the deployment refused.
     roots: u64,
+    /// The keyring appends the device sent.
+    appends: u64,
     /// What `_embedded/keys:state` answered once the core idled: `loading` while it holds the
     /// call, `returned`, or the failure's code and refusal.
     answered: String,
@@ -361,6 +374,7 @@ fn first_session(
     sign: Sign,
     subject: &str,
     refuse: Refuse,
+    through: bool,
 ) -> Result<Counted, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     driven.peered = Some(Vec::new());
@@ -381,7 +395,7 @@ fn first_session(
         before: None,
         minted: false,
         states: Vec::new(),
-        through: refuse == Refuse::Root,
+        through,
     };
     let start = device.driven.next_call();
     let arrive = device.driven.next_call();
@@ -423,6 +437,7 @@ fn first_session(
         before,
         states: device.states,
         roots: device.played.roots,
+        appends: device.played.appends,
         answered,
     })
 }
@@ -438,7 +453,14 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     );
     let long = SUBJECT.repeat(20);
     let session = |name: &str, sign: Sign, subject: &str, refuse: Refuse| {
-        first_session(pack, &dir.join(name), sign, subject, refuse)
+        first_session(
+            pack,
+            &dir.join(name),
+            sign,
+            subject,
+            refuse,
+            refuse == Refuse::Root,
+        )
     };
     let counted = session("keysload-in", Sign::Later, SUBJECT, Refuse::Nothing).and_then(|in_| {
         Ok([
@@ -448,10 +470,18 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             session("keysload-long", Sign::Ready, &long, Refuse::Nothing)?,
             session("keysload-find", Sign::Ready, SUBJECT, Refuse::Find)?,
             session("keysload-root", Sign::Ready, SUBJECT, Refuse::Root)?,
+            first_session(
+                pack,
+                &dir.join("keysload-unread"),
+                Sign::Ready,
+                SUBJECT,
+                Refuse::Nothing,
+                true,
+            )?,
         ])
     });
     match counted {
-        Ok([signed_in, signed_out, ready, long, find, root]) => {
+        Ok([signed_in, signed_out, ready, long, find, root, unread]) => {
             for (case, counted) in [
                 ("signed in", &signed_in),
                 ("signed out", &signed_out),
@@ -459,13 +489,15 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 ("principal past its bound", &long),
                 ("find refused", &find),
                 ("root refused", &root),
+                ("signed in, unread", &unread),
             ] {
                 println!(
-                    "keysload {case}: sessions {}, find answered {}, slots asked {}, recovery slot asked {}, roots refused {}, keys reported {} signed out, then {}, keys.state {}",
+                    "keysload {case}: sessions {}, find answered {}, slots asked {}, recovery slot asked {}, appends sent {}, roots refused {}, keys reported {} signed out, then {}, keys.state {}",
                     counted.sessions,
                     counted.finds,
                     counted.slots,
                     counted.minted,
+                    counted.appends,
                     counted.roots,
                     counted.before.join(" > "),
                     counted.states.join(" > "),
@@ -490,6 +522,8 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 && typed(&find, "EMBEDDED_INVALID_ARGUMENT")
                 && root.roots > 0
                 && typed(&root, "EMBEDDED_INVALID_ARGUMENT")
+                && unread.minted
+                && unread.appends > 0
             {
                 ExitCode::SUCCESS
             } else {

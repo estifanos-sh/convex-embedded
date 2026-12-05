@@ -3228,11 +3228,14 @@ impl Keys {
             .or(self.blind.as_ref())
     }
 
-    /// The recovery code the slot answered for the account root `root` this device owes.
-    pub(crate) fn recover(&mut self, root: &Digest, code: &Code) {
-        if self.recovering.as_ref() == Some(root) && self.recovery.is_none() {
+    /// The recovery code the slot answered for the account root `root` this device owes, and
+    /// whether the keys took it: their next advance roots the account.
+    pub(crate) fn recover(&mut self, root: &Digest, code: &Code) -> bool {
+        let took = self.recovering.as_ref() == Some(root) && self.recovery.is_none();
+        if took {
             self.recovery = Some(code.clone());
         }
+        took
     }
 
     /// The account root this device owes and holds no recovery code for yet.
