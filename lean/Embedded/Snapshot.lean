@@ -1297,9 +1297,11 @@ end Chained
 `fields/log.yaml, Holding`: a record whose run renders a row of a held field commits only on a
 hold that holds it, for the call's hold at its end folds the row with every record of the call
 that wrote it and a hold that rolls back would leave a committed record's rows to the settle. A
-row's hold is any function of the records folded into it (`hold`): nothing makes it monotone, for
-a record may grow the row past a document's bytes and a later one shrink it, and a record may flip
-on what an earlier one left.
+row's hold is any function of the records that wrote it (`hold`), a held field's ops or any other
+column, for the hold folds the field beside every column the call's records left in the row:
+nothing makes it monotone, for a record may grow the row past a document's bytes, by its held
+field or by a plain column, and a later one shrink it, and a record may flip on what an earlier one
+left.
 
 A call runs records in runs. A run, after its records ran and before it ends, tries the hold of
 every row a record it commits renders or the call tried before, every row of such a record
@@ -1311,7 +1313,9 @@ the call's end, which folds each row on its own, holds every tried row, and ever
 record's rows are tried rows (`rendered_tried`): no record commits whose hold rolls back.
 
 - `untried_torn`: a record of a row the call tried, run untried (candidate b, a trial only for a
-  row the call has not judged), leaves the row's hold failing under a committed record.
+  row the call has not judged), leaves the row's hold failing under a committed record. The
+  record may write only a plain column of the row (lane wjudgeplain): a row its records write is
+  every row it writes any column of, so `judging` tries it.
 - `parted_torn`: a run that commits fewer records than its trial held leaves it failing too.
 - `per_record_applies`, `per_run_applies`: a trial for each record of a row re-folds the call's
   earlier records of it, `n (n + 1) / 2` applies for `n` (candidate a, 36 at 8 records, 3240 at
@@ -1322,7 +1326,8 @@ section Trial
 
 variable {Row : Type} [DecidableEq Row]
 
-/-- A record: its counter and the rows of held fields it writes. -/
+/-- A record: its counter and every row it writes any column of, a held field's or a plain one,
+for the row's hold folds its held fields beside them all. -/
 structure Pushed (Row : Type) where
   id : Nat
   rows : List Row
@@ -1337,8 +1342,8 @@ structure Call (Row : Type) where
   done : List (Pushed Row)
   tried : List Row
 
-/-- Whether the call tries `p`'s rows before its run (`Call.#judging`): it renders, or it writes a
-row the call tried before. -/
+/-- Whether the call tries `p`'s rows with its run (`Call.#judging`): it renders, or it writes any
+column of a row the call tried before. -/
 def Pushed.judging (c : Call Row) (p : Pushed Row) : Bool :=
   p.renders || p.rows.any (fun r => decide (r ∈ c.tried))
 
@@ -1474,10 +1479,19 @@ is no tear.
 ops as authored), so the trial's verdict does not carry over by itself (`authored_apart`). What
 carries it is the judge: a record's ops at the end render, on the state the fold reaches before
 it, the value its run wrote (`fields/merge.yaml, Merged`: its edits render it; `Head`: its ops are
-the compile of that value), and a step's checks are the checks of the value it reaches, which
-Convex made of that value as a document where the run wrote it. Where every record of the call
-agrees so (`Judges`), the fold reaches each run's value in turn and flips none, corrected or not
-(`judged_holds`).
+the compile of that value).
+
+**The row, not the field.** The state is the row: the held field's value beside every other
+column, for a step's checks are the checks of the row it leaves, a document's bytes among them.
+No run makes them: a run writes a held field's value nowhere in the row, the hold at the call's
+end does (`fields/log.yaml, Holding`), so Convex never checked the value as a document beside a
+plain column a later record of the call wrote. A record writing that column is a step of the row
+too, its op the column's value, and the premise ranges over every record of the call that writes
+the row, plain ones among them (`Pushed.rows`): a premise over the held field's records alone
+holds where the row's fold flips (`plain_apart`). Where every record of the row agrees so
+(`Judges`), the fold reaches each run's row in turn and flips none, corrected or not
+(`judged_holds`); a plain write whose row would not agree is tried with the row, its trial
+measuring the row as its run left it, and refused as Convex refuses it.
 -/
 
 section Ends
@@ -1515,8 +1529,9 @@ theorem room_never_flips (room : Bool) (step : St → Op → Option St) (s t : S
   | false => exact Or.inr ⟨rfl, held⟩
   | true => left; simp [endHold, held]
 
-/-- The judge's law over a call's records of a row: each record's ops, stepped from the value the
-record before it left (`s` first), reach the value its run wrote. -/
+/-- The judge's law over a call's records of a row, every record writing any column of it: each
+record's op, stepped from the row the record before it left (`s` first), reaches the row its run
+left. -/
 def Judges (step : St → Op → Option St) : St → List (Op × St) → Prop
   | _, [] => True
   | s, (o, v) :: rest => step s o = some v ∧ Judges step v rest
@@ -1546,6 +1561,22 @@ end holds by the judge's law, not by the trial. -/
 theorem authored_apart :
     foldOps capped 1 [2] = none ∧ foldOps capped 1 [1] = some 2 ∧ Judges capped 1 [(1, 2)] :=
   ⟨by decide, by decide, by simp [Judges, capped]⟩
+
+/-- A row of a held text's length beside a plain column's, past a bound of 2 together: a held op
+sets the text's length, a plain write the column, and a step past the bound flips. -/
+def rowStep : Nat × Nat → Sum Nat Nat → Option (Nat × Nat)
+  | (_, p), .inl h => if h + p ≤ 2 then some (h, p) else none
+  | (h, _), .inr p => if h + p ≤ 2 then some (h, p) else none
+
+/-- A record sets the text to 2 on a row whose column is 0, and a later record of the call sets the
+column to 1, its run leaving the text it found, which the hold has not folded yet: the judge's law
+over the held record alone holds, the fold of the row's records flips at the plain write, and the
+law over every record of the row fails there, so the plain write is the one refused. -/
+theorem plain_apart :
+    Judges rowStep (0, 0) [(.inl 2, (2, 0))] ∧
+      foldOps rowStep (0, 0) [.inl 2, .inr 1] = none ∧
+      ¬ Judges rowStep (0, 0) [(.inl 2, (2, 0)), (.inr 1, (0, 1))] :=
+  ⟨by simp [Judges, rowStep], by simp [foldOps, rowStep], by simp [Judges, rowStep]⟩
 
 end Ends
 

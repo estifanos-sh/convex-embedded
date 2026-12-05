@@ -816,23 +816,30 @@ Holding:
     folds none of its own records into a held field of that row, logging them for the settle, until
     a fold of the row passes. A record whose run renders a row of a held field it names, a row no
     record of the call inserts (Deferred), commits only on a hold that holds it, and so does every
-    later record of the call that writes a row the call so tried, whose hold at the call's end
-    folds it too: a row's hold is no monotone function of its records (one may grow the row past a
-    document's bytes and a later one shrink it, one may flip on what an earlier one left), so each
-    such record's rows are tried with exactly the records the call commits to them
+    later record of the call that writes any column of a row the call so tried, a plain one too,
+    whose hold at the call's end folds the row beside every column the call's records left in it:
+    a row's hold is no monotone function of its records (one may grow the row past a document's
+    bytes, by a held field or a plain column, and a later one shrink it, one may flip on what an
+    earlier one left), so each such record's rows are tried with exactly the records the call
+    commits to them
     (`lean/Embedded/Snapshot.lean`, `call_holds`, `rendered_tried`; untried, `untried_torn`;
     tried with more than commit, `parted_torn`). The trial is the hold of each such row, every
-    held field of it with the call's records of it and the run's own as authored, in a nested call
-    that throws what it found so it rolls back whole; a field's value crosses from the call to the
+    held field of it with the call's records of it and the run's own as authored, the row measured
+    as the run left it, every column its records wrote counted (no run writes a held field's value
+    into its row, the hold does, so Convex never checked that value beside a later record's plain
+    write), in a nested call that throws what it found so it rolls back whole; a field's value crosses from the call to the
     run once, in the row the run is handed where that row holds it, the trial naming it there. A run of several records makes it once, after
     its records ran and before it ends, with the records it commits, and a trial that does not
     hold throws the run back whole, the call running half as many again; so a call's records share
     its runs and its trials, one a run (`per_run_applies`; a trial a record, re-folding the call's
     earlier records of the row each time, is quadratic in them, `per_record_applies`). A record
-    run alone is tried before its run: first where it inserts a row or names two rows, and
-    otherwise once its run, rendering, throws to ask for it, rolled back with every write it made.
-    A trial that holds runs the record, told so; one that does not ends the call before the
-    record, which its device sends first in its next call. As the call's first, a record whose own
+    run alone is tried before its run, with the record's whole room: first where it inserts a row
+    or names two rows, and otherwise once its run, rendering or writing any column of a row the
+    call tried, throws to ask for it, rolled back with every write it made, naming the tried rows
+    it wrote; those rows alone are tried by its replay, once its run wrote them and before it ends,
+    a trial that does not hold throwing the replay back whole. A trial that holds runs the record,
+    told so; one that does not ends the call before the record, which its device sends first in its
+    next call, its write then meeting the row the hold left as Convex's run meets it. As the call's first, a record whose own
     rows the fold refused is refused whole as the fold refused them (`EMBEDDED_INADMISSIBLE`
     `limitExceeded` past a document's bytes), as Convex refuses a mutation that writes too much;
     and one whose backlog
@@ -856,8 +863,11 @@ Holding:
     record's verdict (`lean/Embedded/Snapshot.lean`, `room_never_flips`). A record whose judge
     corrects it folds at the end other ops than the trial folded, whose verdict does not carry over
     (`authored_apart`); its ops render, on the state the fold reaches before it, the value its run
-    wrote (fields/merge.yaml, Merged, Head), whose checks Convex made of it as a document where the
-    run wrote it, so the fold reaches each run's value in turn and flips none (`judged_holds`).
+    wrote (fields/merge.yaml, Merged, Head). A step's checks are those of the row it leaves, every
+    column beside the field, and a plain write of a later record is a step of the row too: where
+    every record writing the row reaches the row its run left, the fold reaches each in turn and
+    flips none (`judged_holds`), and a plain write whose row would not is tried with the row and
+    refused, as Convex refuses it, not the earlier record its write would flip (`plain_apart`).
     The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
     Versioned); the hold answers a field's folded value only where its digest differs from what the

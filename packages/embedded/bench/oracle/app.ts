@@ -39,7 +39,8 @@
  * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
  * another table, and `lay`: one of them patched by its id unread (the `pins` shape), and `tag`: a
  * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
- * row with a held field (the `whole` shape). Each
+ * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
+ * unread, a write of no collaborative field (the `labeled` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -119,6 +120,7 @@ const schema = defineEmbeddedSchema({
     blocks: v.optional(e.list(v.object({ t: e.text() }))),
     refs: v.optional(e.list(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
     outline: v.optional(e.tree(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
+    label: v.optional(v.string()),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
     key: v.string(),
@@ -169,6 +171,7 @@ const NAMES = [
   "pin",
   "lay",
   "tag",
+  "label",
 ] as const;
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -460,6 +463,13 @@ const notes = {
     handler: async (ctx, { key, id, body }) => {
       await ctx.db.insert("parents", { key, n: 0 });
       await ctx.db.patch("notes", id, { body });
+      return null;
+    },
+  }),
+  label: replicated.mutation({
+    args: { id: v.id("notes"), label: v.string() },
+    handler: async (ctx, { id, label }) => {
+      await ctx.db.patch("notes", id, { label });
       return null;
     },
   }),

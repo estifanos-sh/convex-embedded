@@ -386,7 +386,8 @@ export class Runs {
         }
       } catch (error) {
         if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
-        if (Unjudged.decode(error) !== undefined) throw Unjudged.encode(at);
+        const unjudged = Unjudged.decode(error);
+        if (unjudged !== undefined) throw Unjudged.encode(at, unjudged.rows);
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
         const after = Runs.#writes(await meter.metrics());
@@ -416,7 +417,10 @@ export class Runs {
     if (trying !== undefined && ran > 0 && first !== undefined) {
       const tried = Folds.tried(
         await guarded
-          .runMutation(first.installation.component.chunks.hold, { ...trying, through: ran })
+          .runMutation(first.installation.component.chunks.hold, {
+            ...(await Folds.left(this.ctx, trying)),
+            through: ran,
+          })
           .then(
             () => undefined,
             (error: unknown) => error,

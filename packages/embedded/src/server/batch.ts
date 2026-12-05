@@ -622,6 +622,14 @@ export const replayValidator = () =>
     /** The call tried the hold of the rows of `heads` and it holds them, so a run that renders
      * them commits (docs/spec/fields/log.yaml, Deferred). */
     judged: v.optional(v.literal(true)),
+    /** The rows the call tried the hold of before, past those its trial of the record or run
+     * holds: a run writing any column of one ends before the record, which is tried with it
+     * (docs/spec/fields/log.yaml, Holding). */
+    tried: v.optional(v.array(rowValidator())),
+    /** `chunks.hold`'s trial of the rows a record replayed alone wrote of those its call tried,
+     * which its replay makes once its run wrote them and before it ends, thrown out whole where it
+     * does not hold (docs/spec/fields/log.yaml, Holding). The component checks it. */
+    trial: v.optional(v.any()),
     stood: v.optional(v.array(stoodValidator())),
     /** {@link Reads}: for a record replayed alone, the tables holding a field a record before it
      * named and the rows it was handed besides its own, a read of any other row of those tables

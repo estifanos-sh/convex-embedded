@@ -51,6 +51,7 @@ import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
 import { Overtaken } from "./overtaken";
 import { Unjudged } from "./unjudged";
+import { Trial } from "../component/chunked/trial";
 import { Untried } from "./untried";
 import type { Installation } from "./installation";
 import { Marks } from "./marks";
@@ -194,8 +195,11 @@ export class Call {
    * had not tried the hold of ({@link Unjudged}). */
   readonly #unjudged = new Set<number>();
   /** {@link Holding}: the rows a trial held with the call's records of them, which every later
-   * record writing one is tried with ({@link #judging}). */
-  readonly #tried = new Set<string>();
+   * record writing any column of one is tried with ({@link #judging}). */
+  readonly #tried = new Map<string, { table: string; rowId: string }>();
+  /** {@link Holding}: each record, by its counter, whose run wrote a row the call tried and its
+   * trial did not hold ({@link Unjudged}), with those rows, which its trial holds since. */
+  readonly #touched = new Map<number, { table: string; rowId: string }[]>();
   /** {@link RunsLaw}: the most records the call hands its next run. */
   #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
@@ -519,29 +523,26 @@ export class Call {
         return 0;
       }
       const judging = this.#judging(pushed);
-      if (judging) {
-        const trial = await this.#heads?.trial(
-          [holdingRecord],
-          new Set(this.#unborn(pushed).map((place) => Call.#at(place))),
-          this.#identity,
-        );
-        const tried = trial === undefined ? undefined : await this.#heads?.tried(trial);
-        Transport.why("trial", at, tried?.held === true ? "held" : "unheld");
-        if (tried !== undefined && !tried.held) {
-          await this.#heads?.unrun();
-          if (at > 0) {
-            this.#overtaken = at;
-            return "end";
-          }
-          if (tried.refused === undefined) return await this.#wait(pushed);
-          await this.#refuse(pushed, tried.refused);
-          return 0;
-        }
+      const trying = judging ? this.#trying(pushed) : new Map<string, Miss>();
+      // A trial before the run has the record's whole room, its run's writes not yet live; only
+      // the rows its run wrote of those the call tried need the trial after it, in its replay.
+      const touched = new Set(
+        (this.#touched.get(pushed.counter) ?? []).map((row) => Call.#at(row)),
+      );
+      const ahead = [...trying.keys()].filter((key) => !touched.has(key));
+      if (ahead.length > 0) {
+        const tried = await this.#heads?.trial([holdingRecord], new Set(ahead), this.#identity);
+        const found = tried === undefined ? undefined : await this.#heads?.tried(tried);
+        if (found !== undefined && !found.held) return await this.#unheld(at, pushed, found);
       }
+      const trial =
+        touched.size === 0
+          ? undefined
+          : await this.#heads?.trial([holdingRecord], touched, this.#identity);
       const alone = this.#marks.now();
       const reference = Transport.reference<"mutation">(pushed.functionName);
-      const replayed = Call.#replayed(
-        await this.ctx.runMutation(
+      const thrown = await this.ctx
+        .runMutation(
           reference,
           {
             ...authored,
@@ -578,6 +579,8 @@ export class Call {
                 ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
                 ...(judging || this.#fresh(pushed) ? { judged: true as const } : {}),
+                ...this.#untried(trying),
+                ...(trial === undefined ? {} : { trial }),
                 ...(stood === undefined || stood.length === 0 ? {} : { stood }),
                 ...(withheld.length === 0
                   ? {}
@@ -588,13 +591,22 @@ export class Call {
             }),
           },
           { transactionLimits: limits },
-        ),
-      );
+        )
+        .then(
+          (answer) => ({ answer }),
+          (error: unknown) => {
+            const tried = trial === undefined ? undefined : Trial.decode(error);
+            if (tried === undefined) throw error;
+            return { tried };
+          },
+        );
+      if ("tried" in thrown) return await this.#unheld(at, pushed, thrown.tried);
+      const replayed = Call.#replayed(thrown.answer);
       this.#marks.add("alone", alone);
       this.#counted(began, replayed, pushed);
       Transport.why("record", at, "alone");
       await this.#settled(pushed, replayed, await this.#judged(holdingRecord, replayed));
-      if (judging) for (const place of this.#unborn(pushed)) this.#tried.add(Call.#at(place));
+      for (const [key, row] of trying) this.#tried.set(key, row);
       return 0;
     } catch (error) {
       return await this.#failed(error, at, pushed, shared, failed, fields);
@@ -673,9 +685,9 @@ export class Call {
       return 0;
     }
     this.#bound = Number.POSITIVE_INFINITY;
-    const trying = new Set(
+    const trying = new Map(
       held.flatMap(({ pushed: record }) =>
-        this.#judging(record) ? this.#unborn(record).map((place) => Call.#at(place)) : [],
+        this.#judging(record) ? [...this.#trying(record)] : [],
       ),
     );
     const trial =
@@ -683,7 +695,7 @@ export class Call {
         ? undefined
         : await this.#heads?.trial(
             held.map(({ record }) => record),
-            trying,
+            new Set(trying.keys()),
             this.#identity,
           );
     const reference = Transport.run(Transport.module(pushed.functionName));
@@ -732,6 +744,7 @@ export class Call {
       ...(request.from === undefined ? {} : { from: request.from }),
       written: wrote(),
       ...this.#logs,
+      ...this.#untried(trying),
       woken: woke(),
       named: [],
       numbers: lineages.numbers,
@@ -789,7 +802,7 @@ export class Call {
       ),
     );
     this.#marks.add("run", running);
-    for (const row of trying) this.#tried.add(row);
+    for (const [key, row] of trying) this.#tried.set(key, row);
     this.#reach =
       done.answers.length < records.length
         ? 2 * Math.max(1, done.answers.length)
@@ -868,13 +881,14 @@ export class Call {
     await this.#heads?.unrun();
     const unjudged = Unjudged.decode(error);
     if (unjudged !== undefined) {
-      const record = this.request.records[at + unjudged];
+      const record = this.request.records[at + unjudged.at];
       if (record === undefined || this.#unjudged.has(record.counter))
         throw hostedError("EMBEDDED_INVARIANT", "a record rendered its held rows unjudged twice");
-      Transport.why("unjudged", at, unjudged);
+      Transport.why("unjudged", at, unjudged.at, unjudged.rows.length);
       this.#unjudged.add(record.counter);
+      if (unjudged.rows.length > 0) this.#touched.set(record.counter, unjudged.rows);
       this.#plan.prepared.clear();
-      this.#bound = at + unjudged;
+      this.#bound = at + unjudged.at;
       return -1;
     }
     const untried = Untried.decode(error);
@@ -963,14 +977,17 @@ export class Call {
     return out;
   }
 
-  /** {@link Deferred}, {@link Holding}: whether the call tries the hold of `pushed`'s held rows
-   * before the run that carries it: it names a held field of a row no record of the call inserts,
-   * and its run rendered unjudged once ({@link Unjudged}), its entry says it renders, inserting a
-   * row or naming two rows' collaborative fields, or it writes a row the call tried, whose hold at
-   * the call's end folds it with the records the trial held (`call_holds`). */
+  /** {@link Deferred}, {@link Holding}: whether the call tries the hold of `pushed`'s rows with
+   * the run that carries it: its run wrote any column of a row the call tried ({@link Unjudged}),
+   * whose hold at the call's end folds that row with every column the call's records left in it
+   * (`call_holds`); or it names a held field of a row no record of the call inserts, and its run
+   * rendered unjudged once, its entry says it renders, inserting a row or naming two rows'
+   * collaborative fields, or that row is one the call tried. */
   #judging(pushed: Entry): boolean {
+    if (this.#heads === undefined) return false;
+    if (this.#touched.has(pushed.counter)) return true;
     const held = this.#unborn(pushed);
-    if (this.#heads === undefined || held.length === 0) return false;
+    if (held.length === 0) return false;
     if (
       this.#unjudged.has(pushed.counter) ||
       Inserts.decode(pushed.inserts).length > 0 ||
@@ -981,6 +998,43 @@ export class Call {
       new Set([...pushed.fields, ...held].map(({ table, rowId }) => Call.#at({ table, rowId })))
         .size > 1
     );
+  }
+
+  /** {@link Holding}: the rows a trial of `pushed` holds: its held fields' rows no record of the
+   * call inserts, and the rows the call tried that its run wrote. */
+  #trying(pushed: Entry): Map<string, Miss> {
+    const rows = new Map<string, Miss>();
+    for (const { table, rowId } of [
+      ...this.#unborn(pushed),
+      ...(this.#touched.get(pushed.counter) ?? []),
+    ])
+      rows.set(Call.#at({ table, rowId }), { table, rowId });
+    return rows;
+  }
+
+  /** {@link Holding}: the rows the call tried that a run's trial of `trying` does not hold, which
+   * a record of the run writing any column of one ends it before that record. */
+  #untried(trying: ReadonlyMap<string, Miss>): { tried?: Miss[] } {
+    const tried = [...this.#tried].flatMap(([key, row]) => (trying.has(key) ? [] : [row]));
+    return tried.length === 0 ? {} : { tried };
+  }
+
+  /** {@link Holding}: `pushed`, run alone, whose trial did not hold: the call ends before it, or,
+   * as the call's first, it waits ({@link #wait}) or is refused as the fold refused its rows. */
+  async #unheld(
+    at: number,
+    pushed: Entry,
+    tried: { held: boolean; refused?: Refused },
+  ): Promise<number | "end"> {
+    Transport.why("trial", at, "unheld");
+    await this.#heads?.unrun();
+    if (at > 0) {
+      this.#overtaken = at;
+      return "end";
+    }
+    if (tried.refused === undefined) return await this.#wait(pushed);
+    await this.#refuse(pushed, tried.refused);
+    return 0;
   }
 
   /** {@link Holding}: `pushed`, the call's first, whose rows' hold the trial did not hold and which

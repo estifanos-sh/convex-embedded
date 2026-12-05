@@ -759,6 +759,23 @@ export class Folds {
     );
   }
 
+  /** {@link Holding}: the trial `args` made by a record's replay once its run wrote every column
+   * it writes, thrown out of the replay as the hold threw it where it does not hold, so the replay
+   * rolls back whole and its call reads what the trial found ({@link Trial.decode}). */
+  static async ensure(
+    ctx: Mutation,
+    installation: Pick<Installation, "component">,
+    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+  ): Promise<void> {
+    const thrown = await ctx.runMutation(installation.component.chunks.hold, args).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const { held } = Folds.tried(thrown);
+    Transport.why("tried", 1, held ? "held" : "unheld");
+    if (!held) throw thrown;
+  }
+
   /** {@link Holding}: what a trial found, from what `chunks.hold` threw: every field held, or not,
    * and what it would refuse of the call's own records. */
   static tried(this: void, thrown: unknown): { held: boolean; refused?: Refused } {
@@ -803,6 +820,49 @@ export class Folds {
           if (row === undefined || row === null)
             throw hostedError("EMBEDDED_INVARIANT", "a trial named a row its run was not handed");
           return { ...field, value: valueOf(row, field.name, ensureKind(field.kind)) };
+        }),
+      ),
+    };
+  }
+
+  /** {@link Holding}: `trial` over its rows as the run left them, every column a record of the
+   * run wrote counted: each row's bytes beside its held fields ({@link Folds.#frames}) read again,
+   * and each of its fields' `rest` and frame moved by what they grew, so a later record's plain
+   * write that leaves a held field's row past a document's bytes fails the trial as it would the
+   * hold at the call's end. A row the run deleted, or the trial read none of, stands as it was. */
+  static async left(this: void, ctx: Mutation, trial: HoldArgs): Promise<HoldArgs> {
+    const names = new Map<string, { table: string; rowId: string; names: Set<string> }>();
+    for (const page of trial.fields)
+      for (const { table, rowId, name } of page) {
+        const key = `${table}\u0000${rowId}`;
+        const row = names.get(key) ?? { table, rowId, names: new Set<string>() };
+        row.names.add(name);
+        names.set(key, row);
+      }
+    const bases = new Map<string, number>();
+    for (const [key, { table, rowId, names: held }] of names) {
+      const id = ctx.db.normalizeId(table, rowId);
+      const row = id === null ? null : await ctx.db.get(table, id);
+      if (row === null) continue;
+      const framed: Record<string, unknown> = { ...row };
+      const entries: Record<string, unknown> = { ...recordOf(row.embedded) };
+      for (const name of held) {
+        delete framed[name];
+        delete entries[name];
+      }
+      bases.set(key, DocumentSize.value({ ...framed, embedded: entries }));
+    }
+    return {
+      ...trial,
+      fields: trial.fields.map((page) =>
+        page.map((field) => {
+          const base = bases.get(`${field.table}\u0000${field.rowId}`);
+          const { framed } = field;
+          if (base === undefined || framed === undefined || framed.base === 0) return field;
+          const grown = base - framed.base;
+          return grown === 0
+            ? field
+            : { ...field, rest: field.rest + grown, framed: { ...framed, base } };
         }),
       ),
     };

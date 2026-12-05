@@ -46,6 +46,7 @@ import { Stands } from "./stands";
 import { Missed } from "./missed";
 import { Overtaken } from "./overtaken";
 import { Unjudged } from "./unjudged";
+import { Folds } from "./folds";
 import { Packed } from "./packed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
@@ -160,7 +161,9 @@ export class Replays {
     declared.sealed.ensure(authored);
     const room =
       "replay" in transport
-        ? transport.replay.room
+        ? transport.replay.room === undefined || transport.replay.trial === undefined
+          ? transport.replay.room
+          : transport.replay.room - 1
         : "join" in transport
           ? transport.join.room
           : undefined;
@@ -205,7 +208,13 @@ export class Replays {
       ),
     );
     await stood.restore(guarded.db, true);
-    return replayed;
+    if (replay.trial === undefined) return replayed;
+    await Folds.ensure(
+      guarded,
+      installation,
+      await Folds.left(guarded, Folds.crossed(replay.trial, [])),
+    );
+    return { ...replayed, contexts: replayed.contexts + 1 };
   }
 
   /** {@link ForwardLaw}, {@link Added} */
@@ -482,8 +491,18 @@ export class Replays {
       this.#rendering(capture, verdicts, replay.heads ?? [], run, joined) ||
       unheld.length > 0 ||
       starts.length > 0;
-    if (rendering && replay.judged !== true && (replay.heads?.length ?? 0) > 0)
-      throw Unjudged.encode(0);
+    const tried = new Set((replay.tried ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
+    const wrote =
+      tried.size === 0
+        ? []
+        : [...capture.ledger.rows()].flatMap(({ table, id }) =>
+            tried.has(memberKey(table, id)) ? [{ table, rowId: id }] : [],
+          );
+    if (
+      wrote.length > 0 ||
+      (rendering && replay.judged !== true && (replay.heads?.length ?? 0) > 0)
+    )
+      throw Unjudged.encode(0, wrote);
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);

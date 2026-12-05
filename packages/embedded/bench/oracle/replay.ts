@@ -56,6 +56,7 @@ import {
 } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
+import { LIMITS } from "../../src/lib/limits";
 import { Id, Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -115,6 +116,10 @@ const ADDED = 500_000;
  * record's append over it. */
 const SPANNED = 300_000;
 const LAGGED = 200_000;
+/** The `labeled` shape's held text, which fits a document beside the row's other fields, and its
+ * plain label, which does not fit beside it. */
+const FILLED = LIMITS.documentBytes - 8_000;
+const LABEL = 16_000;
 /** The `wait` shape's two other devices' appends, each on {@link GROWN} characters, which fit a
  * document one at a time and not together. */
 const POISON = 300_000;
@@ -170,7 +175,8 @@ interface Sent {
     | "pin"
     | "lay"
     | "block"
-    | "tag";
+    | "tag"
+    | "label";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -186,6 +192,8 @@ interface Sent {
   readonly clock?: number;
   /** What plain Convex's run of it does to the model's rows. */
   readonly apply: (rows: Map<string, Row>) => void;
+  /** Its answer is its shape's to judge: recorded, never failed on. */
+  readonly asked?: true;
 }
 
 interface LoggedSent {
@@ -4487,6 +4495,176 @@ export class Replay {
     });
   }
 
+  /**
+   * The `labeled` shape (docs/spec/fields/log.yaml, Holding; docs/spec/principles.yaml, NoLoss,
+   * Convex): one call of two records over a row whose held `body` was grown and settled to
+   * {@link GROWN} characters. The first, a `tag`, inserts a `parents` row and sets `body` to
+   * {@link FILLED} characters by the row's id unread, which fit a document beside the row's other
+   * fields; the second, a `label`, sets the row's plain `label` to {@link LABEL} characters, which
+   * beside that body do not. Plain Convex applies the first and refuses the second, whose patch
+   * would leave the row past a document's bytes. A read where the inserted row and the body's
+   * append are not both there or both absent counts under its class, and so does an answer that
+   * refuses the first record or applies the second. Then the same call with a `jot` first, which
+   * writes the body alone and defers its fold, its answers and the row it leaves said.
+   */
+  async labeled(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const count = (where: string, what: string): void => {
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where)) first.set(where, what);
+      };
+      const row = (key: string): Doc => {
+        const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
+        if (doc === undefined) this.#fail("lost", `the labeled row ${key} is gone`);
+        return doc;
+      };
+      const shown = (key: string): string => {
+        const doc = row(key);
+        const body = Values.text(Registry.value(doc.body ?? ""));
+        const label = Values.text(Registry.value(doc.label ?? ""));
+        return `body ${body.length} characters (${body.includes("b") ? "appended" : "unappended"}), label ${label.length}`;
+      };
+      const settle = async (read: (where: string) => void): Promise<void> => {
+        for (let runs = 0; ; runs += 1) {
+          if (runs >= JOBS) this.#fail("threw", `the labeled row's settle ran ${JOBS} jobs`);
+          const before = this.#registry.job;
+          const failed = await this.#registry.step();
+          if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+          if (this.#registry.job === before) break;
+          read(`after job ${(this.#registry.last ?? "").split(":").pop() ?? ""}`);
+        }
+      };
+      const grown = async (): Promise<{ key: string; id: string; viewed: string }> => {
+        const key = this.#key();
+        const local = this.#local();
+        this.#counter += 1;
+        await this.#push([
+          this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+            rows.set(key, { ...EMPTY, key });
+          }),
+        ]);
+        await this.#settle();
+        await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+        await this.#settle();
+        const id = this.#ids.get(key);
+        if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+        const viewed = await this.#view(key, "body", new Map(), new Map());
+        return { key, id, viewed: Values.text(await viewed.field.render()) };
+      };
+      const label = (key: string, id: string): Sent => {
+        this.#counter += 1;
+        return {
+          ...this.#sent(
+            "label",
+            { id, label: "l".repeat(LABEL) },
+            this.#counter,
+            key,
+            false,
+            [],
+            undefined,
+            () => undefined,
+          ),
+          asked: true,
+        };
+      };
+      // The shape judges the call's answers itself; the model takes the body the row was left.
+      const kept = (key: string): void => {
+        const modeled = this.#model.get(key);
+        if (modeled !== undefined)
+          this.#model.set(key, {
+            ...modeled,
+            body: Values.text(Registry.value(row(key).body ?? "")),
+          });
+      };
+      const answered = (counter: number): string => this.#answers.get(counter) ?? "none";
+      const applied = (counter: number): boolean =>
+        ["merge", "head", "none"].includes(answered(counter).split(" ")[0] ?? "");
+      try {
+        await this.#guard(async () => {
+          const { key, id, viewed } = await grown();
+          const inserted = this.#key();
+          const read = (where: string): void => {
+            const there = [
+              this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
+              Values.text(Registry.value(row(key).body ?? "")).includes("b"),
+            ];
+            reads += 1;
+            if (there[0] !== there[1])
+              count(where, `inserted ${there[0]}, the held text's append ${there[1]}`);
+          };
+          const value = `${viewed}${"b".repeat(FILLED - viewed.length)}`;
+          const viewing = await this.#view(key, "body", new Map(), new Map());
+          const parent = this.#local(App.PARENTS);
+          this.#counter += 1;
+          const tag: Sent = {
+            ...this.#sent(
+              "tag",
+              { key: inserted, id, body: value },
+              this.#counter,
+              inserted,
+              false,
+              [{ ...(await this.#held(viewing, "body", value, this.#counter)), argument: "body" }],
+              parent,
+              () => undefined,
+            ),
+            asked: true,
+          };
+          const labeling = label(key, id);
+          for (let left: Sent[] = [tag, labeling]; left.length > 0;) {
+            left = left.slice((await this.#push(left)).answered);
+            read(`after a push of ${left.length} record(s) left`);
+          }
+          const answers = `tag #${tag.counter} answered ${answered(tag.counter)}, label #${labeling.counter} answered ${answered(labeling.counter)}`;
+          this.#say(`tag then label: ${answers}; the row ${shown(key)}`);
+          await settle(read);
+          read("settled");
+          this.#say(`tag then label settled: the row ${shown(key)}`);
+          kept(key);
+          if (!applied(tag.counter) || applied(labeling.counter))
+            count(
+              "answered apart from plain Convex",
+              `${answers}, where plain Convex applies the tag and refuses the label`,
+            );
+        });
+        await this.#guard(async () => {
+          const { key, id, viewed } = await grown();
+          const value = `${viewed}${"b".repeat(FILLED - viewed.length)}`;
+          const viewing = await this.#view(key, "body", new Map(), new Map());
+          this.#counter += 1;
+          const jot: Sent = {
+            ...this.#sent(
+              "jot",
+              { id, body: value },
+              this.#counter,
+              key,
+              false,
+              [{ ...(await this.#held(viewing, "body", value, this.#counter)), argument: "body" }],
+              undefined,
+              () => undefined,
+            ),
+            asked: true,
+          };
+          const labeling = label(key, id);
+          for (let left: Sent[] = [jot, labeling]; left.length > 0;)
+            left = left.slice((await this.#push(left)).answered);
+          this.#say(
+            `jot then label: jot #${jot.counter} answered ${answered(jot.counter)}, label #${labeling.counter} answered ${answered(labeling.counter)}; the row ${shown(key)}`,
+          );
+          await settle(() => undefined);
+          this.#say(`jot then label settled: the row ${shown(key)}`);
+          kept(key);
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
    * viewed as the deployment settled it. */
   async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
@@ -5037,6 +5215,7 @@ export class Replay {
       record.name === "jot" ||
       record.name === "span" ||
       record.name === "tag" ||
+      record.name === "label" ||
       record.name === "parent" ||
       record.name === "pin" ||
       record.name === "lay"
@@ -5142,6 +5321,7 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
+    if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,
       Paged.decode(

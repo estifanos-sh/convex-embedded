@@ -909,7 +909,15 @@ class Tears {
   readonly failed = new Map<string, number[]>();
 
   constructor(
-    private readonly name: "torn" | "cut" | "pair" | "beyond" | "reads" | "pins" | "whole" = "torn",
+    private readonly name:
+      | "torn"
+      | "cut"
+      | "pair"
+      | "beyond"
+      | "reads"
+      | "pins"
+      | "whole"
+      | "labeled" = "torn",
   ) {}
 
   add(seed: number, ran: Torn): void {
@@ -1042,7 +1050,8 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "beyond" ||
     args[0] === "reads" ||
     args[0] === "pins" ||
-    args[0] === "whole"
+    args[0] === "whole" ||
+    args[0] === "labeled"
   ) {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
@@ -1059,7 +1068,9 @@ const main = async (args: readonly string[]): Promise<number> => {
                 ? await replay.pins()
                 : args[0] === "whole"
                   ? await replay.whole()
-                  : await replay.torn();
+                  : args[0] === "labeled"
+                    ? await replay.labeled()
+                    : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1132,6 +1143,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   pinning.add(from, await new Replay(from).pins());
   const wholes = new Tears("whole");
   wholes.add(from, await new Replay(from).whole());
+  const labels = new Tears("labeled");
+  labels.add(from, await new Replay(from).labeled());
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
     cuts.add(seed, await new Replay(seed).cut());
@@ -1195,6 +1208,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...read.lines,
     ...pinning.lines,
     ...wholes.lines,
+    ...labels.lines,
   ])
     process.stdout.write(`${line}\n`);
   const carried = await carry();
@@ -1227,6 +1241,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !read.red &&
     !pinning.red &&
     !wholes.red &&
+    !labels.red &&
     carried &&
     rerun &&
     behinds &&
