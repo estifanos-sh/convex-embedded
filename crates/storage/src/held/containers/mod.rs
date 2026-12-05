@@ -962,6 +962,10 @@ pub struct Containers {
     /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
     /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
     shown_at: Option<u64>,
+    /// docs/spec/fields/base.yaml, Restart: the store's landing token of its last landing past
+    /// its own calls, kept in its store, and the one its store held when it was read in.
+    token: u64,
+    opened: u64,
     retained: BTreeMap<u64, Landed>,
     /// The last call's base, for its client's next call past the same version.
     kept: Option<Box<Kept>>,
@@ -986,11 +990,12 @@ pub struct Containers {
     /// (docs/spec/mutations/revisions.yaml, Shown).
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
-    /// Whether the field's raw value changed, whether its writers did, and whether the sequence
-    /// its document shows did.
+    /// Whether the field's raw value changed, whether its writers did, whether the sequence its
+    /// document shows did, and whether the token of its last landing did.
     unsaved_raw: bool,
     unsaved_owners: bool,
     unsaved_shown: bool,
+    unsaved_token: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
@@ -1121,6 +1126,8 @@ impl Containers {
             windowed: std::cell::Cell::new(0),
             sequence: 0,
             shown_at: None,
+            token: 0,
+            opened: 0,
             retained: BTreeMap::new(),
             kept: None,
             acks: BTreeMap::new(),
@@ -1138,6 +1145,7 @@ impl Containers {
             unsaved_raw: false,
             unsaved_owners: false,
             unsaved_shown: false,
+            unsaved_token: false,
             paged: Paged::default(),
         })
     }

@@ -284,10 +284,22 @@ impl Holds {
     }
 
     /// The field's own sequence at the store's token `handed`: none of its landings past it, and
-    /// the one it reopened at for a token before its first landing since
+    /// the one it reopened at for a token before its first landing since; none for a token before
+    /// the last landing its store held when it was read in, a state the field no longer holds
     /// (docs/spec/fields/base.yaml, Restart).
     #[must_use]
-    pub fn version(&self, name: &str, handed: Option<u64>) -> u64 {
+    pub fn version(&self, name: &str, handed: Option<u64>) -> Option<u64> {
+        let older = self
+            .fields
+            .get(name)
+            .zip(handed)
+            .is_some_and(|(field, handed)| handed < field.opened());
+        (!older).then(|| self.sequence_at(name, handed))
+    }
+
+    /// The field's own sequence at the store's token `handed`, the one it reopened at for any
+    /// token before its first landing since.
+    fn sequence_at(&self, name: &str, handed: Option<u64>) -> u64 {
         let Some(field) = self.fields.get(name) else {
             return 0;
         };
@@ -306,12 +318,12 @@ impl Holds {
     /// The sequence a write of the field `name` is diffed at, its own at the store's token
     /// `handed` or as its document shows it, whichever is earlier
     /// (docs/spec/fields/base.yaml, Landed), and the sequence its document shows while its view
-    /// waits filed unrendered.
+    /// waits filed unrendered; none for a token [`Holds::version`] reads none at.
     #[must_use]
-    pub fn based(&self, name: &str, handed: Option<u64>) -> (u64, Option<u64>) {
-        let version = self.version(name, handed);
+    pub fn based(&self, name: &str, handed: Option<u64>) -> Option<(u64, Option<u64>)> {
+        let version = self.version(name, handed)?;
         let shown = self.fields.get(name).and_then(Field::shown_at);
-        (shown.map_or(version, |shown| version.min(shown)), shown)
+        Some((shown.map_or(version, |shown| version.min(shown)), shown))
     }
 
     /// The fields `names` keep no landing below the floor: the device acknowledges each under one
@@ -319,7 +331,7 @@ impl Holds {
     /// tokens and one floor covers them all.
     fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
         for name in names {
-            let version = self.floor.map(|floor| self.version(name, Some(floor)));
+            let version = self.floor.map(|floor| self.sequence_at(name, Some(floor)));
             let Some(field) = self.fields.get_mut(*name) else {
                 continue;
             };
@@ -512,11 +524,14 @@ impl Txn<'_> {
         Ok((held, logged))
     }
 
-    /// Each held field of `before` whose sequence moved takes the store's next landing token.
+    /// Each held field of `before` whose sequence moved takes the store's next landing token,
+    /// which it keeps as its last landing's where the move is `head`'s, not only its own calls'
+    /// (docs/spec/fields/base.yaml, Restart).
     fn held_landed(
         &self,
         holds: &mut Holds,
         before: &BTreeMap<String, u64>,
+        head: bool,
     ) -> Result<(), StorageError> {
         let moved: Vec<(String, u64)> = before
             .iter()
@@ -527,6 +542,9 @@ impl Txn<'_> {
             .collect();
         for (name, sequence) in moved {
             let token = self.fields_landed_next()?;
+            if head && let Some(field) = holds.fields.get_mut(&name) {
+                field.landed_at(token);
+            }
             holds
                 .landings
                 .entry(name)
@@ -554,6 +572,32 @@ impl Txn<'_> {
                 rendered.push((place, shown));
             }
         }
+        Ok(())
+    }
+
+    /// The held field `name`, of the row `row` of `table`, the store holds no state of: its seed
+    /// of the row's value as the batch found it.
+    fn held_seeded(
+        &self,
+        holds: &mut Holds,
+        name: &str,
+        (table, row, field): (&str, &str, &str),
+    ) -> Result<(), StorageError> {
+        let kind = self.fields_kind(table, field)?;
+        let seed = self
+            .doc_before(table, row)?
+            .and_then(|mut doc| doc.remove(field));
+        holds
+            .fields
+            .insert(name.to_owned(), Field::seed(&kind, seed.as_ref(), name)?);
+        holds.places.insert(
+            name.to_owned(),
+            HeldPlace {
+                table: table.to_owned(),
+                row: row.to_owned(),
+                name: field.to_owned(),
+            },
+        );
         Ok(())
     }
 
@@ -594,21 +638,7 @@ impl Txn<'_> {
             }
             let name = super::reference(&table, &document_id, &field);
             if !holds.fields.contains_key(&name) {
-                let kind = self.fields_kind(&table, &field)?;
-                let seed = self
-                    .doc_before(&table, &document_id)?
-                    .and_then(|mut doc| doc.remove(&field));
-                holds
-                    .fields
-                    .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
-                holds.places.insert(
-                    name.clone(),
-                    HeldPlace {
-                        table: table.clone(),
-                        row: document_id.clone(),
-                        name: field.clone(),
-                    },
-                );
+                self.held_seeded(&mut holds, &name, (&table, &document_id, &field))?;
             }
             if !before.contains_key(&name) {
                 holds.touch(&name);
@@ -616,7 +646,10 @@ impl Txn<'_> {
                 before.insert(name.clone(), sequence);
             }
             let argument = argument(args, declared, &value);
-            let (version, at) = holds.based(&name, argument.and(handed));
+            let Some((version, at)) = holds.based(&name, argument.and(handed)) else {
+                holds.unwrite(&written)?;
+                return Err(super::fields::pending(&table, &document_id, &field));
+            };
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
@@ -671,7 +704,7 @@ impl Txn<'_> {
                 }
             }
         }
-        self.held_landed(&mut holds, &before)?;
+        self.held_landed(&mut holds, &before, mutation.is_none())?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         self.held_flush(&mut holds, before.keys())?;
         drop(holds);
@@ -755,7 +788,7 @@ impl Txn<'_> {
         holds.showing(&before)?;
         holds.rejected.clear();
         let shown = work(&mut holds)?;
-        self.held_landed(&mut holds, &before)?;
+        self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let moved = match shown {
             Some(shown) => holds.moved(

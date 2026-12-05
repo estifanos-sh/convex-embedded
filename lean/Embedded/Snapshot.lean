@@ -1671,6 +1671,57 @@ def Stored.base (k : Stored) (own : List Nat) : Nat → Bool :=
 theorem reopen_kept (k : Stored) (own : List Nat) :
     Stored.base { ls := k.ls, shown := k.shown } own = k.base own := rfl
 
+/-! ### A token handed before the reopen (lane wstaletoken)
+
+A landing a client was handed is the store's token, which outlasts the reopen; the field's landings
+of the last open took tokens `ts`, rising. The token `T` names the state through the landings at or
+before it (`named`). A reopen knows no token below the one it reads back, so reading every token
+before the field's first landing since as the sequence it reopened at diffs a write from an older
+token at the head: the write takes out what the landings past `T` added (`reopened_drops`), a lost
+update of a set, map or list; a count's write is the handler's own value and names no token.
+
+- Option a, the store keeps each landing's token with the landing, recovers `named ts T` only for a
+  token past the oldest landing it keeps: a token the client holds across the reopen has no bound
+  below, so it would keep every landing of the field for good, a write on each landing and none
+  ever reclaimed.
+- Option b, taken: the store keeps the token of the field's last landing `k`, in an entry of its
+  own written as it changes, with its sequence.
+  A token at or past `k` names the sequence it reopened at exactly (`resolve_exact`), which
+  `based_keeps` holds (P5); one before it names a state the device no longer holds, and the write
+  is refused `EMBEDDED_PENDING` as a trailing head's is (`resolve_older`): online the deployment
+  runs the call, offline the client writes again from a fresh read, and no document shows a state
+  it was not (P4).
+-/
+
+/-- The state a token names: the landings at or before it. -/
+def named (ts : List Nat) (T : Nat) : Nat := (ts.filter (· ≤ T)).length
+
+/-- What the reopen reads for the token `T`: the sequence `s` it reopened at, for a token at or
+past the token `k` of its last landing; none before it. -/
+def resolve (k s T : Nat) : Option Nat := if k ≤ T then some s else none
+
+theorem resolve_exact (ts : List Nat) (k T v : Nat) (last : ∀ t ∈ ts, t ≤ k)
+    (h : resolve k ts.length T = some v) : v = named ts T := by
+  unfold resolve at h
+  split at h
+  · rename_i hk
+    injection h with h
+    subst h
+    have all : ts.filter (· ≤ T) = ts :=
+      List.filter_eq_self.mpr (fun t ht => decide_eq_true (Nat.le_trans (last t ht) hk))
+    simp [named, all]
+  · contradiction
+
+theorem resolve_older (k s T : Nat) (h : T < k) : resolve k s T = none := by
+  simp [resolve, Nat.not_le.mpr h]
+
+/-- A landing at token 5 adds 2; the client was handed token 3 and writes 3 over the empty field.
+Read at the sequence the field reopened at, the write takes 2 out; the kept token refuses it. -/
+theorem reopened_drops :
+    named [5] 3 = 0 ∧
+      applied (holding [2] [] 1) (holding [2] [] 1) (wrote [2] [] 0 3) 2 = false ∧
+      resolve 5 1 3 = none := by decide
+
 end Reopen
 
 end Embedded.Snapshot

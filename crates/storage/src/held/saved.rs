@@ -77,6 +77,8 @@ pub struct Saved {
     pub origin: Option<u128>,
     pub sequence: u64,
     /// docs/spec/fields/base.yaml, Restart
+    pub token: u64,
+    /// docs/spec/fields/base.yaml, Restart
     pub shown: Option<u64>,
     pub landings: Vec<Landing>,
 }
@@ -342,6 +344,7 @@ impl Chars {
             raw: self.raw.as_deref().cloned(),
             origin: self.origin,
             sequence: self.sequence,
+            token: self.token,
             shown: self.shown_at,
             landings: self
                 .arrived
@@ -421,8 +424,11 @@ impl Chars {
         }
         field.sequence = saved.sequence;
         field.shown_at = saved.shown;
+        (field.token, field.opened) = (saved.token, saved.token);
         field.arrive(&saved.landings)?;
-        field.unsaved.stored(field.counter, field.shown_at);
+        field
+            .unsaved
+            .stored(field.counter, field.shown_at, field.token);
         Ok(field)
     }
 

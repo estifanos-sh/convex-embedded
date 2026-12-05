@@ -3,7 +3,7 @@
 use crate::error::StorageError;
 use crate::held::flush::{
     Doc, Flush, Stored, Writing, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
-    unlaid, unmapped, unshape,
+    token_doc, token_of, unlaid, unmapped, unshape,
 };
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
@@ -284,6 +284,20 @@ impl Containers {
         self.collect();
     }
 
+    /// docs/spec/fields/base.yaml, Restart: the token of its last landing its store held when it
+    /// was read in.
+    #[must_use]
+    pub const fn opened(&self) -> u64 {
+        self.opened
+    }
+
+    /// docs/spec/fields/base.yaml, Restart: it landed past its own calls at the store's token
+    /// `token`, which its store keeps.
+    pub fn landed_at(&mut self, token: u64) {
+        self.unsaved_token |= self.token != token;
+        self.token = token;
+    }
+
     /// The landings kept for a client behind the floor.
     #[must_use]
     pub fn trailing(&self) -> usize {
@@ -328,6 +342,7 @@ impl Containers {
             && !self.unsaved_raw
             && !self.unsaved_owners
             && !self.unsaved_shown
+            && !self.unsaved_token
             && self.seed != Seed::Stood
     }
 
@@ -400,7 +415,8 @@ impl Containers {
                 | Doc::Directory
                 | Doc::Raw
                 | Doc::Landing
-                | Doc::Shown => {
+                | Doc::Shown
+                | Doc::Token => {
                     vec![(doc, number, None)]
                 }
             };
@@ -435,13 +451,16 @@ impl Containers {
         Ok(flush)
     }
 
-    /// docs/spec/mutations/revisions.yaml, Shown: the state its document shows where it changed,
-    /// each landing past the first own record pending, or past that state
+    /// docs/spec/mutations/revisions.yaml, Shown: the state its document shows and the token of
+    /// its last landing where they changed, each landing past the first own record pending, or past that state
     /// (docs/spec/fields/base.yaml, Restart), that changed since the last flush written, and each
     /// its store holds past neither any more taken out.
     fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
         if std::mem::take(&mut self.unsaved_shown) {
             flush.docs.push(shown_doc(self.shown_at));
+        }
+        if std::mem::take(&mut self.unsaved_token) {
+            flush.docs.push(token_doc(self.token));
         }
         let first = self
             .records
@@ -484,8 +503,7 @@ impl Containers {
         let mut field = Self::empty(kind)?;
         field.own = writing.own;
         field.writes(&writing.owners, writing.members);
-        field.counter = writing.counter;
-        field.offs = writing.offs;
+        (field.counter, field.offs) = (writing.counter, writing.offs);
         field.sequence = writing.sequence;
         field.origin = writing.origin.map(|digest| Origin {
             digest,
@@ -541,6 +559,7 @@ impl Containers {
                     field.stored_landings.insert(u64::from(*number));
                 }
                 Doc::Shown => field.shown_at = Some(shown_of(bytes)?),
+                Doc::Token => (field.token, field.opened) = (token_of(bytes)?, token_of(bytes)?),
                 Doc::Raw => field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?)),
                 Doc::Slots => {
                     docs.slots

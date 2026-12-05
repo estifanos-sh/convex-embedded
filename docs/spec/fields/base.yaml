@@ -93,19 +93,28 @@ Restart:
     A held field's own sequence, the version its landings and a call's base are read at, counts the
     landings it took, and its store keeps it: a reopen restores it with the field, each landing its
     store kept and each record pending. A landing a client was handed is the store's token, which
-    outlasts the reopen, and names a version only through the landings of this open: a token before
-    the field's first landing since the reopen, one handed before the reopen among them, reads the
-    sequence the field reopened at, the field as it reopened, and the window of its call holds the
-    landings since, never fewer. It never reads a version before a landing the store kept, for a
-    write diffed there would author that landing's change again (a count's increment). A version is
+    outlasts the reopen (a page's client keeps the last it was handed across a tab's failover, and
+    a call it made moves to the next worker as it was: runtime/tabs.yaml, Failover), and names a
+    version only through the landings of this open: a token before the field's first landing since
+    the reopen, one handed before the reopen among them, reads the sequence the field reopened at,
+    the field as it reopened, and the window of its call holds the landings since, never fewer. It
+    never reads a version before a landing the store kept, for a write diffed there would author
+    that landing's change again (a count's increment). The store keeps with the field the token of
+    its last landing past the device's own calls, and a token before the one it held when the
+    field was read in names a state the device no longer holds: a declared write from it is
+    refused `EMBEDDED_PENDING` (errors/codes.yaml, Pending), as a trailing head's is (Trailing), so
+    online the deployment runs the call and offline its client writes again from a fresh read;
+    diffed at the sequence the field reopened at, a set's, map's or list's write would take out what
+    the landings past that token added, a lost update. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its
     own written as it changes, with every landing past it, for that document outlasts the reopen and
     a write of it diffs against the state it shows (fields/merge.yaml, Holds); a reopen that forgot
     it would diff the write at the head and take out what the filed transition added
-    (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`).
-  from: [Landed, principles.Deterministic, principles.NoLoss]
+    (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`,
+    `resolve_exact`, `resolve_older`, `reopened_drops`).
+  from: [Landed, Trailing, principles.Deterministic, principles.NoLoss]
 
 Shown:
   rule: >-

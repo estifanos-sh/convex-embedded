@@ -1337,6 +1337,10 @@ pub(super) struct Held {
     /// it, and the other writer's landings kept past the device's own pending record.
     pub stale: u64,
     pub stale_landings: u64,
+    /// The older cases, by the held field's kind in `HELD`: a set, map or list written after a
+    /// reopen by a client handed a token before another writer's landings, and those landings.
+    pub older: [u64; 3],
+    pub older_landings: u64,
 }
 
 impl Held {
@@ -1359,11 +1363,15 @@ impl Held {
         self.reopened_pending += other.reopened_pending;
         self.stale += other.stale;
         self.stale_landings += other.stale_landings;
+        for (older, other) in self.older.iter_mut().zip(other.older) {
+            *older += other;
+        }
+        self.older_landings += other.older_landings;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart); {} counts written after a reopen from a token handed before it, over an own record pending and {} landings of another writer's kept past it, adding one increment and none of theirs again (base.yaml, Restart)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart); {} counts written after a reopen from a token handed before it, over an own record pending and {} landings of another writer's kept past it, adding one increment and none of theirs again (base.yaml, Restart); {} written after a reopen from a token handed before {} landings of another writer's (set {}, map {}, list {}), each refused EMBEDDED_PENDING and every landed member kept (base.yaml, Restart)",
             self.cases,
             self.reads,
             self.rounds,
@@ -1385,7 +1393,12 @@ impl Held {
             self.reopened[3],
             self.reopened_pending,
             self.stale,
-            self.stale_landings
+            self.stale_landings,
+            self.older.iter().sum::<u64>(),
+            self.older_landings,
+            self.older[0],
+            self.older[1],
+            self.older[2]
         )
     }
 }
@@ -1581,7 +1594,7 @@ fn closed(world: &mut World, note: &mut Note, random: &mut Random, counted: &mut
 }
 
 /// Seed `seed`'s note of two logged fields and a held one: what it counted, and its failure.
-/// `reopened` runs only the based case whose store reopens between the filing and the write.
+/// `reopened` runs only the cases whose store reopens before the write.
 pub(super) fn held(seed: u32, reopened: bool) -> (Held, Option<String>) {
     let dir = std::env::temp_dir()
         .join("device-harness")
@@ -1598,15 +1611,21 @@ pub(super) fn held(seed: u32, reopened: bool) -> (Held, Option<String>) {
     if let Err(error) = std::fs::create_dir_all(&stale) {
         return (counted, Some(format!("row held: threw {error}")));
     }
+    let older = dir.join("older");
+    if let Err(error) = std::fs::create_dir_all(&older) {
+        return (counted, Some(format!("row held: threw {error}")));
+    }
     let failed = if reopened {
         based_case(&reopen, seed, &mut counted, true)
             .and_then(|()| stale_case(&stale, seed, &mut counted))
+            .and_then(|()| older_case(&older, seed, &mut counted))
             .err()
     } else {
         held_case(&dir, seed, &mut counted)
             .and_then(|()| based_case(&based, seed, &mut counted, false))
             .and_then(|()| based_case(&reopen, seed, &mut counted, true))
             .and_then(|()| stale_case(&stale, seed, &mut counted))
+            .and_then(|()| older_case(&older, seed, &mut counted))
             .err()
     };
     std::fs::remove_dir_all(&dir).ok();
@@ -1623,53 +1642,12 @@ fn stale_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
     let which = 3;
     let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
     let landings = 1 + random.below(3);
-    let mut note = Note::new(dir, seed, shape)?;
+    let (mut note, name) = held_note(dir, seed, shape, which)?;
     let (field, ..) = HELD[which];
-    note.paged_with(field, held_first(which))?;
-    let (table, row, _) = note.place();
-    let name = storage::reference(&table, &row, field);
-    note.store
-        .fields()
-        .held(std::slice::from_ref(&name), |holds| {
-            let mut held =
-                storage::held::Field::seed(&held_kind(which), Some(&held_first(which)), &name)?;
-            held.started();
-            holds.fields.insert(name.clone(), held);
-            holds.places.insert(
-                name.clone(),
-                storage::HeldPlace {
-                    table: table.clone(),
-                    row: row.clone(),
-                    name: field.to_owned(),
-                },
-            );
-            Ok(())
-        })
-        .map_err(|error| error.to_string())?;
     note.put_held(field, held_added(which, &note.field_of(field)?, PENDING))?;
     let mut members = vec![PENDING];
     for _ in 0..landings {
-        note.store
-            .fields()
-            .held(std::slice::from_ref(&name), |holds| {
-                let held = holds
-                    .fields
-                    .get_mut(&name)
-                    .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?;
-                let theirs = held_added(which, &held.read()?, THEIRS);
-                let sequence = held.sequence();
-                let record = held.write(
-                    &theirs,
-                    sequence,
-                    (7, storage::held::Mutation::default()),
-                    &mut || Ok(true),
-                )?;
-                if let Some(record) = record {
-                    held.fold(record)?;
-                }
-                Ok(())
-            })
-            .map_err(|error| error.to_string())?;
+        held_land(&note, &name, which, THEIRS)?;
         members.push(THEIRS);
     }
     let shown = note.field_of(field)?;
@@ -1713,6 +1691,172 @@ fn stale_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
     counted.stale_landings += u64::try_from(landings).unwrap_or(u64::MAX);
     Ok(())
 }
+
+/// Seed `seed`'s older case alone: what it counted, and its failure.
+pub(super) fn older(seed: u32) -> (Held, Option<String>) {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-older-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let mut counted = Held::default();
+    let failed = std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("row held: threw {error}"))
+        .and_then(|()| older_case(&dir, seed, &mut counted))
+        .err();
+    std::fs::remove_dir_all(&dir).ok();
+    (counted, failed)
+}
+
+/// docs/spec/fields/base.yaml, Restart: a held set, map or list with a record of the device's own
+/// pending, which a client reads at the store's landing token; one to three transitions of another
+/// writer then land through the store, each taking a token past it, and the store reopens. The
+/// client writes the field from the document it read, the value its declared argument: the token
+/// names a state before the landings the field reopened past, which the device no longer holds,
+/// so the write is refused `EMBEDDED_PENDING` and every member the landings added stays. Diffed
+/// at the sequence the field reopened at, it would take them out, a lost update.
+fn older_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
+    let mut random = Random::new(seed ^ 0x6f6c_6472);
+    let which = random.below(3) % 3;
+    let shape = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
+    let landings = 1 + random.below(3);
+    let (mut note, name) = held_note(dir, seed, shape, which)?;
+    let (field, ..) = HELD[which];
+    note.put_held(field, held_added(which, &note.field_of(field)?, PENDING))?;
+    let read = note.field_of(field)?;
+    let handed = note
+        .store
+        .fields()
+        .landed()
+        .map_err(|error| error.to_string())?;
+    let mut members = vec![PENDING];
+    for theirs in THEIRS_EACH.iter().copied().take(landings) {
+        held_land(&note, &name, which, theirs)?;
+        members.push(theirs);
+    }
+    let landed = note
+        .store
+        .fields()
+        .landed()
+        .map_err(|error| error.to_string())?;
+    if landed < handed + u64::try_from(landings).unwrap_or(u64::MAX) {
+        return Err(format!(
+            "row held: the older case's {landings} landings took the store's tokens {handed} to \
+             {landed}, not one each"
+        ));
+    }
+    let shown = note.field_of(field)?;
+    if !held_holds(which, &shown, &members) {
+        return Err(format!(
+            "row held: the older case's `{field}` shows {shown:?} before the reopen, not {members:?}"
+        ));
+    }
+    note = note.reopened()?;
+    let written = note.put_held_at(
+        field,
+        held_added(which, &read, MINE),
+        (Some(handed), "members"),
+    );
+    let (view, _) = note
+        .store
+        .fields()
+        .held(&[], |holds| {
+            holds
+                .fields
+                .get_mut(&name)
+                .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?
+                .read()
+        })
+        .map_err(|error| error.to_string())?;
+    if !held_holds(which, &view, &members) {
+        return Err(format!(
+            "row held: `{field}`'s view is {view:?} after a write from a token handed before \
+             {landings} landings the field reopened past, not {members:?}: diffed at the sequence \
+             it reopened at, the write took out what those landings added, a lost update \
+             (docs/spec/fields/base.yaml, Restart)"
+        ));
+    }
+    match written {
+        Err(refused) if refused.contains(PENDING_TEXT) => {}
+        Err(refused) => {
+            return Err(format!(
+                "row held: the older case's write threw {refused}, not EMBEDDED_PENDING"
+            ));
+        }
+        Ok(()) => {
+            return Err(format!(
+                "row held: the older case's write from a token before the landings `{field}` \
+                 reopened past committed, not refused EMBEDDED_PENDING"
+            ));
+        }
+    }
+    if let Some(older) = counted.older.get_mut(which) {
+        *older += 1;
+    }
+    counted.older_landings += u64::try_from(landings).unwrap_or(u64::MAX);
+    Ok(())
+}
+
+/// Seed `seed`'s note whose held field at `which` the store holds started at its first value:
+/// the note, and the field's reference.
+fn held_note(dir: &Path, seed: u32, shape: Shape, which: usize) -> Out<(Note, String)> {
+    let note = Note::new(dir, seed, shape)?;
+    let (field, ..) = HELD[which];
+    note.paged_with(field, held_first(which))?;
+    let (table, row, _) = note.place();
+    let name = storage::reference(&table, &row, field);
+    note.store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            let mut held =
+                storage::held::Field::seed(&held_kind(which), Some(&held_first(which)), &name)?;
+            held.started();
+            holds.fields.insert(name.clone(), held);
+            holds.places.insert(
+                name.clone(),
+                storage::HeldPlace {
+                    table: table.clone(),
+                    row: row.clone(),
+                    name: field.to_owned(),
+                },
+            );
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((note, name))
+}
+
+/// Another writer's transition lands in the held field `name` through the store, taking its next
+/// landing token: its record putting `member` in, folded into the head.
+fn held_land(note: &Note, name: &str, which: usize, member: &str) -> Out<()> {
+    note.store
+        .fields()
+        .held(&[name.to_owned()], |holds| {
+            let held = holds
+                .fields
+                .get_mut(name)
+                .ok_or_else(|| storage::StorageError::Invariant("the held field".to_owned()))?;
+            let added = held_added(which, &held.read()?, member);
+            let sequence = held.sequence();
+            let record = held.write(
+                &added,
+                sequence,
+                (7, storage::held::Mutation::default()),
+                &mut || Ok(true),
+            )?;
+            if let Some(record) = record {
+                held.fold(record)?;
+            }
+            Ok(())
+        })
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// Each member another writer's landing adds in the older case, one a landing.
+const THEIRS_EACH: [&str; 3] = ["b", "d", "e"];
+
+/// What a held write refused `EMBEDDED_PENDING` throws with (`StorageError::Pending`).
+const PENDING_TEXT: &str = "is not held on this device";
 
 /// The member the other writer's transition adds, which the row keeps filed unrendered.
 const THEIRS: &str = "b";

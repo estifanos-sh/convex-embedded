@@ -155,6 +155,10 @@ pub struct Chars {
     /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
     /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
     pub shown_at: Option<u64>,
+    /// docs/spec/fields/base.yaml, Restart: the store's landing token of its last landing past
+    /// its own calls, kept in its store, and the one its store held when it was read in.
+    pub token: u64,
+    pub opened: u64,
     /// docs/spec/mutations/revisions.yaml, Shown: each pending record's image, kept when a record
     /// before it left the view.
     pub images: BTreeMap<i64, String>,
@@ -234,6 +238,8 @@ impl Chars {
             acks: BTreeMap::new(),
             arrived: BTreeMap::new(),
             shown_at: None,
+            token: 0,
+            opened: 0,
             images: BTreeMap::new(),
             unsaved: Unsaved::default(),
             raw: None,

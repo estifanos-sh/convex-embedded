@@ -975,6 +975,26 @@ impl Field {
         }
     }
 
+    /// docs/spec/fields/base.yaml, Restart: the store's landing token of its last landing past its
+    /// own calls as its store held it when it was read in, 0 for a field seeded since: a token
+    /// before it names a state the field no longer holds.
+    #[must_use]
+    pub const fn opened(&self) -> u64 {
+        match self {
+            Self::Text(chars) => chars.opened,
+            Self::Kinds(containers) => containers.opened(),
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Restart: it landed past its own calls at the store's token
+    /// `token`, which its store keeps.
+    pub fn landed_at(&mut self, token: u64) {
+        match self {
+            Self::Text(chars) => chars.token = token,
+            Self::Kinds(containers) => containers.landed_at(token),
+        }
+    }
+
     /// Its document shows the sequence `at` while its view waits filed, none once it renders.
     pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
         match self {

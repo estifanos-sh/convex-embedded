@@ -49,6 +49,9 @@ pub enum Doc {
     /// number 0, written as it changes, apart from the head every flush writes
     /// (docs/spec/fields/base.yaml, Restart).
     Shown = 10,
+    /// The store's landing token of the field's last landing past the device's own calls, at
+    /// container 0 and number 0, written as it changes (docs/spec/fields/base.yaml, Restart).
+    Token = 11,
 }
 
 impl Doc {
@@ -66,6 +69,7 @@ impl Doc {
             8 => Some(Self::Values),
             9 => Some(Self::Landing),
             10 => Some(Self::Shown),
+            11 => Some(Self::Token),
             _ => None,
         }
     }
@@ -86,6 +90,18 @@ pub(super) fn shown_of(bytes: &[u8]) -> Result<u64, StorageError> {
     <[u8; 8]>::try_from(bytes)
         .map(u64::from_be_bytes)
         .map_err(|_| lost("the sequence a held document shows"))
+}
+
+/// [`Doc::Token`]'s entry.
+pub(super) fn token_doc(token: u64) -> (u32, Doc, Inc, Option<Vec<u8>>) {
+    (0, Doc::Token, 0, Some(token.to_be_bytes().to_vec()))
+}
+
+/// The token [`Doc::Token`]'s entry holds.
+pub(super) fn token_of(bytes: &[u8]) -> Result<u64, StorageError> {
+    <[u8; 8]>::try_from(bytes)
+        .map(u64::from_be_bytes)
+        .map_err(|_| lost("the token of a held field's last landing"))
 }
 
 /// A kept landing's number among a field's documents: its sequence.
@@ -286,9 +302,10 @@ pub struct Unsaved {
     arrived: BTreeSet<u64>,
     /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
     owned: bool,
-    /// The sequence its store holds as the one its document shows (docs/spec/fields/base.yaml,
-    /// Restart).
+    /// The sequence its store holds as the one its document shows, and the token of its last
+    /// landing (docs/spec/fields/base.yaml, Restart).
     shown: Option<u64>,
+    token: u64,
 }
 
 impl Unsaved {
@@ -352,7 +369,7 @@ impl Unsaved {
     }
 
     /// Whether nothing changed since the last flush or open, `counter` the field's last record.
-    pub(super) fn clean(&self, counter: i64, shown: Option<u64>) -> bool {
+    pub(super) fn clean(&self, counter: i64, shown: Option<u64>, token: u64) -> bool {
         self.chunks.is_empty()
             && self.maps.is_empty()
             && self.records.is_empty()
@@ -361,11 +378,12 @@ impl Unsaved {
             && !self.raw
             && !self.owned
             && self.shown == shown
+            && self.token == token
             && counter <= self.saved
     }
 
     /// Everything stands as stored, its last record `counter`: what an open from the store leaves.
-    pub(super) fn stored(&mut self, counter: i64, shown: Option<u64>) {
+    pub(super) fn stored(&mut self, counter: i64, shown: Option<u64>, token: u64) {
         self.chunks.clear();
         self.maps.clear();
         self.routed = false;
@@ -374,6 +392,7 @@ impl Unsaved {
         self.arrived.clear();
         self.owned = false;
         self.shown = shown;
+        self.token = token;
         self.saved = counter;
     }
 }
@@ -425,7 +444,7 @@ impl Chars {
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {
-        self.unsaved.clean(self.counter, self.shown_at)
+        self.unsaved.clean(self.counter, self.shown_at, self.token)
     }
 
     /// What changed since the last flush, for its store to write; the field holds it as stored
@@ -437,6 +456,9 @@ impl Chars {
             ..Flush::default()
         };
         self.unsaved.owned = false;
+        if std::mem::replace(&mut self.unsaved.token, self.token) != self.token {
+            flush.docs.push(token_doc(self.token));
+        }
         if std::mem::replace(&mut self.unsaved.shown, self.shown_at) != self.shown_at {
             flush.docs.push(shown_doc(self.shown_at));
         }
@@ -525,9 +547,11 @@ impl Saved {
         let mut raw = None;
         let mut landings = Vec::new();
         let mut shown = None;
+        let mut token = 0;
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
                 Doc::Shown => shown = Some(shown_of(bytes)?),
+                Doc::Token => token = token_of(bytes)?,
                 Doc::Landing => landings.push(
                     Landing::decode(bytes).map_err(|refusal| unread("a held landing", &refusal))?,
                 ),
@@ -571,6 +595,7 @@ impl Saved {
             raw,
             origin: writing.origin,
             sequence: writing.sequence,
+            token,
             shown,
             landings,
         })
