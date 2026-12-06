@@ -959,6 +959,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           marked?: boolean;
           records: Array<{
             acked: number;
+            admits?: Array<{ principal: string; row: string; table: string }>;
             adopted: Array<{
               field: string;
               kind: any;
@@ -2129,6 +2130,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           entries: Array<ArrayBuffer>;
+          invite?: {
+            escrow?: { bytes: ArrayBuffer; key: string };
+            token: string;
+          };
           principal: string;
           root?: string;
           senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
@@ -2162,6 +2167,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      escrow: FunctionReference<
+        "query",
+        "internal",
+        { principal: string; token: string },
+        {
+          escrow?: { bytes: ArrayBuffer; key: string };
+          invite: string;
+          root: string;
+        },
+        Name
+      >;
       find: FunctionReference<
         "query",
         "internal",
@@ -2171,6 +2187,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           user?: string;
         },
         Array<string>,
+        Name
+      >;
+      join: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          account: string;
+          principal: string;
+          proof: ArrayBuffer;
+          token: string;
+        },
+        {
+          escrow?: { bytes: ArrayBuffer; key: string };
+          invite: string;
+          root: string;
+        },
         Name
       >;
       recipients: FunctionReference<
