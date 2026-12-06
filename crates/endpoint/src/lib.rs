@@ -131,8 +131,9 @@ pub struct Url {
 }
 
 impl Url {
-    /// A relay's `http`, `https`, `ws` or `wss` URL; `None` for any other, or a host that is
-    /// empty, not ASCII, or ends in more than one dot.
+    /// A relay's `http`, `https`, `ws` or `wss` URL, its userinfo, query and fragment dropped as
+    /// iroh-relay's canonical form drops them; `None` for any other, or a host that is empty, not
+    /// ASCII, or ends in more than one dot.
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let (secure, rest) = match text.split_once("://")? {
@@ -141,6 +142,9 @@ impl Url {
             _ => return None,
         };
         let (authority, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) if !authority.ends_with(']') => (host, port.parse().ok()?),
             _ => (authority, if secure { 443 } else { 80 }),

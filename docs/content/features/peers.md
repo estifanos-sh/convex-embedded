@@ -95,7 +95,7 @@ URL is refused `EMBEDDED_DEFINITION`.
 
 ## Running a relay
 
-A relay is a stock [`iroh-relay`](https://github.com/n0-computer/iroh/tree/v1.4.1/iroh-relay)
+A relay is a stock [`iroh-relay`](https://github.com/n0-computer/iroh/tree/v1.6.0/iroh-relay)
 server. It forwards encrypted QUIC packets between two devices that have no direct path, and it
 cannot read them.
 

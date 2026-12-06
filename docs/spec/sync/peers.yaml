@@ -413,9 +413,9 @@ Admitted:
       principles.OnePath,
     ]
   source:
-    - name: iroh-relay 1.4.1, `access.http`
+    - name: iroh-relay 1.6.0, `access.http`
       what: the relay POSTs the connecting endpoint's key in `X-Iroh-Endpoint-Id` and admits on `200` with the body `true`
-      url: https://github.com/n0-computer/iroh/blob/v1.4.1/iroh-relay/src/main.rs
+      url: https://github.com/n0-computer/iroh/blob/v1.6.0/iroh-relay/src/main.rs
     - name: Convex components, HTTP routes
       what: a component's `http.ts` routes, exposed under the `httpPrefix` the application installs it with
       url: https://docs.convex.dev/components/using#http-routes
