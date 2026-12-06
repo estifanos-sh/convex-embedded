@@ -2166,6 +2166,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           from: number;
           principal: string;
           root: string;
+          token?: string;
           via?: string;
         },
         {
@@ -2228,6 +2229,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           key: string;
           principal: string;
           root: string;
+          token?: string;
         },
         {
           done: boolean;
