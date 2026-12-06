@@ -654,6 +654,15 @@ impl Keys {
         self.links.get(name) == Some(by)
     }
 
+    /// The token of the join this device holds on the audience rooted at `root`, which its reads of
+    /// that log carry while it is no member (docs/spec/sync/keys.yaml, Invited).
+    pub(super) fn joining(&self, root: &Digest) -> Option<&str> {
+        self.entering
+            .iter()
+            .find(|(_, entering)| entering.root.as_ref() == Some(root))
+            .map(|(token, _)| token.as_str())
+    }
+
     /// Hands each link an invite owes its share to `host`.
     pub(crate) fn present(&mut self, host: &mut dyn Share) {
         for link in self.shares.drain(..) {

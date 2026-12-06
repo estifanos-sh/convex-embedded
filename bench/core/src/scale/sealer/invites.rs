@@ -400,6 +400,81 @@ fn refreshed(seed: Digest) -> Result<u64, String> {
     Ok(u64::from(escrows.len() == 1 && opened))
 }
 
+/// The unheld invite seed: an `Invite` signed by a device its account's log has since removed is
+/// void from the next `Key` on, so that `Key` wraps its generation to no one's invite key
+/// (docs/spec/sync/keys.yaml, Anchored, Invited).
+fn unheld(seed: Digest) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::with(&mut entropy, "owner", 1).map_err(fail)?;
+    let (_, stolen) = owner
+        .others
+        .first()
+        .ok_or("an account of one device only")?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "unheld", &owner, &[], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let prev = log
+        .last()
+        .ok_or("an audience with no entry")?
+        .digest()
+        .map_err(fail)?;
+    let invitation = Invitation::fresh(&mut entropy);
+    let invite = Entry::signed(
+        stolen,
+        prev,
+        Some(owner.anchor().map_err(fail)?),
+        Op::Invite {
+            key: invitation.key().map_err(fail)?,
+            recipient: *invitation.holder().map_err(fail)?.public(),
+        },
+    )
+    .map_err(fail)?;
+    let removal = Entry::signed(
+        &owner.device,
+        owner
+            .log
+            .last()
+            .ok_or("an account with no entry")?
+            .digest()
+            .map_err(fail)?,
+        None,
+        Op::Remove {
+            member: seal::layout::Member {
+                kind: Kind::Device,
+                key: stolen.key(),
+            },
+        },
+    )
+    .map_err(fail)?;
+    let account = owner.root().map_err(fail)?;
+    for (named, entry) in [(root, &invite), (account, &removal)] {
+        if let Some((_, entries)) = held.logs.iter_mut().find(|(each, _)| *each == named) {
+            entries.push(KeyringEntry {
+                bytes: encoded(entry, Entry::encode),
+                recipients: Vec::new(),
+            });
+        }
+    }
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    if !device.rekey((TABLE, "unheld"))? {
+        return Ok(0);
+    }
+    let escrowed: usize = device
+        .appends()
+        .iter()
+        .filter_map(|append| match append.args.get("escrows") {
+            Some(Value::Array(escrows)) => Some(escrows.len()),
+            _ => None,
+        })
+        .sum();
+    Ok(u64::from(escrowed == 0))
+}
+
 /// The owed removal seed: the remover deleted a member's row and was itself removed before it
 /// appended; another member's device holding the committed delete appends the `Remove` and a
 /// fresh generation itself.
@@ -452,6 +527,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let (refused, fits) = escalated([52; 32])?;
     let refreshed = refreshed([53; 32])?;
     let owed = owed([54; 32])?;
+    let unheld = unheld([55; 32])?;
     let seeds = [
         (
             "invite act end to end",
@@ -460,6 +536,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ("scoped link pin", acted.scoped),
         ("via escalation refused", refused * fits),
         ("stale escrow refreshed by a Key", refreshed),
+        ("a removed device's invite escrowed by no Key", unheld),
         ("owed Remove survives its remover", owed),
     ];
     let mut pass = true;
@@ -476,7 +553,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: rooms acts: minted {} shared {} filed {} completed {} scoped {}; via refused {} fits {}; escrow refreshed {}; owed removal {}",
+        "sealer: rooms acts: minted {} shared {} filed {} completed {} scoped {}; via refused {} fits {}; escrow refreshed {}; unheld invite unescrowed {}; owed removal {}",
         acted.minted,
         acted.shared,
         acted.filed,
@@ -485,6 +562,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         refused,
         fits,
         refreshed,
+        unheld,
         owed,
     ));
     Ok(pass)

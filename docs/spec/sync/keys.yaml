@@ -436,8 +436,9 @@ Invited:
     verified logs do not make a member or for a `url` of another form, before anything is drawn or
     appended; no text reaches the application, so a link goes out of band, never from the
     application's server. Every `Key` of
-    the audience wraps its generation to each live invite's `recipient` as to a member, so an escrow
-    never falls behind. The log holds public halves alone and the token and every key derive from
+    the audience wraps its generation to each live invite's `recipient` as to a member, but one
+    whose signer its account's log no longer holds a device, which that `Key` voids (Anchored), so
+    an escrow never falls behind and a removed device's invite is never escrowed. The log holds public halves alone and the token and every key derive from
     the seed, so a party that reads the log, the deployment and a removed member among them, signs
     nothing under the key, opens no escrow and computes no token (`lean/Embedded/Room.lean`,
     `key_secret`, `forge_needs_key`, `log_reader_cannot_invite`; `lean/Embedded/RoomJoin.lean`,
@@ -464,7 +465,10 @@ Invited:
     only once its join is admitted (`escrow_gated`); before then it answers a caller naming the
     token, while the invite is open or holds that caller's join, the keyring's root, the `Invite`'s
     digest and the audience row alone, so the joiner reads and admits the log before it files, and
-    a spent or voided invite, or one holding another account's join, refused. The joiner completes its own join: holding the
+    a spent or voided invite, or one holding another account's join, refused; a caller naming the
+    token in that state reads the audience's entries, its `Key`s' recipients and its members'
+    account logs through it, which no other non-member reads, so a joiner no member yet verifies
+    the log it files into. The joiner completes its own join: holding the
     escrow, it opens the newest generation with the seed and appends, once, `Invited{member,
     recipient, invite, proof}` signed by its own device and anchored in its own account's log, with,
     in a keyed audience, one wrap of the newest generation to its account's newest generation,
@@ -473,7 +477,7 @@ Invited:
     by a current device of the account it names, its proof verifying under the `Invite`'s key for
     that account, the `Invite` signed by a current device of a member, and only while the invite is
     live: no `Invited` names it and no `Remove` follows it in the log, and its signer not removed by
-    a re-key (Anchored). A `Remove` voids every invite before it, spent or not, and a `Key` that
+    a re-key (Anchored). A `Remove` of an account voids every invite before it, spent or not, and a `Key` that
     removes nobody voids none (`remove_voids_older`, `key_voids_nothing`, `invite_once`), so each
     invite adds one account, a removed member holding another's unspent link opens nothing past its
     removal, and an invite a removal voided is minted again. A party holding the public halves, the

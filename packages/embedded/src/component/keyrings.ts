@@ -36,13 +36,14 @@ export const entries = query({
       from: v.number(),
       count: v.number(),
       via: v.optional(v.string()),
+      token: v.optional(v.string()),
     };
   },
   get returns() {
     return entriesValidator();
   },
-  handler: async (ctx, { principal, root, from, count, via }) =>
-    new Keyrings(ctx).entries(principal, root, from, count, via),
+  handler: async (ctx, { principal, root, from, count, via, token }) =>
+    new Keyrings(ctx).entries(principal, root, from, count, via, token),
 });
 
 /** {@link Retained} */
@@ -73,13 +74,14 @@ export const recipients = query({
       key: v.string(),
       after: v.string(),
       count: v.number(),
+      token: v.optional(v.string()),
     };
   },
   get returns() {
     return recipientsValidator();
   },
-  handler: async (ctx, { principal, root, key, after, count }) =>
-    new Keyrings(ctx).recipients(principal, root, key, after, count),
+  handler: async (ctx, { principal, root, key, after, count, token }) =>
+    new Keyrings(ctx).recipients(principal, root, key, after, count, token),
 });
 
 /** {@link Retained}: one step of a keyring's reap pass. */

@@ -4035,7 +4035,7 @@ impl Keys {
         // docs/spec/sync/keys.yaml, Invited: a `Key` that removes nobody voids no invite and
         // wraps its generation to each live one's recipient, so an escrow never falls behind.
         let escrowed: Vec<(Digest, [u8; 32])> = if leaving == 0 {
-            log.escrows()
+            log.escrows(&self.holdings)
                 .map(|(invite, recipient)| (*invite, *recipient))
                 .collect()
         } else {
@@ -4840,15 +4840,24 @@ impl Keys {
         hex: &str,
         reads: &mut BTreeMap<String, remote::KeyringRead>,
     ) {
+        // docs/spec/sync/keys.yaml, Invited: a joiner no member yet reads the audience's log, and
+        // each member's account log through it, by its invite's token.
+        let token = fixed::<32>(hex).and_then(|root| self.joining(&root));
+        let named = |mut args: Object| {
+            if let Some(token) = token {
+                args.insert("token", text(token));
+            }
+            args
+        };
         reads.insert(
             format!("entries:{hex}"),
             read(
                 ENTRIES,
-                args(&[
+                named(args(&[
                     ("root", text(hex)),
                     ("from", float(audience.ring.from())),
                     ("count", float(PAGE.unsigned_abs())),
-                ]),
+                ])),
             ),
         );
         if let Some(account) = &self.account {
@@ -4872,12 +4881,12 @@ impl Keys {
                 format!("recipients:{hex}:{key}"),
                 read(
                     RECIPIENTS,
-                    args(&[
+                    named(args(&[
                         ("root", text(hex)),
                         ("key", text(&key)),
                         ("after", Value::String(after.unwrap_or_default())),
                         ("count", float(PAGE.unsigned_abs())),
-                    ]),
+                    ])),
                 ),
             );
         }
@@ -4888,12 +4897,12 @@ impl Keys {
                 format!("entries:{account}"),
                 read(
                     ENTRIES,
-                    args(&[
+                    named(args(&[
                         ("root", text(&account)),
                         ("from", float(held)),
                         ("count", float(PAGE.unsigned_abs())),
                         ("via", text(hex)),
-                    ]),
+                    ])),
                 ),
             );
         }

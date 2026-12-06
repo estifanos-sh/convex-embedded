@@ -339,7 +339,7 @@ export class Keyrings {
         known.members.set(hex, true);
       } else if (hex !== undefined && audience && op.op === "remove") {
         fields = { member: hex, removed: true };
-        await this.#void(ctx, head._id);
+        if (op.member.kind === "account") await this.#void(ctx, head._id);
         if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
         else await release(hex, key);
       } else if (hex !== undefined) {
@@ -629,7 +629,7 @@ export class Keyrings {
     if (invite !== null) await ctx.db.patch("invites", invite._id, { state: "joined" });
   }
 
-  /** {@link Invited}: a `Remove` voids every invite before it, spent or not. */
+  /** {@link Invited}: a `Remove` of an account voids every invite before it, spent or not. */
   async #void(ctx: MutationCtx, keyring: Id<"keyrings">): Promise<void> {
     for (const state of ["open", "filed", "admitted"] as const)
       for await (const invite of ctx.db
@@ -741,8 +741,9 @@ export class Keyrings {
     from: number,
     count: number,
     via: string | undefined,
+    token?: string,
   ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
-    const head = await this.#reader(principal, root, via);
+    const head = await this.#reader(principal, root, via, token);
     const named = new Named(this.ctx, head._id, false);
     const rows: Array<Infer<ReturnType<typeof entryValidator>>> = [];
     for await (const row of this.ctx.db
@@ -770,8 +771,9 @@ export class Keyrings {
     key: string,
     after: string,
     count: number,
+    token?: string,
   ): Promise<Infer<ReturnType<typeof recipientsValidator>>> {
-    const head = await this.#member(principal, root);
+    const head = await this.#readable(principal, root, token);
     const logged = await this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", head._id).eq("key", key))
@@ -954,14 +956,21 @@ export class Keyrings {
 
   /**
    * A keyring the caller may read: one it is a member of, any account's log (a directory of
-   * public keys), or a member's account log `via` an audience.
+   * public keys), or a member's account log `via` an audience; and, naming an invite's `token`
+   * while that invite is open or holds the caller's join, the audience that invite is of
+   * ({@link Invited}), so a joiner admits the log before it files.
    */
-  async #reader(principal: string, root: string, via: string | undefined): Promise<Head> {
+  async #reader(
+    principal: string,
+    root: string,
+    via: string | undefined,
+    token: string | undefined,
+  ): Promise<Head> {
     if (via === undefined) {
       const head = await this.#head(root);
-      return head?.user === undefined ? this.#member(principal, root) : head;
+      return head?.user === undefined ? this.#readable(principal, root, token) : head;
     }
-    const audience = await this.#member(principal, via);
+    const audience = await this.#readable(principal, via, token);
     const head = await this.#head(root);
     const named =
       head === null
@@ -975,6 +984,21 @@ export class Keyrings {
     if (head === null || named === null)
       throw refused(`keyring ${via} never named account ${root}`);
     return head;
+  }
+
+  /**
+   * {@link Invited}: the keyring `#member` lets the caller read, or the audience of the invite
+   * `token` names, which a caller naming it reads while the invite is open or holds its join.
+   */
+  async #readable(principal: string, root: string, token: string | undefined): Promise<Head> {
+    if (token !== undefined) {
+      const invite = await this.#token(token);
+      if (invite.state === "void" || (invite.state !== "open" && invite.user !== principal))
+        throw refused(`invite ${token} is spent, voided or holds another account's join`);
+      const head = await this.#head(root);
+      if (head !== null && head._id === invite.keyring) return head;
+    }
+    return this.#member(principal, root);
   }
 
   /** Whether `head` names the caller a member: its account's user, or one of its account roots. */

@@ -195,6 +195,15 @@ struct Invite {
     live: bool,
 }
 
+impl Invite {
+    /// Whether its signer's account log, as `held` holds it, no longer holds the device that
+    /// signed it (docs/spec/sync/keys.yaml, Anchored).
+    fn unheld(&self, held: &dyn Held) -> bool {
+        held.account(&self.by)
+            .is_some_and(|log| log.root == self.by && !log.device(&self.signer))
+    }
+}
+
 /// A keyring's log as one device verified it: its root and name, its tip, the members at the
 /// tip, every generation in order, what its ops pinned, and whom each account was admitted by.
 pub struct Log {
@@ -1084,10 +1093,7 @@ impl Log {
     /// one past it.
     fn unheld(&mut self, held: &dyn Held) {
         for invite in self.invites.values_mut() {
-            if held
-                .account(&invite.by)
-                .is_some_and(|log| log.root == invite.by && !log.device(&invite.signer))
-            {
+            if invite.unheld(held) {
                 invite.live = false;
             }
         }
@@ -1389,12 +1395,16 @@ impl Log {
     }
 
     /// Each live invite, by its entry's digest, with its escrow's recipient: what every `Key` of
-    /// the audience wraps its generation to (docs/spec/sync/keys.yaml, Invited).
-    pub fn escrows(&self) -> impl Iterator<Item = (&Digest, &[u8; 32])> + '_ {
+    /// the audience wraps its generation to (docs/spec/sync/keys.yaml, Invited), none whose signer
+    /// `held` no longer holds a device, which that `Key` voids (Anchored).
+    pub fn escrows<'a>(
+        &'a self,
+        held: &'a dyn Held,
+    ) -> impl Iterator<Item = (&'a Digest, &'a [u8; 32])> + 'a {
         self.invites
             .iter()
-            .filter(|(_, held)| held.live)
-            .map(|(digest, held)| (digest, &held.recipient))
+            .filter(|(_, invite)| invite.live && !invite.unheld(held))
+            .map(|(digest, invite)| (digest, &invite.recipient))
     }
 
     /// docs/spec/sync/keys.yaml, Trusted: the basis a via pin of `account` taken from this

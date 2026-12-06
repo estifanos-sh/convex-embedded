@@ -11,7 +11,7 @@
 import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
 import type { Op } from "../../src/lib/sealed";
-import { append, escrow, join } from "../../src/component/keyrings";
+import { append, entries, escrow, join } from "../../src/component/keyrings";
 import { Keyrings } from "../../src/component/keyring";
 import { Versions, type Ctx } from "../oracle/store";
 import { Ring, type Wrapped } from "../ring";
@@ -293,6 +293,33 @@ export class KeyringAppends {
       }),
       false,
     );
+    const sealer = random(32);
+    this.#expect(
+      "a sealer added",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: await audience.chain({
+          op: "add",
+          via: [],
+          member: { kind: "sealer", key: sealer },
+          recipient: random(32),
+        }),
+      }),
+      true,
+    );
+    this.#expect(
+      "a sealer removed",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: await audience.chain({ op: "remove", member: { kind: "sealer", key: sealer } }),
+      }),
+      true,
+    );
+    this.#expect(
+      "a sealer's Remove voids no invite: only an account's does, as the verifier reads it",
+      await this.#call(escrow, { principal: bob.user, token }),
+      true,
+    );
     const filing = async (each: Account, proof: ArrayBuffer) =>
       await this.#call(join, {
         principal: each.user,
@@ -335,6 +362,33 @@ export class KeyringAppends {
           Reflect.get(unescrowed, "escrow") === undefined,
       },
       true,
+    );
+    const reading = async (each: Account, read: Record<string, unknown>) =>
+      await this.#call(entries, { principal: each.user, from: 0, count: 100, ...read });
+    this.#expect(
+      "the joiner reads the audience's log by its invite's token before it is a member",
+      await reading(bob, { root: audience.root, token }),
+      true,
+    );
+    this.#expect(
+      "a member's account log through the audience by the invite's token",
+      await reading(bob, { root: alice.ring.root, via: audience.root, token }),
+      true,
+    );
+    this.#expect(
+      "the audience's log of a non-member naming no token: refused",
+      await reading(bob, { root: audience.root }),
+      false,
+    );
+    this.#expect(
+      "the audience's log by the token of another account's join: refused",
+      await reading(carol, { root: audience.root, token }),
+      false,
+    );
+    this.#expect(
+      "the audience's log by a token no invite holds: refused",
+      await reading(bob, { root: audience.root, token: Hex.encode(random(16)) }),
+      false,
     );
     const completion = async (proof: ArrayBuffer, on: Uint8Array = invite): Promise<Outcome> => {
       const ring = new Ring();

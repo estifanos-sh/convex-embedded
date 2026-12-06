@@ -46,7 +46,13 @@ export class Keyrings {
   /** {@link Appended} */
   readonly entries = queryGeneric({
     get args() {
-      return { root: v.string(), from: v.number(), count: v.number(), via: v.optional(v.string()) };
+      return {
+        root: v.string(),
+        from: v.number(),
+        count: v.number(),
+        via: v.optional(v.string()),
+        token: v.optional(v.string()),
+      };
     },
     get returns() {
       return entriesValidator();
@@ -83,7 +89,13 @@ export class Keyrings {
   /** {@link Retained} */
   readonly recipients = queryGeneric({
     get args() {
-      return { root: v.string(), key: v.string(), after: v.string(), count: v.number() };
+      return {
+        root: v.string(),
+        key: v.string(),
+        after: v.string(),
+        count: v.number(),
+        token: v.optional(v.string()),
+      };
     },
     get returns() {
       return recipientsValidator();
