@@ -42,75 +42,49 @@ struct Modules: Equatable {
   }
 }
 
-/// A code drawn large and soft: round dots, finder patterns as rounded squares in the accent, and
-/// the app's glyph in the centre, which correction level Q reads through.
+/// A code drawn in ink: square modules, the finder patterns as rounded squares, and in the middle
+/// the mark of the key it carries, which correction level Q reads through.
 struct CodeView: View {
   let text: String
-  var side: CGFloat = 224
-  var glyph = true
+  var mark: String?
+  var side: CGFloat = 232
 
   var body: some View {
     let modules = Modules(text)
     Canvas { context, size in
       guard let modules else { return }
       let unit = size.width / CGFloat(modules.size)
-      let clear = glyph ? Int((CGFloat(modules.size) * 0.22).rounded(.up)) | 1 : 0
+      let clear = mark == nil ? 0 : Int((CGFloat(modules.size) * 0.3).rounded(.up)) | 1
       let low = (modules.size - clear) / 2
-      let ink = GraphicsContext.Shading.color(Theme.contentPrimary)
+      let ink = GraphicsContext.Shading.color(Self.ink)
       for row in 0..<modules.size {
         for column in 0..<modules.size where modules.dark[row * modules.size + column] {
           if modules.finder(row, column) { continue }
           if clear > 0, (low..<(low + clear)).contains(row), (low..<(low + clear)).contains(column) { continue }
           let dot = CGRect(x: CGFloat(column) * unit, y: CGFloat(row) * unit, width: unit, height: unit)
-            .insetBy(dx: unit * 0.08, dy: unit * 0.08)
-          context.fill(Path(ellipseIn: dot), with: ink)
+            .insetBy(dx: unit * 0.06, dy: unit * 0.06)
+          context.fill(Path(roundedRect: dot, cornerRadius: unit * 0.15), with: ink)
         }
       }
-      let accent = GraphicsContext.Shading.color(Theme.accentBase)
       for (row, column) in [(0, 0), (0, modules.size - 7), (modules.size - 7, 0)] {
         let outer = CGRect(x: CGFloat(column) * unit, y: CGFloat(row) * unit, width: 7 * unit, height: 7 * unit)
         context.stroke(
-          Path(roundedRect: outer.insetBy(dx: unit / 2, dy: unit / 2), cornerRadius: unit * 1.8), with: accent,
+          Path(roundedRect: outer.insetBy(dx: unit / 2, dy: unit / 2), cornerRadius: unit * 1.6), with: ink,
           lineWidth: unit)
-        context.fill(Path(roundedRect: outer.insetBy(dx: 2 * unit, dy: 2 * unit), cornerRadius: unit), with: accent)
+        context.fill(Path(roundedRect: outer.insetBy(dx: 2 * unit, dy: 2 * unit), cornerRadius: unit * 0.8), with: ink)
       }
     }
     .frame(width: side, height: side)
     .overlay {
-      if glyph {
-        Image(.space)
-          .font(.system(size: side * 0.09, weight: .semibold))
-          .foregroundStyle(Theme.contentOnAccent)
-          .frame(width: side * 0.17, height: side * 0.17)
-          .background(Theme.accentBase, in: RoundedRectangle(cornerRadius: side * 0.045, style: .continuous))
-      }
+      if let mark { DeviceMark(key: mark, size: side * 0.26).environment(\.colorScheme, .light) }
     }
     .padding(Theme.spaceLg)
-    .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+    .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
     .accessibilityLabel("Code")
   }
-}
 
-/// A code's text in mono, in the groups its kind writes it in.
-struct CodeText: View {
-  let text: String
-
-  var body: some View {
-    Text(text)
-      .font(.system(size: Theme.sizeLabel, design: .monospaced))
-      .foregroundStyle(Theme.contentSecondary)
-      .multilineTextAlignment(.center)
-      .textSelection(.enabled)
-  }
-
-  /// A fingerprint's 40 digits in groups of 5.
-  static func digits(_ fingerprint: String) -> String {
-    let bare = fingerprint.filter(\.isNumber)
-    return stride(from: 0, to: bare.count, by: 5).map { start in
-      let from = bare.index(bare.startIndex, offsetBy: start)
-      return String(bare[from..<bare.index(from, offsetBy: min(5, bare.count - start))])
-    }.joined(separator: " ")
-  }
+  /// Light ink in either appearance: a camera reads dark modules on a light ground.
+  private static let ink = Color(uiColor: Theme.UI.contentPrimary.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)))
 }
 
 /// The camera, reading the first QR code in view anywhere in the frame: VisionKit's scanner draws no
@@ -162,6 +136,8 @@ struct Scanner: UIViewControllerRepresentable {
 
 /// One scanner for every code: `keys.unlock` decides what a text does, so the sheet never asks
 /// which kind the user holds. Typing the text is the same call, for a camera that cannot read.
+/// Adding a device stops at its request first: the new device's mark, to compare with the one on
+/// its screen, and one confirmation with the device owner's authentication.
 struct ScanSheet: View {
   let workspace: Workspace
   let scanning: Scanning
@@ -169,67 +145,83 @@ struct ScanSheet: View {
   @State private var typed = ""
   @State private var typing = !Scanner.available
   @State private var state = Progress.idle
+  @State private var request: String?
+
+  init(workspace: Workspace, scanning: Scanning, request: String? = nil) {
+    self.workspace = workspace
+    self.scanning = scanning
+    _request = State(initialValue: request)
+  }
 
   private enum Progress: Equatable {
-    case idle, working, done
+    case idle, working
     case failed(String)
   }
 
   var body: some View {
     NavigationStack {
-      VStack(spacing: Theme.spaceLg) {
-        Text(prompt)
-          .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
-          .multilineTextAlignment(.center)
-        if typing {
-          TextField(placeholder, text: $typed, axis: .vertical)
-            .font(.system(size: Theme.sizeText, design: .monospaced))
-            .textInputAutocapitalization(.characters)
-            .autocorrectionDisabled()
-            .padding(Theme.spaceMd)
-            .background(Theme.backgroundInset, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-          Button("Continue") { submit(typed) }
-            .buttonStyle(.borderedProminent)
-            .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state == .working)
-        } else {
-          Scanner { text in submit(text) }
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-            .frame(maxHeight: 420)
-        }
-        switch state {
-        case .idle: EmptyView()
-        case .working:
-          HStack(spacing: Theme.spaceSm) {
-            ProgressView()
-            Text(scanning == .add ? "Adding…" : "Checking…").font(.figtree(Theme.sizeFootnote))
+      Group {
+        if let request {
+          Approval(workspace: workspace, request: request, busy: state == .working, failure: failure) {
+            add(request)
+          } cancel: {
+            dismiss()
           }
-        case .done:
-          Label(done, systemImage: "checkmark.circle.fill")
-            .font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.statusSynced)
-        case .failed(let message):
-          ErrorBanner(message: message) { state = .idle }
-        }
-        Spacer(minLength: 0)
-        if Scanner.available {
-          Button(typing ? "Scan instead" : "Type code") { typing.toggle() }
-            .font(.figtree(Theme.sizeLabel, .medium))
+        } else {
+          reader
         }
       }
-      .padding(Theme.spaceXl)
-      .background(Theme.backgroundPrimary)
-      .navigationTitle(title)
+      .background(Theme.backgroundTertiary)
+      .navigationTitle(request == nil ? title : "")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+        if request == nil {
+          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        }
       }
     }
-    .presentationDetents([.large])
+    .presentationDetents(request == nil ? [.large] : [.medium, .large])
     .presentationDragIndicator(.visible)
+  }
+
+  private var failure: String? {
+    if case .failed(let message) = state { message } else { nil }
+  }
+
+  private var reader: some View {
+    VStack(alignment: .leading, spacing: Theme.spaceLg) {
+      Text(prompt).font(.subheadline).foregroundStyle(Theme.contentSecondary)
+      if typing {
+        TextField(placeholder, text: $typed, axis: .vertical)
+          .textInputAutocapitalization(.characters)
+          .autocorrectionDisabled()
+          .padding(Theme.spaceLg)
+          .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
+        Button("Continue") { read(typed) }
+          .buttonStyle(Ink())
+          .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state == .working)
+      } else {
+        Scanner { text in read(text) }
+          .clipShape(RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
+          .frame(maxHeight: 420)
+      }
+      if state == .working {
+        ProgressView().frame(maxWidth: .infinity)
+      }
+      if let failure {
+        FailureRow(message: failure) { state = .idle }
+      }
+      Spacer(minLength: 0)
+      if Scanner.available {
+        Button(typing ? "Scan instead" : "Type the code instead") { typing.toggle() }.buttonStyle(Quiet())
+      }
+    }
+    .padding(Theme.spaceXl)
   }
 
   private var title: String {
     switch scanning {
-    case .unlock: "Unlock this device"
+    case .unlock: "Add this \(Device.model)"
     case .add: "Add a device"
     case .verify: "Verify"
     }
@@ -237,9 +229,9 @@ struct ScanSheet: View {
 
   private var prompt: String {
     switch scanning {
-    case .unlock: "Scan the code your other device shows, or type it. A recovery code works too."
-    case .add: "Point the camera at the code on your new device."
-    case .verify: "Scan the code on their phone. It confirms you are sharing with them, not someone posing as them."
+    case .unlock: "Scan the code another of your devices shows, or type your recovery code."
+    case .add: "Point the camera at the code on the new device."
+    case .verify: "Scan the code on their phone. It shows you're sharing with them, not someone posing as them."
     }
   }
 
@@ -250,24 +242,103 @@ struct ScanSheet: View {
     }
   }
 
-  private var done: String {
-    switch scanning {
-    case .unlock: "Unlocked"
-    case .add: "Added"
-    case .verify: "Verified"
+  /// A request goes to the approval first; any other text straight to `keys.unlock`.
+  private func read(_ text: String) {
+    guard state != .working else { return }
+    if scanning == .add, MarkShape.decode(text) != nil {
+      state = .idle
+      request = text
+    } else {
+      submit(text)
+    }
+  }
+
+  private func add(_ text: String) {
+    guard state != .working else { return }
+    state = .working
+    Task {
+      guard await Owner.confirm("Add a device to your notes") else {
+        state = .idle
+        return
+      }
+      submit(text)
     }
   }
 
   private func submit(_ text: String) {
-    guard state != .working else { return }
     state = .working
     Task {
       if let failure = await workspace.unlock(text) {
         state = .failed(failure)
       } else {
-        state = .done
         dismiss()
       }
     }
+  }
+}
+
+/// The approval: the new device's mark, what adding it gives it, one button.
+private struct Approval: View {
+  let workspace: Workspace
+  let request: String
+  let busy: Bool
+  let failure: String?
+  let add: () -> Void
+  let cancel: () -> Void
+
+  var body: some View {
+    let names = workspace.ordered.map(\.name)
+    VStack(alignment: .leading, spacing: 0) {
+      DeviceMark(key: request, size: 52)
+      Text("Add the new device?")
+        .font(.title2.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+        .padding(.top, Theme.spaceLg)
+      Text("Check that this mark matches the one on its screen.")
+        .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+        .padding(.top, Theme.spaceXs)
+      VStack(alignment: .leading, spacing: 0) {
+        if workspace.spaces.status == .exhausted, !names.isEmpty {
+          line(names.count == 1 ? "Reads your space" : "Reads all \(names.count) spaces", Self.list(names))
+        } else {
+          line("Reads all your spaces", nil)
+        }
+        Divider().overlay(Theme.lineStandard).padding(.leading, Theme.spaceLg)
+        line("Opens sealed notes", "The key stays on your devices")
+      }
+      .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
+      .padding(.top, Theme.spaceXl)
+      if let failure {
+        Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
+      }
+      Spacer(minLength: Theme.spaceXl)
+      Button(action: add) {
+        if busy {
+          ProgressView().tint(Theme.contentOnAccent)
+        } else {
+          Owner.label("Add")
+        }
+      }
+      .buttonStyle(Ink())
+      .disabled(busy)
+      Button("Not Now", action: cancel).buttonStyle(Quiet()).padding(.top, Theme.spaceXs)
+    }
+    .padding(.horizontal, Theme.spaceXl)
+    .padding(.top, Theme.spaceXl)
+    .padding(.bottom, Theme.spaceSm)
+  }
+
+  private func line(_ title: String, _ detail: String?) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.body).foregroundStyle(Theme.contentPrimary)
+      if let detail { Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary) }
+    }
+    .padding(.horizontal, Theme.spaceLg)
+    .padding(.vertical, Theme.spaceMd)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  /// "Personal, Work and Journal".
+  static func list(_ names: [String]) -> String {
+    names.formatted(.list(type: .and))
   }
 }

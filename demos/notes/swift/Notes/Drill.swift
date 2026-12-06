@@ -9,8 +9,10 @@ import SwiftUI
 /// `-name <name>` signs in as `name` when nobody is; `-drill seed` writes this device's part of the
 /// screenshot workspace once `convex run seed:run` wrote the rest: a private space, sealed here, and
 /// the favorites; `-drill open:<title>` opens the page
-/// of that title; `-drill screen:<screen>` then shows `share`, `verify`, `devices`, `history`,
-/// `comments`, `trash`, `settings`, `search:<words>` or `slash`; `-drill measure` types into the
+/// of that title; `-drill space:<name>` shows that space's pages; `-drill screen:<screen>` then
+/// shows `home`, `new`, `share`, `devices`, `history`, `comments`, `trash`, `settings`, `add`,
+/// `approve:<request>`, `search:<words>` or `slash`; `-drill made:<kind>|<name>` makes a space of that kind and name, and
+/// `-drill page:<space>|<title>|<text>` a page in it with one block, typed whole; `-drill measure` types into the
 /// first page's title and body and logs the latencies `Perf` saw; `-drill write:<title>|<text>` makes a
 /// page of that title in the first shared space and types its text into a block a keystroke at a
 /// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor,
@@ -59,6 +61,15 @@ enum Drill {
       Darwin.kill(getpid(), SIGKILL)
     } else if step.hasPrefix("blank:") {
       await blank(String(step.dropFirst("blank:".count)), workspace)
+    } else if step.hasPrefix("space:") {
+      let name = String(step.dropFirst("space:".count))
+      await loaded(workspace)
+      await until { workspace.ordered.contains { $0.name == name } }
+      if let space = workspace.ordered.first(where: { $0.name == name }) { still { workspace.show(.space(space.id)) } }
+    } else if step.hasPrefix("made:") {
+      await made(String(step.dropFirst("made:".count)), workspace)
+    } else if step.hasPrefix("page:") {
+      await page(String(step.dropFirst("page:".count)), workspace)
     } else if step.hasPrefix("open:") {
       await open(String(step.dropFirst("open:".count)), workspace)
     } else if step.hasPrefix("screen:") {
@@ -98,12 +109,15 @@ enum Drill {
     case "trash": workspace.show(.trash)
     case "settings": workspace.show(.settings)
     case "add": workspace.sheet = .scan(.add)
+    case "home": still { workspace.path = [] }
+    case "new": workspace.sheet = .newSpace
     case "slash":
       guard let shown else { return }
       await until { shown.body.keyboard != nil }
       shown.body.keyboard?("/")
     default:
       if name.hasPrefix("search:") { workspace.sheet = .search(String(name.dropFirst("search:".count))) }
+      if name.hasPrefix("approve:") { workspace.sheet = .approve(String(name.dropFirst("approve:".count))) }
     }
   }
 
@@ -251,6 +265,46 @@ enum Drill {
     await until { page.body.loaded && page.body.lead != nil }
     page.body.lead?(parts[2].replacingOccurrences(of: "⏎", with: "\n"), at)
     await page.settle()
+  }
+
+  /// Makes a space of `kind` named `name`, unless one of that name is held.
+  private static func made(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let kind = SpaceKind(rawValue: parts[0]) else { return }
+    await loaded(workspace)
+    guard !workspace.ordered.contains(where: { $0.name == parts[1] }) else { return }
+    _ = await workspace.create(kind, title: parts[1])
+    await until { workspace.ordered.contains { $0.name == parts[1] } }
+  }
+
+  /// Makes a page titled `title` in the space named `space`, its one block holding `text`.
+  private static func page(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)
+    guard parts.count == 3 else { return }
+    await loaded(workspace)
+    await until { workspace.ordered.contains { $0.name == parts[0] } }
+    guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
+    await until { space.pages.status == .exhausted || space.pages.failed != nil }
+    guard !space.pages.results.contains(where: { $0.name == parts[1] }) else { return }
+    let client = workspace.client
+    let sealed = space.kind == .private
+    do {
+      var args: [String: ConvexEncodable?] = ["space": space.id, "parent": nil, "after": nil, "title": sealed ? "" : parts[1]]
+      if sealed { args["sealed"] = parts[1] }
+      let page: String = try await client.mutation("pages:create", with: args)
+      var block: [String: ConvexEncodable?] = [
+        "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
+        "props": JSON.object([:]), "text": sealed ? "" : parts[2],
+      ]
+      if sealed {
+        block["sealed"] = JSON.object([
+          "content": .object(["text": .string(parts[2]), "marks": .array([])]), "props": .object(Typeset.base),
+        ])
+      }
+      let _: String = try await client.mutation("blocks:insert", with: block)
+    } catch {
+      log.error("page failed: \(describe(error), privacy: .public)")
+    }
   }
 
   /// Makes a page titled `title` in the first shared space, with no blocks.

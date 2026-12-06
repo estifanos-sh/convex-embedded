@@ -112,7 +112,7 @@ struct FormatBar: View {
             } label: {
               HStack(spacing: 4) {
                 Image(systemName: state.kind.symbol)
-                Image(systemName: "chevron.up.chevron.down").font(.figtree(10, .semibold))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
               }
               .frame(height: 40).padding(.horizontal, 10)
             }
@@ -157,7 +157,7 @@ struct FormatBar: View {
   {
     Button(action: action) {
       Image(systemName: symbol)
-        .font(.figtree(Theme.sizeText, active ? .bold : .regular))
+        .font(.body.weight(active ? .bold : .regular))
         .frame(width: 38, height: 40)
         .background(active ? Theme.backgroundSelected : .clear, in: .rect(cornerRadius: Theme.radiusSmall))
     }
@@ -183,7 +183,7 @@ struct SlashMenu: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
           Text("Turn into")
-            .font(.figtree(Theme.sizeCaption, .semibold)).foregroundStyle(.secondary)
+            .font(.footnote).foregroundStyle(Theme.contentSecondary)
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
           ForEach(Array(state.matches.enumerated()), id: \.element.id) { index, kind in
             Button {
@@ -191,10 +191,10 @@ struct SlashMenu: View {
             } label: {
               HStack(spacing: 12) {
                 Image(systemName: kind.symbol)
-                  .font(.figtree(Theme.sizeBody, .medium))
+                  .font(.subheadline.weight(.medium))
                   .frame(width: 32, height: 32)
                   .background(.quaternary, in: .rect(cornerRadius: Theme.radiusSmall))
-                Text(kind.title).font(.figtree(Theme.sizeText))
+                Text(kind.title).font(.body)
                 Spacer()
               }
               .padding(.horizontal, 8).padding(.vertical, 4)
@@ -244,7 +244,7 @@ struct SelectionBar: View {
       HStack(spacing: 10) {
         HStack(spacing: 2) {
           Text(state.count == 1 ? "1 block" : "\(state.count) blocks")
-            .font(.figtree(Theme.sizeBody, .semibold)).padding(.horizontal, 12)
+            .font(.subheadline.weight(.semibold)).padding(.horizontal, 12)
             .contentTransition(.numericText())
           Menu {
             ForEach(Kind.all.filter(\.text)) { kind in
@@ -265,9 +265,9 @@ struct SelectionBar: View {
         Button {
           state.act(.done)
         } label: {
-          Image(systemName: "checkmark").font(.figtree(Theme.sizeHeadline, .semibold)).frame(width: 48, height: 48)
+          Image(systemName: "checkmark").font(.headline).foregroundStyle(Theme.contentOnAccent).frame(width: 48, height: 48)
         }
-        .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+        .glassEffect(.regular.tint(Theme.accentBase).interactive(), in: .circle)
         .accessibilityLabel("Done selecting")
       }
     }

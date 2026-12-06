@@ -47,8 +47,8 @@ enum Role: String, Decodable, CaseIterable, Identifiable {
   var label: String {
     switch self {
     case .owner: "Owner"
-    case .editor: "Can edit"
-    case .viewer: "Can view"
+    case .editor: "Editor"
+    case .viewer: "Viewer"
     }
   }
 

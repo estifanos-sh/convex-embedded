@@ -16,7 +16,6 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000040 /* Notes */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Notes; sourceTree = "<group>"; };
-		A10000000000000000000041 /* Fonts */ = {isa = PBXFileSystemSynchronizedRootGroup; name = Fonts; path = ../lib/fonts/res/font; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -35,7 +34,6 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000040 /* Notes */,
-				A10000000000000000000041 /* Fonts */,
 				A10000000000000000000070 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -66,7 +64,6 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000040 /* Notes */,
-				A10000000000000000000041 /* Fonts */,
 			);
 			name = Notes;
 			packageProductDependencies = (
@@ -158,7 +155,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -171,7 +168,7 @@
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;

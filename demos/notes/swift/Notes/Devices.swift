@@ -1,56 +1,88 @@
 import ConvexMobile
 import SwiftUI
 
-/// Settings: the account, this device's keys and devices.
+/// Settings: the account, sync as words, devices, Trash and sign out.
 struct SettingsScreen: View {
   let app: AppModel
   let workspace: Workspace
 
   var body: some View {
+    let connection = app.connection
     List {
       Section {
         HStack(spacing: Theme.spaceMd) {
-          Avatar(name: workspace.name, size: 40)
+          PersonMark(user: workspace.user, name: workspace.name, size: 44)
           VStack(alignment: .leading, spacing: 2) {
-            Text(workspace.name).font(.figtree(Theme.sizeHeadline, .semibold))
-            Text("Signed in on this device").font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
+            Text(workspace.name).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+            Text("Signed in on this \(Device.model)").font(.subheadline).foregroundStyle(Theme.contentSecondary)
           }
         }
         .padding(.vertical, Theme.spaceXs)
       }
+      .paper()
       Section {
-        Button {
-          workspace.push(.devices)
-        } label: {
-          HStack {
-            Label("Devices", systemImage: Icon.devices.symbol).foregroundStyle(Theme.contentPrimary)
-            Spacer()
-            if workspace.lock == .locked {
-              Text("Locked").font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.statusSealed)
-            }
-            Image(.disclosure).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.contentTertiary)
-          }
+        Row(title: "Devices", value: workspace.lock == .locked ? "Not added yet" : nil) { workspace.push(.devices) }
+        Row(title: "Trash") { workspace.push(.trash) }
+      }
+      .paper()
+      Section {
+        LabeledContent("Sync") {
+          Text(Phase.of(connection) == .synced ? "Up to date" : Self.short(Phase.of(connection)))
+        }
+        if case .EmbeddedError(_, let code, _)? = connection.failure {
+          LabeledContent("Stopped by") { Text(code.rawValue).textSelection(.enabled) }
         }
       } footer: {
-        Text("Your devices hold the keys to your private spaces. Add a device to read them there too.")
+        if let words = Phase.words(connection, linked: links(app.session)) { Footer(words) }
       }
+      .paper()
       Section {
-        Button("Sign out", role: .destructive) { Task { await app.signOut() } }
+        Button("Sign out") { Task { await app.signOut() } }
+          .foregroundStyle(Theme.contentError)
       }
+      .paper()
     }
-    .font(.figtree(Theme.sizeLabel))
-    .scrollContentBackground(.hidden)
-    .background(Theme.backgroundPrimary)
+    .grouped()
     .navigationTitle("Settings")
+  }
+
+  private static func short(_ phase: Phase) -> String {
+    switch phase {
+    case .synced: "Up to date"
+    case .syncing: "Sending"
+    case .connecting: "Connecting"
+    case .offline: "Offline"
+    case .outdated: "Needs an update"
+    case .stopped: "Stopped"
+    }
+  }
+}
+
+/// A row that opens something: its title, a value, the chevron.
+struct Row: View {
+  let title: String
+  var value: String?
+  let open: () -> Void
+
+  var body: some View {
+    Button(action: open) {
+      HStack {
+        Text(title).foregroundStyle(Theme.contentPrimary)
+        Spacer()
+        if let value { Text(value).foregroundStyle(Theme.contentSecondary) }
+        Chevron()
+      }
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
   }
 }
 
 /// This device's keys (arch/demo-workspace.md §8.2, Devices and Locked device, with the tap
-/// approval of arch/tap-approval.md): unlocked, the account's devices, Add a device, which scans
-/// the new device's request, and the recovery code until it is typed back; locked, the request
-/// this device shows for one of its account's devices to scan, and the link or recovery code it
-/// can scan or type instead.
+/// approval of arch/tap-approval.md): added, the account's devices, each under its mark; not added
+/// yet, the request this device shows for one of its account's devices to scan.
 struct DevicesScreen: View {
+  let app: AppModel
   let workspace: Workspace
 
   var body: some View {
@@ -59,83 +91,63 @@ struct DevicesScreen: View {
       case .loading: LoadingState()
       case .failed(let failed):
         EmptyState(
-          icon: .devices, title: "Keys unavailable",
-          message: failed.code == .pending ? "This device reads its keys once it reaches the deployment." : failed.message,
+          title: "Your devices can't be shown",
+          message: failed.code == .pending
+            ? "This \(Device.model) reads its keys once it's online." : failed.message,
           action: ("Try again", workspace.keys.reopen))
       case .ready(let keys):
         if keys.kind == .locked {
           LockedPanel(workspace: workspace, keys: keys)
         } else {
-          UnlockedList(workspace: workspace, keys: keys)
+          DeviceList(app: app, workspace: workspace, keys: keys)
         }
       }
     }
     .background(Theme.backgroundPrimary)
-    .navigationTitle("Devices")
   }
 }
 
-/// A locked device, full canvas: its request as a large code another device of the account scans,
-/// or, while the core shows none, the way to scan or type a code from another device.
+/// A device not added yet: its request as a code with its mark in the middle, which another device
+/// of the account scans and compares with the mark on its own screen.
 private struct LockedPanel: View {
   let workspace: Workspace
   let keys: KeysState
 
   var body: some View {
     ScrollView {
-      VStack(spacing: Theme.spaceLg) {
+      VStack(alignment: .leading, spacing: Theme.spaceXxl) {
         if let request = keys.request {
-          Text("Add this device from your other phone")
-            .font(.figtree(Theme.sizeTitle, .semibold)).foregroundStyle(Theme.contentPrimary)
+          Text("Scan this with a phone or Mac that already has your notes.")
+            .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+          CodeView(text: request, mark: request)
+            .frame(maxWidth: .infinity)
+            .padding(.top, Theme.spaceXl)
+          Text("The other screen shows this same mark. If they match, it's this \(Device.model).")
+            .font(.subheadline).foregroundStyle(Theme.contentSecondary)
             .multilineTextAlignment(.center)
-          GeometryReader { frame in
-            CodeView(text: request, side: min(frame.size.width * 0.7, 360))
-              .frame(maxWidth: .infinity)
-          }
-          .aspectRatio(1, contentMode: .fit)
-          .frame(maxWidth: 420)
-          Text("On a device you are already signed in on, open Settings, then Devices, then Add a device, and point it here.")
-            .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
-            .multilineTextAlignment(.center)
-          Button("Scan a code instead", systemImage: Icon.scanCode.symbol) { workspace.sheet = .scan(.unlock) }
-            .font(.figtree(Theme.sizeLabel, .medium))
+            .frame(maxWidth: .infinity)
         } else {
-          Image(.sealed)
-            .font(.system(size: 48))
-            .foregroundStyle(Theme.statusSealed)
-            .padding(.top, Theme.spaceXxxl)
-          Text("This device is locked")
-            .font(.figtree(Theme.sizeTitle, .semibold)).foregroundStyle(Theme.contentPrimary)
-          Text("Shared spaces work as usual. To read your private spaces here, add this device from one you are already signed in on.")
-            .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
-            .multilineTextAlignment(.center)
-          Button {
-            workspace.sheet = .scan(.unlock)
-          } label: {
-            Label("Scan code", systemImage: Icon.scanCode.symbol)
-              .font(.figtree(Theme.sizeLabel, .semibold))
-              .frame(maxWidth: 280, minHeight: 44)
-          }
-          .buttonStyle(.borderedProminent)
-          Button {
-            workspace.sheet = .scan(.unlock)
-          } label: {
-            Text("Type code").font(.figtree(Theme.sizeLabel, .medium)).frame(maxWidth: 280, minHeight: 44)
-          }
-          .buttonStyle(.bordered)
+          Text("Shared spaces work as usual. Private ones open once a device that already has your notes adds this one.")
+            .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+          Button("Scan a code") { workspace.sheet = .scan(.unlock) }.buttonStyle(Ink())
         }
-        Text("Lost every device? Use your recovery code.")
-          .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentTertiary)
-          .padding(.top, Theme.spaceSm)
       }
-      .frame(maxWidth: 480)
-      .padding(Theme.spaceXxl)
+      .padding(.horizontal, Theme.spaceXl)
+      .frame(maxWidth: 480, alignment: .leading)
       .frame(maxWidth: .infinity)
     }
+    .safeAreaInset(edge: .bottom) {
+      Button("Use a recovery code") { workspace.sheet = .scan(.unlock) }
+        .buttonStyle(Quiet())
+        .padding(.bottom, Theme.spaceSm)
+    }
+    .navigationTitle("Add this \(Device.model)")
   }
 }
 
-private struct UnlockedList: View {
+/// The account's devices, this one first, each under its mark; then adding one and the recovery code.
+private struct DeviceList: View {
+  let app: AppModel
   let workspace: Workspace
   let keys: KeysState
   @State private var removing: DeviceRow?
@@ -145,125 +157,98 @@ private struct UnlockedList: View {
       Section {
         switch workspace.devices.state {
         case .loading: ProgressView().frame(maxWidth: .infinity)
-        case .failed(let failed): Text(failed.message).foregroundStyle(Theme.contentError)
+        case .failed(let failed): FailureRow(message: failed.message) { workspace.devices.reopen() }
         case .ready(let devices):
           ForEach(Self.ordered(devices)) { device in
             HStack(spacing: Theme.spaceMd) {
-              Image(systemName: Self.glyph(device.name))
-                .font(.system(size: Theme.iconLg)).foregroundStyle(Theme.contentSecondary)
-                .frame(width: Theme.iconXl)
+              DeviceMark(key: device.device, size: 32)
               VStack(alignment: .leading, spacing: 2) {
-                Text(device.name.isEmpty ? "Unnamed device" : device.name)
-                  .font(.figtree(Theme.sizeLabel, .medium))
+                Text(device.current ? "This \(Device.model)" : device.name.isEmpty ? "Unnamed device" : device.name)
+                  .foregroundStyle(Theme.contentPrimary)
                 if device.current {
-                  Text("This device").font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentAccent)
-                }
-              }
-              Spacer()
-              if !device.current {
-                Menu {
-                  Button("Remove", systemImage: Icon.trash.symbol, role: .destructive) { removing = device }
-                } label: {
-                  Image(.more).foregroundStyle(Theme.contentTertiary).frame(width: 32, height: 32)
+                  Text(status).font(.subheadline).foregroundStyle(Theme.contentSecondary)
                 }
               }
             }
-            .frame(minHeight: Theme.layoutTouchIos)
+            .padding(.vertical, 2)
+            .swipeActions {
+              if !device.current {
+                Button("Remove", role: .destructive) { removing = device }
+              }
+            }
           }
         }
-        Button {
-          workspace.sheet = .scan(.add)
-        } label: {
-          Label("Add a device", systemImage: Icon.scanCode.symbol).font(.figtree(Theme.sizeLabel, .semibold))
-        }
-      } header: {
-        SectionTitle("Your devices")
-      } footer: {
-        Text("Add a device by scanning the code it shows once you sign in there.")
       }
-      if let link = keys.link {
-        Section {
-          NavigationLink {
-            LinkCard(link: link)
-          } label: {
-            Label("Show a code for your new device", systemImage: Icon.showCode.symbol)
-          }
-        } footer: {
-          Text("For a new device with a camera, such as a phone joining from this laptop.")
-        }
-      }
-      if let recovery = keys.recovery {
-        RecoverySection(workspace: workspace, code: recovery)
-      }
+      .paper()
       Section {
-        NavigationLink {
-          VerifyCard(workspace: workspace)
-        } label: {
-          Label("Your verification code", systemImage: Icon.verified.symbol)
+        Row(title: "Add a device") { workspace.sheet = .scan(.add) }
+        if let link = keys.link {
+          NavigationLink("Show a code to scan") { LinkScreen(link: link) }
         }
+        if let recovery = keys.recovery {
+          NavigationLink("Recovery code") { RecoveryScreen(workspace: workspace, code: recovery) }
+        }
+      } footer: {
+        Footer("A device can read your notes only after one of these adds it.")
       }
+      .paper()
     }
-    .font(.figtree(Theme.sizeLabel))
-    .scrollContentBackground(.hidden)
+    .grouped()
+    .navigationTitle("Devices")
+    .navigationSubtitle(Phase.words(app.connection, linked: links(app.session)) ?? "")
     .confirmationDialog(
-      "Remove \(removing?.name ?? "this device")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      "Remove \(removing?.name ?? "this device")?",
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
       titleVisibility: .visible
     ) {
       Button("Remove", role: .destructive) {
         if let device = removing { Task { await workspace.remove(device: device.device) } }
       }
     } message: {
-      Text("It can no longer read your private spaces. Your other devices move to fresh keys.")
+      Text("It can no longer open your private spaces. Your other devices move to new keys.")
     }
+  }
+
+  /// What this device is doing now, in words.
+  private var status: String {
+    let unsent = app.connection.unsent
+    if unsent > 0 { return unsent == 1 ? "1 edit waiting to reach your notes" : "\(unsent) edits waiting to reach your notes" }
+    return Phase.of(app.connection) == .synced ? "Up to date" : "Your edits are saved here"
   }
 
   /// This device first, then by name.
   static func ordered(_ devices: [DeviceRow]) -> [DeviceRow] {
     devices.sorted { a, b in a.current == b.current ? a.name < b.name : a.current }
   }
-
-  static func glyph(_ name: String) -> String {
-    let lower = name.lowercased()
-    if lower.contains("ipad") { return "ipad" }
-    if lower.contains("iphone") { return "iphone" }
-    if lower.contains("mac") || lower.contains("laptop") { return "laptopcomputer" }
-    if lower.contains("android") || lower.contains("pixel") || lower.contains("phone") { return "smartphone" }
-    if lower.contains("chrome") || lower.contains("safari") || lower.contains("firefox") || lower.contains("browser") {
-      return "globe"
-    }
-    return "desktopcomputer"
-  }
 }
 
-/// The account's link code as a code a new device scans, its text in four groups under it.
-private struct LinkCard: View {
+/// The account's link as a code a new device with a camera scans, its text under it.
+private struct LinkScreen: View {
   let link: String
   @State private var copied = false
 
   var body: some View {
-    VStack(spacing: Theme.spaceLg) {
+    VStack(spacing: Theme.spaceXl) {
+      Text("On your new device, sign in with the same name, then scan this.")
+        .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
       CodeView(text: link.replacingOccurrences(of: "-", with: ""))
-        .transition(.scale(scale: 0.9).combined(with: .opacity))
-      CodeText(text: link)
-      Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+      Button(copied ? "Copied" : "Copy the code as text") {
         UIPasteboard.general.string = link
         copied = true
       }
-      .font(.figtree(Theme.sizeLabel, .medium))
-      Text("On your new device, sign in and scan this.")
-        .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
+      .buttonStyle(Quiet())
       Spacer()
     }
-    .padding(Theme.spaceXl)
-    .frame(maxWidth: .infinity)
+    .padding(.horizontal, Theme.spaceXl)
     .background(Theme.backgroundPrimary)
-    .navigationTitle("Add a device")
+    .navigationTitle("Show a code")
     .navigationBarTitleDisplayMode(.inline)
   }
 }
 
 /// The recovery code, shown until it is typed back, which confirms it was written down.
-private struct RecoverySection: View {
+private struct RecoveryScreen: View {
   let workspace: Workspace
   let code: String
   @State private var confirming = false
@@ -271,25 +256,42 @@ private struct RecoverySection: View {
   @State private var failure: String?
 
   var body: some View {
-    Section {
-      if confirming {
-        TextField("Type your recovery code", text: $typed)
-          .font(.system(size: Theme.sizeText, design: .monospaced))
-          .textInputAutocapitalization(.characters)
-          .autocorrectionDisabled()
-        Button("Confirm") {
-          Task { failure = await workspace.unlock(typed) }
+    List {
+      Section {
+        if confirming {
+          TextField("Type your recovery code", text: $typed)
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+        } else {
+          Text(code)
+            .font(.title3.weight(.semibold)).tracking(1)
+            .foregroundStyle(Theme.contentPrimary)
+            .textSelection(.enabled)
+            .padding(.vertical, Theme.spaceSm)
         }
-        .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
-        if let failure { Text(failure).font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentError) }
-      } else {
-        CodeText(text: code).frame(maxWidth: .infinity).padding(.vertical, Theme.spaceSm)
-        Button("I wrote it down") { confirming = true }
+      } footer: {
+        Footer(
+          confirming
+            ? "Type it as you wrote it. Once it matches, it's no longer shown here."
+            : "If you lose every device, this code opens your private spaces again. Write it down somewhere safe.")
       }
-    } header: {
-      SectionTitle("Recovery code")
-    } footer: {
-      Text("If you lose every device, this code restores your private spaces. It is shown until you type it back.")
+      .paper()
+      if let failure {
+        Section { FailureRow(message: failure) { self.failure = nil } }.paper()
+      }
+      Section {
+        if confirming {
+          Button("Check") { Task { failure = await workspace.unlock(typed) } }
+            .buttonStyle(Ink())
+            .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+        } else {
+          Button("I wrote it down") { confirming = true }.buttonStyle(Ink())
+        }
+      }
+      .listRowInsets(EdgeInsets())
+      .listRowBackground(Color.clear)
     }
+    .grouped()
+    .navigationTitle("Recovery code")
   }
 }

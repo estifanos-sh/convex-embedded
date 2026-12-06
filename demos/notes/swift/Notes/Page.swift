@@ -1,10 +1,10 @@
 import ConvexMobile
 import SwiftUI
 
-/// One page (arch/demo-workspace.md §8.2): the breadcrumb and actions in the bar, then on the
-/// canvas a text column of at most 720 with the page's icon, title, properties and blocks. History
-/// is the inspector beside it on a wide screen and a sheet on a phone. Each part reads only the
-/// state it shows, so a keystroke renders the field it changed.
+/// One page (arch/demo-workspace.md §8.2): writing fills the screen. One line above the title says
+/// when the page was last edited; share, history and the rest sit in the bar, a new page in the
+/// glass bar below. History is the inspector beside it on a wide screen and a sheet on a phone.
+/// Each part reads only the state it shows, so a keystroke renders the field it changed.
 struct PageScreen: View {
   let app: AppModel
   let workspace: Workspace
@@ -17,16 +17,16 @@ struct PageScreen: View {
       Theme.backgroundSecondary.ignoresSafeArea()
       if let failed = page.unavailable {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
-          VStack {
-            SealedState(kind: kind).frame(maxWidth: Theme.layoutColumn)
+          VStack(alignment: .leading, spacing: Theme.spaceLg) {
+            SealedState(kind: kind)
             if kind == .locked {
-              Button("Unlock this device") { workspace.show(.devices) }.padding(.top, Theme.spaceSm)
+              Button("Add this \(Device.model)") { workspace.push(.devices) }.buttonStyle(Ink(compact: true))
             }
+            Spacer()
           }
-          .padding(wide ? Theme.spaceXxxl : Theme.spaceLg)
+          .padding(Theme.spaceXl)
         } else {
-          EmptyState(
-            icon: .refused, title: "Page unavailable", message: failed.message, action: ("Try again", page.reopen))
+          EmptyState(title: "This page can't be opened", message: failed.message, action: ("Try again", page.reopen))
         }
       } else if page.loaded {
         canvas(wide: wide).transition(.opacity)
@@ -35,14 +35,12 @@ struct PageScreen: View {
       }
     }
     .animation(.easeOut(duration: Theme.motionStandard), value: page.loaded)
-    .navigationTitle(wide ? "" : (page.row?.shown ?? ""))
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
-    .toolbarBackground(Theme.backgroundSecondary, for: .navigationBar)
     .toolbar {
-      if wide {
-        ToolbarItem(placement: .topBarLeading) { Breadcrumb(workspace: workspace, page: page) }
-      }
-      ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page, wide: wide) }
+      ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page) }
+      ToolbarSpacer(.flexible, placement: .bottomBar)
+      ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
     }
     .modifier(HistoryPanel(page: page, wide: wide))
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
@@ -53,16 +51,18 @@ struct PageScreen: View {
   private func canvas(wide: Bool) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
-        IconPicker(page: page)
+        PageNotice(workspace: workspace, page: page)
+        Meta(page: page)
+        if let icon = page.row?.icon, !icon.isEmpty {
+          Text(icon).font(.system(size: 40))
+        }
         LeadField(page: page)
-        Properties(page: page)
-        PageBanner(page: page)
       }
-      .padding(.horizontal, wide ? Theme.spaceXxxl : Theme.spaceLg)
-      .padding(.top, wide ? Theme.spaceXxl : Theme.spaceSm)
-      .padding(.bottom, Theme.spaceXxl - Theme.spaceSm)
+      .padding(.horizontal, wide ? Theme.spaceXxxl : Theme.spaceXl)
+      .padding(.top, Theme.spaceSm)
+      .padding(.bottom, Theme.spaceSm)
       BlockEditor(content: page.body, perf: app.perf)
-        .padding(.horizontal, wide ? Theme.spaceXxxl - Theme.spaceLg : 0)
+        .padding(.horizontal, wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs)
     }
     .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
     .frame(maxWidth: .infinity)
@@ -78,80 +78,110 @@ private struct HistoryPanel: ViewModifier {
   func body(content: Content) -> some View {
     if wide {
       content.inspector(isPresented: $page.history) {
-        HistoryInspector(page: page)
+        HistorySheet(page: page)
           .inspectorColumnWidth(Theme.layoutInspector)
       }
     } else {
       content.sheet(isPresented: $page.history) {
-        HistoryInspector(page: page)
-          .presentationDetents([.medium, .large])
+        HistorySheet(page: page)
       }
     }
   }
 }
 
-/// Space › parent › page, in label type.
-private struct Breadcrumb: View {
+/// When the page was last edited, its tags, and whether it is locked, in one quiet line each.
+/// Which device wrote the last edit no field names, so the line names none.
+private struct Meta: View {
+  let page: PageModel
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      if let row = page.row {
+        Text(row.trashedAt != nil ? "In Trash, edited \(relative(row.updatedAt))" : "Edited \(relative(row.updatedAt))")
+      }
+      if page.locked {
+        Text("Locked. Unlock it from the menu to edit.")
+      }
+      if let tags = page.meta?.tags, !tags.isEmpty {
+        Text("Tagged \(tags.sorted().formatted(.list(type: .and)))")
+      }
+    }
+    .font(.footnote)
+    .foregroundStyle(Theme.contentSecondary)
+  }
+}
+
+/// What needs the person on this page: an edit of it that wasn't saved, or a failure.
+private struct PageNotice: View {
   let workspace: Workspace
   let page: PageModel
 
   var body: some View {
-    let space = page.space
-    HStack(spacing: Theme.spaceXs) {
-      if space.kind == .private {
-        Image(.locked).font(.system(size: 11)).foregroundStyle(Theme.statusSealed)
+    if let refused = workspace.refused, refused.page == page.id {
+      box {
+        Notice(title: "Your edit wasn't saved", detail: "\(refused.reason) It's kept in this page's history.", unread: true) {
+          workspace.refused = nil
+          page.history = true
+        }
       }
-      crumb(space.name, space.home)
-      ForEach(space.ancestors(page.id), id: \.self) { above in
-        separator
-        crumb(space.row(above)?.shown ?? "Untitled", above)
-      }
-      if page.id != space.home {
-        separator
-        Text(page.row?.shown ?? "")
-          .foregroundStyle(Theme.contentPrimary)
+    } else if let failure = page.saveFailure ?? page.failure {
+      box {
+        FailureRow(message: failure) {
+          page.failure = nil
+          page.title.retry()
+          page.body.retry()
+        }
       }
     }
-    .font(.figtree(Theme.sizeLabel, .medium))
-    .lineLimit(1)
   }
 
-  private var separator: some View {
-    Text("›").foregroundStyle(Theme.contentTertiary)
-  }
-
-  private func crumb(_ title: String, _ id: String?) -> some View {
-    Button(title) { if let id { workspace.show(.page(id)) } }
-      .buttonStyle(.plain)
-      .foregroundStyle(Theme.contentSecondary)
+  private func box(_ content: () -> some View) -> some View {
+    content()
+      .padding(Theme.spaceMd)
+      .background(Theme.backgroundPrimary, in: RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
+      .padding(.bottom, Theme.spaceSm)
   }
 }
 
-/// Share, Favorite, History and the rest under `…`; on a phone everything but Share folds into it.
+/// Share, History, and the rest under `…`.
 private struct PageActions: View {
   let workspace: Workspace
   let page: PageModel
-  let wide: Bool
   @State private var trashing = false
+  @State private var tagging = false
+  @State private var tag = ""
+
+  private static let icons = ["📄", "📝", "📌", "💡", "🚀", "📚", "✅", "🗂️", "🎯", "🧭", "🌱", "🏠"]
 
   var body: some View {
     let favorite = workspace.pinned.contains(page.id)
-    Button("Share", systemImage: Icon.invite.symbol) { workspace.sheet = .share(page.space.id) }
-    if wide {
-      Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol) {
+    Button("Share", systemImage: "square.and.arrow.up") { workspace.sheet = .share(page.space.id) }
+    Button("History", systemImage: Icon.history.symbol) { page.history.toggle() }
+      .keyboardShortcut("h", modifiers: [.command, .shift])
+    Menu("More", systemImage: Icon.more.symbol) {
+      Button(
+        favorite ? "Remove from Favorites" : "Add to Favorites",
+        systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
+      ) {
         Task { await workspace.toggleFavorite(page.id) }
       }
-      Button("History", systemImage: Icon.history.symbol) { page.history.toggle() }
-        .keyboardShortcut("h", modifiers: [.command, .shift])
-    }
-    Menu("More", systemImage: Icon.more.symbol) {
-      if !wide {
-        Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol) {
-          Task { await workspace.toggleFavorite(page.id) }
-        }
-        Button("History", systemImage: Icon.history.symbol) { page.history = true }
-      }
       Button("Comments", systemImage: Icon.comment.symbol) { page.discussing = true }
+      if page.editable {
+        Menu("Icon", systemImage: "face.smiling") {
+          ForEach(Self.icons, id: \.self) { choice in
+            Button(choice) { Task { await page.icon(choice) } }
+          }
+          if page.row?.icon != nil {
+            Button("Remove icon", role: .destructive) { Task { await page.icon(nil) } }
+          }
+        }
+        Menu("Tags", systemImage: "tag") {
+          Button("Add a tag", systemImage: "plus") { tagging = true }
+          ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
+            Button("Remove \(held)", role: .destructive) { Task { await page.tag(held, present: false) } }
+          }
+        }
+      }
       if page.space.editable {
         Button(page.locked ? "Unlock page" : "Lock page", systemImage: page.locked ? "lock.open" : Icon.locked.symbol) {
           Task { await page.lock(!page.locked) }
@@ -167,106 +197,27 @@ private struct PageActions: View {
     .confirmationDialog("Move this page to Trash?", isPresented: $trashing, titleVisibility: .visible) {
       Button("Move to Trash", role: .destructive) { Task { await workspace.trash(page.id) } }
     } message: {
-      Text("It stays in Trash for 30 days, with its subpages, until you restore it or delete it forever.")
+      Text("It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.")
+    }
+    .alert("Add a tag", isPresented: $tagging) {
+      TextField("Tag", text: $tag).textInputAutocapitalization(.never)
+      Button("Cancel", role: .cancel) { tag = "" }
+      Button("Add") {
+        let held = tag.trimmingCharacters(in: .whitespaces)
+        tag = ""
+        if !held.isEmpty { Task { await page.tag(held, present: true) } }
+      }
     }
   }
 }
 
-/// The page's emoji, or a quiet button to add one.
-private struct IconPicker: View {
+/// A page's history: its saved versions and every edit that couldn't be saved, oldest to newest
+/// along a strip. The version picked shows above the strip with the one thing it can do; restoring
+/// is an ordinary replicated mutation.
+private struct HistorySheet: View {
   let page: PageModel
-
-  private static let choices = ["📄", "📝", "📌", "💡", "🚀", "📚", "✅", "🗂️", "🎯", "🧭", "🌱", "🏠"]
-
-  var body: some View {
-    Menu {
-      ForEach(Self.choices, id: \.self) { choice in
-        Button(choice) { Task { await page.icon(choice) } }
-      }
-      if page.row?.icon != nil {
-        Divider()
-        Button("Remove icon", role: .destructive) { Task { await page.icon(nil) } }
-      }
-    } label: {
-      if let icon = page.row?.icon, !icon.isEmpty {
-        Text(icon).font(.system(size: 44))
-      } else {
-        Label("Add icon", systemImage: "face.smiling")
-          .font(.figtree(Theme.sizeFootnote, .medium))
-          .foregroundStyle(Theme.contentTertiary)
-      }
-    }
-    .disabled(!page.editable)
-  }
-}
-
-/// Tags as wash chips, the lock and private badges. Tags are a collaborative set written as a
-/// plain value, so tags added on different devices are all kept.
-private struct Properties: View {
-  let page: PageModel
-  @State private var tag = ""
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: Theme.spaceSm) {
-        if page.space.kind == .private {
-          badge(.locked, "Private", Theme.statusSealed, Theme.statusBackgroundSealed)
-        }
-        if page.locked {
-          badge(.locked, "Locked", Theme.contentSecondary, Theme.backgroundInset)
-        }
-        ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
-          Chip(text: held, remove: page.editable ? { Task { await page.tag(held, present: false) } } : nil)
-        }
-        if page.editable {
-          TextField("Add tag", text: $tag)
-            .font(.figtree(Theme.sizeCaption, .medium))
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.done)
-            .frame(width: 80)
-            .onSubmit {
-              let held = tag.trimmingCharacters(in: .whitespaces)
-              tag = ""
-              if !held.isEmpty { Task { await page.tag(held, present: true) } }
-            }
-        }
-      }
-      .animation(.easeOut(duration: Theme.motionQuick), value: page.meta?.tags)
-    }
-  }
-
-  private func badge(_ icon: Icon, _ text: String, _ ink: Color, _ fill: Color) -> some View {
-    Label(text, systemImage: icon.symbol)
-      .font(.figtree(Theme.sizeCaption, .medium))
-      .foregroundStyle(ink)
-      .padding(.horizontal, Theme.spaceSm)
-      .frame(height: 24)
-      .background(fill, in: Capsule())
-  }
-}
-
-private struct PageBanner: View {
-  let page: PageModel
-
-  var body: some View {
-    if let failure = page.saveFailure ?? page.failure {
-      ErrorBanner(message: failure) {
-        page.failure = nil
-        page.title.retry()
-        page.body.retry()
-      }
-    } else if page.row?.trashedAt != nil {
-      Text("This page is in Trash.")
-        .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
-    }
-  }
-}
-
-/// A page's history: its savepoints and every write the deployment refused, newest first; a row
-/// opens what it holds and restores it as an ordinary replicated mutation.
-private struct HistoryInspector: View {
-  let page: PageModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var picked: String?
   @State private var busy = false
 
   var body: some View {
@@ -275,142 +226,174 @@ private struct HistoryInspector: View {
         switch page.revisions?.state ?? .loading {
         case .loading: LoadingState()
         case .failed(let failed):
-          EmptyState(icon: .refused, title: "History unavailable", message: failed.message)
+          EmptyState(title: "History can't be shown", message: failed.message)
         case .ready(let result):
-          list(result.page.filter { $0.status == "retained" }.sorted { $0.createdAt > $1.createdAt })
+          content(result.page.filter { $0.status == "retained" }.sorted { $0.createdAt < $1.createdAt })
         }
       }
       .background(Theme.backgroundSecondary)
       .navigationTitle("History")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button("Savepoint", systemImage: "bookmark") {
-            busy = true
-            Task {
-              await page.savepoint()
-              busy = false
-            }
-          }
-          .disabled(busy || !page.space.editable)
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Save version") { save() }.disabled(busy || !page.space.editable)
         }
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
       }
-      .navigationDestination(for: Revision.self) { RevisionDetail(page: page, revision: $0) }
     }
-    .presentationDetents([.medium, .large])
-    .presentationDragIndicator(.visible)
+    .presentationDetents([.large])
     .onAppear(perform: page.openRevisions)
   }
 
-  @ViewBuilder private func list(_ revisions: [Revision]) -> some View {
+  @ViewBuilder private func content(_ revisions: [Revision]) -> some View {
     if revisions.isEmpty {
       EmptyState(
-        icon: .history, title: "No history yet",
-        message: "Take a savepoint to come back to. An edit the deployment refuses is kept here too.")
+        title: "No versions yet",
+        message: "Save a version to come back to it. An edit that couldn't be saved is kept here too.",
+        action: page.space.editable ? ("Save this version", save) : nil)
     } else {
-      List(revisions) { revision in
-        NavigationLink(value: revision) {
-          HStack(alignment: .top, spacing: Theme.spaceMd) {
-            VStack(alignment: .leading, spacing: Theme.spaceXs) {
-              HStack(spacing: Theme.spaceSm) {
-                KindBadge(refused: revision.refused)
-                Text(relative(revision.createdAt))
-                  .font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentTertiary)
-              }
-              Text(revision.value?["title"]?.shown ?? "Untitled")
-                .font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.contentPrimary)
-                .lineLimit(1)
-              if revision.refused {
-                Text(reason(revision))
-                  .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary).lineLimit(2)
-              }
-            }
-          }
-          .padding(.vertical, Theme.spaceXs)
+      let shown = revisions.first { $0.revId == picked } ?? revisions[revisions.count - 1]
+      ScrollView {
+        VStack(alignment: .leading, spacing: Theme.spaceSm) {
+          Text(shown.value?["title"]?.shown.nilIfBlank ?? "Untitled")
+            .font(.title.bold()).foregroundStyle(Theme.contentPrimary)
+          Text(shown.deleted ? "Deleted \(when(shown.createdAt))" : "As it was \(when(shown.createdAt))")
+            .font(.footnote).foregroundStyle(Theme.contentSecondary)
         }
-        .listRowBackground(Theme.backgroundSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Theme.spaceXl)
       }
-      .listStyle(.plain)
-      .scrollContentBackground(.hidden)
+      .safeAreaInset(edge: .bottom) {
+        Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
+          busy = true
+          Task {
+            await page.restore(shown.revId)
+            busy = false
+            if page.failure == nil { dismiss() }
+          }
+        }
+        .padding(.horizontal, Theme.spaceMd)
+        .padding(.bottom, Theme.spaceSm)
+      }
+    }
+  }
+
+  private func save() {
+    busy = true
+    Task {
+      await page.savepoint()
+      busy = false
     }
   }
 }
 
-/// Why a refused revision was refused, in one line.
+/// The picked version: what it is, the strip to move along, and its one action.
+private struct Card: View {
+  let revision: Revision
+  let revisions: [Revision]
+  let busy: Bool
+  let editable: Bool
+  @Binding var picked: String?
+  let restore: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.spaceMd) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(revision.refused ? "Your edit from \(when(revision.createdAt))" : "Saved \(when(revision.createdAt))")
+          .font(.body.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+        Text(revision.refused ? "Not saved: \(reason(revision))" : "Restoring puts back its title and every block it saved.")
+          .font(.subheadline).foregroundStyle(revision.refused ? Theme.contentError : Theme.contentSecondary)
+      }
+      Strip(revisions: revisions, picked: revision.revId) { picked = $0 }
+      Button(action: restore) {
+        if busy { ProgressView().tint(Theme.contentOnAccent) } else { Text(revision.refused ? "Try this edit again" : "Restore this version") }
+      }
+      .buttonStyle(Ink())
+      .disabled(busy || !editable)
+    }
+    .padding(Theme.spaceLg)
+    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+  }
+}
+
+/// One tick a version, oldest at the left; the picked one stands taller in a capsule. A tap or a
+/// drag along it picks the version under the finger, with a tick of the haptic engine.
+private struct Strip: View {
+  let revisions: [Revision]
+  let picked: String
+  let pick: (String) -> Void
+
+  var body: some View {
+    VStack(spacing: Theme.spaceXs) {
+      GeometryReader { frame in
+        let step = revisions.count > 1 ? frame.size.width / CGFloat(revisions.count - 1) : 0
+        ZStack(alignment: .leading) {
+          ForEach(Array(revisions.enumerated()), id: \.element.revId) { index, revision in
+            let chosen = revision.revId == picked
+            Capsule()
+              .fill(chosen ? Theme.contentPrimary : revision.refused ? Theme.contentSecondary : Theme.lineEmphasis)
+              .frame(width: chosen ? 6 : 2, height: chosen ? 26 : revision.refused ? 18 : 12)
+              .overlay {
+                if chosen { Capsule().stroke(Theme.contentPrimary, lineWidth: 2).frame(width: 12, height: 32) }
+              }
+              .position(x: revisions.count > 1 ? CGFloat(index) * step : frame.size.width / 2, y: frame.size.height / 2)
+          }
+        }
+        .contentShape(.rect)
+        .gesture(
+          DragGesture(minimumDistance: 0).onChanged { drag in
+            let index = step > 0 ? Int((drag.location.x / step).rounded()) : 0
+            let at = revisions[max(0, min(revisions.count - 1, index))].revId
+            if at != picked { pick(at) }
+          })
+      }
+      .frame(height: 34)
+      .padding(.horizontal, 6)
+      HStack {
+        Text(Self.day(revisions.first?.createdAt ?? 0))
+        Spacer()
+        Text(revisions.count > 1 ? Self.day(revisions.last?.createdAt ?? 0) : "")
+      }
+      .font(.caption).foregroundStyle(Theme.contentSecondary)
+    }
+    .sensoryFeedback(.selection, trigger: picked)
+    .accessibilityElement()
+    .accessibilityLabel("Versions")
+    .accessibilityValue(when(revisions.first { $0.revId == picked }?.createdAt ?? 0))
+    .accessibilityAdjustableAction { direction in
+      guard let at = revisions.firstIndex(where: { $0.revId == picked }) else { return }
+      let next = direction == .increment ? min(at + 1, revisions.count - 1) : max(at - 1, 0)
+      pick(revisions[next].revId)
+    }
+  }
+
+  private static func day(_ ms: Double) -> String {
+    let date = Date(timeIntervalSince1970: ms / 1000)
+    if Calendar.current.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+    if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+    return date.formatted(.dateTime.weekday(.wide))
+  }
+}
+
+extension String {
+  var nilIfBlank: String? { trimmingCharacters(in: .whitespaces).isEmpty ? nil : self }
+}
+
+/// Why a refused revision was refused, in one sentence.
 private func reason(_ revision: Revision) -> String {
   if let code = revision.data?["code"]?.shown { return Revision.explain(code) }
-  return revision.code.map(Revision.explain) ?? "The deployment refused this edit."
+  return revision.code.map(Revision.explain) ?? "It couldn't be saved."
 }
 
 extension Revision {
   static func explain(_ code: String) -> String {
     switch code {
-    case "LOCKED": "Someone locked the page before this edit arrived."
-    case "MOVED": "Someone moved or changed this block first."
-    case "FORBIDDEN": "You no longer have permission to edit here."
-    case "NOT_FOUND": "The page or block was deleted first."
-    default: code
+    case "LOCKED": "someone locked the page before it arrived."
+    case "MOVED": "someone moved or changed this block first."
+    case "FORBIDDEN": "you could no longer edit here when it arrived."
+    case "NOT_FOUND": "the page or block was deleted first."
+    default: "it couldn't be saved."
     }
-  }
-}
-
-private struct KindBadge: View {
-  let refused: Bool
-
-  var body: some View {
-    Text(refused ? "Refused" : "Savepoint")
-      .font(.figtree(Theme.sizeCaption, .medium))
-      .foregroundStyle(refused ? Theme.statusRejected : Theme.contentSecondary)
-      .padding(.horizontal, 6)
-      .frame(height: 20)
-      .background(refused ? Theme.statusBackgroundRejected : Theme.backgroundInset, in: Capsule())
-  }
-}
-
-private struct RevisionDetail: View {
-  let page: PageModel
-  let revision: Revision
-  @Environment(\.dismiss) private var dismiss
-  @State private var busy = false
-
-  var body: some View {
-    List {
-      Section {
-        HStack(spacing: Theme.spaceSm) {
-          Text("Viewing \(Date(timeIntervalSince1970: revision.createdAt / 1000).formatted(date: .abbreviated, time: .shortened))")
-            .font(.figtree(Theme.sizeFootnote, .medium)).foregroundStyle(Theme.contentSecondary)
-          Spacer()
-          Button("Restore") {
-            busy = true
-            Task {
-              await page.restore(revision.revId)
-              busy = false
-              if page.failure == nil { dismiss() }
-            }
-          }
-          .font(.figtree(Theme.sizeFootnote, .semibold))
-          .disabled(busy || !page.space.editable)
-        }
-      }
-      .listRowBackground(Theme.backgroundInset)
-      Section {
-        LabeledContent("Kind") { KindBadge(refused: revision.refused) }
-        if let title = revision.value?["title"] { LabeledContent("Title", value: title.shown) }
-        if let updated = revision.value?["updatedAt"]?.number {
-          LabeledContent("Edited", value: relative(updated))
-        }
-        if revision.refused { LabeledContent("Why", value: reason(revision)) }
-      }
-      .font(.figtree(Theme.sizeLabel))
-      .listRowBackground(Theme.backgroundSecondary)
-      if let failure = page.failure {
-        ErrorBanner(message: failure) { page.failure = nil }.listRowBackground(Color.clear)
-      }
-    }
-    .scrollContentBackground(.hidden)
-    .background(Theme.backgroundSecondary)
-    .navigationTitle(revision.refused ? "Refused edit" : "Savepoint")
-    .navigationBarTitleDisplayMode(.inline)
   }
 }
 
@@ -423,28 +406,30 @@ private struct CommentsSheet: View {
 
   var body: some View {
     NavigationStack {
-      VStack(spacing: 0) {
-        content
-        HStack(spacing: Theme.spaceSm) {
-          TextField("Add a comment", text: $draft, axis: .vertical)
-            .font(.figtree(Theme.sizeBody))
-            .padding(.horizontal, Theme.spaceMd)
-            .padding(.vertical, Theme.spaceSm)
-            .background(Theme.backgroundInset, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-          Button("Send", systemImage: "arrow.up.circle.fill") {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft = ""
-            if !text.isEmpty { Task { await page.comment(text) } }
+      content
+        .safeAreaInset(edge: .bottom) {
+          HStack(alignment: .bottom, spacing: Theme.spaceSm) {
+            TextField("Add a comment", text: $draft, axis: .vertical)
+              .padding(.horizontal, Theme.spaceLg)
+              .padding(.vertical, Theme.spaceMd)
+              .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
+            Button("Send", systemImage: "arrow.up") {
+              let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+              draft = ""
+              if !text.isEmpty { Task { await page.comment(text) } }
+            }
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Theme.contentOnAccent)
+            .frame(width: 44, height: 44)
+            .background(Theme.accentBase, in: Circle())
+            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
-          .labelStyle(.iconOnly)
-          .font(.system(size: 28))
-          .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .padding(Theme.spaceMd)
         }
-        .padding(Theme.spaceLg)
-      }
-      .background(Theme.backgroundSecondary)
-      .navigationTitle("Comments")
-      .navigationBarTitleDisplayMode(.inline)
+        .background(Theme.backgroundPrimary)
+        .navigationTitle("Comments")
+        .navigationBarTitleDisplayMode(.inline)
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
@@ -456,41 +441,38 @@ private struct CommentsSheet: View {
       if comments.status == .loadingFirstPage {
         if let failed = comments.failed {
           if let kind = SealedState.of(failed, lock: workspace.lock) {
-            SealedState(kind: kind).padding(Theme.spaceLg).frame(maxHeight: .infinity, alignment: .top)
+            SealedState(kind: kind).padding(Theme.spaceXl).frame(maxHeight: .infinity, alignment: .top)
           } else {
-            EmptyState(icon: .refused, title: "Comments unavailable", message: failed.message)
+            EmptyState(title: "Comments can't be shown", message: failed.message)
           }
         } else {
           LoadingState()
         }
       } else if comments.results.isEmpty {
-        EmptyState(icon: .comment, title: "No comments yet", message: "Start the conversation about this page.")
+        EmptyState(title: "No comments yet", message: "Say something about this page. Everyone in the space sees it.")
       } else {
         List(comments.results) { comment in
           HStack(alignment: .top, spacing: Theme.spaceMd) {
-            Avatar(name: comment.name)
-            VStack(alignment: .leading, spacing: Theme.spaceXs) {
-              HStack {
-                Text(comment.name).font(.figtree(Theme.sizeLabel, .semibold))
-                Text(relative(comment._creationTime))
-                  .font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentTertiary)
+            PersonMark(user: comment.author, name: comment.name, size: 28)
+            VStack(alignment: .leading, spacing: 2) {
+              HStack(alignment: .firstTextBaseline) {
+                Text(comment.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+                Text(relative(comment._creationTime)).font(.footnote).foregroundStyle(Theme.contentSecondary)
               }
-              Text(comment.text).font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentPrimary)
+              Text(comment.text).foregroundStyle(Theme.contentPrimary)
               Button {
                 Task { await page.react(comment.id) }
               } label: {
-                Label("\(Int(comment.reactions))", systemImage: "hand.thumbsup")
-                  .font(.figtree(Theme.sizeCaption, .medium))
-                  .foregroundStyle(Theme.contentSecondary)
-                  .padding(.horizontal, Theme.spaceSm)
-                  .frame(height: 24)
-                  .background(Theme.backgroundInset, in: Capsule())
+                Label(comment.reactions == 0 ? "Thank" : "\(Int(comment.reactions))", systemImage: "hand.thumbsup")
+                  .font(.footnote).foregroundStyle(Theme.contentSecondary)
               }
-              .buttonStyle(.plain)
+              .buttonStyle(.borderless)
+              .padding(.top, 2)
               .sensoryFeedback(.increase, trigger: comment.reactions)
             }
           }
-          .listRowBackground(Theme.backgroundSecondary)
+          .padding(.vertical, 2)
+          .paper()
           .swipeActions {
             if comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
               Button("Delete", systemImage: Icon.trash.symbol, role: .destructive) {
@@ -499,8 +481,7 @@ private struct CommentsSheet: View {
             }
           }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .grouped()
       }
     } else {
       LoadingState()

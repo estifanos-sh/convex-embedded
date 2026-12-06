@@ -91,7 +91,7 @@ final class Search {
     let end = text.index(range.upperBound, offsetBy: context, limitedBy: text.endIndex) ?? text.endIndex
     var shown = AttributedString((start > text.startIndex ? "…" : "") + String(text[start..<range.lowerBound]))
     var match = AttributedString(String(text[range]))
-    match.backgroundColor = Theme.backgroundSelected
+    match.font = .subheadline.weight(.semibold)
     match.foregroundColor = Theme.contentPrimary
     shown += match
     shown += AttributedString(String(text[range.upperBound..<end]) + (end < text.endIndex ? "…" : ""))
@@ -109,7 +109,12 @@ struct SearchScreen: View {
   var body: some View {
     NavigationStack {
       Group {
-        if let search { SearchResults(workspace: workspace, search: search) { dismiss() } } else { LoadingState() }
+        if let search {
+          SearchResults(workspace: workspace, search: search) { dismiss() }
+            .searchable(text: Bindable(search).query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        } else {
+          LoadingState()
+        }
       }
       .background(Theme.backgroundPrimary)
       .navigationTitle("Search")
@@ -128,13 +133,12 @@ struct SearchScreen: View {
   }
 }
 
-/// What the search finds, grouped Pages and In pages: the search sheet's list, and the sidebar's
-/// while its bar's field holds a query. `field` gives the list a search field of its own.
+/// What the search finds, grouped Pages and In pages: the search sheet's list, and home's while
+/// its field holds a query.
 struct SearchResults: View {
   let workspace: Workspace
   @Bindable var search: Search
-  var field = true
-  let close: () -> Void
+  var close: () -> Void = {}
 
   var body: some View {
     let found = search.found
@@ -145,18 +149,19 @@ struct SearchResults: View {
             Button {
               open(item.page.id)
             } label: {
-              HStack(spacing: Theme.spaceSm) {
-                PageIcon(icon: item.page.icon)
-                Text(item.page.shown).font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.contentPrimary)
-                Spacer()
-                Text(item.space.name).font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentTertiary)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(item.page.label).foregroundStyle(Theme.contentPrimary)
+                Text(item.space.name).font(.subheadline).foregroundStyle(Theme.contentSecondary)
               }
-              .frame(minHeight: Theme.layoutTouchIos)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(.rect)
             }
+            .buttonStyle(.plain)
           }
         } header: {
-          SectionTitle("Pages")
+          Header("Pages")
         }
+        .paper()
       }
       if !found.hits.isEmpty {
         Section {
@@ -164,36 +169,36 @@ struct SearchResults: View {
             Button {
               open(item.hit.page)
             } label: {
-              VStack(alignment: .leading, spacing: Theme.spaceXs) {
-                Text(item.space.row(item.hit.page)?.shown ?? "Untitled")
-                  .font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.contentPrimary)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(item.space.row(item.hit.page)?.label ?? "Untitled").foregroundStyle(Theme.contentPrimary)
                 Text(search.snippet(item.hit.text))
-                  .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
-                  .lineLimit(1)
+                  .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+                  .lineLimit(2)
               }
-              .padding(.vertical, Theme.spaceXs)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(.rect)
             }
+            .buttonStyle(.plain)
           }
         } header: {
-          SectionTitle("In pages")
+          Header("In pages")
         }
+        .paper()
       }
     }
-    .listStyle(.insetGrouped)
-    .scrollContentBackground(.hidden)
+    .grouped()
     .overlay {
       if search.query.trimmingCharacters(in: .whitespaces).isEmpty {
-        EmptyState(icon: .search, title: "Search your workspace", message: "Find pages by title, and words inside them.")
+        EmptyState(title: "Search your notes", message: "Find pages by their title, and by the words in them.")
       } else if found.pages.isEmpty, found.hits.isEmpty {
         if found.loading {
           LoadingState()
         } else {
-          EmptyState(icon: .search, title: "No results", message: "Nothing matches “\(search.query)”.")
+          EmptyState(title: "Nothing found", message: "No page holds “\(search.query)”.")
         }
       }
     }
     .onChange(of: workspace.ordered.map(\.id)) { search.reopen() }
-    .modifier(SearchField(search: search, shown: field))
   }
 
   private func open(_ page: String) {
@@ -202,20 +207,7 @@ struct SearchResults: View {
   }
 }
 
-private struct SearchField: ViewModifier {
-  @Bindable var search: Search
-  let shown: Bool
-
-  func body(content: Content) -> some View {
-    if shown {
-      content.searchable(text: $search.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search pages")
-    } else {
-      content
-    }
-  }
-}
-
-/// Every space's trashed pages, newest first, each restorable or deleted forever.
+/// Every space's trashed pages, newest first, each restorable or deleted for good.
 struct TrashScreen: View {
   let workspace: Workspace
   @State private var trashed: [String: Pages<PageRow>] = [:]
@@ -234,54 +226,56 @@ struct TrashScreen: View {
         if loading {
           LoadingState()
         } else {
-          EmptyState(icon: .trash, title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days, then are deleted for good.")
+          EmptyState(title: "Trash is empty", message: "Pages you move to Trash stay here for 30 days, then are deleted for good.")
         }
       } else {
-        List(rows, id: \.page.id) { item in
-          HStack(spacing: Theme.spaceMd) {
-            PageIcon(icon: item.page.icon)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(item.page.shown).font(.figtree(Theme.sizeLabel, .medium))
-              Text("\(item.space.name) · \(relative(item.page.trashedAt ?? 0))")
-                .font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentTertiary)
-            }
-            Spacer()
-            if item.space.editable {
-              Menu {
-                Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
-                Button("Delete forever", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
-              } label: {
-                Image(.more).foregroundStyle(Theme.contentTertiary).frame(width: 32, height: 32)
+        List {
+          Section {
+            ForEach(rows, id: \.page.id) { item in
+              VStack(alignment: .leading, spacing: 2) {
+                Text(item.page.label).foregroundStyle(Theme.contentPrimary)
+                Text("Moved from \(item.space.name) \(relative(item.page.trashedAt ?? 0))")
+                  .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+              }
+              .padding(.vertical, 2)
+              .contextMenu {
+                if item.space.editable {
+                  Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
+                  Button("Delete for good", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
+                }
+              }
+              .swipeActions(edge: .leading) {
+                if item.space.editable {
+                  Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
+                    .tint(Theme.accentBase)
+                }
+              }
+              .swipeActions(edge: .trailing) {
+                if item.space.editable {
+                  Button("Delete", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
+                }
               }
             }
+          } footer: {
+            Footer("Swipe right to restore a page, left to delete it for good.")
           }
-          .frame(minHeight: Theme.layoutTouchIos)
-          .swipeActions(edge: .leading) {
-            if item.space.editable {
-              Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
-                .tint(Theme.accentBase)
-            }
-          }
-          .swipeActions(edge: .trailing) {
-            if item.space.editable {
-              Button("Delete forever", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
-            }
-          }
+          .paper()
         }
-        .scrollContentBackground(.hidden)
+        .grouped()
       }
     }
     .background(Theme.backgroundPrimary)
     .navigationTitle("Trash")
     .confirmationDialog(
-      "Delete “\(purging?.shown ?? "")” forever?", isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }),
+      "Delete “\(purging?.shown ?? "")” for good?",
+      isPresented: Binding(get: { purging != nil }, set: { if !$0 { purging = nil } }),
       titleVisibility: .visible
     ) {
-      Button("Delete forever", role: .destructive) {
+      Button("Delete for good", role: .destructive) {
         if let page = purging { Task { await workspace.purge(page.id) } }
       }
     } message: {
-      Text("It is deleted with its subpages, blocks, files and comments on every device. This cannot be undone.")
+      Text("It goes with its pages inside, its files and its comments, on every device. This can't be undone.")
     }
     .onAppear {
       for space in workspace.ordered where trashed[space.id] == nil {

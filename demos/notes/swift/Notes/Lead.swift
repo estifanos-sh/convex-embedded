@@ -92,13 +92,13 @@ final class Lead: NSObject, UITextViewDelegate {
     render()
   }
 
-  private static var titleFont: UIFont { Figtree.font(Theme.sizeDisplay, .bold, .largeTitle) }
+  private static var titleFont: UIFont { Typeset.face(Theme.scalePageTitleSize, .bold, .title1) }
 
   private static var titled: [NSAttributedString.Key: Any] {
     let paragraph = NSMutableParagraphStyle()
     paragraph.paragraphSpacing = Theme.spaceSm
     return [
-      .font: titleFont, .foregroundColor: Theme.UI.contentPrimary, .kern: Theme.sizeDisplay * Theme.trackingDisplay,
+      .font: titleFont, .foregroundColor: Theme.UI.contentPrimary, .kern: Theme.scalePageTitleTracking,
       .paragraphStyle: paragraph,
     ]
   }

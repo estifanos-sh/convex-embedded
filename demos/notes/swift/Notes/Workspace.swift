@@ -4,6 +4,7 @@ import Observation
 
 /// Where the detail shows, or the compact stack pushes.
 enum Route: Hashable {
+  case space(String)
   case page(String)
   case trash
   case settings
@@ -16,6 +17,8 @@ enum Sheet: Identifiable, Equatable {
   case share(String)
   case search(String)
   case scan(Scanning)
+  /// Another device's request, read: the approval, as the scanner shows it after a scan.
+  case approve(String)
 
   var id: String {
     switch self {
@@ -23,6 +26,7 @@ enum Sheet: Identifiable, Equatable {
     case .share(let space): "share \(space)"
     case .search: "search"
     case .scan(let scanning): "scan \(scanning)"
+    case .approve: "approve"
     }
   }
 }
@@ -84,6 +88,9 @@ final class Workspace {
 
   var pinned: Set<String> { Set(pins.results.map(\.id)) }
 
+  /// The principal the demo's sign-in names for this user, as `convex/lib/access.ts` derives it.
+  var user: String { "\(SignIn.issuer)|\(name.trimmingCharacters(in: .whitespaces).lowercased())" }
+
   /// The device's lock as the screens read it, nil while the keys load.
   var lock: KeysState.Kind? { keys.value?.kind }
 
@@ -116,11 +123,20 @@ final class Workspace {
     return nil
   }
 
-  /// Shows `route` in the detail, or pushed on the compact stack over the sidebar.
+  /// Shows `route` in the detail, or pushed on the compact stack over home.
   func show(_ route: Route) {
     detail = route
     path = [route]
     if case .page(let id) = route { visit(id) }
+  }
+
+  /// Opens `page`, over its space's screen when that is the one shown.
+  func open(_ page: String) {
+    if let space = models.values.first(where: { $0.holds(page) }), path.last == .space(space.id) {
+      push(.page(page))
+    } else {
+      show(.page(page))
+    }
   }
 
   /// Pushes a page over the one shown, on the compact stack, as a subpage link does.

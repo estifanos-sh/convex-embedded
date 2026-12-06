@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 
 // The states every screen shares (arch/demo-workspace.md §8.7): one look for empty, loading,
-// offline, linked, sealed, refused and error, the same words as the web, React Native and Android
-// apps.
+// offline, linked, sealed, refused and error. State is words; the only colour is a device's or a
+// person's mark.
 
 extension Image {
   init(_ icon: Icon) {
@@ -12,7 +12,7 @@ extension Image {
   }
 }
 
-/// Where the device's link to the deployment, its unsent writes and its peer session stand.
+/// Where the device's link to the deployment and its unsent writes stand.
 enum Phase: CaseIterable {
   case connecting, synced, syncing, offline, outdated, stopped
 
@@ -26,34 +26,31 @@ enum Phase: CaseIterable {
     }
   }
 
-  var label: String {
-    switch self {
-    case .connecting: "Connecting"
-    case .synced: "Synced"
-    case .syncing: "Syncing"
-    case .offline: "Offline"
-    case .outdated: "Update to keep syncing"
-    case .stopped: "Sync stopped"
-    }
+  /// The phase and the session's links as one or two sentences, nil while all is well.
+  @MainActor static func words(_ connection: Connection, linked: Int) -> String? {
+    let unsent = connection.unsent
+    let here =
+      unsent == 0
+      ? "Your edits are saved on this \(Device.model)."
+      : unsent == 1 ? "1 edit is waiting to send." : "\(unsent) edits are waiting to send."
+    let link = linked == 0 ? nil : linked == 1 ? "Linked to 1 of your devices." : "Linked to \(linked) of your devices."
+    let said: String? =
+      switch of(connection) {
+      case .synced: nil
+      case .connecting: "Connecting."
+      case .syncing: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."
+      case .offline: "No internet here. \(here)"
+      case .outdated: "Update Notes to keep syncing. \(here)"
+      case .stopped: "Syncing stopped. \(here) It starts again when Notes reopens."
+      }
+    let joined = [said, link].compactMap { $0 }.joined(separator: " ")
+    return joined.isEmpty ? nil : joined
   }
+}
 
-  var symbol: String {
-    switch self {
-    case .connecting, .syncing: Icon.syncing.symbol
-    case .synced: Icon.synced.symbol
-    case .offline: Icon.offline.symbol
-    case .outdated, .stopped: Icon.refused.symbol
-    }
-  }
-
-  var tone: Color {
-    switch self {
-    case .connecting, .syncing: Theme.statusSyncing
-    case .synced: Theme.statusSynced
-    case .offline: Theme.statusOffline
-    case .outdated, .stopped: Theme.statusRejected
-    }
-  }
+/// This device as the screens name it.
+enum Device {
+  @MainActor static var model: String { UIDevice.current.localizedModel }
 }
 
 /// The member links the session holds now.
@@ -61,145 +58,22 @@ func links(_ state: SessionState) -> Int {
   if case .open(let links, _) = state { links } else { 0 }
 }
 
-/// Where this device's writes stand, as one glyph in the phase's tone beside the account, with a
-/// `status.peer` dot once a peer links. A tap opens what stands behind it; its words are the
-/// glyph's accessibility label.
-struct StatusGlyph: View {
-  let connection: Connection
-  let session: SessionState
-  @State private var shown = false
-
-  var body: some View {
-    let phase = Phase.of(connection)
-    let linked = links(session)
-    Button {
-      shown = true
-    } label: {
-      HStack(spacing: 3) {
-        Image(systemName: phase.symbol)
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(phase.tone)
-          .symbolEffect(.pulse, options: .repeating, isActive: phase == .connecting)
-          .contentTransition(.symbolEffect(.replace))
-        if linked > 0 {
-          Circle().fill(Theme.statusPeer).frame(width: 6, height: 6)
-        }
-      }
-      .animation(.easeOut(duration: Theme.motionQuick), value: phase)
-      .animation(.easeOut(duration: Theme.motionQuick), value: linked)
-    }
-    .accessibilityLabel(
-      Self.spoken(phase, linked: linked, unsent: connection.unsent, failure: connection.failure))
-    .popover(isPresented: $shown) {
-      StatusDetail(connection: connection, session: session)
-        .presentationCompactAdaptation(.popover)
-    }
-  }
-
-  static func spoken(_ phase: Phase, linked: Int, unsent: Int, failure: ClientError?) -> String {
-    [
-      phase.label, Self.code(failure), linked > 0 ? Self.linked(linked) : nil,
-      phase == .offline || phase == .stopped ? Self.unsent(unsent) : nil,
-    ]
-    .compactMap { $0 }.joined(separator: ", ")
-  }
-
-  /// The code sync stopped by, as the failure carries it.
-  static func code(_ failure: ClientError?) -> String? {
-    guard case .EmbeddedError(_, let code, _)? = failure else { return nil }
-    return code.rawValue
-  }
-
-  static func linked(_ count: Int) -> String {
-    count == 1 ? "Linked to 1 device" : "Linked to \(count) devices"
-  }
-
-  static func unsent(_ count: Int) -> String {
-    count == 0 ? "Saved on this device" : "Saved on this device · \(count) to send"
-  }
-}
-
-/// What stands behind the status glyph: the deployment's link, the writes to send, and the session.
-private struct StatusDetail: View {
-  let connection: Connection
-  let session: SessionState
-
-  var body: some View {
-    let phase = Phase.of(connection)
-    let linked = links(session)
-    VStack(alignment: .leading, spacing: Theme.spaceMd) {
-      Label {
-        Text(phase.label).font(.figtree(Theme.sizeLabel, .medium))
-      } icon: {
-        Image(systemName: phase.symbol).foregroundStyle(phase.tone)
-      }
-      if case .EmbeddedError(let message, let code, _)? = connection.failure {
-        Text(code.rawValue)
-          .font(.system(size: Theme.sizeFootnote, design: .monospaced))
-          .foregroundStyle(Theme.statusRejected)
-          .textSelection(.enabled)
-        Text(message)
-          .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      Text(Self.explain(phase, unsent: connection.unsent))
-        .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-      Divider()
-      Label {
-        Text(linked > 0 ? StatusGlyph.linked(linked) : "No other device linked")
-          .font(.figtree(Theme.sizeLabel, .medium))
-      } icon: {
-        Image(.nearby).foregroundStyle(linked > 0 ? Theme.statusPeer : Theme.contentTertiary)
-      }
-      Text("Your devices on the same network exchange edits directly, before the deployment answers.")
-        .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .padding(Theme.spaceLg)
-    .frame(width: 300)
-  }
-
-  private static func explain(_ phase: Phase, unsent: Int) -> String {
-    switch phase {
-    case .offline: "\(StatusGlyph.unsent(unsent)). Edits continue and sync when the connection returns."
-    case .syncing: "Sending \(unsent == 1 ? "1 edit" : "\(unsent) edits") to the deployment."
-    case .synced: "Every edit on this device has reached the deployment."
-    case .connecting: "Reaching the deployment."
-    case .outdated: "The deployment runs a newer version. Update the app to keep syncing."
-    case .stopped: "\(StatusGlyph.unsent(unsent)). Edits continue here; sync resumes when the network returns or the app reopens."
-    }
-  }
-}
-
-/// A region with nothing in it: the meaning's icon, one line, one more, and at most one action.
+/// A region with nothing in it: one line, one more, and at most one action.
 struct EmptyState: View {
-  let icon: Icon
   let title: String
   let message: String
   var action: (String, () -> Void)?
 
   var body: some View {
-    VStack(spacing: Theme.spaceSm) {
-      Image(icon)
-        .font(.system(size: 32))
-        .foregroundStyle(Theme.contentTertiary)
-        .padding(.bottom, Theme.spaceXs)
-      Text(title)
-        .font(.figtree(Theme.sizeHeadline, .semibold)).foregroundStyle(Theme.contentPrimary)
-      Text(message)
-        .font(.figtree(Theme.sizeBody)).foregroundStyle(Theme.contentSecondary)
+    ContentUnavailableView {
+      Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+    } description: {
+      Text(message).font(.subheadline).foregroundStyle(Theme.contentSecondary)
+    } actions: {
       if let (label, run) = action {
-        Button(label, action: run)
-          .buttonStyle(.borderedProminent)
-          .font(.figtree(Theme.sizeLabel, .semibold))
-          .padding(.top, Theme.spaceSm)
+        Button(label, action: run).buttonStyle(Ink(compact: true))
       }
     }
-    .multilineTextAlignment(.center)
-    .frame(maxWidth: 340)
-    .padding(Theme.spaceXxl)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -226,121 +100,230 @@ struct SealedState: View {
   }
 
   var body: some View {
-    HStack(spacing: Theme.spaceSm) {
-      Image(kind == .forged ? .refused : .sealed)
-      Text(text).frame(maxWidth: .infinity, alignment: .leading)
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.body).foregroundStyle(kind == .forged ? Theme.contentError : Theme.contentPrimary)
+      Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary)
     }
-    .font(.figtree(Theme.sizeFootnote, .medium))
-    .foregroundStyle(kind == .forged ? Theme.statusRejected : Theme.contentSecondary)
-    .padding(Theme.spaceMd)
-    .background(
-      kind == .forged ? Theme.statusBackgroundRejected : Theme.backgroundInset,
-      in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private var text: String {
+  private var title: String {
     switch kind {
-    case .locked: "Encrypted. Unlock this device to read it"
-    case .waiting: "Waiting for the key"
-    case .forged: "This content could not be verified"
+    case .locked: "Only your added devices can open this"
+    case .waiting: "Arriving"
+    case .forged: "This couldn't be opened"
+    }
+  }
+
+  private var detail: String {
+    switch kind {
+    case .locked: "Add this \(Device.model) from a device that already has your notes."
+    case .waiting: "It opens once this \(Device.model) has its key."
+    case .forged: "It doesn't match what its writer sealed, so it stays closed."
     }
   }
 }
 
-/// A typed failure, inline, with one action where one exists.
-struct ErrorBanner: View {
+/// Something that needs the person, as a row of an inset group: what happened and how to fix it,
+/// with the one action, if any, as the row's tap.
+struct Notice: View {
+  let title: String
+  let detail: String
+  var unread = false
+  var open: (() -> Void)?
+
+  var body: some View {
+    if let open {
+      Button(action: open) { label(chevron: true) }.buttonStyle(.plain)
+    } else {
+      label(chevron: false)
+    }
+  }
+
+  private func label(chevron: Bool) -> some View {
+    HStack(alignment: .center, spacing: Theme.spaceMd) {
+      if unread {
+        Circle().fill(Theme.contentPrimary).frame(width: 7, height: 7).accessibilityLabel("New")
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.body).foregroundStyle(Theme.contentPrimary)
+        Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if chevron { Chevron() }
+    }
+    .padding(.vertical, 2)
+    .contentShape(.rect)
+  }
+}
+
+/// A row's disclosure, as a navigation link draws it.
+struct Chevron: View {
+  var body: some View {
+    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+  }
+}
+
+/// A failure said in a row, with its dismiss.
+struct FailureRow: View {
   let message: String
   let dismiss: () -> Void
 
   var body: some View {
-    HStack(alignment: .top, spacing: Theme.spaceSm) {
-      Image(.refused)
-      Text(message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+    HStack(alignment: .firstTextBaseline, spacing: Theme.spaceMd) {
+      Text(message).font(.subheadline).foregroundStyle(Theme.contentError).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
       Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
+        .font(.footnote.weight(.semibold)).foregroundStyle(Theme.contentSecondary)
     }
-    .font(.figtree(Theme.sizeFootnote))
-    .foregroundStyle(Theme.contentError)
-    .padding(Theme.spaceMd)
-    .background(Theme.backgroundError, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
   }
 }
 
-/// A write the deployment refused, as a top banner with the action that opens its history.
-struct RefusedBanner: View {
-  let refused: Refused
-  let view: () -> Void
-  let dismiss: () -> Void
+/// The primary button: ink, as Wallet and Apple Pay set theirs.
+struct Ink: ButtonStyle {
+  var compact = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    Fill(configuration: configuration, compact: compact)
+  }
+
+  private struct Fill: View {
+    let configuration: Configuration
+    let compact: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+      configuration.label
+        .font(.body.weight(.semibold))
+        .foregroundStyle(enabled ? Theme.contentOnAccent : Theme.contentSecondary)
+        .frame(maxWidth: compact ? nil : .infinity, minHeight: 50)
+        .padding(.horizontal, compact ? Theme.spaceXl : 0)
+        .background(
+          enabled ? Theme.accentBase : Theme.lineStandard,
+          in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
+        )
+        .opacity(configuration.isPressed ? 0.8 : 1)
+        .contentShape(.rect)
+    }
+  }
+}
+
+/// The plain button under a primary one.
+struct Quiet: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body)
+      .foregroundStyle(Theme.contentPrimary)
+      .frame(maxWidth: .infinity, minHeight: 44)
+      .contentShape(.rect)
+      .opacity(configuration.isPressed ? 0.5 : 1)
+  }
+}
+
+extension View {
+  /// An inset-grouped list in the app's porcelain, its rows on paper.
+  func grouped() -> some View {
+    listStyle(.insetGrouped)
+      .scrollContentBackground(.hidden)
+      .background(Theme.backgroundPrimary)
+      .listSectionSpacing(.compact)
+  }
+
+  /// A row of an inset group, on paper.
+  func paper() -> some View {
+    listRowBackground(Theme.backgroundSecondary)
+  }
+}
+
+/// A section's header as iOS sets a prominent one: sentence case, title weight, ink.
+struct Header: View {
+  let text: String
+
+  init(_ text: String) { self.text = text }
 
   var body: some View {
-    HStack(alignment: .top, spacing: Theme.spaceSm) {
-      Image(.refused).foregroundStyle(Theme.statusRejected)
-      Text("Your edit to \(refused.title) was refused: \(refused.reason). It is kept in History.")
-        .foregroundStyle(Theme.contentPrimary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      Button("View", action: view).font(.figtree(Theme.sizeFootnote, .semibold))
-      Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
-        .foregroundStyle(Theme.contentTertiary)
-    }
-    .font(.figtree(Theme.sizeFootnote))
-    .padding(Theme.spaceMd)
-    .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous).stroke(Theme.statusRejected.opacity(0.4)))
-    .shadow(color: Theme.shadowE2, radius: Theme.elevationE2Blur / 2, y: Theme.elevationE2Y)
-    .padding(.horizontal, Theme.spaceLg)
-    .sensoryFeedback(.error, trigger: refused.id)
+    Text(text).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary).textCase(nil)
   }
 }
 
-/// A person's initials on their presence color, the color drawn from their name so every app
-/// gives one person one color.
-struct Avatar: View {
+/// A section's footer, in footnote graphite.
+struct Footer: View {
+  let text: String
+
+  init(_ text: String) { self.text = text }
+
+  var body: some View {
+    Text(text).font(.footnote).foregroundStyle(Theme.contentSecondary)
+  }
+}
+
+/// A device's mark: its rings in its hue, drawn from its key (`MarkShape`). A key that decodes to none
+/// draws nothing.
+struct DeviceMark: View {
+  let key: String
+  var size: CGFloat = 32
+
+  var body: some View {
+    let small = size < 30
+    let geometry = small ? MarkShape.Geometry.small : .large
+    Canvas { context, frame in
+      guard let mark = MarkShape.decode(key, small: small) else { return }
+      let hue = Theme.deviceHues[mark.hue]
+      let scale = frame.width / 100
+      let centre = CGPoint(x: frame.width / 2, y: frame.height / 2)
+      for (k, ring) in mark.rings.enumerated() {
+        let radius = geometry.radii[k] * scale
+        for arc in ring {
+          var path = Path()
+          path.addArc(
+            center: centre, radius: radius, startAngle: .degrees(arc.start),
+            endAngle: .degrees(arc.start + arc.sweep), clockwise: false)
+          context.stroke(
+            path, with: .color(hue.opacity(1 - 0.18 * Double(k))),
+            style: StrokeStyle(lineWidth: geometry.stroke * scale, lineCap: .round))
+        }
+      }
+      let dot = geometry.dot * scale
+      context.fill(
+        Path(ellipseIn: CGRect(x: centre.x - dot, y: centre.y - dot, width: 2 * dot, height: 2 * dot)),
+        with: .color(hue))
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+/// A person: their initial on a disc in their hue, keyed by their user id.
+struct PersonMark: View {
+  let user: String
   let name: String
   var size: CGFloat = 28
 
   var body: some View {
+    let hue = MarkShape.decode(user, subject: .person).map { Theme.deviceHues[$0.hue] } ?? Theme.contentSecondary
     Text(String(name.prefix(1)).uppercased())
-      .font(.figtree(size * 0.45, .semibold))
+      .font(.system(size: size * 0.46, weight: .semibold))
       .foregroundStyle(Theme.contentOnAccent)
       .frame(width: size, height: size)
-      .background(Self.color(name), in: Circle())
+      .background(hue, in: Circle())
       .accessibilityHidden(true)
-  }
-
-  private static let colors = [
-    Theme.presenceBrown, Theme.presenceRed, Theme.presenceOrange, Theme.presenceYellow, Theme.presenceGreen,
-    Theme.presenceBlue, Theme.presencePurple, Theme.presencePink,
-  ]
-
-  static func color(_ name: String) -> Color {
-    let sum = name.lowercased().unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
-    return colors[sum % colors.count]
-  }
-}
-
-/// A tag as a wash chip.
-struct Chip: View {
-  let text: String
-  var remove: (() -> Void)?
-
-  var body: some View {
-    HStack(spacing: Theme.spaceXs) {
-      Text(text)
-      if let remove {
-        Button("Remove \(text)", systemImage: "xmark", action: remove)
-          .labelStyle(.iconOnly)
-          .font(.system(size: 9, weight: .bold))
-      }
-    }
-    .font(.figtree(Theme.sizeCaption, .medium))
-    .foregroundStyle(Theme.contentSecondary)
-    .padding(.horizontal, Theme.spaceSm)
-    .frame(height: 24)
-    .background(Theme.washGray.opacity(0.6), in: Capsule())
   }
 }
 
 /// The relative time a row shows, as a person reads it.
 func relative(_ ms: Double) -> String {
   Date(timeIntervalSince1970: ms / 1000).formatted(.relative(presentation: .named))
+}
+
+/// When something happened, to end a sentence: "today at 18:20", "Monday", "3 March".
+func when(_ ms: Double) -> String {
+  let date = Date(timeIntervalSince1970: ms / 1000)
+  let calendar = Calendar.current
+  let time = date.formatted(date: .omitted, time: .shortened)
+  if calendar.isDateInToday(date) { return "today at \(time)" }
+  if calendar.isDateInYesterday(date) { return "yesterday at \(time)" }
+  if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
+    return date.formatted(.dateTime.weekday(.wide))
+  }
+  return date.formatted(.dateTime.day().month(.wide))
 }

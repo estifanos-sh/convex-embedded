@@ -86,13 +86,6 @@ final class TextCell: UICollectionViewCell {
   let marker = UIButton(type: .custom)
   private let glyph = UILabel()
   private let bar = UIView()
-  /// The quote's rule: the site's three stripes, top to bottom, as the web demo draws it.
-  private let stripes: CAGradientLayer = {
-    let layer = CAGradientLayer()
-    layer.colors = [Theme.UI.stripeYellow, Theme.UI.stripeYellow, Theme.UI.stripeRed, Theme.UI.stripeRed, Theme.UI.stripePlum, Theme.UI.stripePlum].map(\.cgColor)
-    layer.locations = [0, 0.33, 0.33, 0.66, 0.66, 1]
-    return layer
-  }()
   private let chrome = UIView()
   private let hint = UILabel()
   private let handle = Handle()
@@ -115,7 +108,8 @@ final class TextCell: UICollectionViewCell {
     }
     chrome.layer.cornerRadius = Theme.radiusSmall
     chrome.backgroundColor = Theme.UI.backgroundTertiary
-    bar.layer.addSublayer(stripes)
+    bar.backgroundColor = Theme.UI.contentSecondary
+    bar.layer.cornerRadius = 1.5
     input.isScrollEnabled = false
     input.backgroundColor = .clear
     input.textContainer.lineFragmentPadding = 0
@@ -168,11 +162,7 @@ final class TextCell: UICollectionViewCell {
     marker.frame = CGRect(x: lead, y: top, width: markerWidth, height: markerHeight)
     glyph.frame = marker.frame
     input.frame = CGRect(x: marker.frame.maxX, y: top, width: wide, height: tall)
-    bar.frame = CGRect(x: lead + 4, y: top, width: 4, height: tall)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    stripes.frame = bar.bounds
-    CATransaction.commit()
+    bar.frame = CGRect(x: lead + 4, y: top, width: 3, height: tall)
     chrome.frame = CGRect(x: lead - 10, y: top - 10, width: input.frame.maxX + 10 - (lead - 10), height: tall + 20)
     let inset = input.textContainerInset
     if !hint.isHidden {
@@ -226,7 +216,7 @@ final class TextCell: UICollectionViewCell {
       width = line.number >= 10 ? 34 : 26
     case "checkListItem":
       let checked = row.props["checked"] == .bool(true)
-      config.image = UIImage(systemName: checked ? "checkmark.square.fill" : "square")
+      config.image = UIImage(systemName: checked ? "checkmark.circle.fill" : "circle")
       config.preferredSymbolConfigurationForImage = .init(pointSize: font.pointSize - 1, weight: .regular)
       config.baseForegroundColor = checked ? Theme.UI.accentBase : Theme.UI.contentSecondary
       tap = { [weak editor] in editor?.check(row.id) }

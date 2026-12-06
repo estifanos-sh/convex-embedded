@@ -86,16 +86,20 @@ struct Failure: Equatable, Error {
   }
 }
 
-/// What a failure says to a person: the message, and the typed code when it carries one.
+/// What a failure says to a person, in words: a typed code stays on the `Failure` for the screens
+/// that switch on it, never in the sentence.
 func describe(_ error: Error) -> String {
   if let failure = error as? Failure { return failure.message }
   guard let failure = error as? ClientError else { return error.localizedDescription }
   switch failure {
-  case .EmbeddedError(let message, let code, _):
-    return "\(message) (\(code))"
+  case .EmbeddedError(let message, _, _):
+    return message
   case .ConvexError(let data):
     let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
-    if case .string(let code)? = decoded?["code"] { return code }
+    if case .string(let code)? = decoded?["code"] {
+      let said = Revision.explain(code)
+      return said.prefix(1).uppercased() + said.dropFirst()
+    }
     return decoded?.shown ?? data
   case .ServerError(let message), .InternalError(let message):
     return handlerMessage(message)

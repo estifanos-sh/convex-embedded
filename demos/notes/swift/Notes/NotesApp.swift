@@ -14,17 +14,10 @@ private let deploymentUrl =
 struct NotesApp: App {
   @State private var app = AppModel(deploymentUrl: deploymentUrl)
 
-  init() {
-    let bar = UINavigationBar.appearance()
-    bar.titleTextAttributes = [.font: Figtree.font(Theme.sizeHeadline, .semibold, .headline)]
-    bar.largeTitleTextAttributes = [.font: Figtree.font(Theme.sizeDisplay, .bold, .largeTitle)]
-  }
-
   var body: some Scene {
     WindowGroup {
       RootScreen(app: app)
         .tint(Theme.accentBase)
-        .font(.figtree(Theme.sizeBody))
         .task {
           await app.start()
           await Drill.run(app)

@@ -1,9 +1,9 @@
 import ConvexMobile
 import SwiftUI
 
-/// Who a space is shared with (arch/demo-workspace.md §8.2, Share): an invite by name with a role,
-/// then each member with their role. In a private space each member is Verified, or carries a
-/// Verify button: their account is pinned once each person scans the other's code in person
+/// Who a space is shared with (arch/demo-workspace.md §8.2, Share): a name to invite, then each
+/// member under their mark with their role. In a private space each member is verified in person,
+/// or offers to be: their account is pinned once each person scans the other's code
 /// (docs/spec/sync/keys.yaml, Trusted), and the space seals to them from then on.
 struct ShareSheet: View {
   let workspace: Workspace
@@ -11,63 +11,47 @@ struct ShareSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var members: Pages<MemberRow>?
   @State private var name = ""
-  @State private var role = Role.editor
   @State private var verifying = false
 
   var body: some View {
+    let owner = space.role == .owner
     NavigationStack {
       List {
-        if space.role == .owner {
+        if owner {
           Section {
-            HStack(spacing: Theme.spaceSm) {
-              TextField("Invite by name", text: $name)
-                .font(.figtree(Theme.sizeBody))
-                .autocorrectionDisabled()
-                .submitLabel(.send)
-                .onSubmit(invite)
-              Menu {
-                Picker("Role", selection: $role) {
-                  ForEach([Role.editor, .viewer, .owner]) { Text($0.label).tag($0) }
-                }
-              } label: {
-                HStack(spacing: 2) {
-                  Text(role.label)
-                  Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                }
-                .font(.figtree(Theme.sizeFootnote, .medium))
-              }
-              Button("Invite", action: invite)
-                .font(.figtree(Theme.sizeLabel, .semibold))
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
+            TextField("Invite by name", text: $name)
+              .autocorrectionDisabled()
+              .submitLabel(.send)
+              .onSubmit(invite)
           }
-          .listRowBackground(Theme.backgroundSecondary)
+          .paper()
         }
         Section {
           rows
+        } header: {
+          Header("Members")
         } footer: {
-          if space.kind == .private {
-            Text("This space is end-to-end encrypted. Only its members' devices can read it; verify each member in person.")
-              .font(.figtree(Theme.sizeFootnote))
-          }
+          Footer(
+            space.kind == .private
+              ? "Editors write pages. Viewers read them. These pages are sealed: they open only on members' own devices, so verify each member in person."
+              : "Editors write pages. Viewers read them. New members join as editors.")
         }
-        .listRowBackground(Theme.backgroundSecondary)
+        .paper()
         if let failure = workspace.failure {
-          ErrorBanner(message: failure) { workspace.failure = nil }.listRowBackground(Color.clear)
+          Section { FailureRow(message: failure) { workspace.failure = nil } }.paper()
         }
       }
-      .scrollContentBackground(.hidden)
-      .background(Theme.backgroundPrimary)
-      .navigationTitle("Share")
+      .grouped()
+      .background(Theme.backgroundTertiary)
+      .navigationTitle(space.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          HStack(spacing: Theme.spaceXs) {
-            if space.kind == .private { Image(.locked).foregroundStyle(Theme.statusSealed) }
-            Text("Share \(space.name)").font(.figtree(Theme.sizeHeadline, .semibold))
+        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+        if owner {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Invite", action: invite).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
           }
         }
-        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
       }
       .navigationDestination(isPresented: $verifying) { VerifyCard(workspace: workspace) }
     }
@@ -86,12 +70,12 @@ struct ShareSheet: View {
       ForEach(members.results) { member in
         MemberLine(
           workspace: workspace, space: space, member: member,
-          me: member.user == Self.principal(workspace.name),
+          me: member.user == workspace.user,
           verified: !(workspace.keys.value?.unverified.contains(member.user) ?? false)
         ) { verifying = true }
       }
     } else if let failure = members?.failure {
-      Text(failure).font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentError)
+      FailureRow(message: failure) { members?.reopen() }
     } else {
       ProgressView().frame(maxWidth: .infinity)
     }
@@ -101,12 +85,7 @@ struct ShareSheet: View {
     let invited = name.trimmingCharacters(in: .whitespaces)
     guard !invited.isEmpty else { return }
     name = ""
-    Task { await workspace.run("members:create", ["space": space.id, "name": invited, "role": role.rawValue]) }
-  }
-
-  /// The principal the demo's sign-in names for `name`, as `convex/lib/access.ts` derives it.
-  static func principal(_ name: String) -> String {
-    "\(SignIn.issuer)|\(name.trimmingCharacters(in: .whitespaces).lowercased())"
+    Task { await workspace.run("members:create", ["space": space.id, "name": invited, "role": Role.editor.rawValue]) }
   }
 }
 
@@ -120,21 +99,15 @@ private struct MemberLine: View {
 
   var body: some View {
     HStack(spacing: Theme.spaceMd) {
-      Avatar(name: member.name)
+      PersonMark(user: member.user, name: member.name, size: 28)
       VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: Theme.spaceXs) {
-          Text(member.name).font(.figtree(Theme.sizeLabel, .medium)).foregroundStyle(Theme.contentPrimary)
-          if me {
-            Text("you").font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.contentTertiary)
-          }
-        }
+        Text(me ? "You" : member.name).foregroundStyle(Theme.contentPrimary)
         if space.kind == .private, !me {
           if verified {
-            Label("Verified", systemImage: Icon.verified.symbol)
-              .font(.figtree(Theme.sizeCaption, .medium)).foregroundStyle(Theme.statusSynced)
+            Text("Verified in person").font(.subheadline).foregroundStyle(Theme.contentSecondary)
           } else {
-            Button("Verify", systemImage: Icon.showCode.symbol, action: verify)
-              .font(.figtree(Theme.sizeCaption, .semibold))
+            Button("Verify in person", action: verify)
+              .font(.subheadline.weight(.medium)).foregroundStyle(Theme.contentPrimary)
               .buttonStyle(.borderless)
           }
         }
@@ -146,21 +119,21 @@ private struct MemberLine: View {
             ForEach(Role.allCases) { Text($0.label).tag($0) }
           }
           Divider()
-          Button(me ? "Leave space" : "Remove", role: .destructive) {
+          Button(me ? "Leave space" : "Remove from space", role: .destructive) {
             Task { await workspace.run("members:remove", ["id": member.id]) }
           }
         } label: {
-          roleLabel
+          HStack(spacing: 3) {
+            Text(member.role.label)
+            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+          }
+          .foregroundStyle(Theme.contentSecondary)
         }
       } else {
-        roleLabel
+        Text(member.role.label).foregroundStyle(Theme.contentSecondary)
       }
     }
-    .frame(minHeight: Theme.layoutTouchIos)
-  }
-
-  private var roleLabel: some View {
-    Text(member.role.label).font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentSecondary)
+    .padding(.vertical, 2)
   }
 
   private func set(_ role: Role) {
@@ -176,36 +149,43 @@ struct VerifyCard: View {
   @State private var segment = 0
 
   var body: some View {
-    VStack(spacing: Theme.spaceLg) {
+    VStack(spacing: Theme.spaceXl) {
       Picker("Verify", selection: $segment) {
         Text("My code").tag(0)
-        Text("Scan").tag(1)
+        Text("Scan theirs").tag(1)
       }
       .pickerStyle(.segmented)
       if segment == 0 {
         if let keys = workspace.keys.value {
           CodeView(text: keys.fingerprint.filter(\.isNumber))
-            .transition(.scale(scale: 0.9).combined(with: .opacity))
-          CodeText(text: CodeText.digits(keys.fingerprint))
+          Text(Self.digits(keys.fingerprint))
+            .font(.body).monospacedDigit().foregroundStyle(Theme.contentSecondary)
+            .multilineTextAlignment(.center)
+            .textSelection(.enabled)
             .frame(maxWidth: 260)
         } else if let failure = workspace.keys.failure {
-          ErrorBanner(message: failure) { workspace.keys.reopen() }
+          FailureRow(message: failure) { workspace.keys.reopen() }
         } else {
           LoadingState().frame(height: 256)
         }
       } else {
         ScanPane(workspace: workspace)
       }
-      Text("Each of you scans the other's code. The space then seals to them alone, never to an account posing as them.")
-        .font(.figtree(Theme.sizeFootnote)).foregroundStyle(Theme.contentTertiary)
-        .multilineTextAlignment(.center)
+      Text("Each of you scans the other's code. Sealed pages then go to them alone, never to someone posing as them.")
+        .font(.footnote).foregroundStyle(Theme.contentSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
       Spacer(minLength: 0)
     }
     .padding(Theme.spaceXl)
-    .background(Theme.backgroundPrimary)
-    .navigationTitle("Verify")
+    .background(Theme.backgroundTertiary)
+    .navigationTitle("Verify in person")
     .navigationBarTitleDisplayMode(.inline)
-    .animation(.easeOut(duration: Theme.motionStandard), value: segment)
+  }
+
+  /// A fingerprint's 40 digits in groups of 5.
+  static func digits(_ fingerprint: String) -> String {
+    let bare = Array(fingerprint.filter(\.isNumber))
+    return stride(from: 0, to: bare.count, by: 5).map { String(bare[$0..<min($0 + 5, bare.count)]) }.joined(separator: " ")
   }
 }
 
@@ -222,19 +202,17 @@ private struct ScanPane: View {
           guard !busy else { return }
           busy = true
           Task {
-            result = await workspace.unlock(text) ?? "Verified"
+            result = await workspace.unlock(text) ?? "Verified. Sealed pages now go to them."
             busy = false
           }
         }
         .frame(height: 280)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
       } else {
-        Button("Type their code", systemImage: Icon.scanCode.symbol) { workspace.sheet = .scan(.verify) }
-          .frame(height: 280)
+        Button("Type their code") { workspace.sheet = .scan(.verify) }.buttonStyle(Ink())
       }
       if let result {
-        Text(result).font(.figtree(Theme.sizeFootnote, .medium))
-          .foregroundStyle(result == "Verified" ? Theme.statusSynced : Theme.contentError)
+        Text(result).font(.footnote).foregroundStyle(Theme.contentPrimary)
       }
     }
   }

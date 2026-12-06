@@ -32,14 +32,19 @@ enum Typeset {
     switch type {
     case "heading":
       switch Int(props["level"]?.number ?? 1) {
-      case 1: return Figtree.font(Theme.sizeHeading1, .bold, .title1)
-      case 2: return Figtree.font(Theme.sizeHeading2, .bold, .title2)
-      default: return Figtree.font(Theme.sizeHeading3, .semibold, .title3)
+      case 1: return face(Theme.scaleTitleSize, .semibold, .title2)
+      case 2: return face(20, .semibold, .title3)
+      default: return face(Theme.scaleBodySize, .semibold, .headline)
       }
     case "codeBlock":
       return UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: Theme.sizeLabel, weight: .regular))
-    default: return Figtree.font(Theme.sizeText)
+    default: return face(Theme.scaleBodySize, .regular, .body)
     }
+  }
+
+  /// SF Pro at `size`, scaled with Dynamic Type as the system font of `style` scales.
+  static func face(_ size: CGFloat, _ weight: UIFont.Weight, _ style: UIFont.TextStyle) -> UIFont {
+    UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: weight))
   }
 
   /// A color mark's text color, or with `background` its wash, by BlockNote's color names.
@@ -65,17 +70,11 @@ enum Typeset {
     var font = font(type, props)
     var traits = font.fontDescriptor.symbolicTraits
     if marks["bold"] == .bool(true) { traits.insert(.traitBold) }
+    if marks["italic"] == .bool(true) { traits.insert(.traitItalic) }
     if marks["code"] == .bool(true) {
       font = .monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: traits.contains(.traitBold) ? .semibold : .regular)
     } else if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
       font = UIFont(descriptor: descriptor, size: font.pointSize)
-    }
-    // Figtree ships upright only, so an italic run leans the upright face, as the web and Android
-    // demos synthesize it. The italic trait answers a descriptor that claims it while the face
-    // drawn stays upright, and TextKit 2 draws no `.obliqueness`, so the lean is the font's matrix.
-    if marks["italic"] == .bool(true) {
-      let lean = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
-      font = UIFont(descriptor: font.fontDescriptor.withMatrix(lean), size: font.pointSize)
     }
     let checked = type == "checkListItem" && props["checked"] == .bool(true)
     var text = color(marks["textColor"].flatMap(\.string)) ?? color(props["textColor"]?.string) ?? Theme.UI.contentPrimary
@@ -98,7 +97,7 @@ enum Typeset {
       attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
     }
     if marks["link"] != nil { attributes[.underlineColor] = Theme.UI.accentBase }
-    if marks["code"] == .bool(true) { attributes[.backgroundColor] = Theme.UI.backgroundInset }
+    if marks["code"] == .bool(true) { attributes[.backgroundColor] = Theme.UI.backgroundTertiary }
     if let background = color(marks["backgroundColor"].flatMap(\.string), background: true) {
       attributes[.backgroundColor] = background
     }
