@@ -6,17 +6,19 @@ Keyring:
     A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ anchor ‖ op` signed by a
     member's device, an audience's entries carrying their signer's anchor and an account's none
     (Anchored),
-    over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
+    over the ops `Root{name, member}`, `Add{member, recipient, via}`, `Remove`, `Key{id, recipient, members, prev}`,
     `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`,
     `Succeeds{root, length, tip}`, `Approved{member, proof}`, the add of a device a device of
-    the account approved by its request (Approved), `Invite{key}` and
-    `Invited{member, recipient, invite, proof}`, an audience's invite and the add of the account
-    whose proof it admits (Invited), and `Anchor{}`, a keyless audience's re-anchor (Anchored),
+    the account approved by its request (Approved), `Invite{key, recipient}` and
+    `Invited{member, recipient, invite, proof}`, an audience's invite and the joining account's own
+    add under it (Invited), and `Anchor{}`, a keyless audience's re-anchor (Anchored),
     each member tagged `device`, `link`, `recovery`,
     `account` or `sealer` (Sealer); a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
-    first, the previous generation's secret sealed under it, so one wrap of the newest opens the
-    whole history. An account's entries are signed by its devices, by its link member once, for the
+    first, `prev`, a list sealed under it of the previous ordered generation's secret and every
+    provisional generation's a removal drew since (Added), so one wrap of the newest opens the
+    whole history; an `Add`'s `via` names the accounts whose entries gave its signer the pin it
+    adds under, none for a pin of its own act (Trusted). An account's entries are signed by its devices, by its link member once, for the
     `Add` of a device, and by its recovery member only for `Reset`, which keeps a device other than
     itself, and its own removal. An account holds at most one link member, added only by a device's
     `Linked` while it holds none, and at most one recovery member, added by a device's `Add` only
@@ -53,22 +55,44 @@ Rooted:
 
 Trusted:
   rule: >-
-    A device pins an account root only from its own account, a fingerprint text it unlocks (a
-    `Pin`), the inviter root of an invite text it unlocks, the account an `Invited` it appends
-    names, or a member of an audience it trusts, so a user met in one room is met in every room
-    after; it trusts an audience once that audience's verified log holds an entry signed by a device
-    of an account it pins, its own included, the log being a hash chain whose one honest entry
-    covers every entry before it, its root among them, so a log the deployment roots holds none and
-    is trusted by no device. It seals to, adds to and removes from only an audience it trusts; one
-    it does not trust opens the values sealed to it and seals none, refused `EMBEDDED_PENDING`, and
-    adds or removes no member. Pins are kept in its store and never replaced, and a pin of one root
-    covers no other root of the same user: a user who makes a new account is met again by a link.
-    The directory's answer for a user names where to read that user's log and what to call it, and
-    pins nothing, so whatever the deployment answers, no device it holds the key of is a member of
-    an audience an honest device trusts (`lean/Embedded/RoomPin.lean`, `no_deployment_member`,
-    `pins_honest`, `told_inert`, `tofu_closed`). Its own new audience is rooted by itself alone: a
-    root the deployment answers for a row whose first membership this device's own commit inserted
-    is sealed under only when this account signed it. A room admits the accounts its audience adds
+    A device pins an account root with the act that gave it, kept beside the pin in its store:
+    direct, its own act (its own account, a fingerprint it scanned or typed and holds as a `Pin`, or
+    the `Invited` of an invite its own account minted); link, an invite text it unlocks, naming the
+    inviter's root, which counts in the one audience whose log holds that `Invite` and nowhere else;
+    or via, from an `Add{member, via}` signed by a device of a root it pins, in an audience it
+    trusts, its basis that `via` with the signer's account added and its own taken away, or from an
+    `Invited`, its basis the inviter's account. A direct pin fits every audience, and a via pin one
+    whose log names every account of its basis a current member. It trusts an audience once its
+    verified log holds an entry other than an `Invited` signed by a device of a root it pins under a
+    pin that fits it or a link pin of it, the log being a hash chain whose one honest entry covers
+    every entry before it, its root among them: a log the deployment roots holds none, and is
+    trusted only by a device holding a link the deployment phished to it naming that very log, which
+    trusts that one room and vouches in it for nobody. It seals to an audience it trusts; it adds
+    to, removes from and takes a via pin from one it trusts under a direct or via pin, never a link
+    pin alone; one it does not trust opens the values sealed to it and seals none, refused
+    `EMBEDDED_PENDING`, and adds or removes no member. A user has one root for life, and a device
+    holds one root of a user, named by its root's signed entry: a direct pin wins over every other,
+    the newest direct act replacing an older one; a via pin is used only where it fits, and where
+    two fitting via pins of one user name different roots the add stays pending (Added); a link pin
+    counts in its own audience alone. A text naming another root of a user this device pins is
+    refused `EMBEDDED_INVALID_ARGUMENT`, so a root is replaced only by this device's own scan or the
+    `Invited` of its own invite, as a user who started over (Unlock) is met again, never by anything
+    a room or the deployment carries (`lean/Embedded/RoomPin.lean`, `one_root`,
+    `room_pin_never_replaces`), and a pin taken from an entry a cleanup voids (Anchored) is dropped
+    with it. The directory's answer for a user names where to read that user's log and pins nothing.
+    So in every copy of an audience's log the deployment can serve, and every prefix of one,
+    rollback and equivocation included, that an honest account roots, each account the deployment
+    holds the key of has beside it a member that is an insider, a colluding account or one whose
+    stolen device is not yet removed, or an honest member that by its own act trusted an insider:
+    scanned an insider's screen, or sent its own invite link to an insider or to the deployment
+    (`insider_floor`). A colluder brings the deployment into no room whose members it neither is nor
+    fooled (`no_escalation`); with no insider act, no device the deployment holds the key of is a
+    member of an audience an honest device vouches in (`no_deployment_member`), and an honest device
+    trusts a log the deployment roots only through a phished link naming that log
+    (`fabricated_isolated`); a first meeting needs a bit carried on a channel the deployment does
+    not write (`told_alone_admits`). Its own new audience is rooted by itself alone: a root the
+    deployment answers for a row whose first membership this device's own commit inserted is sealed
+    under only when this account signed it. A room admits the accounts its audience adds
     (sync/peers.yaml, Room), each pinned by the device that added it.
   from: [Rooted, Appended, principles.Authorization]
 
@@ -88,7 +112,12 @@ Sender:
     Values are sealed under a sender key, one per writer and generation, admitted only by its sender
     record: the key wrapped to the generation's public half, naming the writer that drew it, and
     signed by that writer's device over the keyring's root, the generation's id, the sender key's id,
-    the writer and the wrap's digest. A
+    the writer and the wrap's digest. A generation a record names is an ordered `Key`'s or a merged
+    one's: while a removal is not yet ordered, a device seals under the merge of the provisional
+    generations it holds past the newest ordered `Key` (Added), whose secret is HKDF-SHA256 over their
+    secrets in ascending order under `convex-embedded/seal/merged\0` and whose id is expanded from it
+    as a `Key`'s is, so two ends holding the same removals name one generation whatever order they
+    took them in (`lean/Embedded/RoomRemove.lean`, `merge_agree`). A
     record is admitted only when its signer belonged under the generation it names: a device that
     generation admits (Generation). A later
     removal does not reach back, so a removed member's earlier records and values keep opening, and
@@ -141,7 +170,7 @@ Sender:
 Generation:
   rule: >-
     An audience's entry or sender record signed by device D is admitted only when D is a device of a
-    member account I at the account generation the audience's newest `Key` before it wraps I to (for
+    member account I (an `Invited` aside, signed by the account it adds, Invited) at the account generation the audience's newest `Key` before it wraps I to (for
     entries before the first `Key`, that key, and in a keyless audience, which holds none
     (fields/sealed.yaml, Audience), I's generation its `Add` or `Invited` names), I is still a
     member, and D is a device of I where
@@ -149,7 +178,9 @@ Generation:
     tip, never one D's key was copied into; so a device removed from its account acts in an
     audience at most until the audience is re-keyed to the account's next generation, or, keyless,
     re-anchored past the removal (Anchored), and an entry
-    it signed after its `Remove` is refused by every verifier alike. When a member account's newest verified generation moves past the
+    it signed after its `Remove` is refused by every verifier alike. A record under a merged
+    generation is admitted as under the ordered generation it extends, its signer's account removed
+    by none of the removals merged. When a member account's newest verified generation moves past the
     one an audience's newest `Key` wraps it at, or the audience's log holds a `Remove` past its
     newest `Key`, a device seals nothing to that audience until it is re-keyed to every member's
     newest verified generation, and a device whose seal waits on it signs that re-key; a device looks again only at the audiences that account is named in. D's place in I
@@ -199,10 +230,17 @@ Anchored:
     audience only as every verifier admits it: behind no anchor of its account the log holds, its
     own account's log holding the generation the audience's newest `Key` wraps it at, and a device
     of that generation; until a read gives it that log, it signs nothing there. A keyless audience,
-    which holds no `Key`, is re-anchored instead: once a member account's log removes a device, a
-    device of that account whose seal or append waits on it appends one `Anchor{}` anchored past the
-    removal, its append carrying the same cleanup, and the audience reads "re-keyed" as "re-keyed
-    or re-anchored" wherever this rule and Generation do.
+    which holds no `Key`, is re-anchored instead, by the act that removes the device: the device that
+    appends a device's `Remove` to its account's log, by `keys.remove` or by conviction (Leave), owes
+    in the same act, kept in its store until each lands, one `Anchor{}` anchored past the removal in
+    every keyless audience its account is a member of. Its cleanup covers every entry the removed
+    device signed past the root, wherever the deployment ordered it, for no place in a log the
+    deployment orders tells a backdated entry from an honest one: each is void for every verifier,
+    and the same append adds again, signed by its own device, each member such an entry added whose
+    membership row it holds, as a re-key's does (`lean/Embedded/RoomRemove.lean`, `backdated_refused`,
+    `stands_perm`; a cleanup only past the first `Key` voids nothing there, `r3_keyless_stands`). No
+    other member's append waits on it, and the audience reads "re-keyed" as "re-keyed or
+    re-anchored" wherever this rule and Generation do.
   from: [Keyring, Generation, principles.Authorization, principles.Deterministic]
 
 Recipient:
@@ -388,54 +426,67 @@ Approved:
 Invited:
   rule: >-
     `keys.invite({ audience })` on a device of a member account of the keyring rooting the audience
-    row draws an invite seed of 16 bytes from the sealing stream (Entropy) and appends
-    `Invite{key}`, `key` the Ed25519 public half of the seed HKDF-SHA256 expands under
-    `convex-embedded/seal/invite\0` (Separated), registering beside it the token, the hex of the
-    first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`; it answers the
-    invite's text (Texts) and that token once the log orders and this device verifies the entry,
-    refused `EMBEDDED_PENDING` offline and `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs
-    do not make a member. The log holds the public half alone and the token derives from the seed,
-    so a party that reads the log, the deployment and a removed member among them, signs nothing
-    under the key and computes no token (`lean/Embedded/Room.lean`, `key_secret`, `forge_needs_key`,
-    `log_reader_cannot_invite`; `lean/Embedded/RoomPin.lean`, `token_unlinked`); the component finds
-    an `Invite` by its token in one indexed read, so the text needs no audience. The application
-    decides who joins with its own code: the link it builds carries the text in its fragment, which
-    no server receives, and the token is derived from it; its mutation keeps the token in its own
-    row, and its join mutation, run on the joiner's device over that row as a query of the
-    application's discloses it to whoever names the token, inserts the membership row of its own
-    caller (Added), by role, revocation or a scheduled delete as it chooses
-    (principles.Authorization). The link goes out of band, by the share sheet, a QR or NFC, never
-    from the application's server. The joiner's `keys.unlock` of the text pins the inviter (Trusted)
-    and files a join with the keyring: the invite, its account's newest root and `proof`, the invite
-    key's signature over the domain `convex-embedded/seal/invited\0`, the digest of the `Invite`
-    entry, which covers the log's prefix and so its row and root, and that account root, so a proof
-    made for one log verifies in no other; answered once filed and refused `EMBEDDED_PENDING`
-    offline. The joiner admits the audience's log only when it holds that `Invite` signed by a
-    device of the inviter root the text pinned, at the place the entry's prefix names, so a log the
-    deployment roots for the same row, a copied `Invite` and the replayed proof among it, is refused
-    (`served_real`, `forged_log_refused`, `copied_invite_refused`). The component keeps one join an
-    invite, the first filed, and refuses another `EMBEDDED_INVALID_ARGUMENT`, so a link spent by
-    another answers its holder at once (`forwarded_refused`). Only a device of the inviter's account
-    owes the `Invited`: holding the join, a membership row naming the join's user in the audience
-    delivered from a run the deployment committed, and its own account's live `Invite` whose key the
-    proof verifies under for that account, it appends once `Invited{member, recipient, invite,
-    proof}` and, in a keyed audience, one wrap of the newest generation to the account's newest
-    generation, reading the three again at each event that moves one of them, and pins the account
-    the proof names (Trusted). Every verifier, and the component as it appends, admits an `Invited`
-    only signed by a current device of the account that appended its `Invite`, its proof verifying
-    under that key for the account it names, and only while the invite is live: no `Invited` names
-    it and no `Remove` of the account it names follows it in the log, and its `Invite`'s signer not
-    removed by a re-key (Anchored); a `Key` and another member's removal void nothing
-    (`invite_once`, `remove_voids_removed`, `remove_spares_others`, `key_voids_nothing`), so each
-    invite adds one account and a removed member that kept a link re-joins only by a fresh one; a
-    party holding the public half, the token and every proof filed derives no proof for another
-    account (`deployment_cannot_invite`). A join voided after it was filed, by the `Remove` of the
-    account it names or of the inviter's, ends the joiner's waits refused
-    `EMBEDDED_INVALID_ARGUMENT` on the event that orders the void, never stranded. Until the
+    row draws an invite seed of 16 bytes from the sealing stream (Entropy) and appends `Invite{key,
+    recipient}`, `key` the Ed25519 public half of the seed HKDF-SHA256 expands under
+    `convex-embedded/seal/invite\0` and `recipient` the X25519 public half it expands under
+    `convex-embedded/seal/invite-wrap\0` (Separated), with, in a keyed audience, one wrap of the
+    newest generation to `recipient`, the escrow, and registers beside it the token, the hex of the
+    first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`. Once the log orders
+    and this device verifies the entry, the package presents the invite's share on every host, the
+    platform's share sheet carrying a link whose fragment, which no server receives, holds the
+    invite's text (Texts), and the call answers `{ token }`, refused `EMBEDDED_PENDING` offline and
+    `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member; no text reaches
+    the application, so a link goes out of band, never from the application's server. Every `Key` of
+    the audience wraps its generation to each live invite's `recipient` as to a member, so an escrow
+    never falls behind. The log holds public halves alone and the token and every key derive from
+    the seed, so a party that reads the log, the deployment and a removed member among them, signs
+    nothing under the key, opens no escrow and computes no token (`lean/Embedded/Room.lean`,
+    `key_secret`, `forge_needs_key`, `log_reader_cannot_invite`; `lean/Embedded/RoomJoin.lean`,
+    `escrow_needs_seed`); the component finds an `Invite` by its token in one indexed read, so the
+    text needs no audience. A token is no credential (`token_inert`) but links the row holding it to
+    the invite: the application keeps it in a sealed field or in a table that names no audience,
+    never in a field every member is shared (fields/sealed.yaml, Audience). The application decides
+    who joins with its own code: its mutation keeps the token in its own row, and its join mutation,
+    run on the joiner's device over that row as a query of the application's discloses it to whoever
+    names the token, inserts the membership row of its own caller (Added), by role, revocation or a
+    scheduled delete as it chooses (principles.Authorization). The joiner's `keys.unlock` of the
+    text pins the inviter's root under a link pin of this audience alone (Trusted) and files a join
+    with the keyring: the invite, its account's newest root and `proof`, the invite key's signature
+    over the domain `convex-embedded/seal/invited\0`, the digest of the `Invite` entry, which covers
+    the log's prefix and so its row and root, and that account root, so a proof made for one log
+    verifies in no other; answered once filed and refused `EMBEDDED_PENDING` offline. The joiner
+    admits the audience's log only when it holds that `Invite` signed by a device of the inviter
+    root the text pinned, at the place the entry's prefix names, so a log the deployment roots for
+    the same row, a copied `Invite` and the replayed proof among it, is refused. The component keeps
+    one join an invite, the first filed, and refuses another `EMBEDDED_INVALID_ARGUMENT`, so a link
+    spent by another answers its holder at once (`forwarded_refused`). The application's join
+    mutation inserting its caller's membership row under that caller's kept join marks the join
+    `admitted` in its transaction, and the component answers the escrow to that caller alone, and
+    only once its join is admitted (`escrow_gated`). The joiner completes its own join: holding the
+    escrow, it opens the newest generation with the seed and appends, once, `Invited{member,
+    recipient, invite, proof}` signed by its own device and anchored in its own account's log, with,
+    in a keyed audience, one wrap of the newest generation to its account's newest generation,
+    reading the three again at each event that moves one of them; no member's device need be online
+    (`join_live`). Every verifier, and the component as it appends, admits an `Invited` only signed
+    by a current device of the account it names, its proof verifying under the `Invite`'s key for
+    that account, the `Invite` signed by a current device of a member, and only while the invite is
+    live: no `Invited` names it and no `Remove` follows it in the log, and its signer not removed by
+    a re-key (Anchored). A `Remove` voids every invite before it, spent or not, and a `Key` that
+    removes nobody voids none (`remove_voids_older`, `key_voids_nothing`, `invite_once`), so each
+    invite adds one account, a removed member holding another's unspent link opens nothing past its
+    removal, and an invite a removal voided is minted again. A party holding the public halves, the
+    token and every proof filed derives no proof for another account and no `Invited` of any
+    (`lean/Embedded/Room.lean`, `deployment_cannot_invite`; `lean/Embedded/RoomJoin.lean`,
+    `invited_needs_seed`, `deployment_joins_nobody`). A member's device reads an ordered `Invited`
+    as the add of its account, pinning it under a via pin whose basis is the inviter's account, and
+    the inviter's own devices pin it direct (Trusted). A link that leaks after its join, to a
+    deployment that kept the escrow, opens the generations up to the join, as a link code does
+    (Linked). A join voided after it was filed ends the joiner's waits refused
+    `EMBEDDED_INVALID_ARGUMENT` on the event that orders the void, never stranded. Until its
     `Invited` is ordered the joiner's sealed reads load and then refuse `EMBEDDED_PENDING`
-    (fields/sealed.yaml, Pending), the wrap's arrival delivering them again; in a keyless audience
-    the join completes as the `Invited` is ordered. A joiner's first join needs the deployment, and
-    the inviter's device online with it once, as every append does (Ordered).
+    (fields/sealed.yaml, Pending), its own append delivering them again; in a keyless audience the
+    join completes as the `Invited` is ordered. A joiner's first join needs the deployment, as every
+    append does (Ordered).
   from:
     [
       Keyring,
@@ -539,7 +590,11 @@ Slot:
     inputs into the same buffer, which no wipe may zero. What no code here owns is not
     wiped: the copies inside ring's TLS signer and Ed25519 key, the Security framework's and the
     Android Keystore's own buffers, and a moving garbage collector's (Hermes, ART, a JavaScript
-    engine's) earlier copies of an array it moved. The slot protects the seed as its host does:
+    engine's) earlier copies of an array it moved. A `recovery` slot alone lives in the platform's
+    end-to-end encrypted credential sync where its host has one, so a user's new device finds it:
+    a synchronizable Keychain item (`kSecAttrSynchronizable`) on Apple, and Block Store with cloud
+    backup on Android, only while `isEndToEndEncryptionAvailable()` answers true, the host's own slot
+    otherwise. Every other slot protects the seed as its host does:
     the Keychain, not synchronized and readable after the first unlock, on Apple, React Native's
     module and the Swift library alike; an AES key in the Android Keystore wrapping it in the
     application's storage, React Native's module reaching the Kotlin library's through the host
@@ -565,9 +620,13 @@ Recovery:
     reset mints the same way, on its kept device, before its record: a slot holding the code the
     reset was typed with is emptied, then filled. The device that signed the `Add` of its
     account's current recovery member reads the slot once each open and shows the code it holds
-    for that root; an absent slot there is never filled, and no other device reads it. The shown
-    code typed back is its confirmation: the slot is emptied, and `recovery` is `null` once the
-    host answers, or the code stays shown and the call is refused `EMBEDDED_STORAGE`.
+    for that root until it is confirmed; an absent slot there is never filled. The shown code typed
+    back is its confirmation, a mark in its store: `recovery` is `null` from the mark on, and the
+    slot is kept, so another device of the user's platform account finds it. A locked device reads
+    the slot at each open and each foreground event, and shows a code it holds bound to the first 16
+    bytes of the root its user's verified log roots as its state's `recovery` (Unlocked), which
+    `keys.unlock` takes to the `Reset` (Unlock), never on its own; its waits end on the slot's answer
+    and then on the `Reset` ordered and verified.
   from: [Codes, Slot, principles.NoLoss, principles.Events]
 
 Unlocked:
@@ -577,9 +636,10 @@ Unlocked:
     host port and no type of its own. `keys.state` is `unlocked` once this device holds its
     account's newest generation and the verified log names it, with the link code it shows (Linked),
     the recovery code its slot holds (Recovery), its account's fingerprint (Texts), the users
-    its pending adds name, whose root it pins none of (Added, Trusted), and no request;
-    `locked`, with the fingerprint of the account its user's log roots and the request it shows
-    for that root (Texts, Approved), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
+    its pending adds name, and those whose audiences hold only a root of theirs older than the
+    directory's newest (Added, Trusted), and no request; `locked`, with the fingerprint of the
+    account its user's log roots, the request it shows for that root (Texts, Approved) and
+    `recovery`, the code its slot holds for that root or `null` (Recovery), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
     offline. Online, keys left with no root of their account and nothing to come that would give
     one answer the refusal that ended the wait, typed, never loading: a principal whose root entry
@@ -613,7 +673,11 @@ Unlock:
     token finds its `Invite`, to an audience that does not admit its account files its join
     (Invited), one that admits it
     refused `EMBEDDED_INVALID_ARGUMENT`, as is a dead invite, spent, its join kept for another account
-    or voided, at once. A reset is one append: the recovery member's
+    or voided, at once; a locked device's invite starts its user over: it roots a fresh account in
+    one append (`Root`, its recovery member's `Add`, `Key`, `Labeled`), then files the join, its wait
+    ending on that append's answer and then on its `Invited`, the user's new root replacing the old
+    at a device only by that device's own act (Trusted); and a locked device's recovery code its
+    state shows resets as a typed one does. A reset is one append: the recovery member's
     `Reset` and its own `Remove`, then this device's `Add` of the recovery member the fresh code
     derives, a `Key` linked to the generation that member's wrap opens, the next link and this
     device's `Labeled`, the generation wrapped to this device, the new recovery member and the
@@ -630,12 +694,20 @@ Unlock:
 
 Leave:
   rule: >-
-    `keys.remove({ device })` on another device of the account appends its `Remove`, the link's,
-    a fresh generation and the next link (Linked) and waits until the log no longer names it. On
-    this device it appends the `Remove` of itself alone, then empties its `device` slot and its
-    `recovery` slot (Slot), and the call ends once both are emptied; the keys are let go, and the
-    next stand of the store finds an empty slot and fills a fresh device's seed, locked.
-  from: [Unlocked, Linked, Slot, principles.NoLoss]
+    `keys.remove({ device })` on another device of the account appends its `Remove`, the link's, a
+    fresh generation and the next link (Linked), with the keyless audiences' anchors that removal
+    owes (Anchored), and waits until the log no longer names it. A device a fork convicts
+    (sync/peers.yaml, Forked) is removed so by a device of its own account that holds the fork,
+    through its account's own session, with no call. On this device it appends the `Remove` of
+    itself alone, then empties its `device` slot, and its `recovery` slot where its host syncs none
+    (Slot), and the call ends once each is emptied; the keys are let go, and the next stand of the
+    store finds an empty slot and fills a fresh device's seed, locked. A device closes its endpoint
+    at every relay on the event that orders its own `Remove`, whoever appended it, or a pull refused
+    as a retired replica's, and an answer that lists its key again opens it (sync/peers.yaml,
+    Admitted). A removed device keeps its Convex Auth session until the application revokes it,
+    reading what the application's own authorization lets it: removing a device is paired with
+    ending its sessions.
+  from: [Unlocked, Linked, Slot, Anchored, sync/peers.Admitted, principles.NoLoss]
 
 Appended:
   rule: >-
@@ -647,18 +719,22 @@ Appended:
     sees: the device reads the log in its place (Ordered). A `Reset` it
     attributes (Attributed) leaves joined only the recovery member that signs it and the device it
     keeps, found by one indexed read of each member joined and never a walk of the log, so an `Add`
-    of a device it dropped is admitted again.
+    of a device it dropped is admitted again. A `Remove` of a device, or a `Reset` for each device it
+    dismisses, keeps that member's seat as `joined: false` and deletes, in the same transaction, the
+    directory row listing its key, which a later `Add` lists again (sync/peers.yaml, Admitted).
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest keyed root
     and its caller is a member of it, the first whose `Key` lands winning (Succeeded); a root
     succeeded admits no further entry, and `find` answers only a row's newest keyed root. Every other entry, wrap and sender record is appended only by a user one of whose
-    account roots the log names a current member, read from the log's own `Add`, `Invited` and `Remove`
+    account roots the log names a current member, or, an `Invited` and its wrap, by the user of the
+    account it names (Attributed), read from the log's own `Add`, `Invited` and `Remove`
     entries as the deployment decodes them with the generated layout, or, for an account's log, by
     the user it names. A member reads its keyring's entries, its own wrap and the sender records of
     every generation, and the account logs of the members of a keyring it is a member of. Any
-    signed-in user also finds a user's account root by that user and reads that account's log, a
-    directory that names where a user's log is and pins nothing (Trusted): a device adds a user
+    signed-in user also finds a user's account roots by that user, newest first, a user who starts
+    over (Unlock) holding a second, and reads that account's log, a directory that names where a
+    user's log is and pins nothing (Trusted): a device adds a user
     only under a root it pins, keeps each pin in its store, and keeps an account log only when it
     is its own, one it pins, or one a verified audience log it trusts admits, at the newest
     generation of that account's log, which it keeps reading as long as it holds it; a signed-out
@@ -747,14 +823,15 @@ Attributed:
     authenticates, the caller's user and the members its own index holds joined: an entry of an
     account's log, whose user is the caller, whose signer is a member that log holds joined at its
     place, the entries before it in the call already written, and which carries no anchor; an
-    entry of an audience, whose caller is a member, whose signer is a device one of the caller's
+    entry of an audience, whose caller is a member, or for an `Invited` the user of the account it
+    names, whose signer is a device one of the caller's
     account logs holds joined, and whose anchor names that account's log within its length, the
     digest of the entry ending that prefix its tip (Anchored); an account's root, signed by the
     device it names; and an audience's root, signed by a device the account it names holds joined
-    and anchored there, whose principal Appended checks; and an `Invited` besides only on a join
-    filed for its invite and account whose proof verifies under its `Invite`'s key, signed by a
-    device of the account that appended that `Invite`, while no `Invited` names that invite and no
-    `Remove` of the account it names follows it (Invited). Every other entry is refused
+    and anchored there, whose principal Appended checks; and an `Invited` besides only on the join
+    the component kept for its invite and account, admitted by the application's join and its
+    escrow answered, whose proof verifies under its `Invite`'s key, while no `Invited` names that
+    invite and no `Remove` follows it (Invited). Every other entry is refused
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call, as is a `Reset` in an audience, which
     only an account's log holds; so no entry the deployment stores is one no member's device signs,
     and a member appending one its own devices refuse holds a split against itself (Split), never a
@@ -768,18 +845,29 @@ Added:
     its audience field names: the inserting device, a current member, appends to that audience's
     keyring an `Add` of the user's newest account root and one wrap of the newest generation to that
     account's newest generation, after its write commits, whatever the audience's size, only of a
-    root it pins (Trusted): a user it pins no root of is a pending add, owing no `Add`, listed in
-    `keys.state.unverified` (Unlocked), and owed as an `Add` at the event that pins a root naming
-    that user, by a scan or a room both share, or completed by an `Invited` once the user redeems a
-    link, never by a clock (`lean/Embedded/RoomPin.lean`, `told_alone_admits`). Only a
+    root it pins under a pin that fits the audience (Trusted), naming that pin's basis as `via`,
+    none for a direct pin, so `via` names places in the audience's own log and discloses no other
+    room; a signer lying in `via` gains nothing, its own account joining every basis taken from its
+    `Add`, and no entry is refused for its `via`. A one-tap add so needs a first meeting or an
+    introducer who is a member of the audience. A user it pins no fitting root of, two of whose
+    fitting via pins name different roots, or whose fitting root the directory's answer for that
+    user does not name, is a pending add, owing no `Add`, listed in `keys.state.unverified`
+    (Unlocked), for which the application offers an invite's share (Invited): it waits, registered
+    under one account of its basis the audience lacks, until the audience's log orders an `Add` or
+    `Invited` of that account, checked again then and registered under the next, until the device
+    gains a pin that fits (its own scan, its own invite's `Invited`, or a trusted `Add` of the user
+    by a member of the audience), or until the application deletes the row, never by a clock
+    (`lean/Embedded/RoomPin.lean`, `told_alone_admits`). A direct pin of a user heals: the device
+    owes, in each audience where its own committed add of that user used another root, that root's
+    `Remove` and the direct root's `Add` and wrap, as a patch below does, on the pin's event; no pin
+    through a room removes a root (Trusted). Only a
     member's own write adds: the `Add` and its wrap are owed by the device whose own committed run
     inserted the row, from that commit (a write to a row the deployment filed is none), and a row the deployment delivers, whoever wrote it, never
-    makes a device sign or wrap anything, but for an `Invited` a member's device owes the row of
-    a joiner whose proof it admits (Invited); and a membership row a device's own run inserts naming
+    makes a device sign or wrap anything; and a membership row a device's own run inserts naming
     its own user in an audience under a join it filed with that audience's keyring and the component
-    kept, owes nothing of that device, no member yet, and is the application's half of the join,
-    which the inviter's `Invited` completes; one under no such join is refused
-    `EMBEDDED_INVALID_ARGUMENT`, committing nothing. The deployment never
+    kept marks that join `admitted` in its transaction, owes that device, no member yet, its own
+    `Invited` once the escrow is answered (Invited), and is the application's half of the join;
+    one under no such join is refused `EMBEDDED_INVALID_ARGUMENT`, committing nothing. The deployment never
     decides membership: its own run
     through the replicated builders, a hosted or internal mutation, an action's `runMutation` or a
     scheduled job, that inserts into or deletes from a membership table, or moves one of its rows
@@ -798,10 +886,19 @@ Added:
     whom a device wraps or re-keys away. The component keeps the first `Add` of an account to a keyring and answers a
     later one as already added, writing nothing (Ordered), deciding against the log as the
     call leaves it: an `Add` of a member the call's own staged run removes is no later one. A removed membership row's delete, by the
-    device whose own committed run deleted it and read from the row as it held it before, appends
-    a `Remove` of the user's account and a fresh generation linked to the one it replaces, wrapped
-    to every remaining account member's newest generation, so the removed member opens no value
-    sealed after it; a device run that deletes from a membership table refuses `EMBEDDED_PENDING`
+    device whose own committed run deleted it and read from the row as it held it before, takes
+    effect on that device at once, online or not: it draws a provisional generation, wraps it by
+    HPKE to every remaining account member's newest generation, and from then seals to the audience
+    under the merge of the provisional generations it holds (Sender), the delete and those wraps
+    riding the next frame of each room of the audience (sync/peers.yaml, Room); and it owes a
+    `Remove` of the user's account and an ordered `Key` linked to the one it replaces, wrapped to
+    every remaining account member's newest generation, whose `prev` lists the previous ordered
+    generation and every provisional one its device drew since. So the removed member opens no
+    value sealed after the delete reached its sealer, and a member the newest `Key` wraps opens
+    every value sealed under any merge before it (`lean/Embedded/RoomRemove.lean`,
+    `merged_excludes`, `fold_no_loss`); concurrent removals merge to one generation at every end
+    that holds them (Sender), and each provisional generation lands as its own `Key` or in a later
+    one's `prev`, appended by the device that drew it, which keeps the owe in its store; a device run that deletes from a membership table refuses `EMBEDDED_PENDING`
     where the deployment would decide it, as an insert does. A patch or replace of a membership
     row that names another user or another audience than the row did before the run first wrote
     it is, by the device whose own committed run wrote it, the row's delete as it was and its insert
@@ -836,30 +933,48 @@ Added:
     audience's newest `Key` does not name for it (Recipient) or a re-key of its own account is
     unanswered, sealing to that audience waits for that answer while the
     deployment is reachable and refuses `EMBEDDED_PENDING` while it is not (fields/sealed.yaml,
-    Pending), so no value of this device's is sealed under a generation a removed member holds. A removal takes
-    effect for another member's device when that device learns of it. A deployment that withholds
-    or refuses the `Remove` makes the remover's own writes to that audience wait, a liveness limit
-    the remover's device knows it waits on; and it can keep the `Remove` from other members'
-    devices, which go on sealing under the generation the removed member holds until a read gives
-    them the `Remove`, a confidentiality limit those devices cannot detect, as MLS's delivery
-    service can impose. A device that holds a membership row's delete it did not make keeps it
-    pending whether or not its log has read the user's `Add` yet, and, while the audience's log
-    names that row's user a member, seals nothing to that audience until the log removes each of
+    Pending), so no value of this device's is sealed under a generation a removed member holds; a
+    provisional generation it drew is no such wait, being wrapped to the remaining members alone. A
+    removal takes effect for another member's device when that device learns of it, by the
+    deployment or by a room frame, which names every membership delete its author took since its
+    previous frame, so an end that holds the frame holds the delete; an end crosses no frame to an
+    account a delete it holds removed, so no honest end, over any path of relays, delivers to the
+    removed member a frame written after the delete reached its author (`removal_withheld`). The
+    `peers` report counts, for each removal pending at this device, the room's member devices whose
+    frames show they hold it (sync/peers.yaml, Observed). A deployment and every relay together can
+    still keep a delete from a member that meets no other, which goes on sealing under the
+    generation the removed member holds until it learns of it, a confidentiality limit that count
+    shows, as MLS's delivery service can impose. A device that holds a membership row's delete it did
+    not make keeps it pending whether or not its log has read the user's `Add` yet, leaves the user
+    out of the membership it renders at once, fail-closed, and, while the audience's log names that
+    row's user a member, seals to that audience only under a merge holding that delete's
+    provisional generation, and nothing while it holds none, until the log removes each of
     the user's accounts it names a member at or after the length it held when the delete was
     delivered (the directory answering which accounts are the user's, and a user it answers none
     for, holding no account, owing no wait), waiting and refusing as a removal it owes does, and
     looking again at a delete only when its audience's log or its user's accounts move; a log
     that orders an `Add` of that user at or past that length makes the device owe the user's
     `Remove` itself, so a delete never forgets an `Add` ordered after it. A membership row of that
-    user in that audience delivered live ends the wait, as the user being added again does once
-    the `Remove` is past it.
+    user in that audience delivered live ends the wait, as a `rejected` verdict of the delete does,
+    and the user being added again once the `Remove` is past it, or the verified `Key` that follows
+    it.
     The device keeps each delete it waits on, and the audience and user each membership row it was
     delivered names, in the store, so a restart or a delete of a row it has not read since forgets
     none: the window is only a device that learned of neither. A device removed from its account
     opens the generations its account's audiences are wrapped to until each is re-keyed to the
     account's next generation, which every member's device does before its next seal to it
     (Generation), so it opens no value sealed after a device that sealed it held the removal.
-  from: [Keyring, Rooted, Generation, Recipient, Trusted, fields/sealed.Audience]
+  from:
+    [
+      Keyring,
+      Rooted,
+      Generation,
+      Recipient,
+      Trusted,
+      Sender,
+      sync/peers.Room,
+      fields/sealed.Audience,
+    ]
 
 Ordered:
   rule: >-

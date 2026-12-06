@@ -1,688 +1,1365 @@
 import Embedded.Room
 
 /-!
-# Pinned adds: no member enters a room on the deployment's word
+# Pins with provenance: who can bring the deployment into a room
 
-The executable model of `docs/spec/sync/keys.yaml` (Trusted, Added, Invited, Appended) as the
-O11 redesign states them: `e.readers` has no `verified` option, every audience is verified, and
-the directory's answer is never a reason to add anyone.
+The executable model of `docs/spec/sync/keys.yaml` (Trusted, Added, Invited, Appended) as
+revision 4 states them, against an attacker stronger than O11's:
 
-A device adds an account only under a **pin**, and a pin comes only from a proof the deployment
-cannot forge:
+* the deployment holds keys of the accounts `bad` names, roots audiences under them, appends any
+  entry they sign where the log admits the signer, and delivers links it writes (`phish`);
+* it serves any copy of a log, rolled back to any prefix or forked there and extended apart
+  (`fork`), so every theorem holds of every log a device can be served, not only the newest;
+* any honest account may turn insider (`corrupt`): a colluding member, or a member whose device
+  was stolen and not yet cleaned out (`RoomRemove.lean` proves the cleanup). An insider signs
+  whatever its account may sign, shows any fingerprint to a camera and hands the deployment every
+  invite seed it holds.
 
-* its own account;
-* a scan: the camera reads a root off its owner's screen (in person, QR or NFC);
-* an invite it redeemed: the text names the inviter's root, and arrives by a channel the
-  deployment does not write (the link's fragment through the share sheet, or a QR);
-* an invite proof it verified: the invite key's signature over the `Invite` entry and the
-  joiner's root, which only a holder of the link can make;
-* a room it trusts: every member of an audience whose verified log holds an entry signed by an
-  account it pins.
+A pin carries its provenance (keys.yaml, Trusted):
 
-The deployment is a Dolev–Yao party. It answers the directory with any root (`told`), roots
-audiences under its own accounts (`forge`), appends any entry an account it holds signs where the
-log admits that signer (`inject`), delivers every term it can derive (`Derives`), and serves a
-device any log it can assemble (`Served`): its own accounts' entries anywhere, and an honest
-account's entry only at the place it was signed, since the signature covers the digest of every
-entry before it. It never holds an honest account's device key or a link's invite seed.
+* `direct`: this device's own act, a screen it scanned or the `Invited` of its own account's
+  invite; `src` is whose screen or redemption it took;
+* `link e`: a received invite text's inviter, usable only in the log holding that `Invite`
+  (L01): it trusts that one audience for reading and sealing, and vouches for nothing;
+* `via V`: met in a trusted audience through an `Add{member, via}` or an `Invited`, usable only
+  where every account of `V` (the entry's signer with its `via`, or the invite's signer) is a
+  member (L02).
 
-* **No deployment member** (`no_deployment_member`): in every reachable state, an audience an
-  honest device trusts has no member the deployment holds, whichever direction the trust runs:
-  the adder's (Alice adding Bob) or the added's (Bob sealing into the audience he was added to).
-* **Adds pinned** (`adds_pinned`, `told_inert`): every `Add` an honest device signed names an
-  account that device pins; the directory's answer moves no pin and no log.
-* **Log identity** (`served_real`, `forged_log_refused`, `forged_root_refused`,
-  `copied_invite_refused`): a log the deployment serves that holds an entry an honest device
-  signed is a prefix of the real log of the row its root names; a log it roots itself holds no
-  honest entry, so the review's F7 forgery (its own root, a copied `Invite`, a replayed
-  `Invited`) is refused by the joiner it was built for.
-* **Voiding** (`key_voids_nothing`, `remove_spares_others`, `remove_voids_removed`,
-  `forwarded_refused`, `invite_once`): only a `Remove` voids, and only for the account it removes, so a re-key or
-  another member's removal strands no join in flight (review F8), while a removed account never
-  re-enters on a link it kept (revision 2's B3).
-* **Why the first contact needs a channel** (`told_alone_admits`, `in_app_redeemable`): a rule
-  that admits whatever root an honest user might hold from the deployment's answer alone admits
-  the deployment's root too, and a link delivered through the deployment lets it redeem the
-  invite for its own account.
+**The insider floor** (`insider_floor`). In every reachable state, in every log copy and every
+prefix of one that an honest account roots, each account the deployment holds is there because
+an insider acted: a member of that same log is an insider, or is an honest account that by its
+own act trusted an insider (`fooled`): scanned an insider's screen, or sent its own invite link to
+an insider or to the deployment. With no insider act anywhere, no honest device trusts a room
+holding a deployment account (`no_deployment_member`), and the one way an honest device trusts a
+log the deployment roots is a received link naming that log (`fabricated_isolated`): L01's
+residue, one room shared with whoever sent the link. A pin taken through a room never displaces
+another root; only this device's own direct act does (`room_pin_never_replaces`), and each device
+holds one direct root per user (`one_root`).
 
-Accounts, audiences and invite keys are small numbers; `bad` is the set of accounts whose keys
-the deployment holds, and `name` the user each root's log names, which the deployment chooses
-for its own roots.
+Accounts, log copies and invite keys are numbers; `name` is the user an account root's log names,
+which the deployment chooses for its own roots.
 -/
 
 namespace Embedded
 namespace RoomPin
 
-open Room (Term Derives)
+/-- Where a pin came from (keys.yaml, Trusted). -/
+inductive Prov where
+  | direct (src : Nat)
+  | link (e : Nat)
+  | via (V : List Nat)
+deriving DecidableEq, Repr
 
-/-- An audience log entry as every member device verifies it (keys.yaml, Keyring): a root naming
-its account and its row, an `Add` (or an `Invited`, read as an `Add`), and an `Invite{key}`. -/
+def Prov.strong : Prov → Bool
+  | .link _ => false
+  | _ => true
+
+/-- The `via` an `Add` signed under this pin records: the introducers it rests on. -/
+def Prov.basis : Prov → List Nat
+  | .via V => V
+  | _ => []
+
+structure Pin where
+  root : Nat
+  prov : Prov
+deriving DecidableEq, Repr
+
+/-- An audience log entry as every member device verifies it (keys.yaml, Keyring): its root, an
+`Add{member, via}`, an `Invite{key}` and the joiner's own `Invited` (L03: signed by the joiner). -/
 inductive En where
-  | root (a A : Nat)
-  | add (s x : Nat)
+  | root (a : Nat)
+  | add (s x : Nat) (via : List Nat)
   | invite (s e : Nat)
+  | invited (x e : Nat)
 deriving DecidableEq, Repr
 
 def En.signer : En → Nat
-  | .root a _ => a
-  | .add s _ => s
+  | .root a => a
+  | .add s _ _ => s
   | .invite s _ => s
+  | .invited x _ => x
 
-/-- The account an entry makes a member. -/
 def En.subject : En → Option Nat
-  | .root a _ => some a
-  | .add _ x => some x
+  | .root a => some a
+  | .add _ x _ => some x
   | .invite _ _ => none
+  | .invited x _ => some x
 
-def En.inv : En → Option Nat
+def En.key : En → Option Nat
   | .invite _ e => some e
+  | .invited _ e => some e
   | _ => none
+
+/-- An entry that vouches for its audience: an `Invited` is the joiner's own, and vouches for
+nothing (keys.yaml, Trusted). -/
+def En.vouches : En → Bool
+  | .invited _ _ => false
+  | _ => true
 
 def members (L : List En) : List Nat := L.filterMap En.subject
 
-/-- The invite key a term is made from. -/
-def idx : Term → Nat
-  | .key k => k
-  | .pub k => k
-  | .tok k => k
-  | .sig k _ _ => k
+/-- Where a pin of `r` may be used: a direct pin anywhere, a scoped one in the log holding its
+`Invite`, a `via` one where its basis are all members. -/
+def Fits (L : List En) (r : Nat) : Prov → Prop
+  | .direct _ => True
+  | .link e => En.invite r e ∈ L
+  | .via V => ∀ v ∈ V, v ∈ members L
 
-/-- A device trusts an audience once its verified log holds an entry signed by an account it
-pins. The log is a hash chain, so that entry's signature covers every entry before it, the root
-among them (keys.yaml, Trusted). -/
-def trusts (pins : List Nat) (L : List En) : Prop := ∃ en ∈ L, en.signer ∈ pins
+/-- A device trusts a log for reading and sealing once an entry vouching for it is signed by a
+root it may use there. -/
+def trusts (pins : List Pin) (L : List En) : Prop :=
+  ∃ en ∈ L, en.vouches = true ∧ ∃ p ∈ pins, p.root = en.signer ∧ Fits L p.root p.prov
+
+/-- A device vouches in a log (adds, invites, pins its members) only once the trusting pin is
+not a received link's (L01). -/
+def vouched (pins : List Pin) (L : List En) : Prop :=
+  ∃ en ∈ L, en.vouches = true ∧ ∃ p ∈ pins, p.root = en.signer ∧ p.prov.strong = true ∧
+    Fits L p.root p.prov
 
 structure St where
-  /-- Each audience's log as its honest members' devices build it. -/
+  /-- Every copy of every log the deployment can serve. -/
   log : Nat → List En
-  /-- Each account's pins. -/
-  pins : Nat → List Nat
-  /-- What the deployment holds: every public half, token and filed proof. -/
-  know : List Term
-  /-- The invite keys honest members minted. -/
-  minted : List Nat
-  /-- Links on the out-of-band channel: (inviter, invite key, audience). -/
-  chan : List (Nat × Nat × Nat)
-  /-- The directory's answers: (asker, user, root). -/
-  heard : List (Nat × Nat × Nat)
-  /-- Adds by name waiting on a pin: (member, audience, user). -/
-  pending : List (Nat × Nat × Nat)
+  pins : Nat → List Pin
+  /-- Insiders: colluding accounts, and accounts with a stolen device not yet cleaned out. -/
+  ins : List Nat
+  /-- Honest accounts that by their own act trusted an insider. -/
+  fooled : List Nat
+  /-- Links on channels: (inviter, invite key, holder). -/
+  links : List (Nat × Nat × Nat)
+  /-- Invites honest members minted: (minter, key, the person it was shared to). -/
+  mints : List (Nat × Nat × Nat)
+  /-- Invite keys any entry or link has named. -/
+  used : List Nat
 
 def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun k' => if k' = k then v else f k'
 
 theorem upd_same {α : Type} (f : Nat → α) (k : Nat) (v : α) : upd f k v k = v := by simp [upd]
 
-theorem upd_other {α : Type} (f : Nat → α) (k k' : Nat) (v : α) (h : k' ≠ k) : upd f k v k' = f k' := by
+theorem upd_other {α : Type} (f : Nat → α) {k k' : Nat} (v : α) (h : k' ≠ k) :
+    upd f k v k' = f k' := by
   simp [upd, h]
 
-/-- Every account starts pinning itself. -/
-def init : St := ⟨fun _ => [], fun a => [a], [], [], [], [], []⟩
+theorem mem_upd {α : Type} {f : Nat → List α} {k k' : Nat} {v : List α} {x : α}
+    (h : x ∈ upd f k v k') : (k' = k ∧ x ∈ v) ∨ x ∈ f k' := by
+  by_cases hk : k' = k
+  · subst hk; rw [upd_same] at h; exact Or.inl ⟨rfl, h⟩
+  · rw [upd_other _ _ hk] at h; exact Or.inr h
+
+def init : St := ⟨fun _ => [], fun a => [⟨a, .direct a⟩], [], [], [], [], []⟩
 
 variable (bad : Nat → Bool) (name : Nat → Nat)
 
-/-- One step: an honest device's act or the deployment's. -/
+/-- Pins this device keeps when it takes a direct pin of `p.root`: every other root of that user
+leaves (L04: only a direct pin replaces). -/
+def replace (l : List Pin) (p : Pin) : List Pin := p :: l.filter (fun q => name q.root != name p.root)
+
+/-- Whether the deployment holds invite `e`'s seed: it minted the key itself, or an honest link
+went to an insider or to the deployment, or its minter turned insider. -/
+def leaked (s : St) (e : Nat) : Prop :=
+  (∀ i h, (i, e, h) ∉ s.mints) ∨ ∃ i h, (i, e, h) ∈ s.mints ∧ (h ∈ s.ins ∨ bad h = true ∨ i ∈ s.ins)
+
+/-- The honest minters of the links insider `c` holds. -/
+def heldBy (s : St) (c : Nat) : List Nat :=
+  s.mints.filterMap fun m => if m.2.2 = c ∧ bad m.1 = false then some m.1 else none
+
+/-- One step: an honest device's act, an insider's or the deployment's. -/
 inductive Step : St → St → Prop where
-  /-- An honest account roots an audience. -/
-  | create (s : St) (a A : Nat) (ha : bad a = false) (he : s.log A = []) :
-      Step s { s with log := upd s.log A [.root a A] }
-  /-- The deployment roots an audience under its own account. -/
-  | forge (s : St) (b A : Nat) (hb : bad b = true) (he : s.log A = []) :
-      Step s { s with log := upd s.log A [.root b A] }
-  /-- The deployment appends an entry an account it holds signs, where the log admits that
-  signer, any account named in it. -/
-  | inject (s : St) (A : Nat) (en : En) (hb : bad en.signer = true)
-      (hm : en.signer ∈ members (s.log A)) :
-      Step s { s with log := upd s.log A (s.log A ++ [en]) }
-  /-- The directory answers a root for a user: recorded, trusted by nothing. -/
-  | told (s : St) (a u r : Nat) : Step s { s with heard := (a, u, r) :: s.heard }
-  /-- A member adds a user by name under a root it pins naming that user. -/
-  | addName (s : St) (m A u r : Nat) (hm : bad m = false) (hmem : m ∈ members (s.log A))
-      (ht : trusts (s.pins m) (s.log A)) (hr : r ∈ s.pins m) (hn : name r = u) :
-      Step s { s with log := upd s.log A (s.log A ++ [.add m r]) }
-  /-- A member adds a user it pins no root of: the add waits, appending nothing. -/
-  | pend (s : St) (m A u : Nat) (hm : bad m = false) (hn : ∀ r ∈ s.pins m, name r ≠ u) :
-      Step s { s with pending := (m, A, u) :: s.pending }
-  /-- A camera reads a root off its owner's screen. -/
-  | scan (s : St) (a r : Nat) (hr : bad r = false) :
-      Step s { s with pins := upd s.pins a (r :: s.pins a) }
-  /-- A member mints an invite: the log takes its public half, the deployment learns the public
-  half and the token the minting device registers, and the link goes out of band. The token is
-  expanded from the seed, so a log reader does not compute it (review F6). -/
-  | mint (s : St) (m A e : Nat) (hm : bad m = false) (hmem : m ∈ members (s.log A))
-      (ht : trusts (s.pins m) (s.log A)) (hf : ∀ t ∈ s.know, idx t ≠ e) (hn : e ∉ s.minted) :
+  | create (s : St) (c a : Nat) (ha : bad a = false) (hi : a ∉ s.ins) (he : s.log c = []) :
+      Step s { s with log := upd s.log c [.root a] }
+  | forge (s : St) (c b : Nat) (hb : bad b = true) (he : s.log c = []) :
+      Step s { s with log := upd s.log c [.root b] }
+  /-- Rollback and equivocation: a copy of a log cut at any prefix, extended apart from then. -/
+  | fork (s : St) (c c' k : Nat) (he : s.log c' = []) :
+      Step s { s with log := upd s.log c' ((s.log c).take k) }
+  /-- An `Add` the deployment's or an insider's key signs, where the log admits its signer. -/
+  | inject (s : St) (c s0 x : Nat) (V : List Nat) (hb : bad s0 = true ∨ s0 ∈ s.ins)
+      (hm : s0 ∈ members (s.log c)) :
+      Step s { s with log := upd s.log c (s.log c ++ [.add s0 x V]) }
+  | injectInvite (s : St) (c s0 e : Nat) (hb : bad s0 = true ∨ s0 ∈ s.ins)
+      (hm : s0 ∈ members (s.log c)) :
+      Step s { s with log := upd s.log c (s.log c ++ [.invite s0 e]), used := e :: s.used }
+  /-- A join by an account the attacker holds, on an invite whose seed it holds. -/
+  | joinBad (s : St) (c x i e : Nat) (hb : bad x = true ∨ x ∈ s.ins) (hl : leaked bad s e)
+      (hi : En.invite i e ∈ s.log c) (him : i ∈ members (s.log c)) :
+      Step s { s with log := upd s.log c (s.log c ++ [.invited x e]) }
+  | corrupt (s : St) (c : Nat) (hc : bad c = false) :
+      Step s { s with ins := c :: s.ins, fooled := heldBy bad s c ++ s.fooled }
+  /-- A camera reads a root off presenter `p`'s screen: its own, or any an insider shows. -/
+  | scan (s : St) (a p r : Nat) (ha : bad a = false) (hai : a ∉ s.ins)
+      (hr : (bad p = false ∧ p ∉ s.ins ∧ r = p) ∨ p ∈ s.ins) :
       Step s { s with
-        log := upd s.log A (s.log A ++ [.invite m e]), minted := e :: s.minted,
-        know := .pub e :: s.know, chan := (m, e, A) :: s.chan }
-  /-- An honest user redeems a link: pins the inviter the text names and files its proof. -/
-  | redeem (s : St) (j i e A : Nat) (hj : bad j = false) (hc : (i, e, A) ∈ s.chan) :
+        pins := upd s.pins a (replace name (s.pins a) ⟨r, .direct p⟩),
+        fooled := (if p ∈ s.ins then a :: s.fooled else s.fooled) }
+  /-- An honest member mints an invite and shares its link with `h`, by the share sheet. -/
+  | mint (s : St) (c m e h : Nat) (hm : bad m = false) (hmi : m ∉ s.ins)
+      (hmem : m ∈ members (s.log c)) (ht : vouched (s.pins m) (s.log c)) (hu : e ∉ s.used) :
       Step s { s with
-        pins := upd s.pins j (i :: s.pins j), know := .sig e A j :: s.know }
-  /-- The inviter's device appends `Invited` on a proof the deployment delivered, verified under
-  its own `Invite`'s key, and pins the account it names. Only the inviter appends (review F7,
-  F9). -/
-  | invited (s : St) (m A e x : Nat) (hm : bad m = false) (hmem : m ∈ members (s.log A))
-      (ht : trusts (s.pins m) (s.log A)) (hi : En.invite m e ∈ s.log A)
-      (hp : Derives s.know (.sig e A x)) :
-      Step s { s with
-        log := upd s.log A (s.log A ++ [.add m x]), pins := upd s.pins m (x :: s.pins m) }
-  /-- A member pins every member of an audience it trusts: met through a room. -/
-  | meet (s : St) (a A : Nat) (ha : bad a = false) (hmem : a ∈ members (s.log A))
-      (ht : trusts (s.pins a) (s.log A)) :
-      Step s { s with pins := upd s.pins a (members (s.log A) ++ s.pins a) }
+        log := upd s.log c (s.log c ++ [.invite m e]), used := e :: s.used,
+        links := (m, e, h) :: s.links, mints := (m, e, h) :: s.mints,
+        fooled := (if h ∈ s.ins ∨ bad h = true then m :: s.fooled else s.fooled) }
+  /-- The deployment writes a link of its own onto an honest user's channel. -/
+  | phish (s : St) (b e j : Nat) (hb : bad b = true) :
+      Step s { s with links := (b, e, j) :: s.links, used := e :: s.used }
+  /-- An honest user unlocks a link it received: a scoped pin, refused when it names a user the
+  device pins another root of (L01). -/
+  | redeem (s : St) (j i e : Nat) (hj : bad j = false) (hji : j ∉ s.ins) (hl : (i, e, j) ∈ s.links)
+      (hone : ∀ p ∈ s.pins j, name p.root = name i → p.root = i) :
+      Step s { s with pins := upd s.pins j (⟨i, .link e⟩ :: s.pins j) }
+  /-- The joiner appends its own `Invited` (L03). -/
+  | joinSelf (s : St) (c j i e : Nat) (hj : bad j = false) (hji : j ∉ s.ins)
+      (hl : (i, e, j) ∈ s.links) (hi : En.invite i e ∈ s.log c) (ht : trusts (s.pins j) (s.log c)) :
+      Step s { s with log := upd s.log c (s.log c ++ [.invited j e]) }
+  /-- The inviter's device pins the account an `Invited` of its own invite names. -/
+  | admit (s : St) (c m e h x : Nat) (hm : bad m = false) (hmi : m ∉ s.ins)
+      (hmint : (m, e, h) ∈ s.mints) (hi : En.invited x e ∈ s.log c) :
+      Step s { s with pins := upd s.pins m (replace name (s.pins m) ⟨x, .direct h⟩) }
+  /-- A member adds a root under a pin that fits this log, recording its basis as `via`. -/
+  | addName (s : St) (c m : Nat) (p : Pin) (hm : bad m = false) (hmi : m ∉ s.ins)
+      (hmem : m ∈ members (s.log c)) (ht : vouched (s.pins m) (s.log c)) (hp : p ∈ s.pins m)
+      (hs : p.prov.strong = true) (hf : Fits (s.log c) p.root p.prov) :
+      Step s { s with log := upd s.log c (s.log c ++ [.add m p.root p.prov.basis]) }
+  /-- A device meets an added member of a log it vouches in: basis the signer and its `via`. -/
+  | meetAdd (s : St) (c a s0 x : Nat) (V : List Nat) (ha : bad a = false) (hai : a ∉ s.ins)
+      (ht : vouched (s.pins a) (s.log c)) (hen : En.add s0 x V ∈ s.log c) :
+      Step s { s with pins := upd s.pins a (⟨x, .via (s0 :: V)⟩ :: s.pins a) }
+  /-- A device meets a joiner: basis the invite's signer, its admitter (L03). -/
+  | meetJoin (s : St) (c a i x e : Nat) (ha : bad a = false) (hai : a ∉ s.ins)
+      (ht : vouched (s.pins a) (s.log c)) (hj : En.invited x e ∈ s.log c)
+      (hi : En.invite i e ∈ s.log c) :
+      Step s { s with pins := upd s.pins a (⟨x, .via [i]⟩ :: s.pins a) }
 
 inductive Reach : St → Prop where
   | init : Reach init
   | step {s t : St} : Reach s → Step bad name s t → Reach t
 
-/-- An audience an honest account roots. -/
-def HR (L : List En) : Prop := ∃ a A, L.head? = some (.root a A) ∧ bad a = false
+/-- An honest account roots the log. -/
+def HR (L : List En) : Prop := ∃ a, L.head? = some (.root a) ∧ bad a = false
 
-/-- A log is good: one an honest account roots holds only honest signers, honest members and
-honestly minted invites; any other holds only the deployment's signers. -/
-def Good (M : List Nat) (L : List En) : Prop :=
-  (HR bad L → ∀ en ∈ L, bad en.signer = false ∧ (∀ x, en.subject = some x → bad x = false) ∧
-    (∀ e, en.inv = some e → e ∈ M)) ∧
-  (¬ HR bad L → ∀ en ∈ L, bad en.signer = true)
+/-- Some insider act has happened. -/
+def Acted (s : St) : Prop := ∃ w, w ∈ s.ins ∨ w ∈ s.fooled
 
-structure Inv (s : St) : Prop where
-  pins : ∀ a, bad a = false → ∀ r ∈ s.pins a, bad r = false
-  logs : ∀ A, Good bad s.minted (s.log A)
-  named : ∀ A a A', (s.log A).head? = some (.root a A') → A' = A
-  pinned : ∀ A m x, .add m x ∈ s.log A → bad m = false → x ∈ s.pins m
-  secret : ∀ e ∈ s.minted, Term.key e ∉ s.know
-  proofs : ∀ e A x, Term.sig e A x ∈ s.know → e ∈ s.minted → bad x = false
-  chan : ∀ c ∈ s.chan, bad c.1 = false ∧ c.2.1 ∈ s.minted
+/-- The floor for one log: a deployment account in it has an insider beside it, or an honest
+member that trusted an insider by its own act. -/
+def Wit (s : St) (P : List En) : Prop :=
+  HR bad P → ∀ x ∈ members P, bad x = true → ∃ w ∈ members P, w ∈ s.ins ∨ w ∈ s.fooled
 
-theorem init_inv : Inv bad init where
-  pins a ha r hr := by simp [init] at hr; subst hr; exact ha
-  logs A := ⟨fun _ en h => by simp [init] at h, fun _ en h => by simp [init] at h⟩
-  named A a A' h := by simp [init] at h
-  pinned A m x h := by simp [init] at h
-  secret e h := by simp [init] at h
-  proofs e A x h := by simp [init] at h
-  chan c h := by simp [init] at h
+def Tainted (s : St) (c : Nat) : Prop := c ∈ s.ins ∨ c ∈ s.fooled ∨ bad c = true
+
+/-- What a deployment root pinned by an honest device rests on. -/
+def PinOk (s : St) (a : Nat) : Prov → Prop
+  | .direct _ => a ∈ s.fooled
+  | .link _ => True
+  | .via V => ∃ v ∈ V, Tainted bad s v
+
+/-! ## Lemmas on logs -/
+
+theorem mem_members {L : List En} {x : Nat} : x ∈ members L ↔ ∃ en ∈ L, en.subject = some x := by
+  simp [members]
+
+theorem members_snoc {L : List En} {en : En} {x : Nat} :
+    x ∈ members (L ++ [en]) ↔ x ∈ members L ∨ en.subject = some x := by
+  simp only [mem_members, List.mem_append, List.mem_singleton]
+  constructor
+  · rintro ⟨e, he | rfl, hs⟩
+    · exact Or.inl ⟨e, he, hs⟩
+    · exact Or.inr hs
+  · rintro (⟨e, he, hs⟩ | hs)
+    · exact ⟨e, Or.inl he, hs⟩
+    · exact ⟨en, Or.inr rfl, hs⟩
+
+theorem members_prefix {L M : List En} (h : L <+: M) {x : Nat} (hx : x ∈ members L) :
+    x ∈ members M := by
+  rw [mem_members] at hx ⊢
+  obtain ⟨en, hen, hs⟩ := hx
+  exact ⟨en, h.subset hen, hs⟩
 
 theorem ne_nil_of_member {L : List En} {x : Nat} (h : x ∈ members L) : L ≠ [] := by
   intro hn; subst hn; simp [members] at h
 
-theorem head_append {L : List En} (h : L ≠ []) (en : En) : (L ++ [en]).head? = L.head? := by
+theorem head_snoc {L : List En} (h : L ≠ []) (en : En) : (L ++ [en]).head? = L.head? := by
   cases L with
   | nil => exact absurd rfl h
   | cons y ys => rfl
 
-theorem hr_append {L : List En} (h : L ≠ []) (en : En) : HR bad (L ++ [en]) ↔ HR bad L := by
-  simp [HR, head_append h]
+theorem hr_snoc {L : List En} (h : L ≠ []) (en : En) : HR bad (L ++ [en]) ↔ HR bad L := by
+  simp [HR, head_snoc h]
 
-theorem good_mono {M M' : List Nat} {L : List En} (hg : Good bad M L) (hs : ∀ e ∈ M, e ∈ M') :
-    Good bad M' L :=
-  ⟨fun hr en hen => let ⟨a, b, c⟩ := hg.1 hr en hen; ⟨a, b, fun e he => hs e (c e he)⟩, hg.2⟩
-
-theorem good_append {M : List Nat} {L : List En} (hg : Good bad M L) (hne : L ≠ []) (en : En)
-    (hh : HR bad L → bad en.signer = false ∧ (∀ x, en.subject = some x → bad x = false) ∧
-      (∀ e, en.inv = some e → e ∈ M))
-    (hd : ¬ HR bad L → bad en.signer = true) : Good bad M (L ++ [en]) := by
-  refine ⟨fun hr x hx => ?_, fun hr x hx => ?_⟩
-  · rw [hr_append bad hne] at hr
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hg.1 hr x hx
-    · simp at hx; subst hx; exact hh hr
-  · rw [hr_append bad hne] at hr
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hg.2 hr x hx
-    · simp at hx; subst hx; exact hd hr
-
-theorem good_upd {M : List Nat} {log : Nat → List En} (h : ∀ A, Good bad M (log A)) (A : Nat)
-    {L : List En} (hL : Good bad M L) : ∀ A', Good bad M (upd log A L A') := by
-  intro A'
-  by_cases hA : A' = A
-  · subst hA; rw [upd_same]; exact hL
-  · rw [upd_other _ _ _ _ hA]; exact h A'
-
-theorem named_set {log : Nat → List En}
-    (h : ∀ A a A', (log A).head? = some (.root a A') → A' = A) (A : Nat) (L : List En)
-    (hL : ∀ a A', L.head? = some (.root a A') → A' = A) :
-    ∀ A' a A'', (upd log A L A').head? = some (.root a A'') → A'' = A' := by
-  intro A' a A'' hh
-  by_cases hA : A' = A
-  · subst hA; rw [upd_same] at hh; exact hL a A'' hh
-  · rw [upd_other _ _ _ _ hA] at hh; exact h A' a A'' hh
-
-theorem named_append {log : Nat → List En}
-    (h : ∀ A a A', (log A).head? = some (.root a A') → A' = A) (A : Nat) (hne : log A ≠ [])
-    (en : En) : ∀ A' a A'', (upd log A (log A ++ [en]) A').head? = some (.root a A'') → A'' = A' :=
-  named_set h A _ (fun a A' hh => by rw [head_append hne] at hh; exact h A a A' hh)
-
-theorem pins_upd {pins : Nat → List Nat} (hp : ∀ a, bad a = false → ∀ r ∈ pins a, bad r = false)
-    (k : Nat) (l : List Nat) (hl : bad k = false → ∀ r ∈ l, bad r = false) :
-    ∀ a, bad a = false → ∀ r ∈ upd pins k l a, bad r = false := by
-  intro a ha r hr
-  by_cases h : a = k
-  · subst h; rw [upd_same] at hr; exact hl ha r hr
-  · rw [upd_other _ _ _ _ h] at hr; exact hp a ha r hr
-
-theorem pins_upd_mono {pins : Nat → List Nat} {k : Nat} {l : List Nat}
-    (hl : ∀ r ∈ pins k, r ∈ l) : ∀ a r, r ∈ pins a → r ∈ upd pins k l a := by
-  intro a r hr
-  by_cases h : a = k
-  · subst h; rw [upd_same]; exact hl r hr
-  · rw [upd_other _ _ _ _ h]; exact hr
-
-/-- A log an honest device trusts is honestly rooted: an honest signer never signs in one the
-deployment roots. -/
-theorem trusted_hr {s : St} (hi : Inv bad s) {a A : Nat} (ha : bad a = false)
-    (ht : trusts (s.pins a) (s.log A)) : HR bad (s.log A) := by
-  apply Classical.byContradiction
-  intro hn
-  obtain ⟨en, hen, hs⟩ := ht
-  have h1 := (hi.logs A).2 hn en hen
-  have h2 := hi.pins a ha _ hs
-  rw [h1] at h2; cases h2
-
-theorem trusted_clean {s : St} (hi : Inv bad s) {a A : Nat} (ha : bad a = false)
-    (ht : trusts (s.pins a) (s.log A)) : ∀ x ∈ members (s.log A), bad x = false := by
-  have hr := trusted_hr bad hi ha ht
-  intro x hx
-  obtain ⟨en, hen, hs⟩ := List.mem_filterMap.mp hx
-  exact ((hi.logs A).1 hr en hen).2.1 x hs
-
-/-- No proof for an honest invite names an account the deployment holds, whatever it derives. -/
-theorem derived_honest {s : St} (hi : Inv bad s) {e A x : Nat} (he : e ∈ s.minted)
-    (hp : Derives s.know (.sig e A x)) : bad x = false := by
-  rcases Room.forge_needs_key hp with h | h
-  · exact hi.proofs e A x h he
-  · exact absurd h (hi.secret e he)
-
-theorem pinned_append {s : St} (hi : Inv bad s) (A : Nat) (en : En) (pins' : Nat → List Nat)
-    (hmono : ∀ a r, r ∈ s.pins a → r ∈ pins' a)
-    (hen : ∀ m x, en = .add m x → bad m = false → x ∈ pins' m) :
-    ∀ A' m x, .add m x ∈ upd s.log A (s.log A ++ [en]) A' → bad m = false → x ∈ pins' m := by
-  intro A' m x hx hm
-  by_cases hA : A' = A
-  · subst hA
-    rw [upd_same] at hx
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hmono _ _ (hi.pinned A' m x hx hm)
-    · simp at hx; exact hen m x hx.symm hm
-  · rw [upd_other _ _ _ _ hA] at hx
-    exact hmono _ _ (hi.pinned A' m x hx hm)
-
-theorem pinned_root {s : St} (hi : Inv bad s) (A : Nat) (L : List En) (pins' : Nat → List Nat)
-    (hmono : ∀ a r, r ∈ s.pins a → r ∈ pins' a) (hL : ∀ m x, .add m x ∉ L) :
-    ∀ A' m x, .add m x ∈ upd s.log A L A' → bad m = false → x ∈ pins' m := by
-  intro A' m x hx hm
-  by_cases hA : A' = A
-  · subst hA; rw [upd_same] at hx; exact absurd hx (hL m x)
-  · rw [upd_other _ _ _ _ hA] at hx; exact hmono _ _ (hi.pinned A' m x hx hm)
-
-theorem step_inv {s t : St} (hi : Inv bad s) (h : Step bad name s t) : Inv bad t := by
-  cases h with
-  | create a A ha he =>
-    refine ⟨hi.pins, ?_, named_set hi.named A _ (fun a' A' hh => by simp at hh; exact hh.2.symm),
-      pinned_root bad hi A _ _ (fun _ _ h => h) (fun m x => by simp), hi.secret, hi.proofs,
-      hi.chan⟩
-    refine good_upd bad hi.logs A ⟨fun _ en hen => ?_, fun hn en hen => ?_⟩
-    · simp at hen; subst hen
-      exact ⟨ha, fun x hx => by simp [En.subject] at hx; subst hx; exact ha,
-        fun e hx => by simp [En.inv] at hx⟩
-    · exact absurd ⟨a, A, rfl, ha⟩ hn
-  | forge b A hb he =>
-    refine ⟨hi.pins, ?_, named_set hi.named A _ (fun a' A' hh => by simp at hh; exact hh.2.symm),
-      pinned_root bad hi A _ _ (fun _ _ h => h) (fun m x => by simp), hi.secret, hi.proofs,
-      hi.chan⟩
-    refine good_upd bad hi.logs A ⟨fun hr en hen => ?_, fun _ en hen => ?_⟩
-    · obtain ⟨a, A', ha, hba⟩ := hr
-      simp at ha; obtain ⟨rfl, rfl⟩ := ha; rw [hb] at hba; cases hba
-    · simp at hen; subst hen; exact hb
-  | inject A en hb hm =>
-    have hne := ne_nil_of_member hm
-    refine ⟨hi.pins, ?_, named_append hi.named A hne en, ?_, hi.secret, hi.proofs, hi.chan⟩
-    · refine good_upd bad hi.logs A (good_append bad (hi.logs A) hne en (fun hr => ?_) (fun _ => hb))
-      obtain ⟨e', he', hs⟩ := List.mem_filterMap.mp hm
-      have := ((hi.logs A).1 hr e' he').2.1 _ hs
-      rw [hb] at this; cases this
-    · exact pinned_append bad hi A en s.pins (fun _ _ h => h) (fun m x hx hm' => by
-        subst hx; simp [En.signer] at hb; rw [hb] at hm'; cases hm')
-  | told a u r => exact ⟨hi.pins, hi.logs, hi.named, hi.pinned, hi.secret, hi.proofs, hi.chan⟩
-  | addName m A u r hm hmem ht hr hn =>
-    have hne := ne_nil_of_member hmem
-    have hhr := trusted_hr bad hi hm ht
-    refine ⟨hi.pins, ?_, named_append hi.named A hne _, ?_, hi.secret, hi.proofs, hi.chan⟩
-    · refine good_upd bad hi.logs A (good_append bad (hi.logs A) hne _
-        (fun _ => ⟨by simp [En.signer, hm], ?_, ?_⟩) (fun hn' => absurd hhr hn'))
-      · intro x hx; simp [En.subject] at hx; subst hx; exact hi.pins m hm r hr
-      · intro e hx; simp [En.inv] at hx
-    · exact pinned_append bad hi A _ s.pins (fun _ _ h => h) (fun m' x hx _ => by
-        simp at hx; obtain ⟨rfl, rfl⟩ := hx; exact hr)
-  | pend m A u hm hn => exact ⟨hi.pins, hi.logs, hi.named, hi.pinned, hi.secret, hi.proofs, hi.chan⟩
-  | scan a r hr =>
-    have hmono := pins_upd_mono (pins := s.pins) (k := a) (l := r :: s.pins a)
-      (fun x hx => List.mem_cons_of_mem _ hx)
-    refine ⟨pins_upd bad hi.pins a _ (fun ha x hx => ?_), hi.logs, hi.named,
-      fun A m x hx hm => hmono _ _ (hi.pinned A m x hx hm), hi.secret, hi.proofs, hi.chan⟩
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact hr
-    · exact hi.pins a ha x hx
-  | mint m A e hm hmem ht hf hn =>
-    have hne := ne_nil_of_member hmem
-    have hhr := trusted_hr bad hi hm ht
-    have hsub : ∀ x ∈ s.minted, x ∈ e :: s.minted := fun x hx => List.mem_cons_of_mem _ hx
-    refine ⟨hi.pins, ?_, named_append hi.named A hne _, ?_, ?_, ?_, ?_⟩
-    · refine good_upd bad (fun A'' => good_mono bad (hi.logs A'') hsub) A
-        (good_append bad (good_mono bad (hi.logs A) hsub) hne _
-          (fun _ => ⟨by simp [En.signer, hm], ?_, ?_⟩) (fun hn' => absurd hhr hn'))
-      · intro x hx; simp [En.subject] at hx
-      · intro e' hx; simp [En.inv] at hx; subst hx; exact List.mem_cons_self
-    · exact pinned_append bad hi A _ s.pins (fun _ _ h => h) (fun m' x hx _ => by simp at hx)
-    · intro e' he' hk
-      simp only [List.mem_cons, reduceCtorEq, false_or] at hk
-      rcases List.mem_cons.mp he' with rfl | he'
-      · exact hf _ hk rfl
-      · exact hi.secret e' he' hk
-    · intro e' A' x hk he'
-      simp only [List.mem_cons, reduceCtorEq, false_or] at hk
-      rcases List.mem_cons.mp he' with rfl | he'
-      · exact absurd rfl (hf _ hk)
-      · exact hi.proofs e' A' x hk he'
-    · intro c hc
-      rcases List.mem_cons.mp hc with rfl | hc
-      · exact ⟨hm, List.mem_cons_self⟩
-      · exact ⟨(hi.chan c hc).1, List.mem_cons_of_mem _ (hi.chan c hc).2⟩
-  | redeem j i e A hj hc =>
-    have hmono := pins_upd_mono (pins := s.pins) (k := j) (l := i :: s.pins j)
-      (fun x hx => List.mem_cons_of_mem _ hx)
-    refine ⟨pins_upd bad hi.pins j _ (fun ha x hx => ?_), hi.logs, hi.named,
-      fun A m x hx hm => hmono _ _ (hi.pinned A m x hx hm), ?_, ?_, hi.chan⟩
-    · rcases List.mem_cons.mp hx with rfl | hx
-      · exact (hi.chan _ hc).1
-      · exact hi.pins j ha x hx
-    · intro e' he' hk
-      simp only [List.mem_cons, reduceCtorEq, false_or] at hk
-      exact hi.secret e' he' hk
-    · intro e' A' x hk he'
-      rcases List.mem_cons.mp hk with hk | hk
-      · simp at hk; obtain ⟨rfl, rfl, rfl⟩ := hk; exact hj
-      · exact hi.proofs e' A' x hk he'
-  | invited m A e x hm hmem ht hinv hp =>
-    have hne := ne_nil_of_member hmem
-    have hhr := trusted_hr bad hi hm ht
-    have hemint : e ∈ s.minted := ((hi.logs A).1 hhr _ hinv).2.2 e rfl
-    have hx := derived_honest bad hi hemint hp
-    have hmono := pins_upd_mono (pins := s.pins) (k := m) (l := x :: s.pins m)
-      (fun y hy => List.mem_cons_of_mem _ hy)
-    refine ⟨pins_upd bad hi.pins m _ (fun ha y hy => ?_), ?_, named_append hi.named A hne _, ?_,
-      hi.secret, hi.proofs, hi.chan⟩
-    · rcases List.mem_cons.mp hy with rfl | hy
-      · exact hx
-      · exact hi.pins m ha y hy
-    · refine good_upd bad hi.logs A (good_append bad (hi.logs A) hne _
-        (fun _ => ⟨by simp [En.signer, hm], ?_, ?_⟩) (fun hn' => absurd hhr hn'))
-      · intro y hy; simp [En.subject] at hy; subst hy; exact hx
-      · intro e' hy; simp [En.inv] at hy
-    · exact pinned_append bad hi A _ _ hmono (fun m' y hy _ => by
-        simp at hy; obtain ⟨rfl, rfl⟩ := hy; simp [upd])
-  | meet a A ha hmem ht =>
-    have hclean := trusted_clean bad hi ha ht
-    have hmono := pins_upd_mono (pins := s.pins) (k := a) (l := members (s.log A) ++ s.pins a)
-      (fun y hy => List.mem_append_right _ hy)
-    refine ⟨pins_upd bad hi.pins a _ (fun ha' y hy => ?_), hi.logs, hi.named,
-      fun A m x hx hm => hmono _ _ (hi.pinned A m x hx hm), hi.secret, hi.proofs, hi.chan⟩
-    rcases List.mem_append.mp hy with hy | hy
-    · exact hclean y hy
-    · exact hi.pins a ha' y hy
-
-theorem reach_inv {s : St} (h : Reach bad name s) : Inv bad s := by
-  induction h with
-  | init => exact init_inv bad
-  | step _ hs ih => exact step_inv bad name ih hs
-
-/-- **No deployment member.** In every reachable state, an audience an honest device trusts holds
-no account the deployment holds keys of. It covers both directions: the member adding (Alice
-adds only under a pin) and the account added (Bob seals into an audience only once its log holds
-an entry signed by an account he pins, so a room the deployment roots and adds him to is never
-one he trusts). -/
-theorem no_deployment_member {s : St} (h : Reach bad name s) {a A : Nat} (ha : bad a = false)
-    (ht : trusts (s.pins a) (s.log A)) : ∀ x ∈ members (s.log A), bad x = false :=
-  trusted_clean bad (reach_inv bad name h) ha ht
-
-/-- **Pins honest.** Every root an honest account pins is honest: a pin comes from its own
-account, a scan, a link, an invite proof or a room it trusts, never from the directory. -/
-theorem pins_honest {s : St} (h : Reach bad name s) {a : Nat} (ha : bad a = false) :
-    ∀ r ∈ s.pins a, bad r = false :=
-  (reach_inv bad name h).pins a ha
-
-/-- **Adds pinned.** Every `Add` an honest device signed names an account that device pins: a
-member's device acted on a proof the deployment cannot forge. -/
-theorem adds_pinned {s : St} (h : Reach bad name s) {A m x : Nat} (hx : En.add m x ∈ s.log A)
-    (hm : bad m = false) : x ∈ s.pins m :=
-  (reach_inv bad name h).pinned A m x hx hm
-
-/-- **Told inert.** The directory's answer moves no log and no pin. -/
-theorem told_inert (s : St) (a u r : Nat) :
-    ({ s with heard := (a, u, r) :: s.heard } : St).log = s.log ∧
-    ({ s with heard := (a, u, r) :: s.heard } : St).pins = s.pins :=
-  ⟨rfl, rfl⟩
-
-/-- **TOFU closed.** Revision 2's `verified: false` attack, the directory answering the
-deployment's root 99 for Bob, never puts 99 in a room an honest device trusts. -/
-theorem tofu_closed (h99 : bad 99 = true) {s : St} (h : Reach bad name s) {a A : Nat}
-    (ha : bad a = false) (ht : trusts (s.pins a) (s.log A)) : 99 ∉ members (s.log A) := by
-  intro hm
-  have := no_deployment_member bad name h ha ht 99 hm
-  rw [h99] at this; cases this
-
-/-! ## Log identity: what the deployment can serve a device -/
-
-/-- What the deployment can serve a device as an audience's log: an entry an account it holds
-signs at any place, and an honest account's entry only at the place it signed it, for its
-signature covers `prev`, the digest of every entry before it (keys.yaml, Keyring). Every verifier
-admits an entry past the root only signed by a member of the entries before it (Attributed,
-Generation). -/
-def Served (s : St) (L : List En) : Prop :=
-  ∀ i (h : i < L.length),
-    (bad L[i].signer = false → ∃ A, L.take (i + 1) <+: s.log A) ∧
-    (0 < i → L[i].signer ∈ members (L.take i))
-
-theorem prefix_head {L M : List En} (h : L <+: M) (hne : L ≠ []) : M.head? = L.head? := by
+theorem hr_of_prefix {L M : List En} (h : L <+: M) (hne : L ≠ []) (hr : HR bad L) : HR bad M := by
   obtain ⟨t, rfl⟩ := h
+  obtain ⟨a, ha, hb⟩ := hr
+  refine ⟨a, ?_, hb⟩
   cases L with
   | nil => exact absurd rfl hne
-  | cons y ys => rfl
+  | cons y ys => simpa using ha
 
-theorem members_prefix {L M : List En} (h : L <+: M) : ∀ x ∈ members L, x ∈ members M := by
+theorem prefix_head_eq {L M : List En} (h : L <+: M) {y : En} (hy : L.head? = some y) :
+    M.head? = some y := by
+  obtain ⟨t, rfl⟩ := h
+  cases L with
+  | nil => simp at hy
+  | cons z zs => simpa using hy
+
+/-! ## The invariants, layer by layer -/
+
+theorem reach_fooled_clean {s : St} (h : Reach bad name s) : ∀ c ∈ s.fooled, bad c = false := by
+  induction h with
+  | init => simp [init]
+  | step _ hs ih =>
+    cases hs with
+    | corrupt c hc =>
+      intro w hw
+      rcases List.mem_append.mp hw with hw | hw
+      · simp only [heldBy, List.mem_filterMap] at hw
+        obtain ⟨m, _, hm⟩ := hw
+        split at hm
+        · rename_i hh; cases hm; exact hh.2
+        · cases hm
+      · exact ih w hw
+    | scan a p r ha _ _ =>
+      intro w hw; dsimp only at hw
+      split at hw
+      · rcases List.mem_cons.mp hw with rfl | hw
+        · exact ha
+        · exact ih w hw
+      · exact ih w hw
+    | mint c m e h hm _ _ _ _ =>
+      intro w hw; dsimp only at hw
+      split at hw
+      · rcases List.mem_cons.mp hw with rfl | hw
+        · exact hm
+        · exact ih w hw
+      · exact ih w hw
+    | _ => exact ih
+
+/-- Every key an entry names is used, and so is every minted key. -/
+structure Used (s : St) : Prop where
+  entries : ∀ c en e, en ∈ s.log c → en.key = some e → e ∈ s.used
+  mints : ∀ i e h, (i, e, h) ∈ s.mints → e ∈ s.used
+
+theorem reach_used {s : St} (h : Reach bad name s) : Used s := by
+  induction h with
+  | init => exact ⟨fun _ _ _ h => by simp [init] at h, fun _ _ _ h => by simp [init] at h⟩
+  | step _ hs ih =>
+    cases hs with
+    | create c a _ _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen; subst hen; simp [En.key] at hk
+      · exact ih.entries c' en e hen hk
+    | forge c b _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen; subst hen; simp [En.key] at hk
+      · exact ih.entries c' en e hen hk
+    | fork c c' k _ =>
+      refine ⟨fun c'' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · exact ih.entries c en e (List.mem_of_mem_take hen) hk
+      · exact ih.entries c'' en e hen hk
+    | inject c s0 x V _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih.entries _ en e hen hk
+        · simp at hen; subst hen; simp [En.key] at hk
+      · exact ih.entries c' en e hen hk
+    | injectInvite c s0 e0 _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, fun i e h hm => List.mem_cons_of_mem _ (ih.mints i e h hm)⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact List.mem_cons_of_mem _ (ih.entries _ en e hen hk)
+        · simp at hen; subst hen; simp [En.key] at hk; subst hk; exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (ih.entries c' en e hen hk)
+    | joinBad c x i e0 _ _ hi _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih.entries _ en e hen hk
+        · simp at hen; subst hen; simp [En.key] at hk; subst hk
+          exact ih.entries _ _ _ hi rfl
+      · exact ih.entries c' en e hen hk
+    | mint c m e0 h _ _ _ _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, fun i e h' hm => ?_⟩
+      · rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+        · rcases List.mem_append.mp hen with hen | hen
+          · exact List.mem_cons_of_mem _ (ih.entries _ en e hen hk)
+          · simp at hen; subst hen; simp [En.key] at hk; subst hk; exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (ih.entries c' en e hen hk)
+      · rcases List.mem_cons.mp hm with hm | hm
+        · simp at hm; obtain ⟨_, rfl, _⟩ := hm; exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (ih.mints i e h' hm)
+    | phish b e0 j _ =>
+      exact ⟨fun c en e hen hk => List.mem_cons_of_mem _ (ih.entries c en e hen hk),
+        fun i e h hm => List.mem_cons_of_mem _ (ih.mints i e h hm)⟩
+    | joinSelf c j i e0 _ _ _ hi _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih.entries _ en e hen hk
+        · simp at hen; subst hen; simp [En.key] at hk; subst hk
+          exact ih.entries _ _ _ hi rfl
+      · exact ih.entries c' en e hen hk
+    | addName c m p _ _ _ _ _ _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih.entries _ en e hen hk
+        · simp at hen; subst hen; simp [En.key] at hk
+      · exact ih.entries c' en e hen hk
+    | _ => exact ⟨ih.entries, ih.mints⟩
+
+/-- Minted keys are unique: one minter and one holder a key. -/
+theorem reach_unique {s : St} (h : Reach bad name s) :
+    ∀ i e h i' h', (i, e, h) ∈ s.mints → (i', e, h') ∈ s.mints → i = i' ∧ h = h' := by
+  induction h with
+  | init => simp [init]
+  | @step s t hr hs ih =>
+    have hu := reach_used bad name hr
+    cases hs with
+    | mint c m e0 h0 _ _ _ _ hfresh =>
+      intro i e h i' h' h1 h2
+      simp only [List.mem_cons, Prod.mk.injEq] at h1 h2
+      rcases h1 with ⟨rfl, rfl, rfl⟩ | h1 <;> rcases h2 with ⟨rfl, he, rfl⟩ | h2
+      · exact ⟨rfl, rfl⟩
+      · exact absurd (hu.mints _ _ _ h2) hfresh
+      · subst he; exact absurd (hu.mints _ _ _ h1) hfresh
+      · exact ih i e h i' h' h1 h2
+    | _ => exact ih
+
+/-- An `Invite` an honest account signs is one of its mints. -/
+theorem reach_invites {s : St} (h : Reach bad name s) :
+    ∀ c i e, En.invite i e ∈ s.log c → bad i = false → i ∉ s.ins → ∃ h, (i, e, h) ∈ s.mints := by
+  induction h with
+  | init => simp [init]
+  | step _ hs ih =>
+    cases hs with
+    | create c a _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen
+      · exact ih c' i e hen hb hi
+    | forge c b _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen
+      · exact ih c' i e hen hb hi
+    | fork c c' k _ =>
+      intro c'' i e hen hb hi
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · exact ih c i e (List.mem_of_mem_take hen) hb hi
+      · exact ih c'' i e hen hb hi
+    | inject c s0 x V _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen
+      · exact ih c' i e hen hb hi
+    | injectInvite c s0 e0 hb0 _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen; obtain ⟨rfl, rfl⟩ := hen
+          rcases hb0 with h | h
+          · rw [hb] at h; cases h
+          · exact absurd h hi
+      · exact ih c' i e hen hb hi
+    | joinBad c x i0 e0 _ _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen
+      · exact ih c' i e hen hb hi
+    | corrupt c _ =>
+      intro c' i e hen hb hi
+      exact ih c' i e hen hb (fun h => hi (List.mem_cons_of_mem _ h))
+    | mint c m e0 h0 _ _ _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · obtain ⟨h, hh⟩ := ih _ i e hen hb hi; exact ⟨h, List.mem_cons_of_mem _ hh⟩
+        · simp at hen; obtain ⟨rfl, rfl⟩ := hen; exact ⟨h0, List.mem_cons_self⟩
+      · obtain ⟨h, hh⟩ := ih c' i e hen hb hi; exact ⟨h, List.mem_cons_of_mem _ hh⟩
+    | joinSelf c j i0 e0 _ _ _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen
+      · exact ih c' i e hen hb hi
+    | addName c m p _ _ _ _ _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen
+      · exact ih c' i e hen hb hi
+    | _ => exact ih
+
+/-- A link an honest minter shared with an insider or with the deployment fooled its minter. -/
+theorem reach_shared {s : St} (h : Reach bad name s) :
+    ∀ i e h, (i, e, h) ∈ s.mints → (h ∈ s.ins ∨ bad h = true) → bad i = false →
+      i ∈ s.ins ∨ i ∈ s.fooled := by
+  induction h with
+  | init => simp [init]
+  | step _ hs ih =>
+    cases hs with
+    | corrupt c hc =>
+      intro i e h hm hh hb
+      simp only [List.mem_cons] at hh
+      rcases hh with (rfl | hh) | hh
+      · right
+        refine List.mem_append_left _ ?_
+        simp only [heldBy, List.mem_filterMap]
+        exact ⟨(i, e, h), hm, by simp [hb]⟩
+      · rcases ih i e h hm (Or.inl hh) hb with h1 | h1
+        · exact Or.inl (List.mem_cons_of_mem _ h1)
+        · exact Or.inr (List.mem_append_right _ h1)
+      · rcases ih i e h hm (Or.inr hh) hb with h1 | h1
+        · exact Or.inl (List.mem_cons_of_mem _ h1)
+        · exact Or.inr (List.mem_append_right _ h1)
+    | scan a p r _ _ _ =>
+      intro i e h hm hh hb
+      rcases ih i e h hm hh hb with h1 | h1
+      · exact Or.inl h1
+      · right; dsimp only; split
+        · exact List.mem_cons_of_mem _ h1
+        · exact h1
+    | mint c m e0 h0 _ _ _ _ _ =>
+      intro i e h hm hh hb
+      dsimp only at hm hh ⊢
+      rcases List.mem_cons.mp hm with hm | hm
+      · simp at hm; obtain ⟨rfl, rfl, rfl⟩ := hm
+        right; split
+        · exact List.mem_cons_self
+        · rename_i hn; exact absurd hh hn
+      · rcases ih i e h hm hh hb with h1 | h1
+        · exact Or.inl h1
+        · right; split
+          · exact List.mem_cons_of_mem _ h1
+          · exact h1
+    | _ => exact ih
+
+/-- A deployment account's `Invited` rides an invite whose seed the deployment holds. -/
+theorem reach_joins {s : St} (h : Reach bad name s) :
+    ∀ c x e, En.invited x e ∈ s.log c → bad x = true → leaked bad s e := by
+  induction h with
+  | init => simp [init]
+  | @step s t hr hs ih =>
+    have hu := reach_used bad name hr
+    cases hs with
+    | create c a _ _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen
+      · exact ih c' x e hen hb
+    | forge c b _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · simp at hen
+      · exact ih c' x e hen hb
+    | fork c c' k _ =>
+      intro c'' x e hen hb
+      rcases mem_upd hen with ⟨_, hen⟩ | hen
+      · exact ih c x e (List.mem_of_mem_take hen) hb
+      · exact ih c'' x e hen hb
+    | inject c s0 x0 V _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen
+      · exact ih c' x e hen hb
+    | injectInvite c s0 e0 _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen
+      · exact ih c' x e hen hb
+    | joinBad c x0 i e0 _ hl _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen; obtain ⟨rfl, rfl⟩ := hen; exact hl
+      · exact ih c' x e hen hb
+    | corrupt c _ =>
+      intro c' x e hen hb
+      rcases ih c' x e hen hb with h1 | ⟨i, h, hm, hh⟩
+      · exact Or.inl h1
+      · refine Or.inr ⟨i, h, hm, ?_⟩
+        rcases hh with hh | hh | hh
+        · exact Or.inl (List.mem_cons_of_mem _ hh)
+        · exact Or.inr (Or.inl hh)
+        · exact Or.inr (Or.inr (List.mem_cons_of_mem _ hh))
+    | mint c m e0 h0 _ _ _ _ hfresh =>
+      intro c' x e hen hb
+      have hne : En.invited x e ∈ s.log c' → e ≠ e0 :=
+        fun h he => hfresh (he ▸ hu.entries _ _ e h rfl)
+      have hlk : En.invited x e ∈ s.log c' → leaked bad
+          { s with
+            log := upd s.log c (s.log c ++ [.invite m e0]), used := e0 :: s.used,
+            links := (m, e0, h0) :: s.links, mints := (m, e0, h0) :: s.mints,
+            fooled := (if h0 ∈ s.ins ∨ bad h0 = true then m :: s.fooled else s.fooled) } e := by
+        intro h
+        rcases ih c' x e h hb with h1 | ⟨i, h', hm, hh⟩
+        · refine Or.inl (fun i h' hm => ?_)
+          rcases List.mem_cons.mp hm with hm | hm
+          · simp at hm; exact hne h hm.2.1
+          · exact h1 i h' hm
+        · exact Or.inr ⟨i, h', List.mem_cons_of_mem _ hm, hh⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact hlk hen
+        · simp at hen
+      · exact hlk hen
+    | joinSelf c j i e0 hj _ _ _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen; obtain ⟨rfl, rfl⟩ := hen; rw [hj] at hb; cases hb
+      · exact ih c' x e hen hb
+    | addName c m p _ _ _ _ _ _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen
+      · exact ih c' x e hen hb
+    | _ => exact ih
+
+theorem reach_ins_clean {s : St} (h : Reach bad name s) : ∀ c ∈ s.ins, bad c = false := by
+  induction h with
+  | init => simp [init]
+  | step _ hs ih =>
+    cases hs with
+    | corrupt c hc =>
+      intro w hw
+      rcases List.mem_cons.mp hw with rfl | hw
+      · exact hc
+      · exact ih w hw
+    | _ => exact ih
+
+/-- Insiders and the fooled only grow. -/
+theorem step_grows {s t : St} (h : Step bad name s t) :
+    (∀ w ∈ s.ins, w ∈ t.ins) ∧ (∀ w ∈ s.fooled, w ∈ t.fooled) := by
+  cases h with
+  | corrupt c _ =>
+    exact ⟨fun w hw => List.mem_cons_of_mem _ hw, fun w hw => List.mem_append_right _ hw⟩
+  | scan a p r _ _ _ =>
+    refine ⟨fun w hw => hw, fun w hw => ?_⟩
+    dsimp only; split
+    · exact List.mem_cons_of_mem _ hw
+    · exact hw
+  | mint c m e h _ _ _ _ _ =>
+    refine ⟨fun w hw => hw, fun w hw => ?_⟩
+    dsimp only; split
+    · exact List.mem_cons_of_mem _ hw
+    · exact hw
+  | _ => exact ⟨fun w hw => hw, fun w hw => hw⟩
+
+theorem tainted_mono {s t : St} {v : Nat} (h : Tainted bad s v) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) : Tainted bad t v := by
+  rcases h with h | h | h
+  · exact Or.inl (hi v h)
+  · exact Or.inr (Or.inl (hf v h))
+  · exact Or.inr (Or.inr h)
+
+theorem pinok_mono {s t : St} {a : Nat} {pr : Prov} (h : PinOk bad s a pr)
+    (hi : ∀ w ∈ s.ins, w ∈ t.ins) (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) : PinOk bad t a pr := by
+  cases pr with
+  | direct _ => exact hf a h
+  | link _ => trivial
+  | via V =>
+    obtain ⟨v, hv, ht⟩ := h
+    exact ⟨v, hv, tainted_mono bad ht hi hf⟩
+
+/-- The admitter of a deployment account's `Invited` is tainted. -/
+theorem leaked_tainted {s : St} (h : Reach bad name s) {e i c : Nat} (hl : leaked bad s e)
+    (hi : En.invite i e ∈ s.log c) : Tainted bad s i := by
+  by_cases hb : bad i = true
+  · exact Or.inr (Or.inr hb)
+  have hb : bad i = false := by simpa using hb
+  by_cases hin : i ∈ s.ins
+  · exact Or.inl hin
+  obtain ⟨h0, hm⟩ := reach_invites bad name h c i e hi hb hin
+  rcases hl with h1 | ⟨i', h', hm', hh⟩
+  · exact absurd hm (h1 i h0)
+  · obtain ⟨rfl, rfl⟩ := reach_unique bad name h i' e h' i h0 hm' hm
+    rcases hh with hh | hh | hh
+    · rcases reach_shared bad name h _ _ _ hm (Or.inl hh) hb with h2 | h2
+      · exact Or.inl h2
+      · exact Or.inr (Or.inl h2)
+    · rcases reach_shared bad name h _ _ _ hm (Or.inr hh) hb with h2 | h2
+      · exact Or.inl h2
+      · exact Or.inr (Or.inl h2)
+    · exact Or.inl hh
+
+/-- An inviter that pins a deployment account from its own invite was fooled. -/
+theorem admit_fooled {s : St} (h : Reach bad name s) {m e h0 x c : Nat} (hm : bad m = false)
+    (hmi : m ∉ s.ins) (hmint : (m, e, h0) ∈ s.mints) (hi : En.invited x e ∈ s.log c)
+    (hx : bad x = true) : m ∈ s.fooled := by
+  rcases reach_joins bad name h c x e hi hx with h1 | ⟨i', h', hm', hh⟩
+  · exact absurd hmint (h1 m h0)
+  · obtain ⟨rfl, rfl⟩ := reach_unique bad name h i' e h' m h0 hm' hmint
+    rcases hh with hh | hh | hh
+    · rcases reach_shared bad name h _ _ _ hmint (Or.inl hh) hm with h2 | h2
+      · exact absurd h2 hmi
+      · exact h2
+    · rcases reach_shared bad name h _ _ _ hmint (Or.inr hh) hm with h2 | h2
+      · exact absurd h2 hmi
+      · exact h2
+    · exact absurd hh hmi
+
+theorem mem_replace {l : List Pin} {q p : Pin} (h : p ∈ replace name l q) : p = q ∨ p ∈ l := by
+  rcases List.mem_cons.mp h with h | h
+  · exact Or.inl h
+  · exact Or.inr (List.mem_filter.mp h).1
+
+/-- Pins and adds of honest devices: what each deployment root rests on. -/
+structure PE (s : St) : Prop where
+  pins : ∀ a, bad a = false → a ∉ s.ins → ∀ p ∈ s.pins a, bad p.root = true → PinOk bad s a p.prov
+  adds : ∀ c s0 x V, En.add s0 x V ∈ s.log c → bad s0 = false → s0 ∉ s.ins → bad x = true →
+    s0 ∈ s.fooled ∨ ∃ v ∈ V, Tainted bad s v
+
+/-- Carry `PE.pins` over a step that changes no pins. -/
+theorem pins_keep {s t : St} (hp : PE bad s) (he : t.pins = s.pins) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) :
+    ∀ a, bad a = false → a ∉ t.ins → ∀ p ∈ t.pins a, bad p.root = true → PinOk bad t a p.prov := by
+  intro a ha hai p hp' hb
+  rw [he] at hp'
+  exact pinok_mono bad (hp.pins a ha (fun h => hai (hi a h)) p hp' hb) hi hf
+
+/-- Carry `PE.pins` over a step that changes one account's pins. -/
+theorem pins_upd_ok {s t : St} (hp : PE bad s) {a0 : Nat} {l : List Pin}
+    (he : t.pins = upd s.pins a0 l) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled)
+    (hl : bad a0 = false → a0 ∉ t.ins → ∀ p ∈ l, bad p.root = true → PinOk bad t a0 p.prov) :
+    ∀ a, bad a = false → a ∉ t.ins → ∀ p ∈ t.pins a, bad p.root = true → PinOk bad t a p.prov := by
+  intro a ha hai p hp' hb
+  rw [he] at hp'
+  by_cases h : a = a0
+  · subst h; rw [upd_same] at hp'; exact hl ha hai p hp' hb
+  · rw [upd_other _ _ h] at hp'
+    exact pinok_mono bad (hp.pins a ha (fun h => hai (hi a h)) p hp' hb) hi hf
+
+/-- Carry `PE.adds` over a step that appends `en` to copy `c0`, or sets it to a list `L`. -/
+theorem adds_set {s t : St} (hp : PE bad s) {c0 : Nat} {L : List En}
+    (he : t.log = upd s.log c0 L) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled)
+    (hL : ∀ s0 x V, En.add s0 x V ∈ L → bad s0 = false → s0 ∉ t.ins → bad x = true →
+      s0 ∈ t.fooled ∨ ∃ v ∈ V, Tainted bad t v) :
+    ∀ c s0 x V, En.add s0 x V ∈ t.log c → bad s0 = false → s0 ∉ t.ins → bad x = true →
+      s0 ∈ t.fooled ∨ ∃ v ∈ V, Tainted bad t v := by
+  intro c s0 x V hen hb hsi hx
+  rw [he] at hen
+  rcases mem_upd hen with ⟨_, hen⟩ | hen
+  · exact hL s0 x V hen hb hsi hx
+  · rcases hp.adds c s0 x V hen hb (fun h => hsi (hi s0 h)) hx with h1 | ⟨v, hv, ht⟩
+    · exact Or.inl (hf s0 h1)
+    · exact Or.inr ⟨v, hv, tainted_mono bad ht hi hf⟩
+
+theorem adds_keep {s t : St} (hp : PE bad s) (he : t.log = s.log) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) :
+    ∀ c s0 x V, En.add s0 x V ∈ t.log c → bad s0 = false → s0 ∉ t.ins → bad x = true →
+      s0 ∈ t.fooled ∨ ∃ v ∈ V, Tainted bad t v := by
+  intro c s0 x V hen hb hsi hx
+  rw [he] at hen
+  rcases hp.adds c s0 x V hen hb (fun h => hsi (hi s0 h)) hx with h1 | ⟨v, hv, ht⟩
+  · exact Or.inl (hf s0 h1)
+  · exact Or.inr ⟨v, hv, tainted_mono bad ht hi hf⟩
+
+theorem reach_pe {s : St} (h : Reach bad name s) : PE bad s := by
+  induction h with
+  | init =>
+    refine ⟨fun a ha _ p hp hb => ?_, fun c s0 x V h => by simp [init] at h⟩
+    simp [init] at hp; subst hp; simp at hb; rw [ha] at hb; cases hb
+  | @step s t hr hs ih =>
+    have hg := step_grows bad name hs
+    cases hs with
+    | create c a _ _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen; simp at hen
+    | forge c b _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen; simp at hen
+    | fork c c' k _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      exact ih.adds c s0 x V (List.mem_of_mem_take hen) hb hsi hx
+    | inject c s0' x' V' hb0 _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen; obtain ⟨rfl, rfl, rfl⟩ := hen
+        rcases hb0 with h1 | h1
+        · rw [hb] at h1; cases h1
+        · exact absurd h1 hsi
+    | injectInvite c s0' e _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen
+    | joinBad c x' i e _ _ _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen
+    | corrupt c _ =>
+      exact ⟨pins_keep bad ih rfl hg.1 hg.2, adds_keep bad ih rfl hg.1 hg.2⟩
+    | scan a p r _ _ hr' =>
+      refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
+      intro ha hai q hq hb
+      rcases mem_replace name hq with rfl | hq
+      · rcases hr' with ⟨hp, _, rfl⟩ | hp
+        · simp at hb; rw [hp] at hb; cases hb
+        · show a ∈ (if p ∈ s.ins then a :: s.fooled else s.fooled)
+          split
+          · exact List.mem_cons_self
+          · rename_i hn; exact absurd hp hn
+      · exact pinok_mono bad (ih.pins a ha hai q hq hb) hg.1 hg.2
+    | mint c m e h0 _ _ _ _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · rcases ih.adds c s0 x V hen hb hsi hx with h1 | ⟨v, hv, ht⟩
+        · exact Or.inl (hg.2 s0 h1)
+        · exact Or.inr ⟨v, hv, tainted_mono bad ht hg.1 hg.2⟩
+      · simp at hen
+    | phish b e j _ =>
+      exact ⟨pins_keep bad ih rfl hg.1 hg.2, adds_keep bad ih rfl hg.1 hg.2⟩
+    | redeem j i e _ _ _ _ =>
+      refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
+      intro ha hai q hq hb
+      rcases List.mem_cons.mp hq with rfl | hq
+      · trivial
+      · exact ih.pins j ha hai q hq hb
+    | joinSelf c j i e _ _ _ _ _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen
+    | admit c m e h0 x hm hmi hmint hi =>
+      refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
+      intro ha hai q hq hb
+      rcases mem_replace name hq with rfl | hq
+      · exact admit_fooled bad name hr hm hmi hmint hi hb
+      · exact ih.pins m ha hai q hq hb
+    | addName c m p hm hmi _ _ hp hst _ =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen; obtain ⟨rfl, rfl, rfl⟩ := hen
+        have hok := ih.pins s0 hm hmi p hp hx
+        cases hpr : p.prov with
+        | direct _ => rw [hpr] at hok; exact Or.inl hok
+        | link _ => rw [hpr] at hst; cases hst
+        | via V' => rw [hpr] at hok; exact Or.inr (by simpa [Prov.basis, PinOk, Tainted] using hok)
+    | meetAdd c a s0' x' V' ha hai _ hen' =>
+      refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
+      intro _ _ q hq hb
+      rcases List.mem_cons.mp hq with rfl | hq
+      · show ∃ v ∈ s0' :: V', Tainted bad s v
+        by_cases hc : bad s0' = false ∧ s0' ∉ s.ins
+        · rcases ih.adds c s0' x' V' hen' hc.1 hc.2 hb with h1 | ⟨v, hv, ht⟩
+          · exact ⟨s0', List.mem_cons_self, Or.inr (Or.inl h1)⟩
+          · exact ⟨v, List.mem_cons_of_mem _ hv, ht⟩
+        · refine ⟨s0', List.mem_cons_self, ?_⟩
+          by_cases hb0 : bad s0' = true
+          · exact Or.inr (Or.inr hb0)
+          · exact Or.inl (by simp_all)
+      · exact ih.pins a ha hai q hq hb
+    | meetJoin c a i x' e ha hai _ hj hi =>
+      refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
+      intro _ _ q hq hb
+      rcases List.mem_cons.mp hq with rfl | hq
+      · exact ⟨i, List.mem_cons_self,
+          leaked_tainted bad name hr (reach_joins bad name hr c x' e hj hb) hi⟩
+      · exact ih.pins a ha hai q hq hb
+
+theorem hr_prefix {L M : List En} (h : L <+: M) (hne : L ≠ []) (hr : HR bad M) : HR bad L := by
+  obtain ⟨t, rfl⟩ := h
+  obtain ⟨a, ha, hb⟩ := hr
+  refine ⟨a, ?_, hb⟩
+  cases L with
+  | nil => exact absurd rfl hne
+  | cons y ys => simpa using ha
+
+/-- The floor over every prefix of every copy. -/
+def Floor (s : St) : Prop := ∀ c P, P <+: s.log c → Wit bad s P
+
+theorem wit_mono {s t : St} {P : List En} (h : Wit bad s P) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) : Wit bad t P := by
+  intro hr x hx hb
+  obtain ⟨w, hw, h1⟩ := h hr x hx hb
+  rcases h1 with h1 | h1
+  · exact ⟨w, hw, Or.inl (hi w h1)⟩
+  · exact ⟨w, hw, Or.inr (hf w h1)⟩
+
+/-- Carry the floor over a step that sets copy `c0` to `L`, given the floor of `L`'s prefixes. -/
+theorem floor_set {s t : St} (hw : Floor bad s) {c0 : Nat} {L : List En}
+    (he : t.log = upd s.log c0 L) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) (hL : ∀ P, P <+: L → Wit bad t P) : Floor bad t := by
+  intro c P hP
+  rw [he] at hP
+  by_cases hc : c = c0
+  · subst hc; rw [upd_same] at hP; exact hL P hP
+  · rw [upd_other _ _ hc] at hP; exact wit_mono bad (hw c P hP) hi hf
+
+theorem floor_keep {s t : St} (hw : Floor bad s) (he : t.log = s.log)
+    (hi : ∀ w ∈ s.ins, w ∈ t.ins) (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) : Floor bad t := by
+  intro c P hP
+  rw [he] at hP
+  exact wit_mono bad (hw c P hP) hi hf
+
+/-- Appending one entry: the new log's prefixes are the old log's and itself. -/
+theorem floor_snoc {s t : St} (hw : Floor bad s) {c0 : Nat} {en : En}
+    (he : t.log = upd s.log c0 (s.log c0 ++ [en])) (hi : ∀ w ∈ s.ins, w ∈ t.ins)
+    (hf : ∀ w ∈ s.fooled, w ∈ t.fooled) (hne : s.log c0 ≠ [])
+    (hnew : HR bad (s.log c0) → ∀ x, en.subject = some x → bad x = true →
+      ∃ w ∈ members (s.log c0 ++ [en]), w ∈ t.ins ∨ w ∈ t.fooled) : Floor bad t := by
+  refine floor_set bad hw he hi hf (fun P hP => ?_)
+  rcases List.prefix_concat_iff.mp hP with rfl | hP
+  · intro hr x hx hb
+    rw [hr_snoc bad hne] at hr
+    rcases members_snoc.mp hx with hx | hx
+    · obtain ⟨w, hw', h1⟩ := wit_mono bad (hw c0 _ (List.prefix_refl _)) hi hf hr x hx hb
+      exact ⟨w, members_snoc.mpr (Or.inl hw'), h1⟩
+    · exact hnew hr x hx hb
+  · exact wit_mono bad (hw c0 P hP) hi hf
+
+/-- **The insider floor**, as an invariant of every copy and prefix. -/
+theorem reach_floor {s : St} (h : Reach bad name s) : Floor bad s := by
+  induction h with
+  | init => intro c P hP; simp [init] at hP; subst hP; intro hr; simp [HR] at hr
+  | @step s t hr hs ih =>
+    have hg := step_grows bad name hs
+    have hpe := reach_pe bad name hr
+    cases hs with
+    | create c a ha _ _ =>
+      refine floor_set bad ih rfl hg.1 hg.2 (fun P hP => ?_)
+      intro _ x hx hb
+      rcases mem_members.mp hx with ⟨en, hen, hsub⟩
+      have : en = .root a := by simpa using hP.subset hen
+      subst this; simp [En.subject] at hsub; subst hsub; rw [ha] at hb; cases hb
+    | forge c b hb _ =>
+      refine floor_set bad ih rfl hg.1 hg.2 (fun P hP => ?_)
+      intro hr'
+      obtain ⟨a, ha, hba⟩ := hr'
+      obtain ⟨y, hy⟩ : ∃ y, P.head? = some y := by
+        cases P with
+        | nil => simp at ha
+        | cons y _ => exact ⟨y, rfl⟩
+      have := prefix_head_eq hP hy
+      rw [ha] at hy; cases hy
+      simp at this; subst this; rw [hb] at hba; cases hba
+    | fork c c' k _ =>
+      refine floor_set bad ih rfl hg.1 hg.2 (fun P hP => ?_)
+      exact ih c P (hP.trans (List.take_prefix k _))
+    | inject c s0 x V hb0 hm =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member hm) ?_
+      intro hr' y _ _
+      rcases hb0 with hb0 | hb0
+      · obtain ⟨w, hw, h1⟩ := ih c _ (List.prefix_refl _) hr' s0 hm hb0
+        exact ⟨w, members_snoc.mpr (Or.inl hw), h1⟩
+      · exact ⟨s0, members_snoc.mpr (Or.inl hm), Or.inl hb0⟩
+    | injectInvite c s0 e _ hm =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member hm) ?_
+      intro _ y hy; simp [En.subject] at hy
+    | joinBad c x i e hb0 hl hi him =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member him) ?_
+      intro hr' y hy hb
+      simp [En.subject] at hy; subst hy
+      rcases leaked_tainted bad name hr hl hi with h1 | h1 | h1
+      · exact ⟨i, members_snoc.mpr (Or.inl him), Or.inl h1⟩
+      · exact ⟨i, members_snoc.mpr (Or.inl him), Or.inr h1⟩
+      · obtain ⟨w, hw, h2⟩ := ih c _ (List.prefix_refl _) hr' i him h1
+        exact ⟨w, members_snoc.mpr (Or.inl hw), h2⟩
+    | corrupt c _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | scan a p r _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | mint c m e h0 _ _ hmem _ _ =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member hmem) ?_
+      intro _ y hy; simp [En.subject] at hy
+    | phish b e j _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | redeem j i e _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | joinSelf c j i e hj _ _ hi ht =>
+      obtain ⟨en, hen, _⟩ := ht
+      refine floor_snoc bad ih rfl hg.1 hg.2 (List.ne_nil_of_mem hen) ?_
+      intro _ y hy hb
+      simp [En.subject] at hy; subst hy; rw [hj] at hb; cases hb
+    | admit c m e h0 x _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | addName c m p hm hmi hmem _ hp hst hf =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member hmem) ?_
+      intro hr' y hy hb
+      simp [En.subject] at hy; subst hy
+      have hok := hpe.pins m hm hmi p hp hb
+      cases hpr : p.prov with
+      | direct _ =>
+        rw [hpr] at hok
+        exact ⟨m, members_snoc.mpr (Or.inl hmem), Or.inr hok⟩
+      | link _ => rw [hpr] at hst; cases hst
+      | via V =>
+        rw [hpr] at hok hf
+        obtain ⟨v, hv, ht⟩ := hok
+        have hvm := hf v hv
+        rcases ht with h1 | h1 | h1
+        · exact ⟨v, members_snoc.mpr (Or.inl hvm), Or.inl h1⟩
+        · exact ⟨v, members_snoc.mpr (Or.inl hvm), Or.inr h1⟩
+        · obtain ⟨w, hw, h2⟩ := ih c _ (List.prefix_refl _) hr' v hvm h1
+          exact ⟨w, members_snoc.mpr (Or.inl hw), h2⟩
+    | meetAdd c a s0 x V _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
+    | meetJoin c a i x e _ _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
+
+/-- With no insider act: honest devices pin no deployment root but through a link, and every log
+an honest device vouches in is honestly rooted. -/
+structure Pure (s : St) : Prop where
+  pins : ∀ a, bad a = false → a ∉ s.ins → ∀ p ∈ s.pins a, p.prov.strong = true → bad p.root = false
+  roots : ∀ c en, en ∈ s.log c → en.vouches = true → bad en.signer = false → en.signer ∉ s.ins →
+    HR bad (s.log c)
+
+theorem not_acted {s t : St} (hg : (∀ w ∈ s.ins, w ∈ t.ins) ∧ (∀ w ∈ s.fooled, w ∈ t.fooled))
+    (hn : ¬ Acted t) : ¬ Acted s := by
+  rintro ⟨w, hw | hw⟩
+  · exact hn ⟨w, Or.inl (hg.1 w hw)⟩
+  · exact hn ⟨w, Or.inr (hg.2 w hw)⟩
+
+theorem vouched_hr {s : St} (hp : Pure bad s) (hn : ¬ Acted s) {a c : Nat}
+    (hv : vouched (s.pins a) (s.log c)) (ha : bad a = false) (hai : a ∉ s.ins) :
+    HR bad (s.log c) := by
+  obtain ⟨en, hen, hvo, p, hp', hr, hst, _⟩ := hv
+  have hb := hp.pins a ha hai p hp' hst
+  rw [hr] at hb
+  exact hp.roots c en hen hvo hb (fun h => hn ⟨_, Or.inl h⟩)
+
+theorem roots_snoc {s : St} (hp : Pure bad s) {c0 : Nat} {en : En} (hne : s.log c0 ≠ [])
+    (hen : en.vouches = true → bad en.signer = false → en.signer ∉ s.ins → HR bad (s.log c0)) :
+    ∀ c e, e ∈ upd s.log c0 (s.log c0 ++ [en]) c → e.vouches = true → bad e.signer = false →
+      e.signer ∉ s.ins → HR bad (upd s.log c0 (s.log c0 ++ [en]) c) := by
+  intro c e he hv hb hi
+  by_cases hc : c = c0
+  · subst hc; rw [upd_same] at he ⊢
+    rw [hr_snoc bad hne]
+    rcases List.mem_append.mp he with he | he
+    · exact hp.roots c e he hv hb hi
+    · simp at he; subst he; exact hen hv hb hi
+  · rw [upd_other _ _ hc] at he ⊢; exact hp.roots c e he hv hb hi
+
+theorem reach_pure {s : St} (h : Reach bad name s) : Acted s ∨ Pure bad s := by
+  induction h with
+  | init =>
+    refine Or.inr ⟨fun a ha _ p hp _ => ?_, fun c en h => by simp [init] at h⟩
+    simp [init] at hp; subst hp; exact ha
+  | @step s t hr hs ih =>
+    have hg := step_grows bad name hs
+    by_cases hn : Acted t
+    · exact Or.inl hn
+    have hns := not_acted hg hn
+    have hp : Pure bad s := ih.resolve_left hns
+    have hnoins : ∀ w, w ∉ s.ins := fun w h => hns ⟨w, Or.inl h⟩
+    have hnof : ∀ w, w ∉ s.fooled := fun w h => hns ⟨w, Or.inr h⟩
+    have hfl := reach_floor bad name hr
+    right
+    cases hs with
+    | create c a ha _ _ =>
+      refine ⟨hp.pins, fun c' en hen hv hb hi => ?_⟩
+      dsimp only at hen hi ⊢
+      by_cases hc : c' = c
+      · subst hc; rw [upd_same]; exact ⟨a, rfl, ha⟩
+      · rw [upd_other _ _ hc] at hen ⊢; exact hp.roots c' en hen hv hb hi
+    | forge c b hb' _ =>
+      refine ⟨hp.pins, fun c' en hen hv hb hi => ?_⟩
+      dsimp only at hen hi ⊢
+      by_cases hc : c' = c
+      · subst hc; rw [upd_same] at hen; simp at hen; subst hen
+        simp [En.signer] at hb; rw [hb'] at hb; cases hb
+      · rw [upd_other _ _ hc] at hen ⊢; exact hp.roots c' en hen hv hb hi
+    | fork c c' k _ =>
+      refine ⟨hp.pins, fun c'' en hen hv hb hi => ?_⟩
+      dsimp only at hen hi ⊢
+      by_cases hc : c'' = c'
+      · subst hc; rw [upd_same] at hen ⊢
+        exact hr_prefix bad (List.take_prefix k _) (List.ne_nil_of_mem hen)
+          (hp.roots c en (List.mem_of_mem_take hen) hv hb hi)
+      · rw [upd_other _ _ hc] at hen ⊢; exact hp.roots c'' en hen hv hb hi
+    | inject c s0 x V hb0 hm =>
+      refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hm) (fun _ hb hi => ?_)⟩
+      rcases hb0 with h1 | h1
+      · simp [En.signer] at hb; rw [hb] at h1; cases h1
+      · exact absurd h1 hi
+    | injectInvite c s0 e hb0 hm =>
+      refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hm) (fun _ hb hi => ?_)⟩
+      rcases hb0 with h1 | h1
+      · simp [En.signer] at hb; rw [hb] at h1; cases h1
+      · exact absurd h1 hi
+    | joinBad c x i e _ _ _ him =>
+      exact ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member him) (fun hv => by simp [En.vouches] at hv)⟩
+    | corrupt c _ => exact absurd ⟨c, Or.inl List.mem_cons_self⟩ hn
+    | scan a p r _ _ hr' =>
+      refine ⟨fun a' ha hai q hq hst => ?_, hp.roots⟩
+      dsimp only at hq hai ⊢
+      by_cases h' : a' = a
+      · subst h'; rw [upd_same] at hq
+        rcases mem_replace name hq with rfl | hq
+        · rcases hr' with ⟨hp', _, rfl⟩ | hp'
+          · exact hp'
+          · exact absurd hp' (hnoins p)
+        · exact hp.pins a' ha hai q hq hst
+      · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha hai q hq hst
+    | mint c m e h0 hm hmi hmem hv _ =>
+      refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hmem) (fun _ _ _ => ?_)⟩
+      exact vouched_hr bad hp hns hv hm hmi
+    | phish b e j _ => exact ⟨hp.pins, hp.roots⟩
+    | redeem j i e _ _ _ _ =>
+      refine ⟨fun a' ha hai q hq hst => ?_, hp.roots⟩
+      dsimp only at hq hai ⊢
+      by_cases h' : a' = j
+      · subst h'; rw [upd_same] at hq
+        rcases List.mem_cons.mp hq with rfl | hq
+        · simp [Prov.strong] at hst
+        · exact hp.pins a' ha hai q hq hst
+      · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha hai q hq hst
+    | joinSelf c j i e _ _ _ _ ht =>
+      obtain ⟨en, hen, _⟩ := ht
+      exact ⟨hp.pins, roots_snoc bad hp (List.ne_nil_of_mem hen)
+        (fun hv => by simp [En.vouches] at hv)⟩
+    | admit c m e h0 x hm hmi hmint hi =>
+      refine ⟨fun a' ha hai q hq hst => ?_, hp.roots⟩
+      dsimp only at hq hai ⊢
+      by_cases h' : a' = m
+      · subst h'; rw [upd_same] at hq
+        rcases mem_replace name hq with rfl | hq
+        · cases hx : bad x
+          · rfl
+          · exact absurd (admit_fooled bad name hr hm hmi hmint hi hx) (hnof _)
+        · exact hp.pins a' ha hai q hq hst
+      · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha hai q hq hst
+    | addName c m p hm hmi hmem hv _ _ _ =>
+      refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hmem) (fun _ _ _ => ?_)⟩
+      exact vouched_hr bad hp hns hv hm hmi
+    | meetAdd c a s0 x V ha hai hv hen =>
+      refine ⟨fun a' ha' hai' q hq hst => ?_, hp.roots⟩
+      dsimp only at hq hai' ⊢
+      by_cases h' : a' = a
+      · subst h'; rw [upd_same] at hq
+        rcases List.mem_cons.mp hq with rfl | hq
+        · cases hx : bad x
+          · rfl
+          · have hhr := vouched_hr bad hp hns hv ha hai
+            have hxm : x ∈ members (s.log c) := mem_members.mpr ⟨_, hen, rfl⟩
+            obtain ⟨w, _, hw⟩ := hfl c _ (List.prefix_refl _) hhr x hxm hx
+            exact absurd ⟨w, hw⟩ hns
+        · exact hp.pins a' ha' hai' q hq hst
+      · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha' hai' q hq hst
+    | meetJoin c a i x e ha hai hv hj _ =>
+      refine ⟨fun a' ha' hai' q hq hst => ?_, hp.roots⟩
+      dsimp only at hq hai' ⊢
+      by_cases h' : a' = a
+      · subst h'; rw [upd_same] at hq
+        rcases List.mem_cons.mp hq with rfl | hq
+        · cases hx : bad x
+          · rfl
+          · have hhr := vouched_hr bad hp hns hv ha hai
+            have hxm : x ∈ members (s.log c) := mem_members.mpr ⟨_, hj, rfl⟩
+            obtain ⟨w, _, hw⟩ := hfl c _ (List.prefix_refl _) hhr x hxm hx
+            exact absurd ⟨w, hw⟩ hns
+        · exact hp.pins a' ha' hai' q hq hst
+      · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha' hai' q hq hst
+
+/-- A pin from this device's own act. -/
+def Pin.direct (p : Pin) : Prop := ∃ src, p.prov = .direct src
+
+/-- One direct root a user, per honest device. -/
+def OneRoot (s : St) : Prop :=
+  ∀ a, ∀ p ∈ s.pins a, ∀ q ∈ s.pins a, p.direct → q.direct → name p.root = name q.root →
+    p.root = q.root
+
+theorem replace_one {l : List Pin} (h : ∀ p ∈ l, ∀ q ∈ l, p.direct → q.direct →
+    name p.root = name q.root → p.root = q.root) (n : Pin) :
+    ∀ p ∈ replace name l n, ∀ q ∈ replace name l n, p.direct → q.direct →
+      name p.root = name q.root → p.root = q.root := by
+  intro p hp q hq hpd hqd hn
+  simp only [replace, List.mem_cons, List.mem_filter, bne_iff_ne, ne_eq] at hp hq
+  rcases hp with rfl | ⟨hp, hpn⟩ <;> rcases hq with rfl | ⟨hq, hqn⟩
+  · rfl
+  · exact absurd hn.symm hqn
+  · exact absurd hn hpn
+  · exact h p hp q hq hpd hqd hn
+
+theorem one_add {l : List Pin} (h : ∀ p ∈ l, ∀ q ∈ l, p.direct → q.direct →
+    name p.root = name q.root → p.root = q.root) (n : Pin) (hn : ¬ n.direct) :
+    ∀ p ∈ n :: l, ∀ q ∈ n :: l, p.direct → q.direct →
+      name p.root = name q.root → p.root = q.root := by
+  intro p hp q hq hpd hqd he
+  rcases List.mem_cons.mp hp with rfl | hp
+  · exact absurd hpd hn
+  rcases List.mem_cons.mp hq with rfl | hq
+  · exact absurd hqd hn
+  exact h p hp q hq hpd hqd he
+
+theorem one_upd {pins : Nat → List Pin} (h : ∀ a, ∀ p ∈ pins a, ∀ q ∈ pins a, p.direct →
+    q.direct → name p.root = name q.root → p.root = q.root) (k : Nat) (l : List Pin)
+    (hl : ∀ p ∈ l, ∀ q ∈ l, p.direct → q.direct → name p.root = name q.root → p.root = q.root) :
+    ∀ a, ∀ p ∈ upd pins k l a, ∀ q ∈ upd pins k l a, p.direct → q.direct →
+      name p.root = name q.root → p.root = q.root := by
+  intro a
+  by_cases ha : a = k
+  · subst ha; rw [upd_same]; exact hl
+  · rw [upd_other _ _ ha]; exact h a
+
+/-- **One root.** An honest device holds one direct root for each user: its own act on another
+root of the same user replaces it, a pin through a room adds no direct root, and a received link
+naming a user it pins another root of files nothing (L01, L04). -/
+theorem one_root {s : St} (h : Reach bad name s) : OneRoot name s := by
+  induction h with
+  | init =>
+    intro a p hp q hq _ _ _
+    simp [init] at hp hq; subst hp; subst hq; rfl
+  | step _ hs ih =>
+    cases hs with
+    | scan a p r _ _ _ => exact one_upd name ih a _ (replace_one name (ih a) _)
+    | admit c m e h0 x _ _ _ _ => exact one_upd name ih m _ (replace_one name (ih m) _)
+    | redeem j i e _ _ _ _ =>
+      exact one_upd name ih j _ (one_add name (ih j) _ (by rintro ⟨_, h⟩; cases h))
+    | meetAdd c a s0 x V _ _ _ _ =>
+      exact one_upd name ih a _ (one_add name (ih a) _ (by rintro ⟨_, h⟩; cases h))
+    | meetJoin c a i x e _ _ _ _ _ =>
+      exact one_upd name ih a _ (one_add name (ih a) _ (by rintro ⟨_, h⟩; cases h))
+    | _ => exact ih
+
+/-- **Room pins never replace** (L04). A step that takes a pin away from a device is that
+device's own direct act on another root of the same user: a screen it scanned or the `Invited`
+of its own invite. And when the root it takes is the deployment's, the device acted on an
+insider's word. -/
+theorem room_pin_never_replaces {s t : St} (hr : Reach bad name s) (hs : Step bad name s t)
+    {a : Nat} {p : Pin} (hp : p ∈ s.pins a) (hn : p ∉ t.pins a) :
+    ∃ q ∈ t.pins a, q.direct ∧ name q.root = name p.root ∧
+      (bad a = false → a ∉ t.ins → bad q.root = true → a ∈ t.fooled) := by
+  have ht : Reach bad name t := .step hr hs
+  have hpe := reach_pe bad name ht
+  have key : ∀ (k : Nat) (n : Pin) (l : List Pin), t.pins = upd s.pins k (replace name l n) →
+      n.direct → (a = k → ∀ x ∈ s.pins a, x ∉ replace name l n → name x.root = name n.root) →
+      ∃ q ∈ t.pins a, q.direct ∧ name q.root = name p.root ∧
+        (bad a = false → a ∉ t.ins → bad q.root = true → a ∈ t.fooled) := by
+    intro k n l he hd hx
+    by_cases hak : a = k
+    · subst hak
+      refine ⟨n, by rw [he, upd_same]; exact List.mem_cons_self, hd,
+        (hx rfl p hp (by rw [he, upd_same] at hn; exact hn)).symm, ?_⟩
+      intro ha hai hb
+      have := hpe.pins a ha hai n (by rw [he, upd_same]; exact List.mem_cons_self) hb
+      obtain ⟨src, hsrc⟩ := hd
+      rw [hsrc] at this; exact this
+    · exact absurd (by rw [he, upd_other _ _ hak]; exact hp) hn
+  cases hs with
+  | scan a0 p0 r _ _ _ =>
+    refine key a0 _ (s.pins a0) rfl ⟨p0, rfl⟩ (fun ha x hx hxn => ?_)
+    subst ha
+    apply Classical.byContradiction; intro hne
+    exact hxn (List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨hx, by simpa using hne⟩))
+  | admit c m e h0 x _ _ _ _ =>
+    refine key m _ (s.pins m) rfl ⟨h0, rfl⟩ (fun ha y hy hyn => ?_)
+    subst ha
+    apply Classical.byContradiction; intro hne
+    exact hyn (List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨hy, by simpa using hne⟩))
+  | redeem j i e _ _ _ _ =>
+    exfalso; apply hn; dsimp only
+    by_cases h' : a = j
+    · subst h'; rw [upd_same]; exact List.mem_cons_of_mem _ hp
+    · rw [upd_other _ _ h']; exact hp
+  | meetAdd c a0 s0 x V _ _ _ _ =>
+    exfalso; apply hn; dsimp only
+    by_cases h' : a = a0
+    · subst h'; rw [upd_same]; exact List.mem_cons_of_mem _ hp
+    · rw [upd_other _ _ h']; exact hp
+  | meetJoin c a0 i x e _ _ _ _ _ =>
+    exfalso; apply hn; dsimp only
+    by_cases h' : a = a0
+    · subst h'; rw [upd_same]; exact List.mem_cons_of_mem _ hp
+    · rw [upd_other _ _ h']; exact hp
+  | _ => exact absurd hp hn
+
+/-! ## The headline theorems -/
+
+/-- **The insider floor.** In every reachable state, in every log copy the deployment can serve
+and every prefix of one (rollback and equivocation included) that an honest account roots, each
+deployment account has beside it a member that is an insider (a colluding account, or one whose
+stolen device is not yet cleaned out), or an honest member that by its own act trusted an
+insider: scanned an insider's screen, or shared its own invite link with an insider or the
+deployment. -/
+theorem insider_floor {s : St} (h : Reach bad name s) {c : Nat} {P : List En}
+    (hP : P <+: s.log c) (hr : HR bad P) {x : Nat} (hx : x ∈ members P) (hb : bad x = true) :
+    ∃ w ∈ members P, w ∈ s.ins ∨ w ∈ s.fooled :=
+  reach_floor bad name h c P hP hr x hx hb
+
+/-- **No escalation** (L02), the floor read for one room: a colluder that is not a member of a
+room, and fooled no member of it, cannot bring the deployment in, whatever rooms it shares with
+that room's members. -/
+theorem no_escalation {s : St} (h : Reach bad name s) {c : Nat} {P : List En}
+    (hP : P <+: s.log c) (hr : HR bad P) (hc : ∀ w ∈ members P, w ∉ s.ins ∧ w ∉ s.fooled) :
+    ∀ x ∈ members P, bad x = false := by
   intro x hx
-  obtain ⟨en, hen, hs⟩ := List.mem_filterMap.mp hx
-  exact List.mem_filterMap.mpr ⟨en, h.subset hen, hs⟩
+  cases hb : bad x
+  · rfl
+  · obtain ⟨w, hw, h1⟩ := insider_floor bad name h hP hr hx hb
+    rcases h1 with h1 | h1
+    · exact absurd h1 (hc w hw).1
+    · exact absurd h1 (hc w hw).2
 
-/-- A real log holding an honest signer is honestly rooted. -/
-theorem honest_entry_hr {s : St} (hi : Inv bad s) {A : Nat} {en : En} (hen : en ∈ s.log A)
-    (hs : bad en.signer = false) : HR bad (s.log A) := by
-  apply Classical.byContradiction
-  intro hn
-  have := (hi.logs A).2 hn en hen
-  rw [hs] at this; cases this
+/-- **No deployment member.** With no insider act anywhere, every log an honest device vouches
+in is honestly rooted and holds no account the deployment holds, in every copy it can be
+served. -/
+theorem no_deployment_member {s : St} (h : Reach bad name s) (hn : ¬ Acted s) {a c : Nat}
+    (ha : bad a = false) (hai : a ∉ s.ins) (hv : vouched (s.pins a) (s.log c)) :
+    HR bad (s.log c) ∧ ∀ x ∈ members (s.log c), bad x = false := by
+  have hp := (reach_pure bad name h).resolve_left hn
+  have hhr := vouched_hr bad hp hn hv ha hai
+  refine ⟨hhr, fun x hx => ?_⟩
+  cases hb : bad x
+  · rfl
+  · obtain ⟨w, _, hw⟩ := insider_floor bad name h (List.prefix_refl _) hhr hx hb
+    exact absurd ⟨w, hw⟩ hn
 
-/-- **Served real.** A log the deployment serves that holds an entry an honest account signed is
-a prefix of an honestly rooted real log: past the honest entry, an entry the deployment signs
-needs a signer the clean prefix makes a member, and it makes none of the deployment's. -/
-theorem served_real {s : St} (hi : Inv bad s) {L : List En} (hL : Served bad s L)
-    {j : Nat} (hj : j < L.length) (hs : bad L[j].signer = false) :
-    ∃ A, L <+: s.log A ∧ HR bad (s.log A) := by
-  have step : ∀ k, j < k → k ≤ L.length → ∃ A, L.take k <+: s.log A ∧ HR bad (s.log A) := by
-    intro k
-    induction k with
-    | zero => intro h; omega
-    | succ k ih =>
-      intro hjk hk
-      have hkl : k < L.length := by omega
-      by_cases hb : bad L[k].signer = false
-      · obtain ⟨A, hA⟩ := (hL k hkl).1 hb
-        have hmem : L[k] ∈ s.log A := by
-          apply hA.subset
-          rw [List.mem_take_iff_getElem]
-          exact ⟨k, by omega, rfl⟩
-        exact ⟨A, hA, honest_entry_hr bad hi hmem hb⟩
-      · have hjk' : j < k := by
-          rcases Nat.lt_or_ge j k with h | h
-          · exact h
-          · have : j = k := by omega
-            subst this; exact absurd hs hb
-        obtain ⟨A, hA, hr⟩ := ih hjk' (by omega)
-        have hsig := (hL k hkl).2 (by omega)
-        have hm := members_prefix hA _ hsig
-        obtain ⟨en, hen, hsub⟩ := List.mem_filterMap.mp hm
-        have := ((hi.logs A).1 hr en hen).2.1 _ hsub
-        exact absurd this hb
-  obtain ⟨A, hA, hr⟩ := step L.length hj (Nat.le_refl _)
-  rw [List.take_length] at hA
-  exact ⟨A, hA, hr⟩
+/-- **Fabricated isolated** (L01). With no insider act, an honest device trusts a log the
+deployment roots only through a received link naming that very log: the one room a phished link
+opens, shared with whoever sent it, in which it vouches for nobody. -/
+theorem fabricated_isolated {s : St} (h : Reach bad name s) (hn : ¬ Acted s) {a c : Nat}
+    (ha : bad a = false) (hai : a ∉ s.ins) (ht : trusts (s.pins a) (s.log c))
+    (hr : ¬ HR bad (s.log c)) :
+    ∃ i e, ⟨i, .link e⟩ ∈ s.pins a ∧ En.invite i e ∈ s.log c ∧ bad i = true := by
+  have hp := (reach_pure bad name h).resolve_left hn
+  obtain ⟨en, hen, hvo, p, hp', hroot, hf⟩ := ht
+  cases hpr : p.prov with
+  | link e =>
+    refine ⟨p.root, e, ?_, ?_, ?_⟩
+    · rw [← hpr]; exact hp'
+    · rw [hpr] at hf; exact hf
+    · cases hb : bad en.signer
+      · exact absurd (hp.roots c en hen hvo hb (fun h => hn ⟨_, Or.inl h⟩)) hr
+      · rw [hroot]; exact hb
+  | direct _ =>
+    exact absurd (vouched_hr bad hp hn ⟨en, hen, hvo, p, hp', hroot, by rw [hpr]; rfl,
+      by rw [hpr]; trivial⟩ ha hai) hr
+  | via V =>
+    exact absurd (vouched_hr bad hp hn ⟨en, hen, hvo, p, hp', hroot, by rw [hpr]; rfl,
+      hf⟩ ha hai) hr
 
-/-- **Forged log refused.** A log the deployment serves for row `A`, rooted naming `A`, that a
-device trusts is a prefix of row `A`'s real log, and holds no member the deployment holds. -/
-theorem forged_log_refused {s : St} (h : Reach bad name s) {a r A : Nat} (ha : bad a = false)
-    {L : List En} (hL : Served bad s L) (hroot : L.head? = some (.root r A)) (ht : trusts (s.pins a) L) :
-    L <+: s.log A ∧ ∀ x ∈ members L, bad x = false := by
-  have hi := reach_inv bad name h
-  obtain ⟨en, hen, hs⟩ := ht
-  have hsb := hi.pins a ha _ hs
-  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hen
-  obtain ⟨A', hA', hr⟩ := served_real bad hi hL hj hsb
-  have hne : L ≠ [] := List.ne_nil_of_mem hen
-  have hhead : (s.log A').head? = some (.root r A) := by
-    rw [← hroot]; exact prefix_head hA' hne
-  have hAA := hi.named A' r A hhead
-  subst hAA
-  refine ⟨hA', fun x hx => ?_⟩
-  obtain ⟨e', he', hsub⟩ := List.mem_filterMap.mp (members_prefix hA' x hx)
-  exact ((hi.logs A).1 hr e' he').2.1 x hsub
-
-/-- **Forged root refused.** A served log the deployment roots holds no entry an honest account
-signed: no honest signature carries over to it, so no honest device trusts it. -/
-theorem forged_root_refused {s : St} (h : Reach bad name s) {b A : Nat} (hb : bad b = true)
-    {L : List En} (hL : Served bad s L) (hroot : L.head? = some (.root b A)) :
-    ∀ en ∈ L, bad en.signer = true := by
-  have hi := reach_inv bad name h
-  intro en hen
-  apply Classical.byContradiction
-  intro hn
-  have hs : bad en.signer = false := by
-    cases hc : bad en.signer
-    · rfl
-    · exact absurd hc hn
-  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hen
-  obtain ⟨A', hA', a', A'', hh, hr⟩ := served_real bad hi hL hj hs
-  have hne : L ≠ [] := List.ne_nil_of_mem hen
-  rw [prefix_head hA' hne, hroot] at hh
-  simp at hh; obtain ⟨rfl, rfl⟩ := hh
-  rw [hb] at hr; cases hr
-
-/-- **Copied invite refused** (review F7). The deployment's forgery for a joiner: its own root for
-the row, the inviter's `Invite` copied, the joiner's proof replayed as an `Invited`. No reachable
-deployment can serve it. -/
-theorem copied_invite_refused {s : St} (h : Reach bad name s) {b i e x A : Nat}
-    (hb : bad b = true) (hi : bad i = false) :
-    ¬ Served bad s [.root b A, .invite i e, .add b x] := by
-  intro hL
-  have := forged_root_refused bad name h hb hL rfl (.invite i e) (by simp)
-  simp [En.signer, hi] at this
-
-/-! ## Voiding: only a `Remove`, and only for the account it removes -/
-
-/-- What an audience's log and the component hold of one invite's life (keys.yaml, Invited). -/
-inductive J where
-  | invite (e : Nat)
-  /-- A join filed for invite `e` by account `x`: the first only, one an invite. -/
-  | join (e x : Nat)
-  | invited (e x : Nat)
-  | remove (x : Nat)
-  /-- A re-key, which voids nothing. -/
-  | key
-deriving DecidableEq, Repr
-
-/-- Whether `remove x` follows `invite e`. -/
-def removedAfter (e x : Nat) : List J → Bool
-  | [] => false
-  | .invite e' :: rest => if e' = e then rest.contains (.remove x) || removedAfter e x rest
-      else removedAfter e x rest
-  | _ :: rest => removedAfter e x rest
-
-/-- The account whose join on `e` the component keeps: the first filed. -/
-def joined (e : Nat) : List J → Option Nat
-  | [] => none
-  | .join e' x :: rest => if e' = e then some x else joined e rest
-  | _ :: rest => joined e rest
-
-/-- An `Invited` of `x` on `e` is admitted only on an invite minted, the join `x` filed first,
-no `Invited` on `e` yet, and no `Remove` of `x` after the invite. -/
-def admits (L : List J) (e x : Nat) : Bool :=
-  L.contains (.invite e) && joined e L == some x &&
-    !(L.any fun j => match j with | .invited e' _ => e' == e | _ => false) &&
-    !removedAfter e x L
-
-theorem removedAfter_key (e x : Nat) : ∀ L : List J, removedAfter e x (L ++ [.key]) = removedAfter e x L
-  | [] => rfl
-  | .invite e' :: rest => by
-    simp only [List.cons_append, removedAfter]
-    rw [removedAfter_key e x rest]
-    split <;> simp
-  | .join _ _ :: rest => by simp only [List.cons_append, removedAfter]; exact removedAfter_key e x rest
-  | .invited _ _ :: rest => by simp only [List.cons_append, removedAfter]; exact removedAfter_key e x rest
-  | .remove _ :: rest => by simp only [List.cons_append, removedAfter]; exact removedAfter_key e x rest
-  | .key :: rest => by simp only [List.cons_append, removedAfter]; exact removedAfter_key e x rest
-
-theorem joined_key (e : Nat) : ∀ L : List J, joined e (L ++ [.key]) = joined e L
-  | [] => rfl
-  | .join e' x :: rest => by
-    simp only [List.cons_append, joined]; rw [joined_key e rest]
-  | .invite _ :: rest => by simp only [List.cons_append, joined]; exact joined_key e rest
-  | .invited _ _ :: rest => by simp only [List.cons_append, joined]; exact joined_key e rest
-  | .remove _ :: rest => by simp only [List.cons_append, joined]; exact joined_key e rest
-  | .key :: rest => by simp only [List.cons_append, joined]; exact joined_key e rest
-
-/-- **Key voids nothing.** A re-key, a device's removal from any member's account among its
-causes, leaves every filed join as admissible as it was (review F8). -/
-theorem key_voids_nothing (L : List J) (e x : Nat) : admits (L ++ [.key]) e x = admits L e x := by
-  simp [admits, removedAfter_key, joined_key, List.any_append]
-
-/-- **Remove spares others.** Another account's removal after Bob filed his join leaves it
-admitted. -/
-theorem remove_spares_others :
-    admits [.invite 5, .join 5 2, .key, .remove 3] 5 2 = true := by decide
-
-/-- **Remove voids removed.** A removed account never re-enters on an invite minted before its
-removal, whatever it filed (revision 2's B3). -/
-theorem remove_voids_removed :
-    admits [.invite 5, .join 5 2, .remove 2] 5 2 = false ∧
-    admits [.invite 5, .remove 2, .join 5 2] 5 2 = false := by decide
-
-/-- **Forwarded refused.** A link two people redeem admits the first filer only; the second's
-join is refused when filed, so neither waits on the other (review F8). -/
-theorem forwarded_refused :
-    admits [.invite 5, .join 5 2, .join 5 4] 5 2 = true ∧
-    admits [.invite 5, .join 5 2, .join 5 4] 5 4 = false := by decide
-
-/-- **Invite once.** An invite adds one account: once an `Invited` names it, no further one is
-admitted, for that account or another. -/
-theorem invite_once (L : List J) (e x y : Nat) : admits (L ++ [.invited e x]) e y = false := by
-  simp [admits, List.any_append]
-
-/-! ## Why the first contact needs a channel the deployment does not write -/
-
-/-- **Told alone admits.** A rule that decides which root to add for a user from the deployment's
-answer alone, and admits whatever root that user honestly holds, admits every root: the
-deployment's own among them. No arrangement of directory answers tells an honest root from one
-the deployment minted, so the first contact between two people needs a proof carried another
-way: a link, a scan, or a room both already trust. -/
+/-- **Told alone admits** (L01's impossibility). A rule that decides which root to add for a
+user from the deployment's answer alone, and admits whatever root that user honestly holds,
+admits every root: the deployment's own among them. So the first contact between two people
+needs a bit carried on a channel the deployment does not write. -/
 theorem told_alone_admits (f : Nat → Nat → Bool)
     (complete : ∀ (honest : Nat → Nat) (u : Nat), f u (honest u) = true) (u b : Nat) :
     f u b = true :=
   complete (fun _ => b) u
-
-/-- **In-app redeemable.** A link the application delivers through its own deployment (a push,
-an in-app inbox, an email its server sends) gives the deployment the invite key, and with it a
-proof every member accepts for the deployment's own account. -/
-theorem in_app_redeemable (e A b : Nat) :
-    Derives [.key e] (.sig e A b) ∧ Room.accepts e A b (.sig e A b) = true :=
-  ⟨.sign (.known (by simp)), by simp [Room.accepts]⟩
 
 end RoomPin
 end Embedded

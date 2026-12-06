@@ -124,7 +124,13 @@ Frozen:
     addition that leaves every earlier entry's bytes as they were, and once more before release,
     its `Op` gaining `invite` and `invited` after `approved` (sync/keys.yaml, Invited) and `anchor`
     after `invited` (sync/keys.yaml, Anchored), an addition that leaves every earlier entry's bytes
-    as they were; it is frozen again from there.
+    as they were; and once more before release, for rooms: `Add` gaining `via`, the accounts whose
+    entries gave its signer the pin it adds under (sync/keys.yaml, Trusted), `Invite` gaining
+    `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), `Key`'s `prev` becoming a list
+    that also holds the provisional generations a removal drew (sync/keys.yaml, Added), and a sender
+    record's generation id naming a merged generation as well as an ordered one (sync/keys.yaml,
+    Sender), no store holding an entry or record of the earlier shapes; it is frozen again from
+    there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:
@@ -139,7 +145,8 @@ Audience:
     declaring either form is shared with the audience's members whole, every plain field of every
     row of it reaching every member's devices whatever the application's queries return
     (sync/peers.yaml, Projected), so a field members must not read is sealed or kept in a table that
-    names no audience.
+    names no audience; an invite's token is such a field, linking the row that holds it to its
+    invite (sync/keys.yaml, Invited).
   from: [principles.Authorization, principles.Typed]
 
 Unindexed:
