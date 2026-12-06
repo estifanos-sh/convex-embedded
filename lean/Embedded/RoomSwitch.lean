@@ -4,7 +4,7 @@ import Embedded.RoomOrder
 # Online and offline: the switch, re-placement, one snapshot, superseded, leases
 
 The executable model of `docs/spec/sync/peers.yaml` Released, Waited, Ranked, Superseded and
-Projected as revision 5 states them.
+Projected as revision 6 states them.
 
 * **The switch** (`reconnect_holds`, `switch_lands`, `switch_once`): reaching the deployment or a
   stale answer moves no row; the row's fresh answer moves it once, to the answer under own writes.
@@ -19,9 +19,10 @@ Projected as revision 5 states them.
   twice.
 * **Superseded** (`superseded_power`, `superseded_whole`, `superseded_no_move`, `superseded_kept`).
 * **Leases** (`lease_edit_exact`, `lease_insert_exact`, `touched_splits`, `take_splits`).
-* **The render is the order's view** (`render_view`): kept in rank order, a row's shown foreign
-  cells render what `RoomOrder.view` folds.
-* **The anchor wait** (`anchor_no_wait`, `entry_releases`).
+* **The render is the order's view** (`place_sorted`, `run_sorted`, `render_view`): every run
+  keeps the held cells in rank order, so a row's shown foreign cells, the placed resets above the
+  floor in any arrival order, render what `RoomOrder.view` folds.
+* **The anchor wait** (`anchor_no_wait`, `entry_releases`, `read_ends_wait`).
 -/
 
 set_option linter.unusedSectionVars false
@@ -31,12 +32,22 @@ namespace RoomSwitch
 
 /-! ## The switch and going offline -/
 
-/-- A foreign cell a held room record writes: its record, its row and its value. -/
+/-- A foreign cell a held room record writes: its record, its row, its value and its write's rank
+(review 5, N1). -/
 structure FCell where
   record : Nat
   row : Nat
   val : Nat
+  k : RoomOrder.Key
 deriving DecidableEq, Repr
+
+/-- Place a cell by its rank: a key names one write, so a cell at a held key is that write
+again. -/
+def insF (c : FCell) : List FCell → List FCell
+  | [] => [c]
+  | x :: xs => if c.k < x.k then c :: x :: xs else if c.k = x.k then x :: xs else x :: insF c xs
+
+def SortedF (l : List FCell) : Prop := l.Pairwise (fun a b => a.k < b.k)
 
 structure End where
   /-- The deployment's last answer for each row. -/
@@ -44,7 +55,7 @@ structure End where
   /-- Records the landed answers decided: committed or refused (by decided-through and the signed
   facts). Only answers and facts grow it. -/
   dec : Nat → Bool
-  /-- Every foreign cell of a held room record, kept in rank order (`render_view`); never dropped
+  /-- Every foreign cell of a held room record, kept in rank order (`run_sorted`); never dropped
   by history. -/
   held : List FCell
   own : List (Nat × Nat)
@@ -74,7 +85,7 @@ def End.landed (e : End) (rows : List Nat) (ans : Nat → Nat) (d : Nat → Bool
            dec := fun r => e.dec r || d r, settled := e.settled ++ rows }
 
 def End.step (e : End) : Ev → End
-  | .place c => { e with held := e.held ++ [c] }
+  | .place c => { e with held := insF c e.held }
   | .read r => if e.shown.any (·.record == r) then { e with waits := e.waits ++ [r] } else e
   | .write row v => { e with own := e.own ++ [(row, v)] }
   | .down => { e with settled := [] }
@@ -105,6 +116,73 @@ def Quiet (row : Nat) : Ev → Prop
   | .reconnect => True
   | .land fresh rows _ d => fresh = false ∨ (row ∉ rows ∧ ∀ r, d r = false)
 
+theorem filter_insF (c : FCell) (p : FCell → Bool) (hp : p c = false) :
+    ∀ l : List FCell, (insF c l).filter p = l.filter p
+  | [] => by simp [insF, hp]
+  | x :: xs => by
+    simp only [insF]
+    split
+    · simp [hp]
+    · split
+      · rfl
+      · simp only [List.filter_cons]
+        rw [filter_insF c p hp xs]
+
+theorem mem_insF {c y : FCell} : ∀ {l : List FCell}, y ∈ insF c l → y = c ∨ y ∈ l
+  | [], h => by simp [insF] at h; exact Or.inl h
+  | x :: xs, h => by
+    simp only [insF] at h
+    split at h
+    · simpa using h
+    · split at h
+      · exact Or.inr h
+      · rcases List.mem_cons.1 h with rfl | h
+        · exact Or.inr (by simp)
+        · rcases mem_insF h with h | h
+          · exact Or.inl h
+          · exact Or.inr (by simp [h])
+
+/-- **Place sorted.** Placing a cell by rank keeps a held list in strict rank order. -/
+theorem place_sorted (c : FCell) : ∀ {l : List FCell}, SortedF l → SortedF (insF c l)
+  | [], _ => by simp [insF, SortedF]
+  | x :: xs, hs => by
+    simp only [SortedF, List.pairwise_cons] at hs
+    simp only [insF]
+    split
+    · rename_i hcx
+      simp only [SortedF, List.pairwise_cons, List.mem_cons]
+      refine ⟨?_, hs.1, hs.2⟩
+      rintro y (rfl | hy)
+      · exact hcx
+      · exact RoomOrder.Key.lt_trans hcx (hs.1 y hy)
+    · split
+      · simpa [SortedF] using hs
+      · rename_i hcx hne
+        have hxc : x.k < c.k := by
+          rcases RoomOrder.Key.lt_total c.k x.k hne with h | h
+          · exact absurd h hcx
+          · exact h
+        simp only [SortedF, List.pairwise_cons]
+        refine ⟨?_, place_sorted c hs.2⟩
+        intro y hy
+        rcases mem_insF hy with rfl | hy
+        · exact hxc
+        · exact hs.1 y hy
+
+/-- **Run sorted** (review 5, N1). Every run keeps the held cells in strict rank order, whatever
+order they arrived in: only a placement moves them, and it inserts by rank. -/
+theorem run_sorted : ∀ (es : List Ev) (e : End), SortedF e.held → SortedF (e.run es).held
+  | [], _, h => h
+  | ev :: es, e, h => by
+    apply run_sorted es
+    cases ev with
+    | place c => exact place_sorted c h
+    | read r => simp only [End.step]; split <;> exact h
+    | write _ _ => exact h
+    | down => exact h
+    | reconnect => exact h
+    | land fresh rows ans d => cases fresh <;> exact h
+
 theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
     (e.step ev).own.filter (·.1 == row) = e.own.filter (·.1 == row) ∧
     (e.step ev).shown.filter (·.row == row) = e.shown.filter (·.row == row) := by
@@ -113,8 +191,10 @@ theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
     simp only [Quiet] at hq
     refine ⟨rfl, ?_⟩
     have : (c.row == row) = false := by simpa using hq
-    simp only [End.step, End.shown, List.filter_append, List.filter_filter]
-    simp [this]
+    show ((insF c e.held).filter (vis e.dec e.settled)).filter (·.row == row) =
+      (e.held.filter (vis e.dec e.settled)).filter (·.row == row)
+    rw [List.filter_filter, List.filter_filter]
+    exact filter_insF _ _ (by simp [this]) _
   | read r => simp only [End.step]; split <;> exact ⟨rfl, rfl⟩
   | write r v =>
     simp only [Quiet] at hq
@@ -235,8 +315,8 @@ theorem offline_history_free (e f : End) (es fs : List Ev) (row : Nat)
 
 /-- The one in `RoomOrder`'s probe for `switch_splits`: A read the row online and switched off the
 undecided `fx`; B never did. Offline both show it. -/
-def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7⟩], [], [], [0]⟩
-def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7⟩], [], [], []⟩
+def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨0, 1, 5, 0, 0⟩⟩], [], [], [0]⟩
+def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨0, 1, 5, 0, 0⟩⟩], [], [], []⟩
 
 theorem switch_heals : eA.render 0 = 1 ∧ eB.render 0 = 7 ∧
     (eA.step .down).render 0 = 7 ∧ (eB.step .down).render 0 = 7 := by
@@ -597,12 +677,8 @@ theorem filter_below {l : List (RoomOrder.W Nat)} {s : Option RoomOrder.Key} {w 
       · exact hn h
     · simp at hx; subst hx; exact hn hxa
 
-/-- **The render is the RoomOrder.view.** Where an end shows a row's foreign cells as the RoomOrder.placed resets above
-the answer's floor in rank order, with no own write on the row, `End.render` is the content
-`RoomOrder.view` folds: the switch model renders the order's offline value, not the last frame to
-arrive (review 4: `offline_history_free` then needs the same held set, in any arrival order, for
-`agree` gives it one rank order). -/
-theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (c : Nat) (e : End)
+/-- The render over a row's shown cells listed in the order's rank order. -/
+theorem render_view_of (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (c : Nat) (e : End)
     (hr : ∀ w ∈ RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c)), ∃ v, w.act = .reset (.val v))
     (hb : (k.cell c).content = .val (e.base c))
     (hs : (e.shown.filter (·.row == c)).map (·.val) =
@@ -700,6 +776,54 @@ theorem entry_releases (e : AEnd) :
   intro p hp
   simp only [AEnd.step, List.mem_filter, decide_eq_true_eq] at hp
   exact hp.2
+
+/-! ## The render is the order's view, established (review 5, N1) -/
+
+/-- A shown cell as the write the order folds. -/
+def toW (x : FCell) : RoomOrder.W Nat := ⟨x.k, .reset (.val x.val)⟩
+
+/-- **The render is the view.** An end whose held cells are in rank order, as every run keeps them
+(`run_sorted`), and whose shown cells on a row are the placed resets above the answer's floor, in
+any order, with no own write on the row, renders the content `RoomOrder.view` folds. -/
+theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (c : Nat) (e : End)
+    (hr : ∀ w ∈ RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c)),
+      ∃ v, w.act = .reset (.val v))
+    (hb : (k.cell c).content = .val (e.base c)) (hsort : SortedF e.held)
+    (hs : ((e.shown.filter (·.row == c)).map toW).Perm
+      ((RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))).filter
+        (fun w => aboveF (k.cell c).floor w.k)))
+    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup) :
+    (RoomOrder.view k S c).content = .val (e.render c) := by
+  have h1 : RoomOrder.Sorted ((e.shown.filter (·.row == c)).map toW) := by
+    unfold RoomOrder.Sorted
+    rw [List.pairwise_map]
+    exact ((hsort.filter _).filter _)
+  have h2 : RoomOrder.Sorted ((RoomOrder.wsort (RoomOrder.writesAt k c
+      (RoomOrder.placed k S c))).filter (fun w => aboveF (k.cell c).floor w.k)) :=
+    (RoomOrder.sorted_wsort _ (RoomOrder.placed_distinct (k := k) hn c)).filter _
+  have heq := RoomOrder.eq_of_perm_sorted hs h1 h2
+  apply render_view_of k S c e hr hb _ ho hn
+  rw [← heq, List.map_map]
+  rfl
+
+/-! ## A frame anchored past the log (review 5, N6) -/
+
+/-- An online log read answering length `n` lands the entries to `n` and refuses each waiting
+frame anchored past it: the shorter length is the deployment's word, so no one is convicted. -/
+def AEnd.read (e : AEnd) (n : Nat) : AEnd × List Nat :=
+  ({ log := max e.log n, waiting := [],
+     placed := e.placed ++ (e.waiting.filter (fun p => decide (p.2 ≤ max e.log n))).map (·.1) },
+   (e.waiting.filter (fun p => decide (max e.log n < p.2))).map (·.1))
+
+/-- **Read ends the wait.** After a log read, no frame waits: each waiting frame is placed or
+refused. -/
+theorem read_ends_wait (e : AEnd) (n : Nat) :
+    (e.read n).1.waiting = [] ∧
+      ∀ p ∈ e.waiting, p.1 ∈ (e.read n).1.placed ∨ p.1 ∈ (e.read n).2 := by
+  refine ⟨rfl, fun p hp => ?_⟩
+  by_cases h : p.2 ≤ max e.log n
+  · exact Or.inl (List.mem_append_right _ (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp [h]⟩, rfl⟩))
+  · exact Or.inr (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp; omega⟩, rfl⟩)
 
 end RoomSwitch
 end Embedded

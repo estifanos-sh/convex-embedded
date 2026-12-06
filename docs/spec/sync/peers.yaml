@@ -484,8 +484,9 @@ Released:
     write's revision is kept once, on its author's device (mutations/revisions.yaml, Archive), and
     no other member keeps a trace of it. Online a room row renders the deployment's answer under
     this end's own pending writes (queries/watches.yaml, OwnWrites), offline the answer with the
-    frames this end places folded over it in rank order (Ranked), the render the switch model keeps
-    (`lean/Embedded/RoomSwitch.lean`, `render_view`). A row that shows another principal's room cell
+    frames this end places folded over it in rank order (Ranked), the render the switch model keeps,
+    each cell placed by its rank whatever order it arrived in (`lean/Embedded/RoomSwitch.lean`,
+    `place_sorted`, `run_sorted`, `render_view`). A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
     deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
     again, at or past the reconnect, each of the application's queries whose lease a shown foreign
@@ -499,7 +500,8 @@ Released:
     (`reconnect_holds`, `switch_lands`, `switch_once`); a row whose answer so landed takes no
     foreign cell until this end is offline again. A room frame is decided at each cell by the
     decided-through of the snapshot that cell landed with (Ranked) and by signed facts alone, its
-    author's `rejected` verdict, a proof (Checked) or a `Remove`, never by an end's history, so a
+    author's `rejected` verdict, a proof (Checked) or a `Remove`, its held fields' cells as its
+    others, never by an end's history or by the writer markers below, so a
     decided frame never places again, offline or online, whoever sends it, and no own record waits
     on it (Waited; `decided_stays_gone`). Going offline, every held room frame the answer has not
     decided places again, those a switch hid among them, so two ends holding one answer and one set
@@ -549,8 +551,9 @@ Released:
     committed value holds; a dependent of a refused row of another member is held out until its own
     answer, two renders, as an own chain's; deletes and marks on a refused or re-minted row of
     another member do not carry over to what lands in its place; and the escape's duplicate (Return)
-    stays for inserts alone. A held field's placed record is pending on its author's status of the
-    field, read with the push the frame counted (Stamp): it is released once that status shows it
+    stays for inserts alone. On the principal's session, among its own account's devices, a held
+    field's placed record is pending on its author's status of the field, read with the push the
+    frame counted (Stamp): it is released once that status shows it
     folded, or, where the writer holds no unfolded row, its push decided; released at a transition
     whose chunks are current, the chunks that carry it land in the transition that takes it out, and
     a refused one leaves at the status's transition. The frame names the writer and the push its
@@ -570,7 +573,9 @@ Released:
     (`lean/Embedded/Cut.lean`, `Peers.read`, `sealed_ends`). A status read answered while the
     field's chunks wait on an own record's answer (sync/reclaim.Wait) is taken up with those chunks,
     in the transition that lands them, never before: a record it decides is in no view while the
-    chunks that carry its fold are held back.
+    chunks that carry its fold are held back. On a room stream no status or marker decides a
+    frame: a held field's room frame is decided as its other cells are, by the snapshot's
+    decided-through and the signed facts alone (Ranked), and waits on no status offline.
   from:
     [
       Placed,
@@ -684,10 +689,11 @@ Signed:
     the directory's (Room), before it waits or places: one verification a frame received. A frame
     whose signature is not that key's, or whose author neither names, closes its link
     `EMBEDDED_PEER_REFUSED` with reason `identity`, placing nothing of it. Two different frames each
-    validly signed at one `(author, draw, counter)`, or at one turn of one room chain, are a fork. A
-    copy of a device restored from a backup makes none: every open that writes draws a fresh writer,
-    its frames under a draw and its room frames on a chain no frame of the store went under before
-    (Stamp; sync/reclaim.Fresh), so a fork is one device running twice, a copied key. On a room
+    validly signed at one `(author, draw, counter)`, or at one turn of one room author, are a fork.
+    A
+    restored or copied store holds no device key and is a new device (sync/keys.yaml, Slot), and a
+    room frame is sent only once durable (storage/durability.md, Marker), so a fork is one device
+    running twice, a copied key. On a room
     stream an end holding both convicts the device as Forked does; on the principal's session no
     member convicts: the deployment decides which of the two ran, by the writer's status and seal
     (sync/reclaim.Peered). The link that brought the second frame stays open, its relayer having
@@ -1114,15 +1120,19 @@ Room:
     deployment holds the key of only beside an insider's act, in every copy of its log
     (`lean/Embedded/RoomPin.lean`, `insider_floor`, `no_deployment_member`). A frame carries every
     membership delete of the audience its author holds that its anchor's log does not order, the
-    remover's own first with the provisional generation's wraps and every later carrier's as the
-    delete's 32-byte digest alone; a relayer streams a delete's entry before the first frame
-    carrying it to an end (named before namer, Link), and an end crosses no frame to an account a
-    delete it holds removed, so a removed member receives nothing written after its removal reached
-    the writer, and an end that took any frame carrying a delete carries it in every frame it writes
-    after (`lean/Embedded/RoomRemove.lean`, `removal_withheld`, `writer_carries`; sync/keys.yaml,
-    Added). A value an end read only in a deployment's answer, written after a delete it does not
-    hold, can reach the removed member in that end's own later write until the delete reaches it:
-    frames carry deletes, answers do not. Each room is its own session over the links of the
+    remover's own whole and every later carrier's as the delete's 32-byte digest alone; a relayer
+    streams a delete before the first frame carrying it to an end (named before namer, Link), and an
+    end crosses no frame to an account a delete it holds removed, so a removed member receives
+    nothing written after its removal reached the writer, and an end that took any frame carrying a
+    delete carries it in every frame it writes after (`lean/Embedded/RoomRemove.lean`,
+    `removal_withheld`, `writer_carries`; sync/keys.yaml, Added). Once the anchor's log orders the
+    `Remove`, a frame no longer carries the delete and its anchor does: a relayer streams the log's
+    entries before a frame anchored past what the far end holds, and crosses no frame to an account
+    its log removed, so a frame written after its author's log ordered a removal never reaches the
+    removed member either (`ordered_withheld`). A value an end read only in a deployment's answer,
+    written after a delete it does not hold, can reach the removed member in that end's own later
+    write until the delete reaches it: frames carry deletes, answers do not. Each room is its own
+    session over the links of the
     device's endpoint: the one link between two keys carries a bidirectional stream for each session
     both ends hold, the principal's where they share one and one for each room both hold, under the
     one gate (Gated); an end opens or accepts a room's stream only to a key the room's members name,
@@ -1133,11 +1143,16 @@ Room:
     account log of the device's `Add`, the anchor being the audience log's length the frame's author
     held when it signed, which the frame states and its signature covers, so an account a re-key
     adds again, or one removed and invited again, is one author at every end that verified the log
-    through the anchor, a frame past the second entry a new author whose turns start again; an end
-    that has not read a log that far holds the frame unplaced until the entry that brings its log to
-    the anchor lands, which places it in that commit; a relayer streams the log's entries before the
-    first frame anchored past what the far end's `hello` showed held, so on an honest link no frame
-    waits (`lean/Embedded/RoomSwitch.lean`, `anchor_no_wait`, `entry_releases`). The directory's
+    through the anchor, a frame past the second entry a new author whose turns start again, whose
+    first frame names as `prev` the store's last room frame under the author before, as a new
+    device's after a restore does (Ranked); an end that has not read a log that far holds the frame
+    unplaced until the entry that brings its log to the anchor lands, which places it in that
+    commit, or until a read of the log from the deployment answers a length short of the anchor,
+    which refuses the frame as Anchored refuses an entry, its author unconvicted, for the shorter
+    length is the deployment's word (sync/keys.yaml, Anchored); a relayer streams the log's entries
+    before the first frame anchored past what the far end's `hello` showed held, so on an honest
+    link no frame waits (`lean/Embedded/RoomSwitch.lean`, `anchor_no_wait`, `entry_releases`,
+    `read_ends_wait`). The directory's
     author index, unique within a principal alone, never names a room author. A room's frames, notes
     and proofs are signed by the device key under the domain `sync/room-frame` over the room's id,
     and verified against the key the room's logs give their author (Signed). Each room stream keeps
@@ -1176,68 +1191,81 @@ Ranked:
   rule: >-
     A room row's writes, every member's and this end's own and its own principal's devices' alike,
     place from room frames alone (Projected), online and offline, and rank in the row's room by
-    `(removals, depth, room author, writer, room turn, op index)`. A room chain is one room author's
-    frames under one writer (Forked), so an app and its share extension sharing a device key, or a
-    store restored beside its original, are two chains of one author, which rank apart by writer and
-    never tie (`lean/Embedded/RoomOrder.lean`, `two_chains_unconvicted`, `restore_unconvicted`). A
-    record's room frame is built and signed in the commit of its write and takes no stamp, so it
-    waits on no gate (Stamp): its header holds its room author, its writer, its room turn, its
-    anchor (Room), its removal count, the digest of its body, its principal's `(writer, counter)`,
-    the record's id with the digest of each of its parts (Placed), the membership deletes it carries
-    (Room; sync/keys.yaml, Added), and at most two references: `prev`, its chain's previous room
-    frame, and `top`, the deepest frame of its removal count its author knew as it wrote, one it
-    placed, one of its own or a cell's source in the answer it held. A reference is the named
-    header's own `(room author, writer, room turn, digest, removals, depth)`, 72 B, copied from the
-    header or from the answer's source, which carries the same fields, so a frame known only as a
-    source names the removal count it is in and its namer needs no header to state it
-    (`arch/rooms5-probe.lean`, `p2_unconvicted`). `removals` is the count of the audience log's
-    `Remove`s at the frame's anchor, which an end checks against the log it holds that far (Room;
-    Checked), and its depth one past the greatest depth its references carry in its own count, a
-    reference of an earlier count counting 0. So a frame's rank is a function of its header alone,
-    derived once and alike at every end (`depth_frame_only`); a well-formed frame stands above every
+    `(removals, depth, room author, room turn, op index)`. A room chain is one room author's frames
+    (Forked): a room frame goes only once durable (storage/durability.md, Marker), so the store's
+    author continues its turns across its writers, and two stores never share a device key
+    (sync/keys.yaml, Slot), so no honest author writes two frames at one turn. A record's room frame
+    is built and signed in the commit of its write and takes no stamp, so it waits on no gate
+    (Stamp): its header holds its room author, its room turn, its anchor (Room), its removal count,
+    the digest of its body, its principal's `(writer, counter)`, the record's id with the digest of
+    each of its parts (Placed), the membership deletes it carries (Room; sync/keys.yaml, Added), and
+    at most two references: `prev`, its author's previous room frame, and `top`, the deepest frame
+    of its removal count its author knew as it wrote, one it placed, one of its own or a cell's
+    source in the answer it held. A reference is the named header's own `(room author, room turn,
+    digest, removals, depth)`, 56 B, copied from the header or from the answer's source, which
+    carries the same fields, so a frame known only as a source names the removal count it is in and
+    its namer needs no header to state it (`arch/rooms6-probe.lean`, `p2_unconvicted`). `removals`
+    is the count of the audience log's `Remove`s at the frame's anchor, which an end checks against
+    the log it holds that far (Room; Checked), and its depth one past the greatest depth its
+    references carry in its own count, a reference of an earlier count counting 0. So a frame's
+    rank is a function of its header alone, derived once and alike at every end
+    (`lean/Embedded/RoomOrder.lean`, `depth_frame_only`); a well-formed frame stands above every
     frame it truly names, in one removal count by depth and across a `Remove` by the count
     (`named_above`), so a write made after its author placed, wrote or was answered another stands
     above it at every end and in every arrival order (`knew_above`); and a `Remove` restarts the
     rank space, whatever depth the removed author reached (`removal_restarts`). The first frame of a
-    new chain, a fresh writer's (sync/reclaim.yaml, Fresh) or an author's a re-key or a second
-    invitation makes new (Room), names as `prev` its store's last room frame of the chain before, so
-    a store's later write outranks its earlier ones across both, and that `prev` files the chain's
-    lineage (Forked). An honest end names no frame of its own removal count at or past depth 2^62,
-    so honest depth never passes it and its u64 never fills (`honest_bounded`). The deployment's
-    answer brings, with each room cell, its source: the reference of the record whose write it
-    holds, or, for a write no room frame made, a reference naming the committing record at the count
-    of `Remove`s ordered at its commit and one depth above the source it replaced in that count, 1
-    where it replaced none of it. With every landing that carries a row of a room, it brings the
-    room's decided-through, read in the same snapshot as the rows by one indexed range: one row per
-    room and live lineage of each author, its newest writer and the turn through which the
-    deployment decided that chain's frames, standing for each earlier chain of the lineage through
-    its last turn (`lean/Embedded/Lineage.lean`, `opens_flat`), O(lineages) a landing and never a
-    row. An end keeps, for each cell, the decided-through of the snapshot that cell landed with and
-    judges each frame at each cell against it, so a cell's content and the decision of every frame
-    on it come from one snapshot and no sum is hidden or counted twice
-    (`lean/Embedded/RoomSwitch.lean`, `same_snapshot_once`, where two snapshots hide one,
-    `thru_ahead_hides`, or count it twice, `thru_behind_doubles`), and two ends that landed one
-    snapshot hold one decided set whatever each read before (`arch/rooms5-probe.lean`,
-    `p4_history_free`, `p4_per_cell`). The component keeps each room record's reference beside its
-    run, 72 B, read from the header the push carries, never from the pusher's word, and its fold is
-    unchanged (fields/conflicts.yaml, Framed): online the commit order rules (Released), and
-    admission gains only Superseded. Offline a cell folds the frames this end places at it sorted by
-    rank over the answer. A placed record a source outranks at any cell it resets, that cell's
-    snapshot leaving it undecided, is absorbed at every cell it resets, its sums still adding: the
-    record floor. A reset ranked at or below the cell's floor, its source's rank or the greatest
-    placed reset's above it, is absorbed, one above it is the new floor, and a sum always adds, for
-    under Convex's order it commits after everything the answer holds. So two ends holding one
-    answer and one set of frames render one value on every cell, in any arrival order, forks and two
-    live chains of one author among them, with no hypothesis on which frames arrive in which order
-    (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); a placed record enters the fold of
-    every cell it resets or of none, so no source tears it (`record_floor`), and two records never
-    split two cells, one shown on each (`record_whole`); and two ends holding different answers
-    differ only where one holds a commit, a commit order or a verdict the other never saw, which no
-    render rule removes (`answers_split`): each moves to the copy at its own switch (Released).
-    Whole records hold within one room, for no rank crosses rooms: a record writing two rooms can
-    show in one room's offline view and not in the other's, and a record a newer snapshot of one row
-    decided and an older one of another row did not shows on the older row until that row's next
-    landing, each the one difference of answers this rule keeps (`answers_split`).
+    new room author, one a re-key or a second invitation makes new (Room) or a new device's after a
+    restore (sync/keys.yaml, Slot), names as `prev` its store's last room frame under the author
+    before, a plain reference, so a store's later write outranks its earlier ones across both. An
+    honest end names no frame of its own removal count at or past depth 2^62, so honest depth never
+    passes it and its u64 never fills (`honest_bounded`). The deployment's answer brings, with each
+    room cell, its source: the reference of the record whose write it holds, or, for a write no
+    room frame made, a synthesized reference naming the reserved room author 0, which no member's
+    is (a room author's places count from 1), the committing record's commit position as its turn,
+    its digest under the domain `sync/room-source`, apart from every room frame's, the count of
+    `Remove`s ordered at its commit, and one depth above the source it replaced in that count, 1
+    where it replaced none of it, which a namer copies as any source and which convicts no one
+    (`honest_unconvicted`, `synth_unconvicted`); an answer carries a row's distinct sources once,
+    each cell naming its own by index. The deployment keeps a decided-through row per room and
+    author with a committed room frame, a removed device's among them, the turn through which it
+    decided that author's frames. An end reads them on a subscription of its own for each room,
+    in no row query's read set: it answers the rows that changed since the commit the end last
+    applied, a cursor its next subscription names, as a paginated Convex client subscribes anew
+    with new arguments (fields/feeds.yaml, Tail; sync/pages.yaml, Watch), replaced in one query-set
+    change, so it lands in the same transition as the rows, which Convex applies at one timestamp;
+    and applying each landing's rows reconstructs the deployment's vector at that transition,
+    whatever the end read before (`thru_delta`, `thru_run`). So a landing costs the authors whose
+    rows changed, never the room's authors, and a room commit reruns no row query that did not read
+    the written row. An end judges each frame at each cell against the decided-through of the
+    snapshot that cell landed with, so a cell's content and the decision of every frame on it come
+    from one snapshot and no sum is hidden or counted twice (`lean/Embedded/RoomSwitch.lean`,
+    `same_snapshot_once`, where two snapshots hide one, `thru_ahead_hides`, or count it twice,
+    `thru_behind_doubles`), and two ends that landed one snapshot hold one decided set whatever
+    each read before (`arch/rooms6-probe.lean`, `p4_history_free`, `p4_per_cell`). Online every
+    subscribed row is current at the latest transition, so one vector serves every such cell; an
+    end keeps a snapshot's vector apart only for a cell holding a placed, undecided frame whose
+    row's last landing is older than the latest transition, a row it no longer subscribes to, kept
+    as the deltas since. The component keeps each room record's reference beside its run, 56 B,
+    read from the header the push carries, never from the pusher's word, and its fold is unchanged
+    (fields/conflicts.yaml, Framed): online the commit order rules (Released), and admission gains
+    only Superseded. Offline a cell folds the frames this end places at it sorted by rank over the
+    answer, the end keeping a row's shown cells in rank order, each placed by its rank
+    (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`). A placed record a source
+    outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
+    cell it resets, its sums still adding: the record floor. A reset ranked at or below the cell's
+    floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is
+    the new floor, and a sum always adds, for under Convex's order it commits after everything the
+    answer holds. So two ends holding one answer and one set of frames render one value on every
+    cell, in any arrival order, forks among them, with no hypothesis on which frames arrive in which
+    order (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); a placed record enters the fold
+    of every cell it resets or of none, so no source tears it (`record_floor`), and two records
+    never split two cells, one shown on each (`record_whole`); and two ends holding different
+    answers differ only where one holds a commit, a commit order or a verdict the other never saw,
+    which no render rule removes (`answers_split`): each moves to the copy at its own switch
+    (Released). Whole records hold within one room, for no rank crosses rooms: a record writing two
+    rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
+    of one row decided and an older one of another row did not shows on the older row until that
+    row's next landing, each the one difference of answers this rule keeps (`answers_split`).
   from:
     [
       Room,
@@ -1263,29 +1291,35 @@ Checked:
     proof cuts it (`placed_stays`); the one wait is for the audience log to reach its anchor (Room).
     Wherever an end holds a header a reference names by digest, the reference is checked against it
     (Ranked). Each of these is a proof against the frame's chain that needs no one's word: a
-    reference that is not its named held header's own; two headers of one chain at one turn
+    reference that is not its named held header's own; two headers of one room author at one turn
     (Forked); and a header that refutes itself, a depth past 2^62, more than two references, a
-    reference to its own chain other than the previous turn's, a reference of a later removal count
+    reference to its own author other than the previous turn's, a reference of a later removal count
     than its own anchor, or a removal count the audience log at its anchor refutes (`lie_convicts`,
     `malformed_convicts`): so a frame naming its own later turn to win (`fabricated_refused`), one
     carried past the bound (`cap_refused`) and one whose carried depth its named header refutes
     (`inflated_convicted`) convict their device. An end holding a proof convicts the device and cuts
     the chain's frames from the proof's turn on (Forked). An honest device is convicted nowhere,
-    whatever the others send, two live chains of it among them (`honest_unconvicted`,
-    `two_chains_unconvicted`, `restore_unconvicted`): a reference is copied whole from the header or
-    the source that states it, its removal count included. Where every reference an end holds is
+    whatever the others send (`honest_unconvicted`): it signs one frame a turn, for a room frame
+    goes only once durable and its key is its store's alone (Ranked), and a reference is copied
+    whole from the header or the source that states it, its removal count included, a synthesized
+    source's reserved author among them (`synth_unconvicted`). Where every reference an end holds is
     checked, no depth passes the number of frames it holds (`checked_depth_bounded`). A reference
     whose header no end holds is its author's word: a member can so raise its own frames, and those
     naming them, above concurrent ones in the offline view until it is removed, never online state,
     a write's survival or the order of honest writes that name each other, save at the bound: an
     unchecked depth just below 2^62 brings every honest frame that names it to the bound, which no
     honest frame names, so every honest frame that knows the liar's frame sits at 2^62 and those
-    that follow it rank among themselves by room author and writer alone, on every cell of the room,
+    that follow it rank among themselves by room author alone, on every cell of the room,
     offline, and once committed their sources stand at 2^62 over later offline sessions too
     (`capped_window`). The window is the room's, not one write's. No rule identifies the liar, for
     an unheld reference is no proof; the `peers` report names the unheld reference of greatest depth
-    an end holds, with its author (Observed; `capped_shown`), so the application can remove that
-    member, whose ordered `Remove` restarts the rank space. No rule closes the window while a rank
+    an end holds and whom it blames: the reference's own author where an answer carried it as a
+    cell's source, for the deployment holds the header that author signed, else its carrier, the
+    author of the held frame naming it, which, honest, streams the referent before its own frame
+    (Forked) (Observed; `blamed`, `capped_shown`, `blames_source_author`). The member named may be
+    a step from the liar, naming the next deeper unheld reference once its header arrives, so an
+    application takes it as evidence, never as proof, and a member it removes on it has its
+    ordered `Remove` restart the rank space. No rule closes the window while a rank
     is read from its header alone and nothing waits: whatever the bound and however a namer steps
     above what it names, one claim reaches it (`cap_inherent`), given two premises it does not
     prove, that an answer carries a source's reference and not its signed header (the source ruling)
@@ -1306,38 +1340,39 @@ Checked:
 
 Forked:
   rule: >-
-    A room chain is one room author's frames under one writer (sync/reclaim.Fresh), and a lineage
-    the chains one store wrote in turn, each new chain's first frame naming the last of the one
-    before as its `prev`: each frame states its room turn, one past its chain's previous frame's,
+    A room chain is one room author's frames: each frame states its room turn, one past its
+    author's previous frame's,
     and the 32-byte chain before it, `sha256(previous chain, header)` under the domain
     `sync/room-chain`, which its signature covers (`sync/room-frame`, Room). A relayer streams a
     frame only after every frame it names that the far end's vector does not show held, named before
     namer (Link), a frame the far end's vector shows decided as its signed header alone; a room
     frame is never coalesced, and goes only once the fence of its send burst holds it
     (storage/durability.md, Marker), so a store's cut never takes back a room frame another end
-    holds. A fork is two room frames, or signed headers, of one chain validly signed at one turn: it
+    holds and its author's turns continue across its writers. A fork is two room frames, or signed
+    headers, of one room author validly signed at one turn: it
     proves itself to any end, needing no word of the relayer or the deployment. An end detects one
     as a frame arrives at a turn it holds another at; at `hello`, where each end's vector names, for
-    each lineage it holds, its newest chain and that chain's turn with its chain digest, one entry
-    standing for the lineage's earlier chains through their last turns, so a vector grows with an
-    author's stores and never with its writing opens (`lean/Embedded/Lineage.lean`, `opens_flat`,
-    `restore_forks`), the end holding the far end's turn comparing its chain there and answering a
+    each author it holds, its turn with its chain digest, so a vector grows with the room's authors
+    and never with a store's writers or opens, the end holding the far end's turn comparing its
+    chain there and answering a
     difference with its header at that turn; and as a reference names a digest at a turn the end
     holds another frame of that chain at, the end asking the link that brought it for the named
     header, which, signed, is the proof; nothing waits on the answer, and an unsigned or absent one
     is the namer's word (Checked). The two ends of a link that found a fork then exchange, in one
     message, the chain's undecided headers up to the compared turn, and each finds the first turn at
     which the two signed chains split: the cut is the least such turn among the proofs an end holds
-    (Checked). An end holding a proof convicts the device whose chain it is, every writer of it, for
-    the room's life, a device of its own account that holds the proof removing it from that account
+    (Checked). An end holding a proof convicts the device whose chain it is, for the room's life, a
+    device of its own account that holds the proof removing it from that account
     with no call (sync/keys.yaml, Leave), and the convicted device's own end, holding a proof
-    against itself, writes no room frame after it and leaves its removal to that act; since a chain
-    is one writer and every reference is copied whole, no honest device is convicted (Checked), so
-    the removal reaches only a memory clone resumed twice or a lying device (sync/reclaim.yaml,
-    Copies), and sends the proof once on each room link and in answer to a `hello` whose vector
+    against itself, writes no room frame after it and leaves its removal to that act; since a room
+    frame goes only once durable, two stores never share a device key (sync/keys.yaml, Slot), and
+    every reference is copied whole, no honest device is convicted (Checked), so the removal reaches
+    only a memory clone resumed twice, a copy that carried its key store, or a lying device
+    (sync/reclaim.yaml, Copies), and sends the proof once on each room link and in answer to a
+    `hello` whose vector
     names the chain: its frames below the cut are one copy at every end and stay; the membership
-    deletes and provisional generations its frames at or past the cut carried stay held,
-    fail-closed, for each stands on its remover's own signature; its undecided frames at or past the
+    deletes its frames at or past the cut carried stay held, fail-closed, for each stands on its
+    remover's own signature; its undecided frames at or past the
     cut leave the offline view once, in one commit, as a `rejected` verdict takes them back
     (Released), and never return or swap (`lean/Embedded/RoomOrder.lean`, `suffix_stays`); a frame
     of another author naming one of them places, above it; and the device is no member of the room,
@@ -1361,7 +1396,8 @@ Forked:
       Room,
       Fingers,
       Link,
-      sync/reclaim.Fresh,
+      storage/durability.Marker,
+      sync/keys.Slot,
       principles.Deterministic,
       principles.NoLoss,
       principles.Events,
@@ -1418,11 +1454,17 @@ Projected:
     rest to whoever its queries disclose them to, so a member that joins receives the room's
     undecided frames and not their history. The audience decides a room's admission, its links, its
     keyring and its rank domain, never what a member reads (fields/sealed.yaml, Audience). An end
-    that has heard of no removal of a member streams to it what it projects and, offline, seals to
-    it under the generation it held, until it holds the removal: an ordered `Remove`, or the
-    membership delete a frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`,
-    `stale_crosses`, `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`;
-    sync/keys.yaml, Added).
+    that has heard of no removal of a member streams to it what it projects, until it holds the
+    removal: an ordered `Remove`, or the membership delete a frame carries, which withholds at once
+    (Room; `lean/Embedded/Room.lean`, `stale_crosses`, `heard_withholds`;
+    `lean/Embedded/RoomRemove.lean`, `removal_withheld`, `ordered_withheld`; sync/keys.yaml, Added).
+    Offline every end seals under the newest ordered generation until the deployment orders the
+    `Remove` and its `Key`: a sealed value written offline before that is under the generation the
+    removed account holds, which receives no frame of it from an end that held the delete as it
+    wrote or relayed it, and reads it only by the deployment's order, where the value commits before
+    the `Remove` does and the account is still a member, as online Convex would show it, or where
+    the deployment colludes and serves the envelope outside the application's queries
+    (sync/keys.yaml, Added).
   from:
     [
       Room,
@@ -1448,9 +1490,9 @@ Fingers:
     deployment orders, so none is ground offline; fingers are dialed on Dialed's events and
     recomputed at each membership change, in the square of the logarithm of the room's accounts.
     Tree runs over the finger links. Each link that is not the far end's upstream for an author
-    carries that author's head for each of its lineages, `(room author, writer, room turn)`, 28 B,
-    once the frame's body is durable here, coalesced per lineage with at most one unacknowledged a
-    link, whose acknowledgement ends the wait. A head from a link past what the author's upstream
+    carries that author's head, `(room author, room turn)`, 12 B, once the frame's body is durable
+    here, coalesced per author with at most one unacknowledged a link, whose acknowledgement ends
+    the wait. A head from a link past what the author's upstream
     delivered moves the upstream to that link, whose stream opens with the author's signed header at
     that turn, or is ignored for heads thereafter, so a lie costs only its own link; the end takes
     past its own vector at once, without waiting for `left`, frames still in flight from the old
@@ -1464,7 +1506,7 @@ Fingers:
     the room has accounts, and a withholder on every path, a physical cut, is a partition no rule
     run at an end can tell from silence. An end holds about `2·log₂ n` links, heads cost about 1.2x
     the bodies' bytes at ten members and 1.6x at a thousand, and a step one handshake and a `hello`
-    linear in the authors' lineages, never their writing opens; no number is chosen. The principal
+    linear in the room's authors; no number is chosen. The principal
     session dials every reachable member (Dialed).
   from: [Room, Dialed, Link, principles.Cost, principles.Events, principles.OnePath]
   source:
@@ -1483,8 +1525,12 @@ Departed:
     A row moves between rooms as a departure and an arrival. A record that changes a row's audience
     from room A to room B frames into A the row's id alone, ranked in A (Ranked), and into B the row
     whole as its author holds it, its field-log rows among them and its sealed fields sealed again
-    to B by the mover's device, the component swapping the envelopes in after the handler's replay
-    (fields/sealed.yaml, Audience): an arrival, naming the departure by digest and never waiting on
+    to B by the mover's device, the component swapping the envelopes in after the handler's replay,
+    each swap naming the digest of the A-envelope it sealed again, so a move whose row holds another
+    envelope at its admission, an A-sealed edit committed after the mover read the row, is refused
+    `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, and kept as a `rejected`
+    revision, never reverting that edit by a blind swap (fields/sealed.yaml, Audience): an arrival,
+    naming the departure by digest and never waiting on
     it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends then
     hold the row as withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get`
     loads online and is refused `EMBEDDED_PENDING` offline; the old room learns only that the row
@@ -1503,7 +1549,8 @@ Departed:
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, for it holds no generation of B to seal again
     under. A member of A alone keeps its concurrent edit of the departed row in its outbox, where a
     late commit wins as Convex's does, save one carrying an envelope sealed to a keyring other than
-    the row's audience at its admission, which admission refuses `EMBEDDED_REJECTED` with
+    the one the audience its own run leaves the row in roots, which admission refuses
+    `EMBEDDED_REJECTED` with
     `data.reason` `moved` (mutations/admission.yaml, Superseded), kept as a `rejected` revision, so
     no envelope of A stays on a row of B (fields/sealed.yaml, Audience); co-members' later edits
     reach B through the deployment. A departure costs about 100 B, an arrival the row's size once,
@@ -1573,10 +1620,11 @@ Observed:
     The core reports a session to its host only while the host observes it: the `peers` report (the
     endpoint, its relay's state and its counts, each wanted member with its book's addresses counted
     by family and never listed, its link and that link's state, the links to no member, each
-    author's route, for each of its lineages, with `held`, the turn this end holds of its newest
-    chain, `heard`, the greatest turn a head or `hello` named, and `via`, the link it takes the
-    lineage from (Fingers), the link machine's counts, `deepest`, each room's unheld reference of
-    greatest depth this end holds with the account and device that carried it (Checked),
+    author's route, with `held`, the turn this end holds of the author, `heard`, the greatest turn
+    a head or `hello` named, and `via`, the link it takes the author from (Fingers), the link
+    machine's counts, `deepest`, each room's unheld reference of greatest depth this end holds with
+    the account and device it blames, the reference's author where an answer carried it as a source
+    and its carrier otherwise (Checked),
     `convicted`, each room's convicted authors, each the account and device a proof convicted,
     Checked, and `removals`, each membership removal pending at this device with the count of the
     room's member devices whose frames show they hold it, sync/keys.yaml, Added) is read from the

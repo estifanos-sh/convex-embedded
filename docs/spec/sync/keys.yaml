@@ -15,9 +15,9 @@ Keyring:
     each member tagged `device`, `link`, `recovery`,
     `account` or `sealer` (Sealer); a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
-    first, `prev`, a list sealed under it of the previous ordered generation's secret and every
-    provisional generation's a removal drew since (Added), so one wrap of the newest opens the
-    whole history; an `Add`'s `via` names the accounts whose entries gave its signer the pin it
+    first, `prev`, the previous generation's secret sealed under it, so one wrap of the newest opens
+    the whole history (`lean/Embedded/RoomRemove.lean`, `newest_opens`); an `Add`'s `via` names the
+    accounts whose entries gave its signer the pin it
     adds under, none for a pin of its own act (Trusted). An account's entries are signed by its devices, by its link member once, for the
     `Add` of a device, and by its recovery member only for `Reset`, which keeps a device other than
     itself, and its own removal. An account holds at most one link member, added only by a device's
@@ -112,13 +112,9 @@ Sender:
     Values are sealed under a sender key, one per writer and generation, admitted only by its sender
     record: the key wrapped to the generation's public half, naming the writer that drew it, and
     signed by that writer's device over the keyring's root, the generation's id, the sender key's
-    id, the writer and the wrap's digest. A generation a record names is an ordered `Key`'s or a
-    provisional one's: while a removal is not yet ordered, a device seals under the provisional
-    generation of the one unordered delete it holds past the newest ordered `Key`, or, holding two
-    or more, under a provisional generation of its own wrapped to the members every one of them
-    keeps (Added), its id expanded from its secret as a `Key`'s is; two ends holding the same
-    removals may so seal under different generations, each record naming its own, which every member
-    those removals keep opens by the wraps the sealing end's frame carried. A record is admitted
+    id, the writer and the wrap's digest. A generation a record names is an ordered `Key`'s: while
+    a removal is not yet ordered, a device seals under the newest ordered generation (Added). A
+    record is admitted
     only when its signer belonged under the generation it names: a device that generation admits
     (Generation). A later removal does not reach back, so a removed member's earlier records and
     values keep opening, and its record under a generation opened after its removal is refused, and
@@ -177,9 +173,8 @@ Generation:
     never one D's key was copied into; so a device removed from its account acts in an audience at
     most until the audience is re-keyed to the account's next generation, or, keyless, re-anchored
     past the removal (Anchored), and an entry it signed after its `Remove` is refused by every
-    verifier alike. A record under a provisional generation is admitted as under the ordered
-    generation it extends, its signer's account removed by none of the removals the generation was
-    drawn over. When a member account's newest verified generation moves past the one an audience's
+    verifier alike. When a member account's newest verified generation moves past the one an
+    audience's
     newest `Key` wraps it at, or the audience's log holds a `Remove` past its newest `Key`, a device
     seals nothing to that audience until it is re-keyed to every member's newest verified
     generation, and a device whose seal waits on it signs that re-key; a device looks again only at
@@ -542,8 +537,11 @@ Slot:
     digest of the kind `store`, before the store opens (storage/cipher.md, Key); its slots are
     named by a digest of their kind (`device` or `recovery`), the deployment (the origin of the URL the host's `start` names,
     as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
-    default, so every spelling of one deployment names one slot) and the partition's key, and
-    never in the store, so a clear or
+    default, so every spelling of one deployment names one slot) and the partition's key, a
+    `device` slot's also by the store's location (its directory, or its OPFS name), so two stores
+    never share a device key: an extension opening its own store is a device of its own, and one
+    opening the application's store through a Keychain access group opens that one store, one
+    writer at a time under its lease; and never in the store, so a clear or
     an emptied store keeps it, the same principal signing in again finds it, and a principal two
     deployments share in one sandbox or origin (an issuer whose subjects name no deployment, as
     Clerk's and Auth0's do not) holds a key in each, its devices unlinkable across them. The core
@@ -598,12 +596,24 @@ Slot:
     end-to-end encrypted credential sync where its host has one, so a user's new device finds it:
     a synchronizable Keychain item (`kSecAttrSynchronizable`) on Apple, and Block Store with cloud
     backup on Android, only while `isEndToEndEncryptionAvailable()` answers true, the host's own slot
-    otherwise. Every other slot protects the seed as its host does:
-    the Keychain, not synchronized and readable after the first unlock, on Apple, React Native's
-    module and the Swift library alike; an AES key in the Android Keystore wrapping it in the
-    application's storage, React Native's module reaching the Kotlin library's through the host
-    library's JNI; a non-extractable WebCrypto key in IndexedDB wrapping it in an OPFS file in a
-    browser; a file of mode 0600 beside the store on Node and Bun. A slot is emptied by the host's
+    otherwise. Every other slot protects the seed as its host does, on this device only:
+    the Keychain, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronized and
+    readable after the first unlock, on Apple, React Native's module and the Swift library alike; an
+    AES key in the Android Keystore, non-exportable and hardware-backed where the hardware allows,
+    wrapping it in the application's storage, React Native's module reaching the Kotlin library's
+    through the host library's JNI; a non-extractable WebCrypto key in the origin's IndexedDB
+    wrapping it in an OPFS file in a browser; a file of mode 0600 in the store's directory on Node
+    and Bun. Beside a `device` seed the host fills a marker its platform keeps out of every backup
+    (`NSURLIsExcludedFromBackupKey` on Apple, a file outside Android's backup rules), and a seed
+    found without its marker came back with a backup, as Apple restores a ThisDeviceOnly item into
+    a restore onto the same device: the host empties it as Leave empties a slot. So a restored or
+    copied store holds no device key: it opens as a new device, locked, and unlocks with the
+    synced `recovery` slot (Recovery; Unlocked), a device its audiences have not met; it never sends
+    a room frame of its old room author that it holds unsent, for the original may have signed that
+    turn since: those records push as any queued record does (sync/reclaim.yaml, Copies), their
+    room frames dropped. A copy that brought its key store with it, a copied browser profile or a
+    copied Node or Bun directory, is one device running twice, convicted where its two copies write
+    one room turn (sync/peers.yaml, Checked). A slot is emptied by the host's
     `empty`, which an absent slot answers as done (`errSecItemNotFound`, `ENOENT`, OPFS's
     `NotFoundError`), a file's directory synced after; a `recovery` slot as Recovery says.
   from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]
@@ -704,11 +714,12 @@ Leave:
     convicts (sync/peers.yaml, Checked, Forked) is removed so by a device of its own account that
     holds the proof, through its account's own session, with no call, and this procedure then runs
     on it as on any removed device; the convicted device holding the proof against itself writes no
-    room frame after it and appends nothing for it. Since a room chain is one writer and every
-    reference is copied whole, an honest device is convicted nowhere (sync/peers.yaml, Checked), so
-    this reaches a memory clone resumed twice or a lying device alone, and the deletes and
-    provisional generations the convicted device's cut frames carried stay held (sync/peers.yaml,
-    Forked); a fork of the account's own session convicts nobody, the deployment deciding it
+    room frame after it and appends nothing for it. Since a room frame goes only once durable, two
+    stores never share a device key (Slot), and every reference is copied whole, an honest device is
+    convicted nowhere (sync/peers.yaml, Checked), so this reaches a memory clone resumed twice, a
+    copy that carried its key store, or a lying device alone, and the deletes the convicted
+    device's cut frames carried stay held (sync/peers.yaml, Forked); a fork of the account's own
+    session convicts nobody, the deployment deciding it
     (sync/reclaim.yaml, Peered). On this device it appends the `Remove` of itself alone, then
     empties its `device` slot, and its `recovery` slot where its host syncs none (Slot), and the
     call ends once each is emptied; the keys are let go, and the next stand of the store finds an
@@ -896,32 +907,28 @@ Added:
     answers a later one as already added, writing nothing (Ordered), deciding against the log as the
     call leaves it: an `Add` of a member the call's own staged run removes is no later one. A
     removed membership row's delete, by the device whose own committed run deleted it and read from
-    the row as it held it before, takes effect on that device at once, online or not: it draws a
-    provisional generation, wraps it by HPKE to every remaining account member's newest generation,
-    and from then seals to the audience under it while it holds no other unordered delete of the
-    audience (Sender), the delete and those wraps riding its next frame of each room of the audience
-    and every later frame of any member that holds the delete unordered carrying its digest alone
-    (sync/peers.yaml, Room); and it owes a `Remove` of the user's account and an ordered `Key`
-    linked to the one it replaces, wrapped to every remaining account member's newest generation,
-    whose `prev` lists the previous ordered generation and every provisional one its device holds
-    that no listing names. An end that holds two or more unordered deletes of the audience, its own
-    or delivered, draws a provisional generation of its own, wraps it to the members every one of
-    those deletes keeps, carries those wraps once in its next frame of each room of the audience,
-    seals under it, and draws again as it takes another; so no coalition of the accounts those
-    deletes removed opens a value it seals, whatever wraps of other provisional generations each
-    holds (`lean/Embedded/RoomRemove.lean`, `coalition_excludes`, `intersection_excludes`), where
-    revision 4's merge, which every end derived alike by HKDF, opened to two removed accounts
-    pooling the wraps each remover had sent the other (`arch/rooms5-probe.lean`, `p5_refused`; the
-    owner's ruling of 2026-12-06 amending L08). Every member that holds a provisional generation no
-    ordered `Key`'s `prev` lists names it in the `prev` of the next ordered `Key` it appends, which
-    a `Remove` past the newest `Key` makes the audience's next sealer append (Generation), a
-    generation listed twice costing its bytes twice and opening alike; so a member the newest `Key`
-    wraps opens every value sealed under any provisional generation a member held as it took an
-    ordered generation the newest links back to, whether its drawer was lost, convicted or removed
-    (`fold_no_loss`), and only a provisional generation every holder of which left before taking an
-    ordered `Key` is lost, to later members alone, who held none of its values; the drawer keeps its
-    owe in its store; a device run that deletes from a membership table refuses `EMBEDDED_PENDING`
-    where the deployment would decide it, as an insert does. A patch or replace of a membership row
+    the row as it held it before, takes effect on that device at once, online or not: it withholds,
+    the delete riding its next frame of each room of the audience whole and every later frame of
+    any member that holds the delete unordered carrying its 32-byte digest alone (sync/peers.yaml,
+    Room); and it owes a `Remove` of the user's account and a fresh generation, an ordered `Key`
+    whose `prev` is the one it replaces, wrapped to every remaining account member's newest
+    generation, so the removed member opens no value sealed after the deployment orders it: sealed
+    fields re-key when the deployment orders the `Remove` (Generation). Until then the remover, as
+    every device that holds the delete, seals to the audience under the newest ordered generation,
+    refusing nothing for the unordered removal. So a coalition of removed accounts derives no
+    generation keyed past their removal, whatever older generations each holds, and a member the
+    newest `Key` wraps opens every earlier generation by `prev` (`lean/Embedded/RoomRemove.lean`,
+    `removed_excluded`, `newest_opens`). The residual, stated: until the deployment orders the
+    `Remove`, a sealed value written offline is sealed under the generation the removed account
+    holds; the removed account receives no frame of it from any end that held the delete as it
+    wrote or relayed it, for sends withhold (`removal_withheld`, `ordered_withheld`), and reads it
+    only by the deployment's order, where the value commits before the `Remove` does, the account
+    then still a member, as online Convex would show it, or where the deployment colludes and
+    serves the envelope outside the application's queries; a value written by an end that never
+    received the delete reaches it as a member's, which no rule run at that end can prevent. The
+    remover keeps its owe in its store; a device run that deletes from a membership table refuses
+    `EMBEDDED_PENDING` where the deployment would decide it, as an insert does. A patch or replace
+    of a membership row
     that names another user or another audience than the row did before the run first wrote it is,
     by the device whose own committed run wrote it, the row's delete as it was and its insert as it
     is: a `Remove` of the user it named and an `Add` of the user it names, refused
@@ -947,39 +954,42 @@ Added:
     stays settled by the removal, as queue order has it. An open takes the owes its store keeps as
     they were kept, settling none against another. Every current account root naming the removed
     user leaves in the one append, and a member whose account log is split is wrapped nothing until
-    it agrees. While a removal this device owes an audience of a user its log may name a member, or
-    a fresh generation of it this device signed, is unanswered or not yet verified, and while its
-    account's newest generation is one the audience's newest `Key` does not name for it (Recipient)
-    or a re-key of its own account is unanswered, sealing to that audience waits for that answer
-    while the deployment is reachable and refuses `EMBEDDED_PENDING` while it is not
-    (fields/sealed.yaml, Pending), so no value of this device's is sealed under a generation a
-    removed member holds; a provisional generation it drew is no such wait, being wrapped to the
-    remaining members alone. A removal takes effect for another member's device when that device
+    it agrees. While its account's newest generation is one the audience's newest `Key` does not
+    name for it (Recipient) or a re-key of its own account is unanswered, sealing to that audience
+    waits for that answer while the deployment is reachable and refuses `EMBEDDED_PENDING` while it
+    is not (fields/sealed.yaml, Pending). A removal this device owes is no such wait: until the
+    deployment orders it the device seals under the newest ordered generation, the residual above,
+    and once the log holds the `Remove` past its newest `Key` it seals nothing to the audience until
+    the re-key, which it signs (Generation). A removal takes effect for another member's device
+    when that device
     learns of it, by the deployment or by a room frame, which carries every membership delete of the
     audience its author holds that its anchor's log does not order, a delete taken meaning received,
-    the remover's frame with the wraps and every later one the digest alone, a relayer streaming the
-    delete before the first frame carrying it, so an end that holds the frame holds the delete and
-    every frame it writes after carries it (`writer_carries`); an end crosses no frame to an account
-    a delete it holds removed, so no honest end, over any path of relays, delivers to the removed
-    member a frame written after the delete reached its author (`removal_withheld`). The `peers`
+    the remover's frame with the delete whole and every later one the digest alone, a relayer
+    streaming the delete before the first frame carrying it, so an end that holds the frame holds
+    the delete and every frame it writes after carries it (`writer_carries`); an end crosses no
+    frame to an account a delete it holds removed, so no honest end, over any path of relays,
+    delivers to the removed member a frame written after the delete reached its author
+    (`removal_withheld`); and once its log orders the `Remove` the frame's anchor withholds in its
+    place, a relayer streaming the log before the frame and crossing no frame to an account its log
+    removed (`ordered_withheld`). The `peers`
     report counts, for each removal pending at this device, the room's member devices whose frames
     show they hold it (sync/peers.yaml, Observed). A deployment and every relay together can still
     keep a delete from a member that meets no other, which goes on sealing under the generation the
     removed member holds until it learns of it, a confidentiality limit that count shows, as MLS's
     delivery service can impose. A device that holds a membership row's delete it did not make keeps
     it pending whether or not its log has read the user's `Add` yet, leaves the user out of the
-    membership it renders at once, fail-closed, and, while the audience's log names that row's user
-    a member, seals to that audience only under that delete's provisional generation, or under its
-    own while it holds two or more such deletes, and nothing while it holds neither, until the log
-    removes each of the user's accounts it names a member at or after the length it held when the
-    delete was delivered (the directory answering which accounts are the user's, and a user it
-    answers none for, holding no account, owing no wait), waiting and refusing as a removal it owes
-    does, and looking again at a delete only when its audience's log or its user's accounts move; a
+    membership it renders at once, fail-closed, withholding as the remover does, and, while the
+    audience's log names that row's user a member, seals to that audience under the newest ordered
+    generation as the remover does, until the log removes each of the user's accounts it names a
+    member at or after the length it held when the delete was delivered (the directory answering
+    which accounts are the user's, and a user it answers none for, holding no account, owing no
+    wait), and then under the re-key as Generation states, looking again at a delete only when its
+    audience's log or its user's accounts move; a
     log that orders an `Add` of that user at or past that length makes the device owe the user's
     `Remove` itself, so a delete never forgets an `Add` ordered after it. A membership row of that
-    user in that audience delivered live ends the wait, as a `rejected` verdict of the delete does,
+    user in that audience delivered live ends the hold, as a `rejected` verdict of the delete does,
     and the user being added again once the `Remove` is past it, or the verified `Key` that follows
-    it. The device keeps each delete it waits on, and the audience and user each membership row it
+    it. The device keeps each delete it holds, and the audience and user each membership row it
     was delivered names, in the store, so a restart or a delete of a row it has not read since
     forgets none: the window is only a device that learned of neither. A device removed from its
     account opens the generations its account's audiences are wrapped to until each is re-keyed to

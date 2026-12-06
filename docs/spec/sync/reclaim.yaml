@@ -201,31 +201,26 @@ Taken:
 
 Fresh:
   rule: >-
-    Every open of a store that writes takes a fresh writer under its root, in the commit that mints
-    the open's first record, before anything is sent (storage/durability.md, Marker), and writes
-    every record from then on under it, counted from 0, its frames under the store's next draw
-    (sync/peers.Stamp). The records it holds queued keep the writer, counter, seed, frame and bytes
-    they were minted with, the replica naming each retired writer with the commit sequence of its
-    last queued record and the draw its frames went under (sync/peers.Stamp), and go first, as they
+    A store that opens with its marker set (storage/durability.md, Marker) takes a fresh writer
+    under its root in the open, before any record is written, any answer lands or anything is
+    sent, and writes every record from then on under it, counted from 0, its frames under the
+    store's next draw (sync/peers.Stamp). The records it holds
+    queued keep the writer, counter, seed, frame and bytes they were minted with, the replica naming
+    each retired writer with the commit sequence of its last queued record and the draw its frames
+    went under (sync/peers.Stamp), and go first, as they
     stand: the queue is each retired writer's records, then the current one's, and a call carries
     one writer's, the queue's first (Owners). The deployment answers each from its receipt or runs
-    it at its counter (mutations/admission.yaml, Resend), for the store minted nothing at a counter
-    after the cut, so none can hold another seed. A record the cut took back that the deployment ran
-    is adopted by the feed as any admitted write: its counter is past every record the store holds
-    of that writer, so it lands as another writer's and settles no record of the store's
-    (`lean/Embedded/Cut.lean`, `fresh_untaken`, `fresh_once`, `fresh_drains`). No record changes
-    writer and none is answered `taken` for a cut. A fresh writer nothing was sent under needs no
-    fence: a cut that takes it back took back only records never sent, and the open takes another. A
-    retired writer leaves the replica once a call naming it sealed is answered and no field holds a
-    row of it (Sealed). A fresh writer's ancestry names the writer it succeeded and that writer's
-    last counter the store held: the fresh writer's first admitted push files it beside the writer
-    it succeeded (sync/peers.yaml, Moved; mutations/admission.yaml, Bound), and its first room frame
-    in each room names that writer's last frame there as its `prev` (sync/peers.yaml, Ranked). The
-    writers one store drew in turn are its lineage, and a frontier, a room's `hello` vector, its
-    heads and its decided-through rows name a lineage once, its newest writer standing for every
-    retired one through its filed counter (fields/merge.yaml, Frontier; sync/peers.yaml, Forked;
-    `lean/Embedded/Lineage.lean`, `opens_flat`): a writing open costs 16 B in an existing commit and
-    one ancestry row, never an entry in a structure a reader keeps.
+    it at its counter (mutations/admission.yaml, Resend), for the store minted nothing at a
+    counter after the cut, so none can hold another seed. A record the cut took back that the
+    deployment ran is adopted by the feed as any admitted write: its counter is past every record
+    the store holds of that writer, so it lands as another writer's and settles no record of the
+    store's (`lean/Embedded/Cut.lean`, `fresh_untaken`, `fresh_once`, `fresh_drains`). No record
+    changes writer and none is answered `taken` for a cut. A fresh writer nothing was sent under
+    needs no fence: a cut that takes it back took back only records never sent, and the open
+    takes another. A retired writer leaves the replica once a call naming it sealed is answered
+    and no field holds a row of it (Sealed). Its room frames go on under the store's room author,
+    whose turns a fresh writer continues, for a room frame is sent only once durable
+    (storage/durability.md, Marker; sync/peers.yaml, Forked).
   from:
     [
       Owners,
@@ -329,7 +324,8 @@ Peered:
     that writer and are decided by its status, a row at their counter or the writer sealed
     (Sealed). Keyed by author and frame number alone, a cut that took back a framed record numbers
     the fresh writer's first frame as the lost one, an equivocation, and an author with a fresh
-    writer puts two writers' items under one held index, which every writing open does with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
+    writer puts two writers' items under one held index, which a crash with the marker set does
+    with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
     and counter no two frames meet at one key, each index holds one writer and every member ends
     on the log with nothing placed and no writer held unindexed (`writer_unequivocal`,
     `peers_end`). A member's session keys an author's frames by the draw of writers its store took
@@ -367,20 +363,14 @@ Peered:
 
 Copies:
   rule: >-
-    Two copies of one store, a restore or a copied profile among them, each take a fresh writer at
-    their writing open (Fresh), so their records meet at no counter, and where both hold the device
-    key, which a restore brings back with a slot that migrates (sync/keys.yaml, Slot), each copy's
-    room frames go on a chain of its own writer, so no two copies meet at a turn of one room chain
-    (sync/peers.yaml, Forked): they are two chains of one room author, ranked and decided apart by
-    writer and convicted by neither (sync/peers.yaml, Ranked, Checked;
-    `lean/Embedded/RoomOrder.lean`, `two_chains_unconvicted`, `restore_unconvicted`), and two
-    lineages, each copy's entry standing for the writer they share only through the counter its own
-    store held (`lean/Embedded/Lineage.lean`, `restore_forks`); a copy whose slot did not come with
-    it holds a new device key, a device its audiences have not met. A memory clone resumed twice
-    shares its drawn writer, one device running twice: its records meet the other's as Taken states,
-    and each rotates on its first reclaimed or taken answer, while its room frames at one turn of
-    one chain are a fork that convicts the device at every end holding both (sync/peers.yaml,
-    Checked).
+    Two live copies of one store each rotate on their first reclaimed or taken answer. A copy of a
+    store closed clean holds no marker (storage/durability.md, Marker), so its open takes no fresh
+    writer and its records meet the other copy's as Taken states. A copy of a store, a restore
+    among them, holds no device key unless it carried its key store with it (sync/keys.yaml, Slot):
+    it opens as a new device, and its old author's room frames it holds unsent are never sent. One
+    that carried its key store (a copied browser profile, a copied Node directory) is one device
+    running twice, whose room frames at one turn of its room author are a fork that convicts the
+    device at every end holding both (sync/peers.yaml, Checked).
   from: [Refused]
 
 Cost:

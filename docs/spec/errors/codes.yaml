@@ -43,8 +43,9 @@ Rejected:
     and stands, so its run rolls back, its counter is spent, and its device keeps it as a `rejected`
     revision (mutations/admission.yaml, Superseded; sync/peers.yaml, Superseded); and, with
     `data.reason` `moved`, to a room record whose write carries an envelope sealed to a keyring
-    other than its row's audience's at its admission, the row having moved, refused whole and kept
-    so (fields/sealed.yaml, Audience).
+    other than the one the audience its own run leaves the row in roots, the row having moved, and
+    to a move whose envelope swap names an old envelope the row no longer holds, each refused whole
+    and kept so (fields/sealed.yaml, Audience).
   from: [Argument, Typed, Settled, principles.NoLoss]
 
 Settled:

@@ -126,11 +126,8 @@ Frozen:
     after `invited` (sync/keys.yaml, Anchored), an addition that leaves every earlier entry's bytes
     as they were; and once more before release, for rooms: `Add` gaining `via`, the accounts whose
     entries gave its signer the pin it adds under (sync/keys.yaml, Trusted), `Invite` gaining
-    `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), `Key`'s `prev` becoming a list
-    that also holds the provisional generations a removal drew (sync/keys.yaml, Added), and a sender
-    record's generation id naming a provisional generation as well as an ordered one (sync/keys.yaml,
-    Sender), no store holding an entry or record of the earlier shapes; it is frozen again from
-    there.
+    `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), no store holding an entry of
+    the earlier shapes; it is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:
@@ -156,10 +153,13 @@ Audience:
     another audience seals each of its sealed fields again, on the mover's device, to the
     destination's newest generation, and the component swaps those envelopes in after the handler's
     replay, so no envelope sealed to the old audience's generation stays on a row of the new one,
-    and the old room learns only that the row left (sync/peers.yaml, Departed): admission refuses a
-    record whose write carries an envelope sealed to a keyring other than the one the row's audience
-    roots at its admission `EMBEDDED_REJECTED` with `data.reason` `moved`, its author keeping it as
-    a `rejected` revision (mutations/admission.yaml, Superseded), and a device whose account is no
+    and the old room learns only that the row left (sync/peers.yaml, Departed): each swap names the
+    digest of the old envelope it sealed again, and admission refuses a move whose row holds another
+    at its admission, an edit sealed to the old audience committed after the mover read the row, so
+    no swap reverts it blindly; and it refuses a record whose write carries an envelope sealed to a
+    keyring other than the one the audience its own run leaves the row in roots; each
+    `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, its author keeping it as a
+    `rejected` revision (mutations/admission.yaml, Superseded), and a device whose account is no
     member of the destination refuses a move of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing.
   from: [principles.Authorization, principles.Typed]

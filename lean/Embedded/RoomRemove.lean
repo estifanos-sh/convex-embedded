@@ -1,27 +1,26 @@
 /-!
-# Removal: withholding, the end's own provisional generation, the keyless cleanup and the relay
+# Removal: withholding, ordering, the re-key, the keyless cleanup and the relay
 
 The executable model of `docs/spec/sync/keys.yaml` (Added, Generation, Anchored, Appended) and
-`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 5 states removal (L08 as amended by the
-owner's B5 ruling, R8, L12; review 4, B5, N3, N4).
+`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 6 states removal: L08 as the owner's
+ruling of 2026-12-06 simplified it (a held delete withholds at once; the re-key waits for the
+deployment's order; no provisional generation), R8 and L12.
 
-* **Withheld** (`removal_withheld`, `writer_carries`): a frame names at most two frames and nothing
-  waits on them; it carries every membership delete its author holds unordered, the remover's with
-  the provisional's wraps and every later carrier's as its digest alone; a relayer streams a delete
-  before the first frame carrying it to an end (named before namer), and crosses no frame to an
-  account a delete it holds removed. Then no honest end ever delivers to a removed account a frame
-  written after the delete reached its author, in any interleaving, over any relay path, offline,
-  and an end that received any frame carrying a delete carries it in every frame it writes after,
-  so a write derived from a frame cannot carry its value to the removed member.
-* **The end's own generation** (`coalition_excludes`, `intersection_excludes`): an end holding two
-  or more unordered deletes seals under a provisional generation of its own, wrapped only to the
-  members every one of those deletes keeps; no coalition of the accounts they removed derives it,
-  whatever wraps of other provisional generations each holds. Revision 4's HKDF merge was open to
-  two removed accounts pooling their wraps (review 4, B5; `arch/rooms5-probe.lean`).
-* **No loss at the fold** (`fold_no_loss`): every member that holds a provisional generation lists
-  it in the `prev` of the next ordered `Key` it appends, so a member the newest ordered `Key` wraps
-  opens every value sealed under any provisional generation some member listed (review 4, N4: not
-  only its drawer).
+* **Withheld, unordered** (`removal_withheld`, `writer_carries`): a frame names at most two frames
+  and nothing waits on them; it carries every membership delete its author holds that its anchor's
+  log does not order, the remover's whole and every later carrier's as its digest alone; a relayer
+  streams a delete before the first frame carrying it to an end (named before namer), and crosses
+  no frame to an account a delete it holds removed.
+* **Withheld, ordered** (`ordered_withheld`, `writes_withheld`; review 5, N7): once the log an
+  author holds orders a `Remove`, its frames stop carrying the delete and their anchor does: a
+  relayer streams the log to a frame's anchor before the frame, and crosses no frame to an account
+  the log it holds removed. So in every reachable network, over any relay path and in any order, a
+  removed account receives no frame written after its removal reached the frame's author, by a
+  delete or by the log, save its own.
+* **The re-key** (`removed_excluded`, `newest_opens`): the deployment orders a `Remove` and its
+  `Key`, wrapped to the remaining members and naming the generation it replaces as its one `prev`;
+  no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
+  generations each holds, and a member the newest `Key` wraps opens every earlier one.
 * **Keyless cleanup** (`backdated_refused`, `r3_keyless_stands`).
 * **Unlisted** (`unlisted_while_removed`, `relisted`).
 -/
@@ -32,12 +31,14 @@ namespace RoomRemove
 /-! ## Withholding -/
 
 /-- A room frame: its author's account, the frames it names (at most two, never waited on), the
-membership deletes it carries, and the account a membership delete in it removes, if any. -/
+membership deletes it carries, the account a membership delete in it removes, if any, and its
+anchor, the length of the log of ordered removals its author held. -/
 structure Frame where
   author : Nat
   refs : List Nat
   dels : List Nat
   del : Option Nat
+  anchor : Nat
 
 structure Net where
   /-- Every frame written, by id. -/
@@ -45,29 +46,45 @@ structure Net where
   written : List Nat
   /-- The frames each account's end holds. -/
   held : Nat → List Nat
+  /-- The deployment's ordered `Remove`s: the account each removed, in order. -/
+  log : List Nat
+  /-- How far each account's end holds that log. -/
+  len : Nat → Nat
 
 def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun k' => if k' = k then v else f k'
 
-/-- The accounts an end's held deletes removed: rendered membership leaves them out. -/
-def removed (n : Net) (k : Nat) : Nat → Prop := fun a => ∃ f ∈ n.held k, (n.frame f).del = some a
+/-- The accounts an end leaves out of its rendered membership: those a delete it holds removed, and
+those the log it holds removed. -/
+def removed (n : Net) (k : Nat) : Nat → Prop :=
+  fun a => (∃ f ∈ n.held k, (n.frame f).del = some a) ∨ a ∈ n.log.take (n.len k)
 
-/-- The membership deletes an end holds: "took" is "received" (review 4, N3). -/
-def deletesOf (n : Net) (k : Nat) : List Nat := (n.held k).filter fun g => (n.frame g).del.isSome
+/-- The membership deletes an end carries: those it holds ("took" is "received", review 4, N3)
+whose removal the log it holds does not order. -/
+def deletesOf (n : Net) (k : Nat) : List Nat :=
+  (n.held k).filter fun g => match (n.frame g).del with
+    | some a => !(n.log.take (n.len k)).contains a
+    | none => false
 
 inductive Step : Net → Net → Prop where
-  /-- An end writes a frame naming any frames, waiting on none, and carrying every delete it
-  holds. -/
+  /-- An end writes a frame naming any frames, waiting on none, carrying every unordered delete it
+  holds, anchored at the log it holds. -/
   | write (n : Net) (k f : Nat) (refs : List Nat) (d : Option Nat) (hf : f ∉ n.written) :
-      Step n ⟨upd n.frame f ⟨k, refs, deletesOf n k, d⟩, f :: n.written, upd n.held k (f :: n.held k)⟩
+      Step n { n with frame := upd n.frame f ⟨k, refs, deletesOf n k, d, n.len k⟩,
+                      written := f :: n.written, held := upd n.held k (f :: n.held k) }
   /-- An honest end relays a frame it holds to an account its rendered membership holds, having
-  streamed it each delete the frame carries first (named before namer); what the frame names is
-  never waited on. -/
+  streamed it each delete the frame carries and the log to the frame's anchor first (named before
+  namer); what the frame names is never waited on. -/
   | send (n : Net) (j k f : Nat) (hj : f ∈ n.held j) (hk : ¬ removed n j k)
-      (hd : ∀ d ∈ (n.frame f).dels, d ∈ n.held k) :
+      (hd : ∀ d ∈ (n.frame f).dels, d ∈ n.held k) (ha : (n.frame f).anchor ≤ n.len k) :
       Step n { n with held := upd n.held k (f :: n.held k) }
+  /-- The deployment orders a `Remove`. -/
+  | order (n : Net) (a : Nat) : Step n { n with log := n.log ++ [a] }
+  /-- An end takes the log's next entry, from the deployment or a link. -/
+  | learn (n : Net) (k : Nat) (h : n.len k < n.log.length) :
+      Step n { n with len := upd n.len k (n.len k + 1) }
 
 inductive Reach : Net → Prop where
-  | init : Reach ⟨fun _ => ⟨0, [], [], none⟩, [], fun _ => []⟩
+  | init : Reach ⟨fun _ => ⟨0, [], [], none, 0⟩, [], fun _ => [], [], fun _ => 0⟩
   | step {n m : Net} : Reach n → Step n m → Reach m
 
 structure Inv (n : Net) : Prop where
@@ -75,6 +92,9 @@ structure Inv (n : Net) : Prop where
   closed : ∀ k f, f ∈ n.held k → ∀ d ∈ (n.frame f).dels, d ∈ n.held k
   deletes : ∀ k f, f ∈ n.held k → ∀ d ∈ (n.frame f).dels, (n.frame d).del.isSome
   self : ∀ k f, f ∈ n.held k → (n.frame f).del = some k → (n.frame f).author = k
+  anchor_le : ∀ k f, f ∈ n.held k → (n.frame f).anchor ≤ n.len k
+  len_le : ∀ k, n.len k ≤ n.log.length
+  ordered : ∀ k f, f ∈ n.held k → k ∈ n.log.take (n.frame f).anchor → (n.frame f).author = k
 
 theorem mem_held_upd {h : Nat → List Nat} {k k' f x : Nat} :
     x ∈ upd h k (f :: h k) k' ↔ (k' = k ∧ x = f) ∨ x ∈ h k' := by
@@ -86,9 +106,23 @@ theorem mem_held_upd {h : Nat → List Nat} {k k' f x : Nat} :
 theorem frame_upd {fr : Nat → Frame} {f g : Nat} {v : Frame} :
     upd fr f v g = if g = f then v else fr g := rfl
 
+theorem take_mono {l : List Nat} {m n a : Nat} (h : m ≤ n) (ha : a ∈ l.take m) : a ∈ l.take n := by
+  have : l.take m = (l.take n).take m := by rw [List.take_take, Nat.min_eq_left h]
+  rw [this] at ha
+  exact List.mem_of_mem_take ha
+
+theorem take_append_le {l : List Nat} {m a : Nat} (h : m ≤ l.length) :
+    (l ++ [a]).take m = l.take m := List.take_append_of_le_length h
+
+theorem dels_some {n : Net} {k d : Nat} (h : d ∈ deletesOf n k) : (n.frame d).del.isSome := by
+  have := (List.mem_filter.1 h).2
+  revert this
+  cases (n.frame d).del <;> simp
+
 theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
   induction h with
   | init => exact ⟨fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ _ h => by simp at h,
+      fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ => Nat.le_refl _,
       fun _ _ h => by simp at h⟩
   | @step n m _ hs ih =>
     cases hs with
@@ -96,7 +130,7 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
       have hold : ∀ k' g, g ∈ n.held k' → g ≠ f := fun k' g hg he =>
         hf (he ▸ ih.held_written _ _ hg)
       refine ⟨fun k' g hg => ?_, fun k' g hg d' hd' => ?_, fun k' g hg d' hd' => ?_,
-        fun k' g hg hdel => ?_⟩
+        fun k' g hg hdel => ?_, fun k' g hg => ?_, ih.len_le, fun k' g hg hk => ?_⟩
       · dsimp only at hg ⊢
         rcases mem_held_upd.mp hg with ⟨_, rfl⟩ | hg
         · exact List.mem_cons_self
@@ -111,10 +145,9 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
       · dsimp only at hg hd' ⊢
         rw [frame_upd] at hd' ⊢
         rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · simp only [↓reduceIte, deletesOf] at hd'
-          have hm := List.mem_filter.1 hd'
-          simp only [hold _ _ hm.1, ↓reduceIte]
-          exact hm.2
+        · simp only [↓reduceIte] at hd'
+          simp only [hold _ _ (List.mem_filter.1 hd').1, ↓reduceIte]
+          exact dels_some hd'
         · simp only [hold _ _ hg, ↓reduceIte] at hd'
           simp only [hold _ _ (ih.closed _ _ hg d' hd'), ↓reduceIte]
           exact ih.deletes _ _ hg d' hd'
@@ -124,9 +157,19 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
         · simp only [↓reduceIte]
         · simp only [hold _ _ hg, ↓reduceIte] at hdel ⊢
           exact ih.self _ _ hg hdel
-    | send j k f hj hk hd =>
+      · dsimp only at hg ⊢
+        rw [frame_upd]
+        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
+        · simp
+        · simp only [hold _ _ hg, ↓reduceIte]; exact ih.anchor_le _ _ hg
+      · dsimp only at hg hk ⊢
+        rw [frame_upd] at hk ⊢
+        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
+        · simp
+        · simp only [hold _ _ hg, ↓reduceIte] at hk ⊢; exact ih.ordered _ _ hg hk
+    | send j k f hj hk hd ha =>
       refine ⟨fun k' g hg => ?_, fun k' g hg d' hd' => ?_, fun k' g hg d' hd' => ?_,
-        fun k' g hg hdel => ?_⟩
+        fun k' g hg hdel => ?_, fun k' g hg => ?_, ih.len_le, fun k' g hg hk' => ?_⟩
       · dsimp only at hg ⊢
         rcases mem_held_upd.mp hg with ⟨_, rfl⟩ | hg
         · exact ih.held_written _ _ hj
@@ -141,8 +184,33 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
         · exact ih.deletes _ _ hg d' hd'
       · dsimp only at hg hdel ⊢
         rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · exact absurd ⟨g, hj, hdel⟩ hk
+        · exact absurd (Or.inl ⟨g, hj, hdel⟩) hk
         · exact ih.self _ _ hg hdel
+      · dsimp only at hg ⊢
+        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
+        · exact ha
+        · exact ih.anchor_le _ _ hg
+      · dsimp only at hg hk' ⊢
+        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
+        · exact absurd (Or.inr (take_mono (ih.anchor_le _ _ hj) hk')) hk
+        · exact ih.ordered _ _ hg hk'
+    | order a =>
+      refine ⟨ih.held_written, ih.closed, ih.deletes, ih.self, ih.anchor_le,
+        fun k => Nat.le_trans (ih.len_le k) (by simp), fun k g hg hk => ?_⟩
+      dsimp only at hg hk ⊢
+      rw [take_append_le (Nat.le_trans (ih.anchor_le _ _ hg) (ih.len_le k))] at hk
+      exact ih.ordered _ _ hg hk
+    | learn k hl =>
+      refine ⟨ih.held_written, ih.closed, ih.deletes, ih.self, fun k' g hg => ?_, fun k' => ?_,
+        ih.ordered⟩
+      · dsimp only [upd]
+        split
+        · subst_vars; exact Nat.le_succ_of_le (ih.anchor_le _ _ hg)
+        · exact ih.anchor_le _ _ hg
+      · dsimp only [upd]
+        split
+        · subst_vars; exact hl
+        · exact ih.len_le k'
 
 /-- **Removal withheld** (L08). In every reachable network, an account's end holds no frame
 carrying a delete of that account, unless it wrote that delete itself: no honest end, over any
@@ -152,121 +220,81 @@ theorem removal_withheld {n : Net} (h : Reach n) {r f d : Nat} (hf : f ∈ n.hel
     (hd : d ∈ (n.frame f).dels) (hdel : (n.frame d).del = some r) : (n.frame d).author = r :=
   (reach_inv h).self r d ((reach_inv h).closed r f hf d hd) hdel
 
+/-- **Ordered withheld** (review 5, N7). In every reachable network, an account's end holds no
+frame anchored past the log entry that removed it, save its own: once the deployment orders a
+`Remove`, the anchor carries what the delete carried, for a relayer streams the log to a frame's
+anchor first and crosses nothing to an account its log removed. -/
+theorem ordered_withheld {n : Net} (h : Reach n) {r f : Nat} (hf : f ∈ n.held r)
+    (ho : r ∈ n.log.take (n.frame f).anchor) : (n.frame f).author = r :=
+  (reach_inv h).ordered r f hf ho
+
+/-- **Writes withheld.** A delete an end holds rides its next frame or is ordered in the log the
+frame is anchored at: either way `removal_withheld` or `ordered_withheld` keeps that frame from the
+removed account. -/
+theorem writes_withheld (n : Net) {k d r : Nat} (hd : d ∈ n.held k) (hdel : (n.frame d).del = some r) :
+    d ∈ deletesOf n k ∨ r ∈ n.log.take (n.len k) := by
+  by_cases ho : r ∈ n.log.take (n.len k)
+  · exact Or.inr ho
+  · left
+    refine List.mem_filter.2 ⟨hd, ?_⟩
+    rw [hdel]
+    simpa using ho
+
 /-- **Writer carries** (review 4, N3). An end that holds any frame carrying a delete holds the
-delete, so every frame it writes after carries it: a write derived from a frame written after a
-removal is withheld from the removed member as that frame is. -/
+delete, so every frame it writes after carries it until the log it holds orders it: a write derived
+from a frame written after a removal is withheld from the removed member as that frame is. -/
 theorem writer_carries {n : Net} (h : Reach n) {k f d : Nat} (hf : f ∈ n.held k)
-    (hd : d ∈ (n.frame f).dels) : d ∈ deletesOf n k :=
-  List.mem_filter.2 ⟨(reach_inv h).closed k f hf d hd, (reach_inv h).deletes k f hf d hd⟩
+    (hd : d ∈ (n.frame f).dels) :
+    d ∈ deletesOf n k ∨ ∃ r, (n.frame d).del = some r ∧ r ∈ n.log.take (n.len k) := by
+  have hk := (reach_inv h).closed k f hf d hd
+  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.1 ((reach_inv h).deletes k f hf d hd)
+  rcases writes_withheld n hk hr with h1 | h1
+  · exact Or.inl h1
+  · exact Or.inr ⟨r, hr, h1⟩
 
-/-! ## The end's own provisional generation -/
+/-! ## The re-key at the deployment's order -/
 
-/-- The terms of a removal's keys. -/
+/-- The terms of a removal's keys: an account's own secret, an ordered `Key`'s generation, its wrap
+to an account, and its one `prev`, the generation it replaces sealed under it. -/
 inductive K where
   | acct (a : Nat)
-  /-- A provisional generation secret: a remover's, or an end's own over two or more deletes. -/
-  | prov (p : Nat)
-  /-- Provisional secret `p` wrapped to account `a`. -/
-  | wrap (a p : Nat)
-  /-- An ordered `Key`'s generation. -/
   | key (g : Nat)
   | wrapK (a g : Nat)
-  /-- An older generation listed in ordered `Key` `g`'s `prev`, sealed under `g`. -/
   | prevK (g g' : Nat)
-  /-- A provisional secret listed under ordered `Key` `g`, sealed under `g`. -/
-  | prevP (g p : Nat)
 deriving DecidableEq
 
 inductive Derives (C : List K) : K → Prop where
   | known {t : K} : t ∈ C → Derives C t
-  | open {a p : Nat} : Derives C (.wrap a p) → Derives C (.acct a) → Derives C (.prov p)
   | openK {a g : Nat} : Derives C (.wrapK a g) → Derives C (.acct a) → Derives C (.key g)
   | chain {g g' : Nat} : Derives C (.prevK g g') → Derives C (.key g) → Derives C (.key g')
-  | listed {g p : Nat} : Derives C (.prevP g p) → Derives C (.key g) → Derives C (.prov p)
 
-/-- **Coalition excludes** (B5). Any set `R` of accounts, holding every wrap and listing anyone was
-sent of other secrets, derives no secret `q` that was wrapped to none of them and that no
-generation they hold (`G`: those wrapped to one of them and every one they link back to) lists. -/
-theorem coalition_excludes {C : List K} {R : Nat → Prop} {q : Nat} (G : Nat → Prop)
-    (hacct : ∀ a, K.acct a ∈ C → R a) (hw : ∀ a, R a → K.wrap a q ∉ C)
-    (hG0 : ∀ a g, R a → K.wrapK a g ∈ C → G g) (hGc : ∀ g g', G g → K.prevK g g' ∈ C → G g')
-    (hk : ∀ g, G g → K.prevP g q ∉ C)
-    (hsec : ∀ t ∈ C, (∀ p, t ≠ .prov p) ∧ (∀ g, t ≠ .key g)) :
-    ¬ Derives C (.prov q) := by
-  have key : ∀ t, Derives C t → t ≠ .prov q ∧ (∀ g, t = .key g → G g) ∧
-      (∀ a, t = .acct a → R a) := by
+/-- **Removed excluded.** Any set `R` of accounts, holding every wrap and `prev` anyone was sent,
+derives only generations in `G`: those wrapped to one of them and every one those link back to. So
+a generation the deployment keyed past their removal, wrapped to the remaining members alone and
+linking back only to earlier ones, is out of their reach, however many of them pool what they hold
+(review 4, B5; review 5, N9: the ordered `Key`s and their `prev` in the context). -/
+theorem removed_excluded {C : List K} {R : Nat → Prop} (G : Nat → Prop) {q : Nat}
+    (hacct : ∀ a, K.acct a ∈ C → R a) (hG0 : ∀ a g, R a → K.wrapK a g ∈ C → G g)
+    (hGc : ∀ g g', G g → K.prevK g g' ∈ C → G g') (hq : ¬ G q)
+    (hsec : ∀ g, K.key g ∉ C) : ¬ Derives C (.key q) := by
+  have key : ∀ t, Derives C t → (∀ g, t = .key g → G g) ∧ (∀ a, t = .acct a → R a) := by
     intro t h
     induction h with
-    | known h =>
-      refine ⟨fun he => (hsec _ h).1 q he, fun g he => absurd he ((hsec _ h).2 g),
-        fun a he => hacct a (he ▸ h)⟩
-    | @«open» a p hwp _ _ ih2 =>
-      refine ⟨fun he => ?_, by simp, by simp⟩
-      cases he
-      have ha := ih2.2.2 a rfl
-      cases hwp with
-      | known h => exact hw a ha h
+    | known h => exact ⟨fun g he => absurd (he ▸ h) (hsec g), fun a he => hacct a (he ▸ h)⟩
     | @openK a g hwk _ _ ih2 =>
-      refine ⟨by simp, fun g' he => ?_, by simp⟩
+      refine ⟨fun g' he => ?_, by simp⟩
       cases he
-      have ha := ih2.2.2 a rfl
       cases hwk with
-      | known h => exact hG0 a g ha h
+      | known h => exact hG0 a g (ih2.2 a rfl) h
     | @chain g g' hp _ _ ih2 =>
-      refine ⟨by simp, fun g'' he => ?_, by simp⟩
+      refine ⟨fun g'' he => ?_, by simp⟩
       cases he
       cases hp with
-      | known h => exact hGc g _ (ih2.2.1 g rfl) h
-    | @listed g p hp _ _ ih2 =>
-      refine ⟨fun he => ?_, by simp, by simp⟩
-      cases he
-      have hwk := ih2.2.1 g rfl
-      cases hp with
-      | known h => exact hk g hwk h
+      | known h => exact hGc g _ (ih2.1 g rfl) h
   intro h
-  exact (key _ h).1 rfl
+  exact hq ((key _ h).1 q rfl)
 
-/-- The wraps of an end's own provisional generation: one to each member none of the deletes it
-holds removed (keys.yaml, Added). -/
-def wrapsOf (members removed : List Nat) (q : Nat) : List K :=
-  (members.filter (· ∉ removed)).map (K.wrap · q)
-
-/-- **Intersection excludes** (B5). An end holding deletes that removed `removed` seals under its
-own `q`, wrapped to the members those deletes keep. No coalition of removed accounts derives it,
-even holding every wrap of every other provisional generation (each remover's, wrapped to members
-its remover knew, the other removed accounts among them). -/
-theorem intersection_excludes (members removed coalition : List Nat) (q : Nat) (others : List K)
-    (hc : ∀ a ∈ coalition, a ∈ removed) (ho : ∀ t ∈ others, ∃ a p, t = .wrap a p ∧ p ≠ q) :
-    ¬ Derives (coalition.map K.acct ++ others ++ wrapsOf members removed q) (.prov q) := by
-  apply coalition_excludes (R := fun a => a ∈ removed) (fun _ => False)
-  · intro a ha
-    simp only [List.mem_append, List.mem_map, wrapsOf] at ha
-    rcases ha with (⟨b, hb, he⟩ | ha) | ⟨b, _, he⟩
-    · injection he with he; rw [← he]; exact hc b hb
-    · obtain ⟨a', p, he, _⟩ := ho _ ha; cases he
-    · cases he
-  · intro a ha hm
-    simp only [List.mem_append, List.mem_map, wrapsOf, List.mem_filter] at hm
-    rcases hm with (⟨b, _, he⟩ | hm) | ⟨b, ⟨_, hb⟩, he⟩
-    · cases he
-    · obtain ⟨a', p, he, hp⟩ := ho _ hm; cases he; exact hp rfl
-    · injection he with he1 he2; rw [← he1] at ha; simp at hb; exact hb ha
-  · intro a g _ hm
-    simp only [List.mem_append, List.mem_map, wrapsOf] at hm
-    rcases hm with (⟨b, _, he⟩ | hm) | ⟨b, _, he⟩
-    · cases he
-    · obtain ⟨a', p, he, _⟩ := ho _ hm; cases he
-    · cases he
-  · intro _ _ h; exact h.elim
-  · intro _ h; exact h.elim
-  · intro t ht
-    simp only [List.mem_append, List.mem_map, wrapsOf] at ht
-    rcases ht with (⟨b, _, rfl⟩ | ht) | ⟨b, _, rfl⟩
-    · exact ⟨by simp, by simp⟩
-    · obtain ⟨a', p, rfl, _⟩ := ho _ ht; exact ⟨by simp, by simp⟩
-    · exact ⟨by simp, by simp⟩
-
-/-- Generations reachable from `g` through `prev` links the ordered `Key`s carry. -/
+/-- Generations reachable from `g` through the `prev` links the ordered `Key`s carry. -/
 inductive Chain (C : List K) : Nat → Nat → Prop where
   | refl (g : Nat) : Chain C g g
   | step {g g' g'' : Nat} : K.prevK g g' ∈ C → Chain C g' g'' → Chain C g g''
@@ -277,30 +305,15 @@ theorem chain_trans {C : List K} {a b c : Nat} (h1 : Chain C a b) (h2 : Chain C 
   | refl => exact h2
   | step hp _ ih => exact .step hp (ih h2)
 
-theorem chain_key {C : List K} {g g' : Nat} (hc : Chain C g g') (hk : Derives C (.key g)) :
-    Derives C (.key g') := by
+/-- **Newest opens.** A member the newest ordered `Key` wraps opens every generation it links back
+to: one wrap of the newest opens the whole history, as before L08. -/
+theorem newest_opens {C : List K} {a g g' : Nat} (hw : K.wrapK a g ∈ C) (ha : K.acct a ∈ C)
+    (hc : Chain C g g') : Derives C (.key g') := by
+  have hk : Derives C (.key g) := .openK (.known hw) (.known ha)
+  clear hw ha
   induction hc with
   | refl => exact hk
   | step hp _ ih => exact ih (.chain (.known hp) hk)
-
-/-- The listing rule (review 4, N4): a member that holds provisional secret `p` and appends ordered
-generation `g` lists `p` in `g`'s `prev`, unless a `Key` `g` links back to already lists it. -/
-def Lists (C : List K) (holds took : Nat → Nat → Prop) : Prop :=
-  ∀ m p g, holds m p → took m g → ∃ g0, Chain C g g0 ∧ K.prevP g0 p ∈ C
-
-/-- **No loss at the fold** (L08, N4). A member the newest ordered `Key` wraps opens every
-provisional secret some member held as it took an ordered generation the newest links back to:
-its drawer, a member it was wrapped to, or an end that drew its own. Only a secret every holder of
-which left before taking an ordered `Key` is lost, to newcomers alone (residual 6). -/
-theorem fold_no_loss {C : List K} {a g : Nat} {S : List Nat} {holds took : Nat → Nat → Prop}
-    (hw : K.wrapK a g ∈ C) (ha : K.acct a ∈ C) (hL : Lists C holds took)
-    (hS : ∀ p ∈ S, ∃ m g', holds m p ∧ took m g' ∧ Chain C g g') :
-    ∀ p ∈ S, Derives C (.prov p) := by
-  have hk : Derives C (.key g) := .openK (.known hw) (.known ha)
-  intro p hp
-  obtain ⟨m, g', hh, ht, hc⟩ := hS p hp
-  obtain ⟨g0, hc0, hpp⟩ := hL m p g' hh ht
-  exact .listed (.known hpp) (chain_key (chain_trans hc hc0) hk)
 
 /-! ## The keyless cleanup (R8) -/
 

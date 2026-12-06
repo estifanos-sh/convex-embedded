@@ -31,10 +31,13 @@ Superseded:
     its claim's header is admitted as any record and its claimant's header is a proof
     (sync/peers.yaml, Checked). Admission reads no room rank: the deployment decides from two facts
     it observed itself, the claim it verified and this record's own run. A room record a row's move
-    overtook, whose write carries an envelope sealed to a keyring other than the one the row's
-    audience roots at its admission, is refused likewise, `EMBEDDED_REJECTED` with `data.reason`
-    `moved`, whole, kept as a `rejected` revision, so no envelope of the old audience stays on a row
-    of the new one (fields/sealed.yaml, Audience; sync/peers.yaml, Departed).
+    overtook, whose write carries an envelope sealed to a keyring other than the one the audience
+    its own run leaves the row in roots, is refused likewise, `EMBEDDED_REJECTED` with
+    `data.reason` `moved`, whole, kept as a `rejected` revision, so no envelope of the old audience
+    stays on a row of the new one; and so is a move whose envelope swap names, for a sealed field,
+    the digest of an old envelope the row no longer holds at its admission, an edit sealed to the
+    old audience having committed after the mover read the row, so no swap reverts that edit
+    blindly, as Convex keeps it (fields/sealed.yaml, Audience; sync/peers.yaml, Departed).
   from:
     [
       Verdict,
