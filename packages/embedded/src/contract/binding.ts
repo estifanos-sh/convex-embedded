@@ -830,13 +830,19 @@ export const BINDING_DECLARATION = {
         // The host's secret slots, each `name`d (docs/spec/sync/keys.yaml, Slot, Recovery): `slot`
         // reads one, answered `slotted`; `fill` writes the 32-byte secret `secret` to a slot that
         // held none, answered `filled`, released last in its turn, whose reply its host wipes once
-        // read; `empty` removes one, answered `emptied`, an absent slot empty already; `keyed`,
-        // the Ed25519 public `key` of the partition the store stands in once it holds it, none
-        // while it holds none.
-        slot: { op: "u32", name: "str" },
-        fill: { op: "u32", name: "str", secret: "bytes" },
-        empty: { op: "u32", name: "str" },
+        // read; `empty` removes one, answered `emptied`, an absent slot empty already; `synced`,
+        // a `recovery` slot, which a host with an end-to-end encrypted credential sync keeps
+        // there, every other slot on this device alone; `keyed`, the Ed25519 public `key` of the
+        // partition the store stands in once it holds it, none while it holds none.
+        slot: { op: "u32", name: "str", synced: "bool" },
+        fill: { op: "u32", name: "str", secret: "bytes", synced: "bool" },
+        empty: { op: "u32", name: "str", synced: "bool" },
         keyed: { key: "bytes?" },
+        // The link `<url>#<text>` an invite this device minted owes its share once the log
+        // orders it (docs/spec/sync/keys.yaml, Invited): the platform's share sheet, or, with none,
+        // the host's own event; answered nothing. `token` is the one its `keys.invite` call
+        // answers, so only the client that made that call presents it.
+        share: { link: "str", token: "str" },
         // A session's endpoint and links (docs/spec/sync/peers.yaml, Members, Dialed, Link):
         // \`listen\` opens the host's endpoint under the key \`keyed\` named, speaking wire contract
         // \`contract\` and schema \`schema\` (Gated), and \`unlisten\` closes it, each answered with

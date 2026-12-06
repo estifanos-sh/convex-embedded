@@ -33,6 +33,7 @@ export type Op =
       recipient: Uint8Array;
       invite: Uint8Array;
       proof: Uint8Array;
+      inviter: Anchor;
     }
   | { op: "anchor" };
 export interface Anchor {
@@ -233,6 +234,7 @@ export function writeOp(out: Writer, value: Op): void {
       out.raw(value.recipient);
       out.raw(value.invite);
       out.raw(value.proof);
+      writeAnchor(out, value.inviter);
       return;
     case "anchor":
       out.u32(13);
@@ -349,12 +351,14 @@ export function readOp(input: Reader): Op {
       const $recipient = input.take(32);
       const $invite = input.take(32);
       const $proof = input.take(64);
+      const $inviter = readAnchor(input);
       const result: Extract<Op, { op: "invited" }> = {
         op: "invited",
         member: $member,
         recipient: $recipient,
         invite: $invite,
         proof: $proof,
+        inviter: $inviter,
       };
       return result;
     }

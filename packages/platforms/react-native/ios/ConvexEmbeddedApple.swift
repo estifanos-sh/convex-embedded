@@ -238,11 +238,12 @@ public final class ConvexEmbeddedApple: NSObject {
   /// Keychain item `Slot.swift` reads, in the access group `group` when one is given. The seed is
   /// lent to `done` for the call, then wiped.
   @objc public func slotRead(
-    _ store: String, name: String, group: String?, done: @escaping (String?, NSMutableData?) -> Void
+    _ store: String, name: String, synced: Bool, group: String?,
+    done: @escaping (String?, NSMutableData?) -> Void
   ) {
     Self.storeQueue.async {
       do {
-        guard let secret = try Slot(group: group).read(name) else { return done(nil, nil) }
+        guard let secret = try Slot(group: group, synced: synced).read(name) else { return done(nil, nil) }
         let lent = NSMutableData(bytes: secret, length: secret.count)
         Slot.wipe(secret)
         done(nil, lent)
@@ -270,7 +271,7 @@ public final class ConvexEmbeddedApple: NSObject {
   /// Writes `secret` to the empty slot `name` in the access group `group` when one is given,
   /// wiping `secret` and the copy made of it once written.
   @objc public func slotFill(
-    _ store: String, name: String, group: String?, secret: NSMutableData,
+    _ store: String, name: String, synced: Bool, group: String?, secret: NSMutableData,
     done: @escaping (String?) -> Void
   ) {
     Self.storeQueue.async {
@@ -278,7 +279,7 @@ public final class ConvexEmbeddedApple: NSObject {
       secret.resetBytes(in: NSRange(location: 0, length: secret.length))
       defer { Slot.wipe(bytes) }
       do {
-        try Slot(group: group).fill(name, bytes)
+        try Slot(group: group, synced: synced).fill(name, bytes)
         done(nil)
       } catch {
         done(String(describing: error))
@@ -289,11 +290,11 @@ public final class ConvexEmbeddedApple: NSObject {
   /// Removes the slot `name` in the access group `group` when one is given, for a reset of its store
   /// or the core's `empty`; an absent slot is empty already.
   @objc public func slotEmpty(
-    _ store: String, name: String, group: String?, done: @escaping (String?) -> Void
+    _ store: String, name: String, synced: Bool, group: String?, done: @escaping (String?) -> Void
   ) {
     Self.storeQueue.async {
       do {
-        try Slot(group: group).empty(name)
+        try Slot(group: group, synced: synced).empty(name)
         done(nil)
       } catch {
         done(String(describing: error))

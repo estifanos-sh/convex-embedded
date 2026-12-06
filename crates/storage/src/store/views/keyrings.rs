@@ -15,7 +15,8 @@ impl Keyrings<'_> {
     /// Keeps what the device verified or signed since, in one commit: each log's entries after
     /// those the partition holds of it, every wrap and sender record, and the owes and unsent
     /// marks begun and ended, each pin taken, the pending deletes and membership rows begun and
-    /// ended, and the unanswered appends begun and answered.
+    /// ended, the unanswered appends begun and answered, the joins, link pins and owed anchors
+    /// begun and ended, and the device the keys are held under.
     pub fn keep(&self, principal: &str, kept: &KeyringsHeld) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -62,6 +63,36 @@ impl Keyrings<'_> {
                     }
                     for proposed in &kept.proposed {
                         keys.keyrings_proposed(principal, proposed);
+                    }
+                    for join in &kept.joins {
+                        keys.keyrings_join(principal, join);
+                    }
+                    for token in &kept.unjoined {
+                        keys.keyrings_unjoin(principal, token);
+                    }
+                    for link in &kept.links {
+                        keys.keyrings_link(principal, link);
+                    }
+                    for anchor in &kept.anchors {
+                        keys.keyrings_anchor(principal, anchor, true);
+                    }
+                    for anchor in &kept.anchored {
+                        keys.keyrings_anchor(principal, anchor, false);
+                    }
+                    if let Some(device) = &kept.device {
+                        keys.keyrings_device(principal, device);
+                    }
+                    if let Some(root) = &kept.confirmed {
+                        keys.keyrings_confirmed(principal, root);
+                    }
+                    for heal in &kept.heals {
+                        keys.keyrings_heal(principal, heal);
+                    }
+                    for healed in &kept.healed {
+                        keys.keyrings_healed(principal, healed);
+                    }
+                    if kept.predecessor.is_some() || kept.unpredecessor {
+                        keys.keyrings_predecessor(principal, kept.predecessor.as_ref());
                     }
                     Ok(())
                 })

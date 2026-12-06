@@ -6,7 +6,7 @@
 
 use seal::layout::{Entry, Kind, Op, Wrap};
 use seal::{Entropy, Fingerprint, Invitation};
-use storage::KeyringEntry;
+use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Moved};
@@ -17,13 +17,20 @@ pub(super) const JOIN: &str = "_embedded/keyrings:join";
 const ESCROW: &str = "_embedded/keyrings:escrow";
 
 /// What presents an invite's share on a host: the platform's share sheet carrying the link
-/// `<url>#<text>`, whose fragment no server receives (docs/spec/sync/keys.yaml, Invited).
+/// `<url>#<text>`, whose fragment no server receives, beside the token its call answers, by which
+/// the host finds the caller (docs/spec/sync/keys.yaml, Invited).
 pub trait Share {
-    fn share(&mut self, link: &str);
+    fn share(&mut self, link: &str, token: &str);
 }
 
-/// A join this device's `keys.unlock` of an invite's text filed, completed by its own `Invited`.
+/// A join this device's `keys.unlock` of an invite's text filed, completed by its own `Invited`,
+/// kept in the store until it is.
 pub(crate) struct Entering {
+    /// The text it was unlocked with, which the store keeps in its place.
+    text: String,
+    /// Whether it started this user over: a locked device's invite roots a fresh account first
+    /// (docs/spec/sync/keys.yaml, Unlock).
+    over: bool,
     invitation: Invitation,
     /// The inviter's root as the text names it: the log is admitted only when the `Invite` is
     /// signed by a device of a root it names.
@@ -174,12 +181,12 @@ impl Keys {
         }
         if let Some(held) = minted.as_ref() {
             if log.invite(&held.key).is_some() {
-                let link = format!("{url}#{}", held.invitation.text(&own));
-                self.shares.push(link);
-                return match held.invitation.token() {
-                    Ok(token) => Moved::Token(token),
-                    Err(_) => refused("EMBEDDED_INVARIANT", "an invite's token"),
+                let Ok(token) = held.invitation.token() else {
+                    return refused("EMBEDDED_INVARIANT", "an invite's token");
                 };
+                let link = format!("{url}#{}", held.invitation.text(&own));
+                self.shares.push((link, token.clone()));
+                return Moved::Token(token);
             }
             if self.proposals.contains_key(&held.appended) {
                 return Moved::Waits;
@@ -327,18 +334,17 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Unlock: an unlocked device's invite text files its join, the
-    /// call ending once the deployment keeps it; a locked device's starts its user over, which
-    /// this device refuses until it does.
+    /// call ending once the deployment keeps it; a locked device's starts its user over: a fresh
+    /// account rooted, then the join filed, the call ending once its `Invited` is ordered.
     pub(super) fn entering(
         &self,
+        text: &str,
         inviter: Fingerprint,
         invitation: Invitation,
     ) -> Result<Act, Moved> {
-        if !self.unlocked() {
-            return Err(refused(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "keys.unlock: an invite on a device that holds no keys of its account",
-            ));
+        let over = !self.unlocked();
+        if over && self.own_root().is_none() {
+            return Err(Moved::Waits);
         }
         let token = invitation.token().map_err(|_| {
             refused(
@@ -348,7 +354,10 @@ impl Keys {
         })?;
         Ok(Act::Enter {
             token,
+            over,
             started: Some(Box::new(Entering {
+                text: text.to_owned(),
+                over,
                 invitation,
                 inviter,
                 name: None,
@@ -367,24 +376,49 @@ impl Keys {
     /// The join act on the invite `token`: its escrow read answers the audience, whose log is
     /// admitted only holding that `Invite` signed by a device of the root the text names; the
     /// join is filed once, and the call ends when the deployment keeps it.
-    pub(super) fn enter(&mut self, token: &str, started: &mut Option<Box<Entering>>) -> Moved {
+    pub(super) fn enter(
+        &mut self,
+        token: &str,
+        over: bool,
+        started: &mut Option<Box<Entering>>,
+    ) -> Moved {
         if let Some(started) = started.take() {
+            self.unkept.joins.push(KeyringJoin {
+                token: token.to_owned(),
+                text: started.text.clone(),
+                over: started.over,
+                filed: false,
+            });
             self.entering.entry(token.to_owned()).or_insert(*started);
         }
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Moved::Waits;
-        };
+        if over && self.joined.remove(token) {
+            return Moved::Done;
+        }
         let Some(entering) = self.entering.get_mut(token) else {
             return refused("EMBEDDED_INVALID_ARGUMENT", "keys.unlock: a dead invite");
         };
         if let Some((code, message)) = entering.refused.take() {
-            self.entering.remove(token);
+            self.forget_join(token);
             return answered(&code, message);
         }
         if entering.filed {
-            return Moved::Done;
+            return if over { Moved::Waits } else { Moved::Done };
         }
-        if entering.filing.is_some() {
+        self.file(token)
+    }
+
+    /// Files the join `token`, once its escrow read answered the audience and the log holds the
+    /// `Invite` its text names live: from its call, or, for a join the store kept across a
+    /// restart, from the turn.
+    fn file(&mut self, token: &str) -> Moved {
+        let unlocked = self.unlocked();
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Moved::Waits;
+        };
+        let Some(entering) = self.entering.get_mut(token) else {
+            return Moved::Waits;
+        };
+        if entering.filing.is_some() || entering.filed || (entering.over && !unlocked) {
             return Moved::Waits;
         }
         let (Some(name), Some(invite)) = (entering.name.clone(), entering.invite) else {
@@ -420,8 +454,14 @@ impl Keys {
         if !log.invite_at(&invite).is_some_and(|(_, live)| live) {
             return self.dead(token, "keys.unlock: the invite is spent or voided");
         }
-        if let Some(inviter) = log.inviter(&invite).copied() {
-            self.links.insert(name, inviter);
+        if let Some(inviter) = log.inviter(&invite).copied()
+            && self.links.insert(name.clone(), inviter) != Some(inviter)
+        {
+            self.unkept.links.push(KeyringLink {
+                table: name.0,
+                row: name.1,
+                root: inviter,
+            });
         }
         let Ok(proof) = entering.invitation.prove(&invite, &own) else {
             return refused("EMBEDDED_INVARIANT", "keys.unlock: a join's proof");
@@ -439,8 +479,47 @@ impl Keys {
     }
 
     fn dead(&mut self, token: &str, message: &str) -> Moved {
-        self.entering.remove(token);
+        self.forget_join(token);
         refused("EMBEDDED_INVALID_ARGUMENT", message)
+    }
+
+    /// Lets the join `token` go, from the store too.
+    fn forget_join(&mut self, token: &str) {
+        if self.entering.remove(token).is_some() {
+            self.unkept.unjoined.push(token.to_owned());
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: a join the store kept, taken back at an open; one whose
+    /// text no longer decodes is let go.
+    pub(super) fn rejoin(&mut self, join: KeyringJoin) {
+        let Some((inviter, invitation)) = Invitation::decode(&join.text) else {
+            self.unkept.unjoined.push(join.token);
+            return;
+        };
+        self.entering.insert(
+            join.token,
+            Entering {
+                text: join.text,
+                over: join.over,
+                invitation,
+                inviter,
+                name: None,
+                root: None,
+                invite: None,
+                admitted: false,
+                escrow: None,
+                filing: None,
+                filed: join.filed,
+                completing: None,
+                refused: None,
+            },
+        );
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlock: whether a join this device holds starts its user over.
+    pub(super) fn starting_over(&self) -> bool {
+        self.entering.values().any(|entering| entering.over)
     }
 
     /// The escrow reads every join this device holds asks: answered with the audience before the
@@ -529,7 +608,15 @@ impl Keys {
         let entering = self.entering.get_mut(&token)?;
         entering.filing = None;
         match result {
-            Ok(_) => entering.filed = true,
+            Ok(_) => {
+                entering.filed = true;
+                self.unkept.joins.push(KeyringJoin {
+                    token,
+                    text: entering.text.clone(),
+                    over: entering.over,
+                    filed: true,
+                });
+            }
             Err(refusal) => {
                 entering.refused = Some((refusal.code.clone(), refusal.message.clone()));
             }
@@ -545,18 +632,40 @@ impl Keys {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
         };
+        let unfiled: Vec<String> = self
+            .entering
+            .iter()
+            .filter(|(_, entering)| !entering.filed && entering.filing.is_none())
+            .filter(|(_, entering)| entering.name.is_some() && entering.refused.is_none())
+            .map(|(token, _)| token.clone())
+            .collect();
+        let mut filed = false;
+        for token in unfiled {
+            if !matches!(&self.act, Some(Act::Enter { token: acting, .. }) if *acting == token) {
+                let before = self.appended;
+                drop(self.file(&token));
+                filed |= self.appended != before;
+            }
+        }
         let tokens: Vec<String> = self
             .entering
             .iter()
             .filter(|(_, entering)| entering.filed && entering.admitted)
             .map(|(token, _)| token.clone())
             .collect();
-        let mut moved = false;
+        let mut moved = filed;
         for token in tokens {
             match self.completion(entropy, &own, &token) {
                 Ok(Some(true)) => moved = true,
                 Ok(Some(false)) => {
-                    self.entering.remove(&token);
+                    if self
+                        .entering
+                        .get(&token)
+                        .is_some_and(|entering| entering.over)
+                    {
+                        self.joined.insert(token.clone());
+                    }
+                    self.forget_join(&token);
                     moved = true;
                 }
                 Ok(None) | Err(_) => {}
@@ -612,6 +721,12 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let public = *public;
         let anchor = self.position(own)?;
+        // docs/spec/sync/keys.yaml, Invited: the inviter's account log as this device holds it,
+        // which every verifier reads the invite's void at.
+        let inviter = log
+            .inviter(&invite)
+            .ok_or(seal::SealError::Malformed("an invite's signer"))?;
+        let inviter = self.position(inviter)?;
         let wraps = match (log.key(), entering.escrow.as_ref()) {
             (None, _) => Vec::new(),
             (Some(_), None) => return Ok(None),
@@ -639,6 +754,7 @@ impl Keys {
                 recipient: public,
                 invite,
                 proof,
+                inviter,
             }],
         )?;
         let id = self.propose_on(&name, (root, prev, held), &entries, bytes, wraps, |_| {})?;
@@ -665,8 +781,8 @@ impl Keys {
 
     /// Hands each link an invite owes its share to `host`.
     pub(crate) fn present(&mut self, host: &mut dyn Share) {
-        for link in self.shares.drain(..) {
-            host.share(&link);
+        for (link, token) in self.shares.drain(..) {
+            host.share(&link, &token);
         }
     }
 
@@ -700,9 +816,28 @@ impl Keys {
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };
-            if log.key().is_none() && log.rooted(named, own).is_ok() {
-                self.anchors.insert(name.clone());
+            // A keyless log admits nobody `rooted` reads, for that waits on a first `Key`: its
+            // members are the accounts it names.
+            let member = log.names(named)
+                && log
+                    .members()
+                    .any(|member| member.kind == Kind::Account && member.key == *own);
+            if log.key().is_none() && member && self.anchors.insert(name.clone()) {
+                self.unkept.anchors.push(KeyringAudience {
+                    table: name.0.clone(),
+                    row: name.1.clone(),
+                });
             }
+        }
+    }
+
+    /// An owed `Anchor{}` let go, from the store too.
+    fn unanchor(&mut self, name: &(String, String)) {
+        if self.anchors.remove(name) {
+            self.unkept.anchored.push(KeyringAudience {
+                table: name.0.clone(),
+                row: name.1.clone(),
+            });
         }
     }
 
@@ -722,7 +857,7 @@ impl Keys {
                 return moved;
             };
             let Some(audience) = self.audiences.get(&name) else {
-                self.anchors.remove(&name);
+                self.unanchor(&name);
                 continue;
             };
             let (Some(log), Some(root), Some(prev)) = (
@@ -733,7 +868,7 @@ impl Keys {
                 continue;
             };
             if log.key().is_some() || !audience.ring.settled(log.length()) {
-                self.anchors.remove(&name);
+                self.unanchor(&name);
                 continue;
             }
             let held = audience.ring.length();
@@ -753,7 +888,7 @@ impl Keys {
                 )
                 .is_ok()
             {
-                self.anchors.remove(&name);
+                self.unanchor(&name);
                 moved = true;
             }
         }

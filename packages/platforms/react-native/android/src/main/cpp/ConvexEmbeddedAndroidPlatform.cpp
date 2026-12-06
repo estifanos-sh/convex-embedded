@@ -274,31 +274,32 @@ class AndroidPlatform final : public Platform {
   }
 
   /// Android keeps no Keychain access group: `group` is iOS's alone.
-  void slotRead(const std::string &store, const std::string &name,
+  void slotRead(const std::string &store, const std::string &name, bool synced,
                 const std::optional<std::string> &, Slotted done) override {
     hand<Slotted>(std::move(done), [&](void *context, CemBuffer *error) {
-      return cem_android_slot_read(slice(store), slice(name), context, slotted, error);
+      return cem_android_slot_read(slice(store), slice(name), synced, context, slotted, error);
     });
   }
 
-  void slotFill(const std::string &store, const std::string &name,
+  void slotFill(const std::string &store, const std::string &name, bool synced,
                 const std::optional<std::string> &, const std::vector<uint8_t> &secret,
                 Done done) override {
     start([done](bool ok, std::optional<std::string> error,
                  double) { done(ok ? std::string() : error.value_or("")); },
           [&](void *context, CemBuffer *error) {
-            return cem_android_slot_fill(slice(store), slice(name),
+            return cem_android_slot_fill(slice(store), slice(name), synced,
                                          CemSlice{secret.data(), secret.size()}, context, settled,
                                          error);
           });
   }
 
-  void slotEmpty(const std::string &store, const std::string &name,
+  void slotEmpty(const std::string &store, const std::string &name, bool synced,
                  const std::optional<std::string> &, Done done) override {
     start([done](bool ok, std::optional<std::string> error,
                  double) { done(ok ? std::string() : error.value_or("")); },
           [&](void *context, CemBuffer *error) {
-            return cem_android_slot_empty(slice(store), slice(name), context, settled, error);
+            return cem_android_slot_empty(slice(store), slice(name), synced, context, settled,
+                                          error);
           });
   }
 

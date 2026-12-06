@@ -20,19 +20,32 @@ use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
 
-/// Whose slot a state is: the deployment's origin and the partition's key.
+/// Whose slot a state is: the deployment's origin, the partition's key, and the store's name
+/// relative to its container.
 struct Owner {
     deployment: String,
     key: String,
+    store: String,
 }
 
 impl Owner {
-    /// The slot's name: a digest of its kind, the deployment and the partition's key, so a
-    /// principal two deployments share holds a key in each, and every host can file it under any
-    /// name it stores.
-    fn name(&self, kind: &[u8]) -> String {
+    /// The device slot's name: a digest of its kind, the deployment, the partition's key and the
+    /// store's name, so a principal two deployments share holds a key in each and two stores never
+    /// share one, and every host can file it under any name it stores.
+    fn device(&self) -> String {
         let mut name = Hasher::new(Domain::SEAL_SLOT);
-        name.bytes(kind)
+        name.bytes(b"device")
+            .bytes(self.deployment.as_bytes())
+            .bytes(self.key.as_bytes())
+            .bytes(self.store.as_bytes());
+        Hex::encode(&name.finish())
+    }
+
+    /// The recovery slot's name, of no store, so the user's other devices find it where their
+    /// host syncs it (docs/spec/sync/keys.yaml, Slot).
+    fn recovery(&self) -> String {
+        let mut name = Hasher::new(Domain::SEAL_SLOT);
+        name.bytes(b"recovery")
             .bytes(self.deployment.as_bytes())
             .bytes(self.key.as_bytes());
         Hex::encode(&name.finish())
@@ -107,13 +120,6 @@ enum Recovery {
         root: Digest,
         code: Code,
     },
-    /// The shown code was typed back: its slot is emptied under `op`, and kept shown should the
-    /// host fail it.
-    Forgetting {
-        op: u32,
-        root: Digest,
-        code: Code,
-    },
     Absent {
         root: Digest,
     },
@@ -129,8 +135,6 @@ enum Recovery {
 /// What an `emptied` answer ended for the keys.
 pub(crate) enum Emptied {
     Nothing,
-    /// The shown recovery code's slot, or the failure that kept it.
-    Forgot(Option<String>),
     /// Both slots of a device that left its account, or the failure of one.
     Left(Result<(), String>),
 }
@@ -143,7 +147,6 @@ impl Recovery {
             | Self::Emptying { root, .. }
             | Self::Filling { root, .. }
             | Self::Held { root, .. }
-            | Self::Forgetting { root, .. }
             | Self::Absent { root }
             | Self::Failed { root } => Some(root),
         }
@@ -166,9 +169,20 @@ pub(crate) struct Slot {
     pub(crate) sealed: bool,
     /// The failure of either of a leaving device's two slots, answered once both did.
     failed_leaving: Option<String>,
+    /// The store's name relative to its container: the last component of the path it was opened
+    /// at, which an update or a reinstall that moves the container keeps.
+    store: String,
 }
 
 impl Slot {
+    /// The slots of the store opened at `path`.
+    pub(crate) fn new(path: &str) -> Self {
+        Self {
+            store: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// The store was started against the deployment at `origin`, whose slots it stands in from
     /// the end of this turn.
     pub(crate) fn deploy(&mut self, origin: String) {
@@ -205,11 +219,13 @@ impl Slot {
             let owner = Owner {
                 deployment: deployment.clone(),
                 key: store.identity().key(),
+                store: self.store.clone(),
             };
             self.op = self.op.wrapping_add(1);
             outbox.effect(&CoreEffect::Slot {
                 op: self.op,
-                name: owner.name(b"device"),
+                name: owner.device(),
+                synced: false,
             });
             self.state = State::Reading { op: self.op, owner };
             self.recovery = Recovery::Unread;
@@ -261,7 +277,7 @@ impl Slot {
                 self.op = self.op.wrapping_add(1);
                 self.state = State::Filling {
                     op: self.op,
-                    name: owner.name(b"device"),
+                    name: owner.device(),
                     owner,
                     seed: Seed::fresh(sealing),
                     owed: true,
@@ -310,13 +326,13 @@ impl Slot {
         let device = match &self.state {
             State::Filling {
                 name, owed: true, ..
-            } => 16 + name.len() + 32,
+            } => 17 + name.len() + 32,
             _ => 0,
         };
         let recovery = match &self.recovery {
             Recovery::Filling {
                 name, owed: true, ..
-            } => 16 + name.len() + 32,
+            } => 17 + name.len() + 32,
             _ => 0,
         };
         device + recovery
@@ -340,11 +356,12 @@ impl Slot {
             return None;
         }
         if self.recovery.root() != Some(root) {
-            let name = owner.name(b"recovery");
+            let name = owner.recovery();
             self.op = self.op.wrapping_add(1);
             outbox.effect(&CoreEffect::Slot {
                 op: self.op,
                 name: name.clone(),
+                synced: true,
             });
             self.recovery = Recovery::Reading {
                 op: self.op,
@@ -354,11 +371,11 @@ impl Slot {
             };
         }
         if mint && let Recovery::Absent { root } = self.recovery {
-            let name = owner.name(b"recovery");
+            let name = owner.recovery();
             self.recovery = self.mint(root, name, sealing);
         }
         match &self.recovery {
-            Recovery::Held { code, .. } | Recovery::Forgetting { code, .. } => Some(code),
+            Recovery::Held { code, .. } => Some(code),
             _ => None,
         }
     }
@@ -374,38 +391,18 @@ impl Slot {
         if held != root {
             return;
         }
-        let name = owner.name(b"recovery");
+        let name = owner.recovery();
         self.op = self.op.wrapping_add(1);
         outbox.effect(&CoreEffect::Empty {
             op: self.op,
             name: name.clone(),
+            synced: true,
         });
         self.recovery = Recovery::Emptying {
             op: self.op,
             root: *root,
             name,
             mint: true,
-        };
-    }
-
-    /// The shown code for `root`, typed back, emptied from its slot.
-    pub(crate) fn forget(&mut self, root: &Digest, outbox: &mut Outbox) {
-        let State::Held { owner, .. } = &self.state else {
-            return;
-        };
-        if !matches!(&self.recovery, Recovery::Held { root: held, .. } if held == root) {
-            return;
-        }
-        let name = owner.name(b"recovery");
-        let Recovery::Held { root, code } = std::mem::take(&mut self.recovery) else {
-            return;
-        };
-        self.op = self.op.wrapping_add(1);
-        outbox.effect(&CoreEffect::Empty { op: self.op, name });
-        self.recovery = Recovery::Forgetting {
-            op: self.op,
-            root,
-            code,
         };
     }
 
@@ -423,15 +420,19 @@ impl Slot {
             }
         };
         self.op = self.op.wrapping_add(1);
+        // docs/spec/sync/keys.yaml, Leave: the recovery slot is emptied only where its host syncs
+        // none, so a leaving device asks its own slot alone.
         outbox.effect(&CoreEffect::Empty {
             op: self.op,
-            name: owner.name(b"recovery"),
+            name: owner.recovery(),
+            synced: false,
         });
         self.recovery = Recovery::Leaving { op: self.op };
         self.op = self.op.wrapping_add(1);
         outbox.effect(&CoreEffect::Empty {
             op: self.op,
-            name: owner.name(b"device"),
+            name: owner.device(),
+            synced: false,
         });
         self.state = State::Leaving { op: self.op, owner };
     }
@@ -469,6 +470,7 @@ impl Slot {
                 outbox.effect(&CoreEffect::Empty {
                     op: self.op,
                     name: name.clone(),
+                    synced: true,
                 });
                 Recovery::Emptying {
                     op: self.op,
@@ -515,20 +517,6 @@ impl Slot {
             Recovery::Leaving { op: asked } if asked == op => {
                 self.recovery = Recovery::Unread;
                 self.left(failure, outbox)
-            }
-            Recovery::Forgetting {
-                op: asked,
-                root,
-                code,
-            } if asked == op => {
-                self.recovery = match &failure {
-                    None => {
-                        drop(code);
-                        Recovery::Absent { root }
-                    }
-                    Some(_) => Recovery::Held { root, code },
-                };
-                Emptied::Forgot(failure)
             }
             Recovery::Emptying {
                 op: asked,
@@ -595,6 +583,7 @@ impl Slot {
             op: *op,
             name: std::mem::take(name),
             secret: seed.bytes().to_vec(),
+            synced: false,
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {
@@ -622,6 +611,7 @@ impl Slot {
             op: *op,
             name: std::mem::take(name),
             secret,
+            synced: true,
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {

@@ -1,3 +1,4 @@
+import type { Invite } from "../storage/invite";
 import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
@@ -8,6 +9,7 @@ import {
 import type { KeysReport, Logged, Status } from "../storage/call";
 import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Facts, Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
@@ -127,6 +129,8 @@ export interface ConnectionFrame {
   /** The observed reports, framed alone and only while a reader observes them ({@link Observed}). */
   readonly peers?: Peers;
   readonly keys?: KeysReport;
+  /** An invite's share the core handed the host, framed once to every client ({@link Invited}). */
+  readonly invite?: Invite;
 }
 
 /** The frame that reports the local runtime failed with `error`. */

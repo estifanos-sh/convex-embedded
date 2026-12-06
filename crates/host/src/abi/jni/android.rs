@@ -887,6 +887,7 @@ pub unsafe extern "C" fn cem_android_unadvertise(handle: u64, error: *mut CemBuf
 pub unsafe extern "C" fn cem_android_slot_read(
     store: CemSlice,
     name: CemSlice,
+    synced: bool,
     context: *mut c_void,
     settled: CemAndroidSettled,
     error: *mut CemBuffer,
@@ -902,10 +903,11 @@ pub unsafe extern "C" fn cem_android_slot_read(
                 env.call_method(
                     &attached.platform,
                     jni_str!("slotRead"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZJ)V"),
                     &[
                         JValue::Object(&store),
                         JValue::Object(&name),
+                        JValue::Bool(synced),
                         JValue::Long(token),
                     ],
                 )?;
@@ -925,6 +927,7 @@ pub unsafe extern "C" fn cem_android_slot_read(
 pub unsafe extern "C" fn cem_android_slot_fill(
     store: CemSlice,
     name: CemSlice,
+    synced: bool,
     secret: CemSlice,
     context: *mut c_void,
     settled: CemAndroidSettled,
@@ -942,10 +945,11 @@ pub unsafe extern "C" fn cem_android_slot_fill(
                 env.call_method(
                     &attached.platform,
                     jni_str!("slotFill"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BJ)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z[BJ)V"),
                     &[
                         JValue::Object(&store),
                         JValue::Object(&name),
+                        JValue::Bool(synced),
                         JValue::Object(&secret),
                         JValue::Long(token),
                     ],
@@ -965,6 +969,7 @@ pub unsafe extern "C" fn cem_android_slot_fill(
 pub unsafe extern "C" fn cem_android_slot_empty(
     store: CemSlice,
     name: CemSlice,
+    synced: bool,
     context: *mut c_void,
     settled: CemAndroidSettled,
     error: *mut CemBuffer,
@@ -980,10 +985,11 @@ pub unsafe extern "C" fn cem_android_slot_empty(
                 env.call_method(
                     &attached.platform,
                     jni_str!("slotEmpty"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZJ)V"),
                     &[
                         JValue::Object(&store),
                         JValue::Object(&name),
+                        JValue::Bool(synced),
                         JValue::Long(token),
                     ],
                 )?;

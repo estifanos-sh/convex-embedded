@@ -1,3 +1,4 @@
+import type { Invite } from "./invite";
 import type { UserIdentity } from "convex/server";
 
 import type { Carried, Fate, KeysReport } from "./call";
@@ -20,6 +21,7 @@ import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Signal } from "../lib/signal";
 import type { Peers, Shared } from "./peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Decoder } from "./decoder";
 
 /**
@@ -61,6 +63,8 @@ export interface SessionSurface {
   observe(peers: boolean, keys: boolean): void;
   readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;
   readonly keys: Pick<Signal<KeysReport | undefined>, "get" | "subscribe">;
+  /** Each invite link the core hands the host's share ({@link Invited}). */
+  readonly invites: Pick<Signal<Invite | undefined>, "get" | "subscribe">;
 }
 
 export interface IdentitySurface {

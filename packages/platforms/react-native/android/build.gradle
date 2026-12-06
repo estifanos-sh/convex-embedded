@@ -53,7 +53,9 @@ react {
 }
 
 // React Native's own OkHttp client carries the transfers; react-android exposes OkHttp as an API
-// dependency, so nothing new is linked.
+// dependency, so nothing new is linked. Block Store holds a synced recovery slot, as the Kotlin
+// library's does, at the version that library names.
 dependencies {
   implementation "com.facebook.react:react-android"
+  implementation "com.google.android.gms:play-services-auth-blockstore:16.4.0"
 }

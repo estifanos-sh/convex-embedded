@@ -188,6 +188,13 @@ class Workspace(val app: AppModel, val name: String) {
 
     suspend fun removeDevice(device: String) = run("_embedded/keys:remove", mapOf("device" to device))
 
+    /**
+     * Mints an invite to the audience row [audience]: the platform's share sheet carries the link
+     * `<url>#<text>`, and the token answered links the application's invite row to it.
+     */
+    suspend fun invite(audience: String, url: String): String? =
+        call<Invite>("_embedded/keys:invite", mapOf("audience" to audience, "url" to url))?.token
+
     fun reopen() {
         spaces.reopen()
         pins.reopen()

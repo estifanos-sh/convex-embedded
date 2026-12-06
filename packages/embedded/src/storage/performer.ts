@@ -453,6 +453,9 @@ export class Performer {
       case "keyed":
         this.host.device.write(effect.key);
         return;
+      case "share":
+        this.host.invites.write({ link: effect.link, token: effect.token });
+        return;
     }
   }
 

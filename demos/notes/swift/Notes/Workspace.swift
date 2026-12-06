@@ -232,6 +232,20 @@ final class Workspace {
     await run("_embedded/keys:remove", ["device": device])
   }
 
+  /// Mints an invite to the audience row `audience`: the platform's share sheet carries the link
+  /// `<url>#<text>`, and the token answered links the application's invite row to it; nil when
+  /// refused, its failure shown.
+  func invite(audience: String, url: String) async -> String? {
+    do {
+      let invite: Invite = try await client.mutation(
+        "_embedded/keys:invite", with: ["audience": audience, "url": url])
+      return invite.token
+    } catch {
+      failure = describe(error)
+      return nil
+    }
+  }
+
   func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
     do {
       try await client.mutation(name, with: args)

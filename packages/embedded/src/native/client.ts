@@ -8,6 +8,8 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import native from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { MobileCrypto } from "./crypto";
 import { MobileRuntime } from "./runtime";
+import { Sheet } from "./sheet";
+import { handle } from "../client/handle";
 
 const DEFAULT_PATH = "embedded.store";
 
@@ -81,6 +83,10 @@ export class ConvexEmbeddedClient extends ProcessClient {
         delete: () => runtime.delete(path, options.keychainAccessGroup),
         open: () => runtime.store(path, options.keychainAccessGroup),
       },
+    });
+    const sheet = new Sheet(this.tracer);
+    this[handle].invites.subscribe((link) => {
+      if (link !== undefined) void sheet.present(link);
     });
   }
 }

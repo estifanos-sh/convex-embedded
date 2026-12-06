@@ -6,6 +6,7 @@
 
 mod acts;
 mod invites;
+mod removals;
 mod tips;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -762,10 +763,26 @@ pub(crate) struct Keys {
     entering: BTreeMap<String, invites::Entering>,
     filing: BTreeMap<u64, String>,
     /// The links minted invites owe the host's share.
-    shares: Vec<String>,
+    shares: Vec<(String, String)>,
     /// docs/spec/sync/keys.yaml, Anchored: the keyless audiences a removal of a device of this
-    /// account owes an `Anchor{}`.
+    /// account owes an `Anchor{}`, kept in the store.
     anchors: BTreeSet<(String, String)>,
+    /// docs/spec/sync/keys.yaml, Invited: the joins that started this user over and whose
+    /// `Invited` the log ordered while their call waited.
+    joined: BTreeSet<String>,
+    /// docs/spec/sync/keys.yaml, Slot: the device the store's keys were held under before this
+    /// one, a restore's predecessor, and the newest commit sequence its queued pushes held at the
+    /// open that found it: its `Remove` goes before any other append and every record queued past
+    /// that sequence.
+    predecessor: Option<([u8; 32], u64)>,
+    /// docs/spec/sync/keys.yaml, Added: each audience a direct pin heals, the root this account's
+    /// own add used there and the root the pin names.
+    healing: BTreeMap<(String, String), (Digest, Digest)>,
+    /// docs/spec/sync/keys.yaml, Recovery: the account root whose shown recovery code the user
+    /// typed back, a mark in the store: none is shown for it again, and its slot is kept.
+    confirmed: Option<Digest>,
+    /// Whether the open found a predecessor the store keeps no queue position of yet.
+    restoring: bool,
 }
 
 /// The work an open and each value cost, which `bench-store scale seal` reads.
@@ -1030,6 +1047,11 @@ impl Keys {
             filing: BTreeMap::new(),
             shares: Vec::new(),
             anchors: BTreeSet::new(),
+            joined: BTreeSet::new(),
+            predecessor: None,
+            healing: BTreeMap::new(),
+            confirmed: None,
+            restoring: false,
         }
     }
 
@@ -1054,6 +1076,9 @@ impl Keys {
         for pin in held.pins {
             keys.pins.insert(pin.user, pin.root);
         }
+        keys.confirmed = held.confirmed;
+        keys.beside(held.links, held.anchors, held.device, held.predecessor);
+        keys.heals(held.heals);
         keys.undeleted(held.deleted);
         let mut audiences = Vec::new();
         for (root, entries) in held.logs {
@@ -1135,6 +1160,9 @@ impl Keys {
                 })
                 .collect(),
         );
+        for join in held.joins {
+            keys.rejoin(join);
+        }
         keys.prune();
         Ok(keys)
     }
@@ -2342,6 +2370,7 @@ impl Keys {
                     member: deleted.member,
                     at: deleted.at,
                     accounts: None,
+                    queued: deleted.queued,
                 },
             );
         }
@@ -2350,7 +2379,14 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added: the user of `table`'s audience row `row` whose membership
     /// row `member` was delivered deleted, its directory row asked for so its accounts are known,
     /// kept pending whether or not the log has read its `Add` yet.
-    pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str, member: &str) {
+    pub(crate) fn deleted(
+        &mut self,
+        table: &str,
+        row: &str,
+        user: &str,
+        member: &str,
+        queued: u64,
+    ) {
         self.unrow(table, row, user, member);
         self.pruning.insert((table.to_owned(), row.to_owned()));
         let at = self
@@ -2362,12 +2398,13 @@ impl Keys {
             (table.to_owned(), row.to_owned(), user.to_owned()),
             member,
             at,
+            queued,
         );
     }
 
     /// Keeps the delete of `key`'s user's membership row `member` pending from the log length `at`,
     /// none while no log was held; a user the directory answered no account for owes no wait.
-    fn pend(&mut self, key: (String, String, String), member: &str, at: Option<u64>) {
+    fn pend(&mut self, key: (String, String, String), member: &str, at: Option<u64>, queued: u64) {
         let (table, row, user) = key;
         self.users.entry(user.clone()).or_insert(None);
         let accounts = self.accounts(&user);
@@ -2385,6 +2422,7 @@ impl Keys {
                 member: member.to_owned(),
                 at,
                 accounts,
+                queued,
             },
         );
         self.unkept.deleted.push(KeyringDeleted {
@@ -2393,6 +2431,7 @@ impl Keys {
             user,
             member: member.to_owned(),
             at,
+            queued,
         });
     }
 
@@ -2426,7 +2465,10 @@ impl Keys {
 
     fn undelete(&mut self, key: (String, String, String)) {
         self.unadded.remove(&key);
-        if let Some(Deleted { member, at, .. }) = self.deleted.remove(&key) {
+        if let Some(Deleted {
+            member, at, queued, ..
+        }) = self.deleted.remove(&key)
+        {
             let (table, row, user) = key;
             self.unknown
                 .remove(&(user.clone(), table.clone(), row.clone()));
@@ -2436,6 +2478,7 @@ impl Keys {
                 user,
                 member,
                 at,
+                queued,
             });
         }
     }
@@ -2536,6 +2579,7 @@ impl Keys {
                 user: key.2,
                 member: deleted.member.clone(),
                 at,
+                queued: deleted.queued,
             });
         }
     }
@@ -2591,10 +2635,14 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Trusted: the bases of the via pins this device holds of `root`:
     /// each from an `Add` or `Invited` of it, in an audience this account is a member of, signed
     /// by a device of a root it pins direct, its basis that `Add`'s `via` with the signer's
-    /// account and without this one.
+    /// account and without this one. A log a successor succeeded still gives its pins, so a via
+    /// pin carries over to the successor audience.
     fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
         let own = self.account.as_ref().map(|account| account.root);
-        self.audiences.values().filter_map(move |audience| {
+        let chains = self.audiences.values().flat_map(|audience| {
+            std::iter::successors(Some(audience), |held| held.prior.as_deref())
+        });
+        chains.filter_map(move |audience| {
             let own = own?;
             let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
             if log.rooted(named, &own).is_err() || log.rooted(named, root).is_err() {
@@ -3948,7 +3996,7 @@ impl Keys {
                 // docs/spec/sync/keys.yaml, Added: once the deployment holds no such row, the
                 // removal is kept as a pending delete, which an `Add` ordered later still owes.
                 let key = (name.0.clone(), name.1.clone(), owed.user.clone());
-                self.pend(key, &owed.member, Some(owed.at));
+                self.pend(key, &owed.member, Some(owed.at), owed.push);
                 self.pay(owed);
             }
             return Ok(false);
@@ -5852,6 +5900,17 @@ impl Keys {
             && self.unkept.pins.is_empty()
             && self.unkept.deleted.is_empty()
             && self.unkept.undeleted.is_empty()
+            && self.unkept.joins.is_empty()
+            && self.unkept.unjoined.is_empty()
+            && self.unkept.links.is_empty()
+            && self.unkept.anchors.is_empty()
+            && self.unkept.anchored.is_empty()
+            && self.unkept.device.is_none()
+            && self.unkept.confirmed.is_none()
+            && self.unkept.heals.is_empty()
+            && self.unkept.healed.is_empty()
+            && self.unkept.predecessor.is_none()
+            && !self.unkept.unpredecessor
         {
             return Ok(());
         }
@@ -5871,10 +5930,13 @@ impl Keys {
     ) -> Result<bool, StorageError> {
         let mut moved = false;
         let rooting = self.rootings.values().any(|rooting| rooting.name.is_none());
-        if self.account.is_none()
+        // docs/spec/sync/keys.yaml, Unlock: a locked device's invite starts its user over, rooting
+        // a fresh account beside the one the directory answers.
+        let over = !self.unlocked() && self.starting_over();
+        if (self.account.is_none() || over)
             && self.halted().is_none()
             && !rooting
-            && self.found.as_ref().is_some_and(Vec::is_empty)
+            && (over || self.found.as_ref().is_some_and(Vec::is_empty))
         {
             let signed = match self.recovery.take() {
                 Some(code) => {
@@ -5892,6 +5954,16 @@ impl Keys {
             moved |= self.unrootable.is_some();
         }
         self.prune();
+        // docs/spec/sync/keys.yaml, Slot: a restore's predecessor is removed before any other
+        // append.
+        if let Some(appended) = self.unpredecessor(entropy) {
+            self.keep(store)?;
+            if appended {
+                self.restate();
+            }
+            return Ok(appended);
+        }
+        moved |= self.heal(entropy);
         moved |= self.add(store, entropy);
         moved |= self.rekey_stale(entropy);
         moved |= self.rekey_behind(entropy);
@@ -6055,6 +6127,9 @@ struct Deleted {
     member: String,
     at: Option<u64>,
     accounts: Option<Vec<Digest>>,
+    /// The newest commit sequence the queued pushes held when it was delivered: a record queued
+    /// past it waits on the `Remove` this device owes (docs/spec/sync/keys.yaml, Added).
+    queued: u64,
 }
 
 fn audience_name(name: &(String, String)) -> Name {
@@ -6244,7 +6319,14 @@ impl Bench {
 
     /// The membership row `member` of `user` in the audience row `audience`, delivered deleted.
     pub fn deleted(&mut self, audience: (&str, &str), user: &str, member: &str) {
-        self.keys.deleted(audience.0, audience.1, user, member);
+        self.keys.deleted(audience.0, audience.1, user, member, 0);
+    }
+
+    /// The membership row `member` of `user` in the audience row `audience`, delivered deleted
+    /// while the newest queued push held the commit sequence `queued`.
+    pub fn deleted_at(&mut self, audience: (&str, &str), user: &str, member: &str, queued: u64) {
+        self.keys
+            .deleted(audience.0, audience.1, user, member, queued);
     }
 
     /// The audience whose sender key this device drew for `envelope`'s generation and handle, as
@@ -6797,6 +6879,50 @@ impl Bench {
         self.keys.present(host);
     }
 
+    /// The newest commit sequence a queued record may hold and still be pushed while a `Remove`
+    /// this device owes is unordered, none while it owes none (docs/spec/sync/keys.yaml, Added).
+    #[must_use]
+    pub fn withheld(&self) -> Option<u64> {
+        self.keys.withheld()
+    }
+
+    /// The device a restore found the store's keys held under, while its `Remove` is owed
+    /// (docs/spec/sync/keys.yaml, Slot).
+    #[must_use]
+    pub fn predecessor(&self) -> Option<[u8; 32]> {
+        self.keys.predecessor().copied()
+    }
+
+    /// The newest commit sequence a restore's open found queued, which records past it wait on
+    /// the predecessor's `Remove`.
+    #[must_use]
+    pub fn restored_at(&self) -> Option<u64> {
+        self.keys.restored_at()
+    }
+
+    /// The open found the queue's newest commit sequence at `queued`, as the core's open does.
+    pub fn restored(&mut self, queued: u64) {
+        self.keys.restored(queued);
+    }
+
+    /// The keyless audiences an `Anchor{}` is owed in (docs/spec/sync/keys.yaml, Anchored).
+    #[must_use]
+    pub fn anchors(&self) -> usize {
+        self.keys.anchors.len()
+    }
+
+    /// The heal a direct pin owes, as a turn signs it: whether it signed (docs/spec/sync/keys.yaml,
+    /// Added).
+    pub fn heal(&mut self) -> bool {
+        self.keys.heal(&mut self.entropy)
+    }
+
+    /// The account root the keys pin for `user` and seal under, none while they pin none.
+    #[must_use]
+    pub fn account_of(&self, user: &str) -> Option<[u8; 32]> {
+        self.keys.pins.get(user).copied()
+    }
+
     /// The directory's answer for `user`: the account roots it names.
     pub fn directory(&mut self, user: &str, roots: &[[u8; 32]]) {
         self.keys
@@ -6911,7 +7037,6 @@ impl Bench {
             Wanted::Mint(_) => "mint",
             Wanted::Show(_) => "show",
             Wanted::Renew(_) => "renew",
-            Wanted::Forget(_) => "forget",
             Wanted::Leave => "leave",
         })
     }
@@ -6923,11 +7048,6 @@ impl Bench {
             self.keys.recover(root, code);
         }
         self.keys.slotted(root, code.as_ref());
-    }
-
-    /// The shown recovery code's slot answered its `empty`.
-    pub fn forgot(&mut self) {
-        self.keys.forgot(None);
     }
 
     /// Both slots of a device that removed itself answered their `empty`.

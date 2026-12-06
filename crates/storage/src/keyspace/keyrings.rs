@@ -26,7 +26,26 @@
 //!   the deployment has not answered, as it sent it, each of its entries' recipients, the owes it
 //!   settles, and each page staging its generation ahead of it: sent again, pages first, at the
 //!   next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
-//!   and Paged).
+//!   and Paged);
+//! - joins: `[Keyrings][9][principal][token]` → the invite's text, whether filing it starts the
+//!   user over, and whether the deployment kept it: a join this device filed, held until its
+//!   `Invited` is ordered or it ends (docs/spec/sync/keys.yaml, Invited, Unlock);
+//! - links: `[Keyrings][10][principal][table][row]` → the inviter root an invite text this device
+//!   unlocked pinned for that audience alone (docs/spec/sync/keys.yaml, Trusted);
+//! - anchors: `[Keyrings][11][principal][table][row]` → nothing: a keyless audience a removal of a
+//!   device of this account owes an `Anchor{}` (docs/spec/sync/keys.yaml, Anchored);
+//! - device: `[Keyrings][12][principal]` → the public key of the device the partition's keys were
+//!   last held under, so a store a new device opens names its predecessor
+//!   (docs/spec/sync/keys.yaml, Slot);
+//! - confirmed: `[Keyrings][13][principal]` → the account root whose recovery code this device
+//!   showed and the user typed back: none is shown for it again, its slot kept
+//!   (docs/spec/sync/keys.yaml, Recovery);
+//! - heals: `[Keyrings][14][principal][table][row]` → the root this account's own add used there
+//!   and the root a direct pin names, until the pinned root's `Add` is ordered
+//!   (docs/spec/sync/keys.yaml, Added);
+//! - predecessor: `[Keyrings][15][principal]` → a restore's predecessor device and the newest
+//!   commit sequence the queue held at the open that found it, until its `Remove` is ordered
+//!   (docs/spec/sync/keys.yaml, Slot).
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -48,6 +67,13 @@ const PINS: u8 = 5;
 const DELETED: u8 = 6;
 const MEMBERS: u8 = 7;
 const PROPOSED: u8 = 8;
+const JOINS: u8 = 9;
+const LINKS: u8 = 10;
+const ANCHORS: u8 = 11;
+const DEVICE: u8 = 12;
+const CONFIRMED: u8 = 13;
+const HEALS: u8 = 14;
+const PREDECESSOR: u8 = 15;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +143,8 @@ pub struct KeyringPin {
 }
 
 /// A user whose membership row `member` of the audience row `row` of `table` was delivered deleted,
-/// and the audience log's length `at` the device held then, none while it held no log.
+/// the audience log's length `at` the device held then, none while it held no log, and the newest
+/// commit sequence its queued pushes held then, past which a record waits on the `Remove` it owes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringDeleted {
     pub table: String,
@@ -125,6 +152,49 @@ pub struct KeyringDeleted {
     pub user: String,
     pub member: String,
     pub at: Option<u64>,
+    pub queued: u64,
+}
+
+/// A join this device filed of the invite `token`: its text, whether it starts the user over, and
+/// whether the deployment kept it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringJoin {
+    pub token: String,
+    pub text: String,
+    pub over: bool,
+    pub filed: bool,
+}
+
+/// The inviter root an invite text pinned for the audience row `row` of `table` alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringLink {
+    pub table: String,
+    pub row: String,
+    pub root: [u8; 32],
+}
+
+/// A heal of the audience row `row` of `table`: the root this account's own add used and the root
+/// a direct pin names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringHeal {
+    pub table: String,
+    pub row: String,
+    pub old: [u8; 32],
+    pub new: [u8; 32],
+}
+
+/// A restore's predecessor device and the newest commit sequence its open found queued.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringPredecessor {
+    pub device: [u8; 32],
+    pub queued: u64,
+}
+
+/// An audience row, by its table and row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringAudience {
+    pub table: String,
+    pub row: String,
 }
 
 /// The audience row and user the membership row `member` of the membership table `members` named.
@@ -150,8 +220,9 @@ pub struct KeyringProposed {
 }
 
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared`, `sent`, `undeleted`, `unmembered` and `answered` name the owes, unsent marks,
-/// pending deletes, membership rows and unanswered appends that end.
+/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined` and `anchored` name
+/// the owes, unsent marks, pending deletes, membership rows, unanswered appends, joins and anchors
+/// that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -168,6 +239,17 @@ pub struct KeyringsHeld {
     pub unmembered: Vec<KeyringMember>,
     pub proposed: Vec<KeyringProposed>,
     pub answered: Vec<[u8; 32]>,
+    pub joins: Vec<KeyringJoin>,
+    pub unjoined: Vec<String>,
+    pub links: Vec<KeyringLink>,
+    pub anchors: Vec<KeyringAudience>,
+    pub anchored: Vec<KeyringAudience>,
+    pub device: Option<[u8; 32]>,
+    pub confirmed: Option<[u8; 32]>,
+    pub heals: Vec<KeyringHeal>,
+    pub healed: Vec<KeyringAudience>,
+    pub predecessor: Option<KeyringPredecessor>,
+    pub unpredecessor: bool,
 }
 
 #[cold]
@@ -320,9 +402,10 @@ impl Keys<'_> {
             .into_bytes();
         if held {
             let at = deleted.at.map(|at| i64::try_from(at).unwrap_or(i64::MAX));
-            let record = Record::with_capacity(deleted.member.len() + 16)
+            let record = Record::with_capacity(deleted.member.len() + 24)
                 .text(&deleted.member)
-                .opt_int(at);
+                .opt_int(at)
+                .int(i64::try_from(deleted.queued).unwrap_or(i64::MAX));
             self.write(key, record.into_bytes());
         } else {
             self.delete(key);
@@ -381,6 +464,99 @@ impl Keys<'_> {
             record = record.bytes(page);
         }
         self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_join(&mut self, principal: &str, join: &KeyringJoin) {
+        let key = self
+            .keyrings(JOINS, principal)
+            .text(&join.token)
+            .into_bytes();
+        let record = Record::with_capacity(join.text.len() + 12)
+            .text(&join.text)
+            .int(i64::from(join.over))
+            .int(i64::from(join.filed));
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unjoin(&mut self, principal: &str, token: &str) {
+        let key = self.keyrings(JOINS, principal).text(token).into_bytes();
+        self.delete(key);
+    }
+
+    pub(crate) fn keyrings_link(&mut self, principal: &str, link: &KeyringLink) {
+        let key = self
+            .keyrings(LINKS, principal)
+            .text(&link.table)
+            .text(&link.row)
+            .into_bytes();
+        let record = Record::with_capacity(36).bytes(&link.root);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_anchor(
+        &mut self,
+        principal: &str,
+        anchor: &KeyringAudience,
+        held: bool,
+    ) {
+        let key = self
+            .keyrings(ANCHORS, principal)
+            .text(&anchor.table)
+            .text(&anchor.row)
+            .into_bytes();
+        if held {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
+    }
+
+    pub(crate) fn keyrings_device(&mut self, principal: &str, device: &[u8; 32]) {
+        let key = self.keyrings(DEVICE, principal).into_bytes();
+        let record = Record::with_capacity(36).bytes(device);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_confirmed(&mut self, principal: &str, root: &[u8; 32]) {
+        let key = self.keyrings(CONFIRMED, principal).into_bytes();
+        let record = Record::with_capacity(36).bytes(root);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_heal(&mut self, principal: &str, heal: &KeyringHeal) {
+        let key = self
+            .keyrings(HEALS, principal)
+            .text(&heal.table)
+            .text(&heal.row)
+            .into_bytes();
+        let record = Record::with_capacity(72).bytes(&heal.old).bytes(&heal.new);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_healed(&mut self, principal: &str, healed: &KeyringAudience) {
+        let key = self
+            .keyrings(HEALS, principal)
+            .text(&healed.table)
+            .text(&healed.row)
+            .into_bytes();
+        self.delete(key);
+    }
+
+    pub(crate) fn keyrings_predecessor(
+        &mut self,
+        principal: &str,
+        predecessor: Option<&KeyringPredecessor>,
+    ) {
+        let key = self.keyrings(PREDECESSOR, principal).into_bytes();
+        match predecessor {
+            Some(predecessor) => {
+                let record = Record::with_capacity(48)
+                    .bytes(&predecessor.device)
+                    .int(i64::try_from(predecessor.queued).unwrap_or(i64::MAX));
+                self.write(key, record.into_bytes());
+            }
+            None => self.delete(key),
+        }
     }
 
     pub(crate) fn keyrings_answered(&mut self, principal: &str, root: &[u8; 32]) {
@@ -496,7 +672,67 @@ impl Keys<'_> {
         })?;
         self.keyrings_unanswered(principal, &mut held)?;
         self.keyrings_members(principal, &mut held)?;
+        self.keyrings_joins(principal, &mut held)?;
         Ok(held)
+    }
+
+    /// The joins, link pins, owed anchors and the device key `principal`'s partition holds, into
+    /// `held`.
+    fn keyrings_joins(&self, principal: &str, held: &mut KeyringsHeld) -> Result<(), StorageError> {
+        self.keyrings_visit(JOINS, principal, &mut |mut fields, bytes| {
+            let token = fields.text()?;
+            let mut values = Values::new(bytes);
+            held.joins.push(KeyringJoin {
+                token,
+                text: values.text()?,
+                over: values.int()? != 0,
+                filed: values.int()? != 0,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(LINKS, principal, &mut |mut fields, bytes| {
+            let (table, row) = (fields.text()?, fields.text()?);
+            held.links.push(KeyringLink {
+                table,
+                row,
+                root: root_of(Values::new(bytes).bytes()?)?,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(ANCHORS, principal, &mut |mut fields, _| {
+            held.anchors.push(KeyringAudience {
+                table: fields.text()?,
+                row: fields.text()?,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(DEVICE, principal, &mut |_, bytes| {
+            held.device = Some(root_of(Values::new(bytes).bytes()?)?);
+            Ok(())
+        })?;
+        self.keyrings_visit(CONFIRMED, principal, &mut |_, bytes| {
+            held.confirmed = Some(root_of(Values::new(bytes).bytes()?)?);
+            Ok(())
+        })?;
+        self.keyrings_visit(HEALS, principal, &mut |mut fields, bytes| {
+            let (table, row) = (fields.text()?, fields.text()?);
+            let mut values = Values::new(bytes);
+            held.heals.push(KeyringHeal {
+                table,
+                row,
+                old: root_of(values.bytes()?)?,
+                new: root_of(values.bytes()?)?,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(PREDECESSOR, principal, &mut |_, bytes| {
+            let mut values = Values::new(bytes);
+            held.predecessor = Some(KeyringPredecessor {
+                device: root_of(values.bytes()?)?,
+                queued: u64::try_from(values.int()?).map_err(|_| malformed())?,
+            });
+            Ok(())
+        })
     }
 
     /// The appends to an audience's log `principal`'s partition holds unanswered, into `held`.
@@ -561,12 +797,14 @@ impl Keys<'_> {
                 .opt_int()?
                 .map(|at| u64::try_from(at).map_err(|_| malformed()))
                 .transpose()?;
+            let queued = u64::try_from(values.int()?).map_err(|_| malformed())?;
             held.deleted.push(KeyringDeleted {
                 table,
                 row,
                 user,
                 member,
                 at,
+                queued,
             });
             Ok(())
         })?;

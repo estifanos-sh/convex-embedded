@@ -202,6 +202,7 @@ export class NativeStore implements StoreBinding {
       observe: (peers, keys) => client.give({ kind: "observe", peers, keys }),
       peers: host.peers,
       keys: host.keys,
+      invites: host.invites,
     };
     this.functions = functions;
     this.scope = new CoreScope(client, host, lifecycle);

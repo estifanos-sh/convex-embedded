@@ -60,7 +60,8 @@ Trusted:
     the `Invited` of an invite its own account minted); link, an invite text it unlocks, naming the
     inviter's root, which counts in the one audience whose log holds that `Invite` and nowhere else;
     or via, from an `Add{member, via}` signed by a device of a root it pins, in an audience it
-    trusts, its basis that `via` with the signer's account added and its own taken away, or from an
+    trusts or a log that audience's successor succeeded, so a via pin carries over to the
+    successor, its basis that `via` with the signer's account added and its own taken away, or from an
     `Invited`, its basis the inviter's account. A direct pin fits every audience, and a via pin one
     whose log names every account of its basis a current member. It trusts an audience once its
     verified log holds an entry other than an `Invited` signed by a device of a root it pins under a
@@ -212,8 +213,11 @@ Anchored:
     that `Add`'s account, as the re-keying device holds it, no longer holds a device, for no anchor
     tells an `Add` signed before its signer's removal from one backdated after it; a removed
     device's `Add` holds no generation past the re-key. It reads an `Invited` as such an `Add`, and
-    an `Invite` signed by a device its account's log no longer holds is void from the re-key on, for
-    every verifier, so a stolen device's backdated invite admits no one past it. The same append
+    an `Invite` signed by a device the inviter's account log, read at the anchor the `Invited`
+    names in it (Invited), no longer holds admits no one, for every verifier alike, so a stolen
+    device's backdated invite admits no one past its removal once a joiner or the audience has
+    read that removal; a re-key escrows nothing to an invite whose signer the re-keying device's
+    copy of that log no longer holds. The same append
     adds again, signed by the
     re-keying device and wrapped the new generation, each such member whose membership row that
     device holds (Added), so a member honestly added by a device since removed keeps the audience;
@@ -427,7 +431,11 @@ Invited:
     newest generation to `recipient`, the escrow, and registers beside it the token, the hex of the
     first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`. Once the log orders
     and this device verifies the entry, the package presents the invite's share on every host, the
-    platform's share sheet carrying the link `<url>#<text>`: `url`, the application's page that
+    platform's share sheet carrying the link `<url>#<text>` (`UIActivityViewController` on Apple,
+    an `ACTION_SEND` chooser on Android, React Native's `Share`, `navigator.share` in a browser
+    and its clipboard where that is refused or absent, refused `EMBEDDED_UNSUPPORTED` in the
+    host's trace where neither is, the link never written there; on Node and Bun, which have no
+    share sheet, the host's own event): `url`, the application's page that
     takes a join (a web page, or a universal or app link its native host opens), an absolute URL
     with no fragment of its own, and the fragment, which no
     server receives, the invite's text (Texts), so the page's host learns only that an invite was
@@ -451,7 +459,9 @@ Invited:
     names the token, inserts the membership row of its own caller (Added), by role, revocation or a
     scheduled delete as it chooses (principles.Authorization). The joiner's `keys.unlock` of the
     text pins the inviter's root under a link pin of this audience alone (Trusted) and files a join
-    with the keyring: the invite, its account's newest root and `proof`, the invite key's signature
+    with the keyring, kept in its store with the text until its `Invited` is ordered or the join
+    ends, so a restart files it again and completes it, as the link pin it took is kept: the
+    invite, its account's newest root and `proof`, the invite key's signature
     over the domain `convex-embedded/seal/invited\0`, the digest of the `Invite` entry, which covers
     the log's prefix and so its row and root, and that account root, so a proof made for one log
     verifies in no other; answered once filed and refused `EMBEDDED_PENDING` offline. The joiner
@@ -470,14 +480,20 @@ Invited:
     account logs through it, which no other non-member reads, so a joiner no member yet verifies
     the log it files into. The joiner completes its own join: holding the
     escrow, it opens the newest generation with the seed and appends, once, `Invited{member,
-    recipient, invite, proof}` signed by its own device and anchored in its own account's log, with,
+    recipient, invite, proof, inviter}` signed by its own device and anchored in its own account's
+    log, `inviter` the length and tip of the inviter's account log as the joiner holds it, with,
     in a keyed audience, one wrap of the newest generation to its account's newest generation,
     reading the three again at each event that moves one of them; no member's device need be online
     (`join_live`). Every verifier, and the component as it appends, admits an `Invited` only signed
     by a current device of the account it names, its proof verifying under the `Invite`'s key for
     that account, the `Invite` signed by a current device of a member, and only while the invite is
-    live: no `Invited` names it and no `Remove` follows it in the log, and its signer not removed by
-    a re-key (Anchored). A `Remove` of an account voids every invite before it, spent or not, and a `Key` that
+    live: no `Invited` names it and no `Remove` follows it in the log, and the inviter's account log
+    at the `Invited`'s `inviter` anchor still holds the device that signed the `Invite`
+    (Anchored): read at that prefix, never at the verifier's own tip, so a stale verifier and a
+    fresh one reach one verdict, a verifier not yet holding that prefix waiting for it and one the
+    anchor names no prefix of refusing it as forged, and the anchor no shorter than the inviter
+    account's log the audience's own entries' anchors have reached, so no joiner backdates past a
+    removal the audience has seen. A `Remove` of an account voids every invite before it, spent or not, and a `Key` that
     removes nobody voids none (`remove_voids_older`, `key_voids_nothing`, `invite_once`), so each
     invite adds one account, a removed member holding another's unspent link opens nothing past its
     removal, and an invite a removal voided is minted again. A party holding the public halves, the

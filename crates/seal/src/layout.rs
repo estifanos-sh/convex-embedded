@@ -196,6 +196,7 @@ pub enum Op {
         recipient: [u8; 32],
         invite: [u8; 32],
         proof: [u8; 64],
+        inviter: Anchor,
     },
     Anchor,
 }
@@ -365,6 +366,7 @@ impl Op {
             recipient,
             invite,
             proof,
+            inviter,
         } = self
         else {
             return;
@@ -374,6 +376,7 @@ impl Op {
         out.raw(recipient);
         out.raw(invite);
         out.raw(proof);
+        inviter.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -497,6 +500,7 @@ impl Op {
             recipient: input.array::<32>()?,
             invite: input.array::<32>()?,
             proof: input.array::<64>()?,
+            inviter: Anchor::decode(input)?,
         })
     }
 }

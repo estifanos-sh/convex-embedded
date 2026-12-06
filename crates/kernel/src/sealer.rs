@@ -23,12 +23,15 @@ pub use keys::Share;
 use keys::{Keys, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Wanted};
 
-/// The share a host presents nothing through: an invite's link goes nowhere until the host's own
-/// share sheet takes it (docs/spec/sync/keys.yaml, Invited).
-pub(crate) struct Unshared;
+/// The links a turn's minted invites owe the host's share, each released as a `share` effect
+/// (docs/spec/sync/keys.yaml, Invited).
+#[derive(Default)]
+pub(crate) struct Shares(pub(crate) Vec<(String, String)>);
 
-impl Share for Unshared {
-    fn share(&mut self, _: &str) {}
+impl Share for Shares {
+    fn share(&mut self, link: &str, token: &str) {
+        self.0.push((link.to_owned(), token.to_owned()));
+    }
 }
 
 /// The table key a read of `_embedded/keys` is tracked under, which a move of what it reads
@@ -372,6 +375,13 @@ impl Sealer {
             self.restated = true;
         }
         if let Some(keys) = self.keys.as_mut() {
+            keys.restored(
+                store
+                    .remote()
+                    .envelope()
+                    .span()
+                    .map_or_default(|(_, newest)| newest.cast_unsigned()),
+            );
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
             for ((table, id), (audience, user)) in &self.members {
@@ -399,6 +409,29 @@ impl Sealer {
             self.restated = true;
         }
         false
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the counter of the first queued record past what a
+    /// `Remove` this device owes lets go, held back until that `Remove` is ordered; none while
+    /// it owes none.
+    pub(crate) fn withheld(
+        &self,
+        store: &EmbeddedStore,
+    ) -> Result<Option<u64>, storage::StorageError> {
+        let Some(floor) = self.keys.as_ref().and_then(Keys::withheld) else {
+            return Ok(None);
+        };
+        let floor = i64::try_from(floor).unwrap_or(i64::MAX);
+        let envelope = store.remote().envelope();
+        let mut next = envelope.after(Some((floor, "")))?;
+        if let Some(at) = next
+            .as_ref()
+            .filter(|queued| queued.push.commit_seq == floor)
+        {
+            let id = at.push.mutation_id.clone();
+            next = envelope.after(Some((floor, id.as_str())))?;
+        }
+        Ok(next.map(|queued| queued.push.counter))
     }
 
     /// docs/spec/sync/keys.yaml, Added: the memberships each push this device queued and the
@@ -688,14 +721,20 @@ impl Sealer {
                 user: user.clone(),
             });
             let row = hosted(store, &readers.table, &audience).unwrap_or(audience);
+            let queued = store
+                .remote()
+                .envelope()
+                .span()
+                .map_or_default(|(_, newest)| newest.cast_unsigned());
             match self.keys.as_mut() {
-                Some(keys) => keys.deleted(&readers.table, &row, &user, &held),
+                Some(keys) => keys.deleted(&readers.table, &row, &user, &held, queued),
                 None => self.deletes.push(KeyringDeleted {
                     table: readers.table.clone(),
                     row,
                     user,
                     member: held,
                     at: None,
+                    queued,
                 }),
             }
             return;
@@ -1301,13 +1340,6 @@ impl Sealer {
         let rooting = code.is_some_and(|code| keys.recover(root, code));
         keys.slotted(root, code);
         rooting
-    }
-
-    /// The shown recovery code's slot was emptied, or failed to be.
-    pub(crate) fn forgot(&mut self, failure: Option<String>) {
-        if let Some(keys) = self.keys.as_mut() {
-            keys.forgot(failure);
-        }
     }
 
     /// This device's slots were emptied after its removal: its keys are let go, and the next held

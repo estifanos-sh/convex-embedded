@@ -127,7 +127,10 @@ Frozen:
     as they were; and once more before release, for rooms: `Add` gaining `via`, the accounts whose
     entries gave its signer the pin it adds under (sync/keys.yaml, Trusted), `Invite` gaining
     `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), no store holding an entry of
-    the earlier shapes; it is frozen again from there.
+    the earlier shapes; and once more before release (owner, 2026-12-06), `Invited` gaining
+    `inviter`, the anchor in the inviter's account log its invite's void is read at
+    (sync/keys.yaml, Invited), no store holding an `Invited` of the earlier shape; it is frozen
+    again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:

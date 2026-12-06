@@ -314,6 +314,7 @@ bool cem_android_unadvertise(uint64_t handle, struct CemBuffer *error);
 #if defined(__ANDROID__)
 bool cem_android_slot_read(struct CemSlice store,
                            struct CemSlice name,
+                           bool synced,
                            void *context,
                            CemAndroidSettled settled,
                            struct CemBuffer *error);
@@ -322,6 +323,7 @@ bool cem_android_slot_read(struct CemSlice store,
 #if defined(__ANDROID__)
 bool cem_android_slot_fill(struct CemSlice store,
                            struct CemSlice name,
+                           bool synced,
                            struct CemSlice secret,
                            void *context,
                            CemAndroidSettled settled,
@@ -331,6 +333,7 @@ bool cem_android_slot_fill(struct CemSlice store,
 #if defined(__ANDROID__)
 bool cem_android_slot_empty(struct CemSlice store,
                             struct CemSlice name,
+                            bool synced,
                             void *context,
                             CemAndroidSettled settled,
                             struct CemBuffer *error);

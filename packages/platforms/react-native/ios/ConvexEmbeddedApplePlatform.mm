@@ -294,11 +294,12 @@ class ApplePlatform final : public Platform {
     [swift_ cancelDownload:handle op:op];
   }
 
-  void slotRead(const std::string &store, const std::string &name,
+  void slotRead(const std::string &store, const std::string &name, bool synced,
                 const std::optional<std::string> &group,
                 Answer<std::optional<std::vector<uint8_t>>> done) override {
     [swift_ slotRead:ns(store)
                 name:ns(name)
+              synced:synced
                group:group ? ns(*group) : nil
                 done:^(NSString *error, NSMutableData *secret) {
                   if (secret == nil) return done(text(error), std::nullopt);
@@ -307,12 +308,13 @@ class ApplePlatform final : public Platform {
                 }];
   }
 
-  void slotFill(const std::string &store, const std::string &name,
+  void slotFill(const std::string &store, const std::string &name, bool synced,
                 const std::optional<std::string> &group, const std::vector<uint8_t> &secret,
                 Done done) override {
     NSMutableData *lent = [NSMutableData dataWithBytes:secret.data() length:secret.size()];
     [swift_ slotFill:ns(store)
                 name:ns(name)
+              synced:synced
                group:group ? ns(*group) : nil
               secret:lent
                 done:^(NSString *error) {
@@ -320,10 +322,11 @@ class ApplePlatform final : public Platform {
                 }];
   }
 
-  void slotEmpty(const std::string &store, const std::string &name,
+  void slotEmpty(const std::string &store, const std::string &name, bool synced,
                  const std::optional<std::string> &group, Done done) override {
     [swift_ slotEmpty:ns(store)
                  name:ns(name)
+               synced:synced
                 group:group ? ns(*group) : nil
                  done:^(NSString *error) {
                    done(text(error));
@@ -332,7 +335,7 @@ class ApplePlatform final : public Platform {
 
   void slotClear(const std::string &store, const std::string &name,
                  const std::optional<std::string> &group, Done done) override {
-    slotEmpty(store, name, group, std::move(done));
+    slotEmpty(store, name, false, group, std::move(done));
   }
 
   void fetch(const std::string &method, const std::string &url, const Headers &headers,

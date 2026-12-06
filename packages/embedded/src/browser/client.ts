@@ -2,6 +2,8 @@ import { EmbeddedClient, type ConvexOptions } from "../client/client";
 import type { Functions } from "../client/described";
 import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
+import { Sheet } from "./sheet";
+import { handle } from "../client/handle";
 
 /**
  * Browser client configuration: Convex's client options.
@@ -32,6 +34,10 @@ export class BrowserClient extends EmbeddedClient {
       convex: options,
       hosted: remote,
       runner: new WorkerRunner({ bundle, functions, remote }),
+    });
+    const sheet = new Sheet(this.tracer);
+    this[handle].invites.subscribe((link) => {
+      if (link !== undefined) void sheet.present(link);
     });
   }
 }

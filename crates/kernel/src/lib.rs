@@ -501,7 +501,7 @@ impl Core {
             unrouted: Vec::new(),
             peers: Peers::default(),
             reports: report::Reports::default(),
-            slot: Slot::default(),
+            slot: Slot::new(path),
             sealing,
         })
     }

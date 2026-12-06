@@ -265,7 +265,7 @@ impl Device {
                 .map_or_else(Vec::new, std::mem::take);
             for effect in peered {
                 match effect {
-                    CoreEffect::Slot { op, name } => {
+                    CoreEffect::Slot { op, name, .. } => {
                         let recovery = self
                             .before
                             .as_ref()

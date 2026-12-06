@@ -97,6 +97,7 @@ data class CommentRow(
 data class KeysState(
     val kind: String,
     val link: String? = null,
+    /** The recovery code the slot holds: shown until confirmed while unlocked, and on a locked device that holds one. */
     val recovery: String? = null,
     val fingerprint: String,
     val unverified: List<String> = emptyList(),
@@ -105,6 +106,10 @@ data class KeysState(
     val locked: Boolean
         get() = kind == "locked"
 }
+
+/** What `_embedded/keys:invite` answers: the token the application's invite row keeps. */
+@Serializable
+data class Invite(val token: String)
 
 /** One of the account's devices, as `_embedded/keys:devices` lists it. */
 @Serializable

@@ -406,6 +406,7 @@ export class KeyringAppends {
           recipient: bob.public,
           invite: on,
           proof: new Uint8Array(proof),
+          inviter: anchored(alice),
         }),
         wraps: [audience.wrap("account", bob.ring.root, bob.public)],
       });

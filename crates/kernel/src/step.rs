@@ -2,7 +2,7 @@
 
 use crate::client::Arrived;
 use crate::handlers::Handlers;
-use binding::{CoreInput, Reply};
+use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
 use super::{
@@ -91,7 +91,10 @@ impl Core {
             .peers
             .below(&self.store)
             .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
-        {
+            .and_then(|(below, asked)| {
+                let withheld = self.outbox.sealer.withheld(&self.store)?;
+                Ok((below.into_iter().chain(withheld).min(), asked))
+            }) {
             Ok((below, asked)) => client.share(now, below, asked),
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
@@ -254,11 +257,14 @@ impl Core {
                 rooting = self.outbox.sealer.slotted(&root, code);
             }
             Some(sealer::Wanted::Renew(root)) => self.slot.renew(&root, &mut self.outbox),
-            Some(sealer::Wanted::Forget(root)) => self.slot.forget(&root, &mut self.outbox),
             Some(sealer::Wanted::Leave) => self.slot.leave(&mut self.outbox),
             None => {}
         }
-        self.outbox.sealer.present(&mut sealer::Unshared);
+        let mut shares = sealer::Shares::default();
+        self.outbox.sealer.present(&mut shares);
+        for (link, token) in shares.0 {
+            self.outbox.effect(&CoreEffect::Share { link, token });
+        }
         if !self.outbox.sealer.restated() {
             return rooting;
         }

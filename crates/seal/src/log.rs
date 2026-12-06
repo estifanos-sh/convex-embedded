@@ -196,9 +196,26 @@ struct Invite {
 }
 
 impl Invite {
-    /// Whether its signer's account log, as `held` holds it, no longer holds the device that
-    /// signed it (docs/spec/sync/keys.yaml, Anchored).
-    fn unheld(&self, held: &dyn Held) -> bool {
+    /// docs/spec/sync/keys.yaml, Invited: whether its signer's account log at `inviter`, the
+    /// anchor an `Invited` names in it, no longer holds the device that signed it: read at that
+    /// prefix, never at the verifier's tip, so a stale verifier and a fresh one agree; a log not
+    /// yet read as far is waited for, and an anchor it does not hold is forged.
+    fn unheld(&self, held: &dyn Held, inviter: &Anchor) -> Result<bool, SealError> {
+        let log = held
+            .account(&self.by)
+            .filter(|log| log.root == self.by)
+            .ok_or_else(|| SealError::behind(self.by))?;
+        match log.anchors(inviter, &self.signer) {
+            Ok(()) => Ok(false),
+            Err(SealError::Unadmitted(_)) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether its signer's account log, as `held` holds it now, no longer holds the device that
+    /// signed it: an invite the device escrowing a generation wraps nothing to
+    /// (docs/spec/sync/keys.yaml, Anchored).
+    fn dropped(&self, held: &dyn Held) -> bool {
         held.account(&self.by)
             .is_some_and(|log| log.root == self.by && !log.device(&self.signer))
     }
@@ -237,9 +254,9 @@ pub struct Log {
     /// An audience's: the length of each member account's log its entries' anchors have reached
     /// (docs/spec/sync/keys.yaml, Anchored).
     reached: BTreeMap<Digest, u64>,
-    /// An audience's members joined before its first `Key`: each with its joining entry's signer
-    /// and place, admitted once that key names the signer's account.
-    joining: Vec<(Digest, [u8; 32], u64)>,
+    /// An audience's members joined before its first `Key`: each with its joining entry's signer,
+    /// place and `via`, admitted once that key names the signer's account.
+    joining: Vec<(Digest, [u8; 32], u64, Vec<Digest>)>,
     /// Each account an audience admitted, last: the member account whose device signed its root or
     /// `Add`, and that entry's place (docs/spec/sync/keys.yaml, Trusted).
     admissions: BTreeMap<Digest, (Digest, u64)>,
@@ -337,7 +354,7 @@ impl Log {
             }
             (Name::Audience { .. }, Kind::Account, Some(anchor)) => {
                 pending.push((first.body.signer, anchor.clone()));
-                joining.push((member.key, first.body.signer, 0));
+                joining.push((member.key, first.body.signer, 0, Vec::new()));
             }
             _ => return Err(SealError::unadmitted("a root its signer may not make")),
         }
@@ -740,7 +757,9 @@ impl Log {
                         basis.push(by);
                         self.bases.insert(member.key, basis);
                     }
-                    None => self.joining.push((member.key, signer, self.length)),
+                    None => self
+                        .joining
+                        .push((member.key, signer, self.length, via.clone())),
                 }
                 if let Some((recipient, _)) = at.filter(|_| keyless) {
                     self.named.insert(member.key, *recipient);
@@ -773,7 +792,14 @@ impl Log {
                 recipient,
                 invite,
                 proof,
-            } => self.invited(held, (&signer, anchor), (member, recipient), invite, proof)?,
+                inviter,
+            } => self.invited(
+                held,
+                (&signer, anchor),
+                (member, recipient),
+                (invite, inviter),
+                proof,
+            )?,
             // docs/spec/sync/keys.yaml, Anchored: a keyless audience's re-anchor past a removal
             // voids every entry the removed device signed; past the first `Key` a re-key does it.
             Op::Anchor => {
@@ -906,7 +932,7 @@ impl Log {
         held: &dyn Held,
         by: (&[u8; 32], &Anchor),
         joining: (&Digest, &[u8; 32]),
-        invite: &Digest,
+        (invite, inviter): (&Digest, &Anchor),
         proof: &[u8; 64],
     ) -> Result<(), SealError> {
         let (signer, anchor) = by;
@@ -927,6 +953,23 @@ impl Log {
             return Err(SealError::forged("a join's proof"));
         }
         let by = held_invite.by;
+        // docs/spec/sync/keys.yaml, Invited: the inviter's log is read at the anchor the entry
+        // names, no earlier than this log's own entries have reached it, so no joiner backdates
+        // past a removal the audience has already seen.
+        if self
+            .reached
+            .get(&by)
+            .is_some_and(|reached| u64::from(inviter.length) < *reached)
+        {
+            return Err(SealError::unadmitted(
+                "an invited entry anchored before what its audience reached of the inviter",
+            ));
+        }
+        if held_invite.unheld(held, inviter)? {
+            return Err(SealError::unadmitted(
+                "a join of an invite its inviter's log no longer held the signer of",
+            ));
+        }
         wrapped(held, member, recipient)?;
         self.add(&Member {
             kind: Kind::Account,
@@ -1071,7 +1114,6 @@ impl Log {
         if at == 0 {
             self.first(wrapping, held, (by, anchor))?;
         }
-        self.unheld(held);
         let removed = std::mem::take(&mut self.removing);
         for account in &removed {
             self.unwrap_from(at, account);
@@ -1086,17 +1128,6 @@ impl Log {
             link: prev.cloned(),
         });
         Ok(())
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored: an `Invite` signed by a device its account's log no
-    /// longer holds is void from the re-key on, so a stolen device's backdated invite admits no
-    /// one past it.
-    fn unheld(&mut self, held: &dyn Held) {
-        for invite in self.invites.values_mut() {
-            if invite.unheld(held) {
-                invite.live = false;
-            }
-        }
     }
 
     /// The first `Key`, signed by `signer` at `anchor`, admits every entry before it: each
@@ -1129,9 +1160,17 @@ impl Log {
             admitted.insert(*signer, account);
         }
         self.reached = reached;
-        for (member, signer, at) in &self.joining {
+        // docs/spec/sync/keys.yaml, Trusted: an `Add` before the first `Key` gives the basis any
+        // `Add` does, its `via` and its signer's account, once that key names the signer's account.
+        for (member, signer, at, via) in &self.joining {
             if let Some(by) = admitted.get(signer) {
                 self.admissions.insert(*member, (*by, *at));
+                if by != member {
+                    let mut basis = via.clone();
+                    basis.retain(|each| each != member);
+                    basis.push(*by);
+                    self.bases.insert(*member, basis);
+                }
             }
         }
         for (signer, account) in admitted {
@@ -1403,7 +1442,7 @@ impl Log {
     ) -> impl Iterator<Item = (&'a Digest, &'a [u8; 32])> + 'a {
         self.invites
             .iter()
-            .filter(|(_, invite)| invite.live && !invite.unheld(held))
+            .filter(|(_, invite)| invite.live && !invite.dropped(held))
             .map(|(digest, invite)| (digest, &invite.recipient))
     }
 

@@ -28,6 +28,7 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod carried;
 mod delayed;
 mod invites;
 mod linked;

@@ -75,7 +75,6 @@ impl Core {
                     .slot
                     .emptied(op, failure, &mut self.sealing, &mut self.outbox)
                 {
-                    slot::Emptied::Forgot(failure) => self.outbox.sealer.forgot(failure),
                     slot::Emptied::Left(left) => self.outbox.sealer.left(left),
                     slot::Emptied::Nothing => {}
                 }

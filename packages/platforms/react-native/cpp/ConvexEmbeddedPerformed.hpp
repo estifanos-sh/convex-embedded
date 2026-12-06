@@ -114,9 +114,9 @@ class Performer {
   virtual void download(uint32_t op, std::string url, uint32_t chunk) = 0;
   virtual void cancel(uint32_t op) = 0;
   virtual void fetch(uint32_t op, FetchRequest request) = 0;
-  virtual void slot(uint32_t op, std::string name) = 0;
-  virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret) = 0;
-  virtual void empty(uint32_t op, std::string name) = 0;
+  virtual void slot(uint32_t op, std::string name, bool synced) = 0;
+  virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced) = 0;
+  virtual void empty(uint32_t op, std::string name, bool synced) = 0;
 };
 
 /// Reads the reply the host library hands a platform's `perform`, behind the turn's header,
@@ -127,7 +127,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(38)) {
+    switch (in.tag(39)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -173,20 +173,23 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
       case 25: {
         auto op = in.u32();
         auto name = in.str();
-        performer.slot(op, std::move(name));
+        auto synced = in.boolean();
+        performer.slot(op, std::move(name), synced);
         break;
       }
       case 26: {
         auto op = in.u32();
         auto name = in.str();
         auto secret = in.bytes();
-        performer.fill(op, std::move(name), std::move(secret));
+        auto synced = in.boolean();
+        performer.fill(op, std::move(name), std::move(secret), synced);
         break;
       }
       case 27: {
         auto op = in.u32();
         auto name = in.str();
-        performer.empty(op, std::move(name));
+        auto synced = in.boolean();
+        performer.empty(op, std::move(name), synced);
         break;
       }
       default:

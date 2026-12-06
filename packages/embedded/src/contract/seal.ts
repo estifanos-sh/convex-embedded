@@ -9,8 +9,9 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
  *
  * Every layout here is frozen ({@link Frozen}): a member's device wrote it under a key no later
  * version can re-seal, so a change is a new layout beside this one, never an edit of it, but
- * before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op` and
- * `via` to `Add` ({@link Frozen}). A
+ * before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op`, `via` to
+ * `Add`, and `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
+ * read at ({@link Frozen}). A
  * `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is
  * refused `limitExceeded`, never cut. A wrap's keyring, key, member and recipient, and a sender
  * record's keyring, generation and sender key, are the row's columns its signature or HPKE info
@@ -45,7 +46,13 @@ export const SEAL_DECLARATION = {
         succeeds: { root: "b32", length: "u32", tip: "b32" },
         approved: { member: "b32", proof: "b32" },
         invite: { key: "b32", recipient: "b32" },
-        invited: { member: "b32", recipient: "b32", invite: "b32", proof: "b64" },
+        invited: {
+          member: "b32",
+          recipient: "b32",
+          invite: "b32",
+          proof: "b64",
+          inviter: "Anchor",
+        },
         anchor: {},
       },
     },

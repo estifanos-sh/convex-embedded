@@ -7,7 +7,8 @@ import type { Key } from "../../../../docs/spec/storage/cipher.md";
  * The host's secret slot, one a principal, which holds the device's 32-byte Ed25519 seed for the
  * partition the core names it by ({@link Rule}): the core reads it once a partition it stands in,
  * and fills a slot that held none, once. A slot is never overwritten: a fill of one that holds a
- * seed is refused.
+ * seed is refused. Every slot is kept on this device: no host here has an end-to-end encrypted
+ * credential sync, so a `recovery` slot the core names `synced` is kept as the others are.
  */
 export interface Slot {
   /** What the slot `name` holds, none when it is empty. */

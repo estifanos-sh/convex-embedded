@@ -160,7 +160,7 @@ fn keyed(
 fn invited(
     joiner: &Account,
     account: Digest,
-    invite: Digest,
+    (invite, inviter): (Digest, Anchor),
     invitation: &Invitation,
 ) -> Result<Op, SealError> {
     Ok(Op::Invited {
@@ -168,6 +168,7 @@ fn invited(
         recipient: joiner.public,
         invite,
         proof: invitation.prove(&invite, &account)?,
+        inviter,
     })
 }
 
@@ -239,7 +240,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         &mut phished,
         &bob.device,
         bob.anchor()?,
-        invited(&bob, bob_root, invite, &stranger)?,
+        invited(&bob, bob_root, (invite, alice.anchor()?), &stranger)?,
     )?;
     counted.phished = u64::from(Log::verify(&phished, &logs).is_err());
     let mut misbound = room.clone();
@@ -247,7 +248,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         &mut misbound,
         &bob.device,
         bob.anchor()?,
-        invited(&bob, carol.root()?, invite, &text)?,
+        invited(&bob, carol.root()?, (invite, alice.anchor()?), &text)?,
     )?;
     counted.misbound = u64::from(Log::verify(&misbound, &logs).is_err());
 
@@ -257,7 +258,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         &mut honest,
         &bob.device,
         bob.anchor()?,
-        invited(&bob, bob_root, invite, &text)?,
+        invited(&bob, bob_root, (invite, alice.anchor()?), &text)?,
     )?;
     let verified = Log::verify(&honest, &logs)?;
     counted.honest = u64::from(
@@ -279,7 +280,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         &mut forwarded,
         &carol.device,
         carol.anchor()?,
-        invited(&carol, carol.root()?, invite, &text)?,
+        invited(&carol, carol.root()?, (invite, alice.anchor()?), &text)?,
     )?;
     counted.forwarded = u64::from(Log::verify(&forwarded, &logs).is_err());
 
@@ -297,7 +298,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         &mut voided,
         &bob.device,
         bob.anchor()?,
-        invited(&bob, bob_root, invite, &text)?,
+        invited(&bob, bob_root, (invite, alice.anchor()?), &text)?,
     )?;
     counted.voided = u64::from(Log::verify(&voided, &logs).is_err());
 
@@ -470,10 +471,100 @@ fn offline(seed: Digest) -> Result<(u64, u64), String> {
     Ok((u64::from(sealed.is_ok() && ordered), u64::from(opened)))
 }
 
+/// What the anchored void seed held: whether a verifier holding the inviter's log before its
+/// device's removal and one holding it after agree on an `Invited` anchored at either prefix, and
+/// whether the fresh one refuses the one anchored past the removal.
+struct Voided {
+    agree: u64,
+    refused: u64,
+}
+
+/// docs/spec/sync/keys.yaml, Invited: alice's device signs an `Invite`, her other device removes
+/// it, and bob's `Invited` names alice's log before or after that removal; a stale verifier,
+/// holding her log before it, and a fresh one read the void at the anchor, never at their tips.
+fn anchored_void(seed: Digest) -> Result<Voided, SealError> {
+    let mut entropy = Entropy::new(seed);
+    let alice = Account::with(&mut entropy, "alice", 1)?;
+    let bob = Account::new(&mut entropy, "bob")?;
+    let dan = Account::new(&mut entropy, "dan")?;
+    let mut stale = Logs::default();
+    for each in [&alice, &bob, &dan] {
+        stale.hold(&each.log)?;
+    }
+    let (mut room, _) = keyed(&mut entropy, &mut stale, "voided", &alice, &[&dan])?;
+    let invitation = Invitation::fresh(&mut entropy);
+    let before = alice.anchor()?;
+    let invite = append(
+        &mut room,
+        &alice.device,
+        before.clone(),
+        Op::Invite {
+            key: invitation.key()?,
+            recipient: *invitation.holder()?.public(),
+        },
+    )?;
+    let (_, other) = alice
+        .others
+        .first()
+        .ok_or(SealError::Malformed("an account with one device"))?;
+    let mut removed = alice.log.clone();
+    let prev = removed
+        .last()
+        .ok_or(SealError::Malformed("an account with no root"))?
+        .digest()?;
+    removed.push(Entry::signed(
+        other,
+        prev,
+        None,
+        Op::Remove {
+            member: Member {
+                kind: Kind::Device,
+                key: alice.device.key(),
+            },
+        },
+    )?);
+    let after = Anchor {
+        length: u32::try_from(removed.len()).map_err(|_| SealError::Malformed("a length"))?,
+        tip: removed
+            .last()
+            .ok_or(SealError::Malformed("an account with no root"))?
+            .digest()?,
+    };
+    let mut fresh = Logs::default();
+    fresh.hold(&removed)?;
+    for each in [&bob, &dan] {
+        fresh.hold(&each.log)?;
+    }
+    fresh.recipients.clone_from(&stale.recipients);
+    let bob_root = bob.root()?;
+    let mut agree = 1;
+    let mut refused = 0;
+    for (inviter, removal) in [(before, false), (after, true)] {
+        let mut joined = room.clone();
+        append(
+            &mut joined,
+            &bob.device,
+            bob.anchor()?,
+            invited(&bob, bob_root, (invite, inviter), &invitation)?,
+        )?;
+        let admitted = |held: &Logs| {
+            Log::verify(&joined, held).is_ok_and(|log| {
+                log.members()
+                    .any(|member| member == account_member(bob_root))
+            })
+        };
+        let (old, new) = (admitted(&stale), admitted(&fresh));
+        agree &= u64::from(old == new && new != removal);
+        refused += u64::from(removal && !new);
+    }
+    Ok(Voided { agree, refused })
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let joined = joins([41; 32]).map_err(fail)?;
     let anchored = stolen([42; 32]).map_err(fail)?;
     let (sealed, opened) = offline([43; 32])?;
+    let voided = anchored_void([44; 32]).map_err(fail)?;
     let seeds = [
         ("honest join", joined.honest * joined.escrow),
         ("phished join", joined.phished * joined.misbound),
@@ -485,6 +576,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             anchored.stood * anchored.voided * anchored.kept,
         ),
         ("offline removal", sealed),
+        ("anchored invite void", voided.agree * voided.refused),
     ];
     let mut pass = true;
     for (name, held) in seeds {
@@ -517,5 +609,6 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         opened,
     ));
     pass &= super::invites::run(lines)?;
+    pass &= super::carried::run(lines)?;
     Ok(pass)
 }

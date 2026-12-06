@@ -57,6 +57,8 @@ export const FILES = {
   "Slot.kt": "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
   "Nearby.kt":
     "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Nearby.kt",
+  "Synced.kt":
+    "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Synced.kt",
   "Slot.swift": "packages/platforms/react-native/ios/Slot.swift",
 } as const;
 
@@ -67,6 +69,7 @@ export const FILES = {
 const SLOTS = {
   "Slot.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Slot.kt",
   "Nearby.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Nearby.kt",
+  "Synced.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Synced.kt",
   "Slot.swift": "packages/swift/Sources/ConvexMobile/Slot.swift",
 } as const;
 
@@ -195,6 +198,12 @@ const render = (
   outputs[join(root, FILES["Nearby.kt"])] =
     HEADER +
     readFileSync(join(root, SLOTS["Nearby.kt"]), "utf8").replace(
+      /^package dev\.convex\.embedded$/m,
+      "package dev.convex.embedded.rn",
+    );
+  outputs[join(root, FILES["Synced.kt"])] =
+    HEADER +
+    readFileSync(join(root, SLOTS["Synced.kt"]), "utf8").replace(
       /^package dev\.convex\.embedded$/m,
       "package dev.convex.embedded.rn",
     );

@@ -1,3 +1,4 @@
+import type { Invite } from "./invite";
 import { EmbeddedOfflineError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import type {
@@ -18,7 +19,7 @@ import type {
   WatchHandler,
 } from "./types";
 import type { Slot } from "./slot";
-import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
+import type { Invited, Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { NativeEndpoints, Peers, Shared } from "./peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -57,6 +58,11 @@ export class Host {
   /** The observed reports, as the core's `peers` and `keys` effects last sent them ({@link Observed}). */
   readonly peers = new Signal<Peers | undefined>(undefined);
   readonly keys = new Signal<KeysReport | undefined>(undefined);
+  /**
+   * The share the invite this device minted last owes, as the core's `share` effect named it
+   * ({@link Invited}).
+   */
+  readonly invites = new Signal<Invite | undefined>(undefined);
 
   /**
    * `slot` is where this host keeps the device's key, one slot a principal; none where the

@@ -560,6 +560,8 @@ final class Host: CorePerformer, @unchecked Sendable {
       platform(effect)
     case .trace(let span, let error):
       Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
+    case .share(let link, _):
+      Self.share(link)
     case .shared(let open, let links, let refused):
       shared.send(
         open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
@@ -581,9 +583,9 @@ final class Host: CorePerformer, @unchecked Sendable {
     case .download(let op, let url, let chunk): transfers.download(op: op, url: url, chunk: chunk)
     case .cancel(let op): transfers.cancel(op: op)
     case .fetch(let op, let request): transfers.fetch(op: op, request: request)
-    case .slot(let op, let name): slot(op: op, name: name)
-    case .fill(let op, let name, let secret): fill(op: op, name: name, secret: secret)
-    case .empty(let op, let name): empty(op: op, name: name)
+    case .slot(let op, let name, let synced): slot(op: op, name: name, synced: synced)
+    case .fill(let op, let name, let secret, let synced): fill(op: op, name: name, secret: secret, synced: synced)
+    case .empty(let op, let name, let synced): empty(op: op, name: name, synced: synced)
     default: return
     }
   }
@@ -591,12 +593,12 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml,
   /// Slot); the seed read is wiped once the core was given it, and a device gone meanwhile holds
   /// nothing of it.
-  private func slot(op: UInt32, name: String) {
+  private func slot(op: UInt32, name: String, synced: Bool) {
     let group = group
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        input = .slotted(op: op, secret: try Slot(group: group).read(name))
+        input = .slotted(op: op, secret: try Slot(group: group, synced: synced).read(name))
       } catch {
         input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
@@ -610,12 +612,12 @@ final class Host: CorePerformer, @unchecked Sendable {
 
   /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`; the seed is
   /// wiped once written.
-  private func fill(op: UInt32, name: String, secret: [UInt8]) {
+  private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool) {
     let group = group
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        try Slot(group: group).fill(name, secret)
+        try Slot(group: group, synced: synced).fill(name, secret)
         input = .filled(op: op)
       } catch {
         input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
@@ -626,12 +628,12 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   /// Removes the slot `name` off the core's thread, answered `emptied`.
-  private func empty(op: UInt32, name: String) {
+  private func empty(op: UInt32, name: String, synced: Bool) {
     let group = group
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        try Slot(group: group).empty(name)
+        try Slot(group: group, synced: synced).empty(name)
         input = .emptied(op: op)
       } catch {
         input = .emptied(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
@@ -671,6 +673,31 @@ final class Host: CorePerformer, @unchecked Sendable {
       throw ClientError.EmbeddedError(msg: "\(refused)", code: .invalidArgument, refusal: nil)
     } catch {
       throw ClientError.EmbeddedError(msg: "\(error)", code: .storage, refusal: nil)
+    }
+  }
+
+  /// Presents the platform's share sheet carrying the invite link `link` (docs/spec/sync/keys.yaml,
+  /// Invited) over the foreground scene's top-most view controller, anchored at its view's centre
+  /// where the sheet is a popover (iPad). With no foreground scene it presents nothing and logs
+  /// that, never the link, which is a secret as the codes are.
+  private static func share(_ link: String) {
+    DispatchQueue.main.async {
+      let scene = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .first { $0.activationState == .foregroundActive }
+      var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
+      while let presented = top?.presentedViewController { top = presented }
+      guard let top else {
+        return Self.log.error("keys.share: no foreground window presents an invite's share")
+      }
+      let item: Any = URL(string: link).map { $0 as Any } ?? link
+      let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+      if let popover = sheet.popoverPresentationController {
+        popover.sourceView = top.view
+        popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+        popover.permittedArrowDirections = []
+      }
+      top.present(sheet, animated: true)
     }
   }
 

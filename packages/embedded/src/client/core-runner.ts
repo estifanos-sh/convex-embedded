@@ -114,6 +114,9 @@ export class CoreRunner implements Runner {
       store.session.keys.subscribe((keys) => {
         if (keys !== undefined) this.connection.write({ keys });
       }),
+      store.session.invites.subscribe((invite) => {
+        if (invite !== undefined) this.connection.write({ invite });
+      }),
     ];
   }
 

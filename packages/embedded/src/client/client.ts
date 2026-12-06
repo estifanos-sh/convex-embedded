@@ -59,6 +59,7 @@ import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { KEYS } from "../runtime/keys";
+import { Invites } from "./invites";
 import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
@@ -72,6 +73,9 @@ import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
+
+/** The `_embedded/keys` mutation whose answer's token names the invite this client presents. */
+const INVITE = `${KEYS}:invite`;
 
 /**
  * One traced unit of client or runtime work.
@@ -213,6 +217,8 @@ export class EmbeddedClient implements QuerySource {
   /** The observed reports, as the runner last framed them ({@link Observed}). */
   private readonly peers = new Signal<Peers | undefined>(undefined);
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
+  /** The invite links this client's own calls minted, which the host's share presents. */
+  private readonly invites = new Invites();
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
   private readonly protocolState = new Signal<ProtocolState>("current", true);
   private readonly failureState = new Signal<EmbeddedConnectionError | null>(null, true);
@@ -385,6 +391,15 @@ export class EmbeddedClient implements QuerySource {
       get: (): KeysReport | undefined => this.keys.get(),
       subscribe: (listener: (keys: KeysReport | undefined) => void): (() => void) =>
         this.observe("keys", this.keys.subscribe(listener)),
+    },
+    /**
+     * Each invite link the host's share is handed, a secret as the codes are: a platform with a
+     * share sheet presents it, and on Node and Bun, which have none, this is where it goes.
+     */
+    invites: {
+      get: (): string | undefined => this.invites.links.get(),
+      subscribe: (listener: (link: string | undefined) => void): (() => void) =>
+        this.invites.links.subscribe(listener),
     },
   };
 
@@ -582,28 +597,36 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(arg);
-    return await this.record(
-      "mutation",
-      name,
-      checked,
-      async (live) => {
-        const answered = runner.mutation(target, checked, { parent: live.id });
-        answered.catch(() => undefined);
-        if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
-          return await answered;
-        handedOff();
-        const lift =
-          optimisticUpdate === undefined
-            ? undefined
-            : this.queries.apply(optimisticUpdate, arg ?? {});
-        try {
-          return await answered;
-        } finally {
-          lift?.();
-        }
-      },
-      runner,
-    );
+    const invite = name === INVITE;
+    if (invite) this.invites.ask();
+    let result: unknown;
+    try {
+      result = await this.record(
+        "mutation",
+        name,
+        checked,
+        async (live) => {
+          const answered = runner.mutation(target, checked, { parent: live.id });
+          answered.catch(() => undefined);
+          if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
+            return await answered;
+          handedOff();
+          const lift =
+            optimisticUpdate === undefined
+              ? undefined
+              : this.queries.apply(optimisticUpdate, arg ?? {});
+          try {
+            return await answered;
+          } finally {
+            lift?.();
+          }
+        },
+        runner,
+      );
+      return result;
+    } finally {
+      if (invite) this.invites.answer(result);
+    }
   }
 
   /**
@@ -1101,6 +1124,7 @@ export class EmbeddedClient implements QuerySource {
     if (frame.shared !== undefined) this.shared.write(frame.shared);
     if (frame.peers !== undefined) this.peers.write(frame.peers);
     if (frame.keys !== undefined) this.keys.write(frame.keys);
+    if (frame.invite !== undefined) this.invites.frame(frame.invite);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;

@@ -11,15 +11,22 @@ import Security
 /// state; that is the protection, no more. A `group` names the Keychain access group every query
 /// and add is made in, so an app extension sharing the store reads the app's items; the Keychain
 /// answers `errSecMissingEntitlement` for a group the entitlements do not grant, which is thrown,
-/// never read as empty.
+/// never read as empty. A `synced` slot, the `recovery` slot alone, is a synchronizable item
+/// instead, which iCloud Keychain carries end to end encrypted to the user's other devices, so a
+/// new device finds it; it is readable after the first unlock, as a synchronizable item cannot be
+/// this device's only (docs/spec/sync/keys.yaml, Slot, Recovery).
 struct Slot {
   private static let service = "dev.convex.embedded.slot"
   let group: String?
+  let synced: Bool
 
-  init(group: String? = nil) { self.group = group }
+  init(group: String? = nil, synced: Bool = false) {
+    self.group = group
+    self.synced = synced
+  }
 
   private var grouped: [CFString: Any] {
-    group.map { [kSecAttrAccessGroup: $0] } ?? [:]
+    (group.map { [kSecAttrAccessGroup: $0] } ?? [:]).merging([kSecAttrSynchronizable: synced]) { $1 }
   }
 
   /// What the slot `name` holds, nil when it is empty: copied out of the Keychain's answer, whose
@@ -55,8 +62,8 @@ struct Slot {
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: Self.service,
       kSecAttrAccount: name,
-      kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-      kSecAttrSynchronizable: false,
+      kSecAttrAccessible: synced
+        ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
       kSecValueData: value,
     ].merging(grouped) { $1 }
     let status = SecItemAdd(item as CFDictionary, nil)

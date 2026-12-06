@@ -502,16 +502,11 @@ fn confirm(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         .ok_or("no recovery code shown")?;
     let mut acted = Acted::default();
     let text = code.text();
-    let waited = !keys.unlock(&text)?;
-    if keys.slot() == Some("forget") {
-        acted.empties += 1;
-    }
+    let ended = keys.unlock(&text)?;
     count(&keys.appends(), Some(code.bytes()), &mut acted);
-    keys.forgot();
     acted.ended = u64::from(
-        waited
+        ended
             && shown == text
-            && keys.unlock(&text)?
             && keys
                 .state()
                 .is_some_and(|(_, _, recovery, _)| recovery.is_none()),
@@ -701,6 +696,145 @@ fn leave(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     Ok(acted)
 }
 
+/// docs/spec/sync/keys.yaml, Recovery: the shown recovery code typed back is a mark in the store,
+/// its slot never emptied, so the user's other devices still find a synced code; after a restart
+/// whose slot answers the code again, none is shown.
+pub(super) fn confirmed(entropy: &mut Entropy, dir: &std::path::Path) -> Result<u64, String> {
+    let seed = entropy.draw();
+    let store = super::blank(dir, "scale-sealer-confirmed").map_err(|error| error.to_string())?;
+    let mut keys = Sealing::reopen(&seed, "solo", &store, seed)?;
+    let code = Code::fresh(entropy);
+    keys.root_with(*code.bytes())?;
+    let appends = keys.appends();
+    let append = appends.first().ok_or("no account root appended")?;
+    let deployment = rooted(append)?;
+    let root = deployment.root;
+    keys.answer(vec![remote::KeyringAnswer::Appended {
+        id: append.id,
+        result: deployment.answer().map_err(remote::KeyringRefusal::plain),
+    }]);
+    deployment.served(&mut keys);
+    keys.slotted(&root, Some(*code.bytes()));
+    let ended = keys.unlock(&code.text())?;
+    let kept = matches!(keys.slot(), None | Some("show"));
+    let mut keys = super::restart(keys, &seed, "solo", &store, [3; 32])?;
+    deployment.served(&mut keys);
+    keys.slotted(&root, Some(*code.bytes()));
+    let unshown = keys
+        .state()
+        .is_some_and(|(unlocked, _, recovery, _)| unlocked && recovery.is_none());
+    Ok(u64::from(ended && kept && unshown))
+}
+
+/// What the restore seed held: the predecessor found, records queued past the open withheld
+/// until its `Remove`, that `Remove` appended once over two turns, and the gate lifted after it.
+pub(super) struct Restored {
+    pub(super) found: u64,
+    pub(super) withheld: u64,
+    pub(super) removes: u64,
+    pub(super) lifted: u64,
+}
+
+/// docs/spec/sync/keys.yaml, Slot: a store restored onto a new device, whose keys were held under
+/// the account's first device, unlocked by the account's link code; once unlocked its next turn
+/// removes the predecessor before any other append, and a second turn appends nothing more.
+pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<Restored, String> {
+    let account = Account::with(entropy, "owner", 1).map_err(fail)?;
+    let root = account.root().map_err(fail)?;
+    let Some(Op::Linked { key, nonce, sealed }) = account
+        .log
+        .iter()
+        .rev()
+        .map(|entry| &entry.body.op)
+        .find(|op| matches!(op, Op::Linked { .. }))
+    else {
+        return Err("an account with no link".to_owned());
+    };
+    let code = Code::open(&root, &account.key, key, nonce, sealed).map_err(fail)?;
+    let link = code.member(&root, Kind::Link).map_err(fail)?;
+    let wrap = seal::wrap(entropy, &root, link.holder().public(), &account.key).map_err(fail)?;
+    let mut deployment = deployed(entropy, &account)?;
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, false, &mut held).map_err(fail)?;
+    let restored = KeyringsHeld {
+        device: Some(account.device.key()),
+        ..copied(&held)
+    };
+    let seed = entropy.draw();
+    let first = KeyringsHeld {
+        device: restored.device,
+        ..copied(&restored)
+    };
+    let mut keys = Sealing::load(&seed, "owner", first)?;
+    keys.restored(7);
+    let kept = keys.kept().predecessor;
+    let reopened = KeyringsHeld {
+        device: restored.device,
+        predecessor: kept,
+        ..copied(&restored)
+    };
+    let mut keys = Sealing::load(&seed, "owner", reopened)?;
+    keys.restored(9);
+    let found = u64::from(
+        keys.predecessor() == Some(account.device.key()) && keys.restored_at() == Some(7),
+    );
+    keys.found(&[root]);
+    deployment.served(&mut keys);
+    let text = code.text();
+    keys.unlock(&text)?;
+    let asked = format!("link:{}", Hex::encode(&root));
+    let mut answer = value::Object::with_capacity(3);
+    answer.insert("key", Value::String(Hex::encode(account.key.id())));
+    answer.insert("recipient", Value::Bytes(link.holder().public().to_vec()));
+    answer.insert("bytes", Value::Bytes(encoded(&wrap, Wrap::encode)));
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: asked,
+        result: Ok(Value::Object(answer)),
+    }]);
+    keys.unlock(&text)?;
+    let appends = keys.appends();
+    ordered(&mut deployment, &mut keys, appends);
+    if !keys.unlock(&text)? {
+        return Err("a restored device the link did not unlock".to_owned());
+    }
+    let withheld = u64::from(keys.withheld() == Some(7));
+    let store = super::blank(dir, "scale-sealer-restored").map_err(|error| error.to_string())?;
+    let predecessor = account.device.key();
+    let removes = |appends: &[remote::KeyringAppend]| -> u64 {
+        let count = appends
+            .iter()
+            .filter_map(|append| match append.args.get("entries") {
+                Some(Value::Array(entries)) => Some(entries.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|entry| match entry {
+                Value::Bytes(bytes) => Entry::decode(&mut value::Reader::new(&bytes)).ok(),
+                _ => None,
+            })
+            .filter(|entry| {
+                matches!(&entry.body.op, Op::Remove { member } if member.kind == Kind::Device && member.key == predecessor)
+            })
+            .count();
+        u64::try_from(count).unwrap_or(u64::MAX)
+    };
+    keys.turn(&store)?;
+    let first = keys.appends();
+    let mut count = removes(&first);
+    ordered(&mut deployment, &mut keys, first);
+    keys.turn(&store)?;
+    let second = keys.appends();
+    count += removes(&second);
+    ordered(&mut deployment, &mut keys, second);
+    keys.turn(&store)?;
+    Ok(Restored {
+        found,
+        withheld,
+        removes: count,
+        lifted: u64::from(keys.predecessor().is_none() && keys.withheld().is_none()),
+    })
+}
+
 /// The acts' gates and counted lines, and whether they hold.
 #[expect(
     clippy::too_many_lines,
@@ -720,7 +854,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             reset,
             "flat: the recovery member's Reset and Remove, then the device's Add, Key, Linked and Labeled, 3 wraps; one generation adopted",
         ),
-        ("confirm recovery", confirm, "flat: 0 appends, 1 empty"),
+        (
+            "confirm recovery",
+            confirm,
+            "flat: 0 appends, 0 empties: a mark in the store, the slot kept",
+        ),
         (
             "keys offline",
             offline as fn(&mut Entropy, usize) -> Result<Acted, String>,

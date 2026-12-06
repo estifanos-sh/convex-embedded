@@ -170,15 +170,16 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   /**
-   * Settles what the secret slot [name] beside the store at [store] holds, through
+   * Settles what the secret slot [name] beside the store at [store] holds, a [synced] one, a
+   * `recovery` slot, through Block Store as the Kotlin library keeps it, through
    * `Library.slotted`, on the Android library's own Keystore path (docs/spec/sync/keys.yaml, Slot);
    * the seed read is wiped once handed over, and a read refused is answered as its typed failure
    * record, which the store's open rejects with.
    */
-  fun slotRead(store: String, name: String, token: Long) {
+  fun slotRead(store: String, name: String, synced: Boolean, token: Long) {
     background.execute {
       val secret = try {
-        Slot(store).read(name)
+        if (synced) Synced(context, Slot(store)).read(name) else Slot(store).read(name)
       } catch (error: Exception) {
         val code = (error as? Slot.Refused)?.code ?: Slot.STORAGE
         val record = JSONObject().put("code", code).put("message", error.message ?: error.javaClass.simpleName)
@@ -193,9 +194,9 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   /** Writes [secret] to the empty slot [name] beside the store at [store]; wiped once written. */
-  fun slotFill(store: String, name: String, secret: ByteArray, token: Long) = perform(token) {
+  fun slotFill(store: String, name: String, synced: Boolean, secret: ByteArray, token: Long) = perform(token) {
     try {
-      Slot(store).fill(name, secret)
+      if (synced) Synced(context, Slot(store)).fill(name, secret) else Slot(store).fill(name, secret)
     } finally {
       secret.fill(0)
     }
@@ -203,8 +204,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   /** Removes the slot [name] beside the store at [store]; an absent slot is empty already. */
-  fun slotEmpty(store: String, name: String, token: Long) = perform(token) {
-    Slot(store).empty(name)
+  fun slotEmpty(store: String, name: String, synced: Boolean, token: Long) = perform(token) {
+    if (synced) Synced(context, Slot(store)).empty(name) else Slot(store).empty(name)
     Library.settle(token, true, null, 0.0)
   }
 

@@ -123,18 +123,20 @@ class Platform {
   /// What the secret slot `name` beside the store at `store` holds, none when it is empty
   /// (docs/spec/sync/keys.yaml, Slot), in the Keychain access group `group` on iOS where one is
   /// given; a refusal's text is the typed failure record JavaScript decodes. The caller wipes the
-  /// seed it is answered.
-  virtual void slotRead(const std::string &store, const std::string &name,
+  /// seed it is answered. A `synced` slot, a `recovery` slot, lives in the platform's end-to-end
+  /// encrypted credential sync as the platform's native library keeps it, every other on this
+  /// device alone.
+  virtual void slotRead(const std::string &store, const std::string &name, bool synced,
                         const std::optional<std::string> &group,
                         Answer<std::optional<std::vector<uint8_t>>> done) = 0;
   /// Writes `secret` to the empty slot `name` beside the store at `store`, durably, before `done`,
   /// in `group` as `slotRead`; `secret` is lent for the call, which copies what it keeps.
-  virtual void slotFill(const std::string &store, const std::string &name,
+  virtual void slotFill(const std::string &store, const std::string &name, bool synced,
                         const std::optional<std::string> &group,
                         const std::vector<uint8_t> &secret, Done done) = 0;
   /// Removes the slot `name` beside the store at `store`, durably, before `done`, in `group` as
   /// `slotRead`; an absent slot is empty already.
-  virtual void slotEmpty(const std::string &store, const std::string &name,
+  virtual void slotEmpty(const std::string &store, const std::string &name, bool synced,
                          const std::optional<std::string> &group, Done done) = 0;
   /// Removes the slots a reset of the store at `store` clears, before `done`: every slot a host
   /// files beside the store, its key's and each principal's, and where slots live apart from it

@@ -78,8 +78,9 @@ pub(super) enum Act {
         fresh: Option<Code>,
         appended: Option<u64>,
     },
-    /// The recovery code this device shows, typed back: its slot emptied.
-    Confirm { failed: Option<String> },
+    /// docs/spec/sync/keys.yaml, Recovery: the recovery code this device shows, typed back: a
+    /// mark in its store, the slot kept so the user's other devices find it.
+    Confirm,
     /// docs/spec/sync/keys.yaml, Trusted: the account `root` another user holds, pinned by this
     /// account's log.
     Pin { root: Digest },
@@ -104,9 +105,11 @@ pub(super) enum Act {
         url: String,
         minted: Option<Minted>,
     },
-    /// docs/spec/sync/keys.yaml, Invited: the join of the invite `token`, filed with the keyring.
+    /// docs/spec/sync/keys.yaml, Invited: the join of the invite `token`, filed with the keyring;
+    /// with `over`, a locked device's, which starts its user over and waits on its `Invited`.
     Enter {
         token: String,
+        over: bool,
         started: Option<Box<Entering>>,
     },
 }
@@ -130,8 +133,6 @@ pub(crate) enum Wanted {
     Show(Digest),
     /// The code it holds, the typed one, replaced by a fresh one.
     Renew(Digest),
-    /// Emptied: the shown code was typed back.
-    Forget(Digest),
     /// The device slot and the recovery slot emptied: this device left its account.
     Leave,
 }
@@ -166,7 +167,7 @@ fn offline() -> Moved {
 impl Keys {
     /// The root of the account this device holds keys of, or, locked, of the first verified log
     /// the deployment answered for its user.
-    fn own_root(&self) -> Option<Digest> {
+    pub(super) fn own_root(&self) -> Option<Digest> {
         if let Some(account) = &self.account {
             return Some(account.root);
         }
@@ -213,7 +214,7 @@ impl Keys {
                 recovery: self
                     .slotted
                     .as_ref()
-                    .filter(|(held, _)| *held == root)
+                    .filter(|(held, _)| *held == root && self.confirmed != Some(root))
                     .map(|(_, code)| code.text()),
                 fingerprint: Fingerprint::new(&root).text(),
                 unverified: self.unverified(),
@@ -442,7 +443,7 @@ impl Keys {
             return self.approving(request);
         }
         if let Some((inviter, invitation)) = Invitation::decode(text) {
-            return self.entering(inviter, invitation);
+            return self.entering(text, inviter, invitation);
         }
         let Some(code) = Code::decode(text) else {
             return Err(unknown());
@@ -458,7 +459,7 @@ impl Keys {
                     if member(shown, root)
                         .is_some_and(|shown| Some(shown) == member(&code, root)) =>
                 {
-                    Ok(Act::Confirm { failed: None })
+                    Ok(Act::Confirm)
                 }
                 _ => Err(unknown()),
             };
@@ -541,7 +542,7 @@ impl Keys {
         };
         let moved = self.advance_act(&mut act, entropy);
         let hosted = match &act {
-            Act::Confirm { .. } => true,
+            Act::Confirm => true,
             Act::Leave { .. } => !self.named_here(),
             _ => false,
         };
@@ -652,11 +653,13 @@ impl Keys {
                     Err(_) => unknown(),
                 }
             }
-            Act::Confirm { failed } => match failed.take() {
-                Some(failure) => Moved::Refused("EMBEDDED_STORAGE", failure),
-                None if self.slotted.is_none() => Moved::Done,
-                None => Moved::Waits,
-            },
+            Act::Confirm => {
+                if let Some((root, _)) = &self.slotted {
+                    self.confirmed = Some(*root);
+                    self.unkept.confirmed = Some(*root);
+                }
+                Moved::Done
+            }
             Act::Pin { root } => {
                 let root = *root;
                 let Some(own) = self.account.as_ref().map(|account| account.root) else {
@@ -725,7 +728,11 @@ impl Keys {
                     Err(_) => unknown(),
                 }
             }
-            Act::Enter { token, started } => self.enter(token, started),
+            Act::Enter {
+                token,
+                over,
+                started,
+            } => self.enter(token, *over, started),
             Act::Invite { .. } => Moved::Waits,
             Act::Leave { appended, left } => {
                 if let Some(left) = left.take() {
@@ -1155,9 +1162,6 @@ impl Keys {
             Some(Act::Leave { left: None, .. }) if !self.named_here() => {
                 return Some(Wanted::Leave);
             }
-            Some(Act::Confirm { failed: None }) => {
-                return self.slotted.as_ref().map(|(root, _)| Wanted::Forget(*root));
-            }
             Some(Act::Reset {
                 root,
                 rescue,
@@ -1241,17 +1245,6 @@ impl Keys {
         self.slotted = code.map(|code| (*root, code.clone()));
         self.restate();
         true
-    }
-
-    /// The shown recovery code's slot was emptied, or failed to be.
-    pub(crate) fn forgot(&mut self, failure: Option<String>) {
-        if let Some(Act::Confirm { failed }) = &mut self.act {
-            match failure {
-                None => self.slotted = None,
-                Some(failure) => *failed = Some(failure),
-            }
-            self.restate();
-        }
     }
 
     /// This device's slots were emptied after its removal, or one failed to be.

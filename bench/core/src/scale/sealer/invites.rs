@@ -24,19 +24,19 @@ use value::{Digest, Hex, Object, Reader, Value};
 
 use super::{Account, TABLE, audience, encoded, fail};
 
-const URL: &str = "https://notes.example/join";
+pub(super) const URL: &str = "https://notes.example/join";
 
 /// The links a host's share presented.
 #[derive(Default)]
-struct Recorded(Vec<String>);
+pub(super) struct Recorded(pub(super) Vec<String>);
 
 impl Share for Recorded {
-    fn share(&mut self, link: &str) {
+    fn share(&mut self, link: &str, _: &str) {
         self.0.push(link.to_owned());
     }
 }
 
-fn entries_of(append: &remote::KeyringAppend) -> Vec<Vec<u8>> {
+pub(super) fn entries_of(append: &remote::KeyringAppend) -> Vec<Vec<u8>> {
     match append.args.get("entries") {
         Some(Value::Array(entries)) => entries
             .iter()
@@ -49,11 +49,11 @@ fn entries_of(append: &remote::KeyringAppend) -> Vec<Vec<u8>> {
     }
 }
 
-fn decoded(bytes: &[u8]) -> Option<Entry> {
+pub(super) fn decoded(bytes: &[u8]) -> Option<Entry> {
     Entry::decode(&mut Reader::new(bytes)).ok()
 }
 
-fn kept(entries: Vec<Vec<u8>>) -> Vec<KeyringEntry> {
+pub(super) fn kept(entries: Vec<Vec<u8>>) -> Vec<KeyringEntry> {
     entries
         .into_iter()
         .map(|bytes| KeyringEntry {
@@ -68,7 +68,7 @@ fn field<'v>(value: &'v Object, name: &str) -> Option<&'v Value> {
 }
 
 /// An account member's wrap of the audience generation `key`, as its store holds it.
-fn member_wrap(
+pub(super) fn member_wrap(
     entropy: &mut Entropy,
     root: Digest,
     member: &Account,

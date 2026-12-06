@@ -25,6 +25,7 @@ import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
@@ -404,10 +405,11 @@ internal class Device private constructor(
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
       is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
-      is CoreEffect.Slot -> slotted(effect.op, effect.name)
-      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret)
-      is CoreEffect.Empty -> emptied(effect.op, effect.name)
+      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced)
+      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced)
+      is CoreEffect.Empty -> emptied(effect.op, effect.name, effect.synced)
       is CoreEffect.Keyed -> Unit
+      is CoreEffect.Share -> share(effect.link)
       is CoreEffect.Listen -> Unit
       is CoreEffect.Unlisten -> {
         nearby?.close()
@@ -428,12 +430,27 @@ internal class Device private constructor(
     }
   }
 
+  /**
+   * Presents the platform's share sheet carrying the invite link [link] (docs/spec/sync/keys.yaml,
+   * Invited); one the system refuses to start is logged, never the link, which is a secret as the
+   * codes are.
+   */
+  private fun share(link: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+    try {
+      context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (error: RuntimeException) {
+      Log.e("ConvexEmbedded", "keys.share: ${error.javaClass.simpleName}")
+    }
+  }
+
   /** Reads the secret slot [name] off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
-  private fun slotted(op: Long, name: String) {
+  private fun slotted(op: Long, name: String, synced: Boolean) {
     val slot = slot ?: return
+    val held = if (synced) Synced(context, slot) else null
     scope.launch(Dispatchers.IO) {
       val input = try {
-        CoreInput.Slotted(op, secret = slot.read(name))
+        CoreInput.Slotted(op, secret = if (held != null) held.read(name) else slot.read(name))
       } catch (error: Exception) {
         CoreInput.Slotted(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
@@ -443,11 +460,12 @@ internal class Device private constructor(
   }
 
   /** Writes [secret] to the empty slot [name] off the core's thread, answered `filled`. */
-  private fun filled(op: Long, name: String, secret: ByteArray) {
+  private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean) {
     val slot = slot ?: return
+    val held = if (synced) Synced(context, slot) else null
     scope.launch(Dispatchers.IO) {
       val input = try {
-        slot.fill(name, secret)
+        if (held != null) held.fill(name, secret) else slot.fill(name, secret)
         CoreInput.Filled(op)
       } catch (error: Exception) {
         CoreInput.Filled(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
@@ -459,11 +477,12 @@ internal class Device private constructor(
   }
 
   /** Removes the slot [name] off the core's thread, answered `emptied`. */
-  private fun emptied(op: Long, name: String) {
+  private fun emptied(op: Long, name: String, synced: Boolean) {
     val slot = slot ?: return
+    val held = if (synced) Synced(context, slot) else null
     scope.launch(Dispatchers.IO) {
       val input = try {
-        slot.empty(name)
+        if (held != null) held.empty(name) else slot.empty(name)
         CoreInput.Emptied(op)
       } catch (error: Exception) {
         CoreInput.Emptied(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))

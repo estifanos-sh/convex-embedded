@@ -172,12 +172,19 @@ struct KeysState: Decodable, Equatable {
 
   let kind: Kind
   let link: String?
+  /// The recovery code the device's slot holds for its account: shown until confirmed while
+  /// unlocked, and on a locked device whose slot holds one, which unlocks it.
   let recovery: String?
   let fingerprint: String
   let unverified: [String]
   /// The text a locked device shows for one of its account's devices to scan, null when unlocked;
   /// absent from a core that does not answer it yet.
   let request: String?
+}
+
+/// What `_embedded/keys:invite` answers: the token the application's invite row keeps.
+struct Invite: Decodable, Equatable {
+  let token: String
 }
 
 /// One of the account's devices, as `_embedded/keys:devices` lists it.

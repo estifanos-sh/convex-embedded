@@ -647,6 +647,56 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     Ok(())
 }
 
+/// docs/spec/sync/keys.yaml, Trusted: a via pin carries over to a successor audience. The
+/// observer pins the vault's owner direct and each member the owner added through it; once it
+/// adopts a successor another member rooted, the member the owner added still fits the row
+/// through the owner, as the pin the succeeded log gave it.
+pub(super) fn carried(seed: Digest) -> Result<u64, String> {
+    let mut vault = vault(seed, ROW, 4)?;
+    let entries = &vault.deployment.entries;
+    let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
+    let tip = decoded(&entries[entries.len() - 1].bytes)?
+        .digest()
+        .map_err(fail)?;
+    let mut chain = Chain::new(&mut vault)?;
+    let root = vault.deployment.root;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let [creator, added, observer, ..] = vault.others.as_slice() else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    let members: Vec<&Account> = accounts
+        .iter()
+        .copied()
+        .filter(|account| account.root().ok() != creator.root().ok())
+        .collect();
+    let mut entropy = seal::Entropy::new(seed);
+    let held = member(
+        &mut entropy,
+        observer,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut device = Sealing::load(&observer.seed, "member2", held)?;
+    let successor = forged(
+        (&mut entropy, &mut chain),
+        root,
+        (creator, &members),
+        Some(Op::Succeeds { root, length, tip }),
+        observer,
+    )?;
+    chain.served(&mut device, "member2");
+    let owner = vault.owner.root().map_err(fail)?;
+    let added = added.root().map_err(fail)?;
+    Ok(u64::from(
+        root_of(&device) == Some(successor)
+            && device.fits((TABLE, ROW), &added) == Some(vec![owner]),
+    ))
+}
+
 /// One entry of a split's answer: the account whose device signs it, and the signer it names
 /// in place of that device where one is given.
 type Signed<'a> = (&'a Account, Option<[u8; 32]>);
