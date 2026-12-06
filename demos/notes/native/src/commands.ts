@@ -1,0 +1,83 @@
+import { api } from "$convex/_generated/api";
+import type { Id } from "$convex/_generated/dataModel";
+import { account, client, menus, navigator } from "./client";
+import { said } from "./failure";
+import { explain, spoken, type Standing } from "./standing";
+
+import type { Space } from "../../lib/workspace";
+
+/** A page's name as every list shows it. */
+export function named(page: { readonly title: string; readonly sealed?: unknown }): string {
+  return (typeof page.sealed === "string" ? page.sealed : page.title) || "Untitled";
+}
+
+/** Opens a new page in `space` under `parent`, a private space's name sealed by the call. */
+export async function createPage(
+  space: Space,
+  parent: Id<"pages"> | null,
+  wide: boolean,
+): Promise<void> {
+  const id = await client.mutation(api.pages.create, {
+    space: space.space._id,
+    parent,
+    after: null,
+    title: "",
+    ...(space.space.kind === "private" ? { sealed: "" } : {}),
+  });
+  navigator.open(space.space._id, id, wide);
+}
+
+/** Asks for a new space's name and makes it, shared or private. */
+export function createSpace(): void {
+  menus.show("New space", [
+    { label: "Shared space", run: () => askName("shared") },
+    { label: "Private space", run: () => askName("private") },
+  ]);
+}
+
+function askName(kind: "shared" | "private"): void {
+  menus.ask({
+    title: kind === "private" ? "New private space" : "New space",
+    message:
+      kind === "private"
+        ? "Its pages are sealed: only its members’ own devices can read them."
+        : "Everyone you invite reads and edits it with you.",
+    placeholder: "Name",
+    action: "Create",
+    answer: (name) => {
+      const shown = name.trim() || "Untitled space";
+      void (async () => {
+        const made = await client.mutation(api.spaces.create, {
+          kind,
+          title: kind === "private" ? "" : shown,
+        });
+        if (kind === "private")
+          await client.mutation(api.pages.sealTitle, {
+            space: made.space,
+            id: made.home,
+            sealed: shown,
+          });
+      })().catch((error: unknown) =>
+        menus.confirm("The space wasn’t created", said(error), "OK", () => undefined),
+      );
+    },
+  });
+}
+
+/**
+ * The account's menu: its name and where its writes stand, then Settings, Trash, a new space and
+ * Sign out, and once sync stopped, why.
+ */
+export function openMenu(name: string, state: Standing): void {
+  menus.show(
+    name,
+    [
+      ...(state.failure === null ? [] : [{ label: "Why sync stopped", run: () => explain(state) }]),
+      { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
+      { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
+      { label: "New space", glyph: "new", run: createSpace },
+      { label: "Sign out", glyph: "signOut", destructive: true, run: () => account.signOut() },
+    ],
+    spoken(state),
+  );
+}

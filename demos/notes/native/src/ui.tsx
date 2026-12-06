@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import type { ReactNode } from "react";
+import { Children, Fragment, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -12,20 +12,24 @@ import {
 
 import { Icon, type Meaning } from "./icon";
 import {
+  caret,
+  corner,
   icon,
   ios,
   layout,
   palettes,
-  radius,
   space,
+  text,
   touch,
-  type,
   usePalette,
   useScheme,
   type Palette,
 } from "./theme";
 
-/** The one primary action of a region, a secondary one beside it, or a destructive one. */
+/**
+ * A button. `primary` is the region's one action, filled in ink; `secondary` stands beside it
+ * (paper on iOS, outlined on Android); `tonal` is Material's quiet fill; `plain` is its words alone.
+ */
 export function Button({
   label,
   onPress,
@@ -36,19 +40,19 @@ export function Button({
 }: {
   label: string;
   onPress: () => void;
-  kind?: "primary" | "secondary" | "destructive";
+  kind?: "primary" | "secondary" | "tonal" | "plain";
   glyph?: Meaning;
   busy?: boolean;
   disabled?: boolean;
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const ink =
-    kind === "primary"
+  const off = disabled && !busy;
+  const ink = off
+    ? colors.content.disabled
+    : kind === "primary"
       ? colors.content.onAccent
-      : kind === "destructive"
-        ? colors.content.error
-        : colors.content.primary;
+      : colors.content.primary;
   return (
     <Pressable
       accessibilityRole="button"
@@ -61,9 +65,10 @@ export function Button({
       }}
       style={({ pressed }) => [
         styles.button,
-        kind === "primary" ? styles.primary : styles.secondary,
-        ios && pressed && (kind === "primary" ? styles.primaryPressed : styles.pressed),
-        (disabled || busy) && styles.disabled,
+        styles[kind],
+        ios && pressed && styles.pressed,
+        off && (kind === "primary" || kind === "tonal") && styles.off,
+        busy && styles.busy,
       ]}
     >
       {busy ? (
@@ -71,31 +76,29 @@ export function Button({
       ) : glyph === undefined ? null : (
         <Icon color={ink} medium name={glyph} size={icon.md} />
       )}
-      <Text style={[styles.buttonLabel, { color: ink }]}>{label}</Text>
+      <Text style={[text.button, { color: ink }, kind === "plain" && ios && styles.plainLabel]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
 
-/** A region with nothing in it (§8.7 Empty): its meaning's icon, what it is, and one action. */
+/** A region with nothing in it: what it is, a line on what fills it, and one action. */
 export function Empty({
-  glyph,
   title,
   body,
   children,
 }: {
-  glyph: Meaning;
   title: string;
   body: string;
   children?: ReactNode;
 }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
   return (
     <View style={styles.empty}>
-      <Icon color={colors.content.tertiary} name={glyph} size={32} />
-      <Text style={styles.emptyTitle}>{title}</Text>
-      <Text style={styles.emptyBody}>{body}</Text>
-      {children}
+      <Text style={[text.body, styles.emptyTitle]}>{title}</Text>
+      <Text style={[text.subhead, styles.muted, styles.center]}>{body}</Text>
+      {children === undefined ? null : <View style={styles.emptyAction}>{children}</View>}
     </View>
   );
 }
@@ -114,7 +117,7 @@ export function Loading() {
   );
 }
 
-/** A typed failure, inline, with the one action that answers it. */
+/** What went wrong and how to fix it, in words, with the one action that answers it. */
 export function Banner({
   message,
   action,
@@ -128,42 +131,42 @@ export function Banner({
   const styles = sheets[useScheme()];
   return (
     <View accessibilityRole="alert" style={styles.banner}>
-      <Icon color={colors.content.error} name="refused" size={icon.sm} />
-      <Text selectable style={styles.bannerText}>
+      <Text selectable style={[text.subhead, styles.flex, { color: colors.content.error }]}>
         {message}
       </Text>
       {action !== undefined && onPress !== undefined ? (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={onPress}>
-          <Text style={styles.bannerAction}>{action}</Text>
+        <Pressable accessibilityRole="button" hitSlop={10} onPress={onPress}>
+          <Text style={[text.subhead, styles.strong]}>{action}</Text>
         </Pressable>
       ) : null}
     </View>
   );
 }
 
-/** A section's name, sentence case in caption, and its trailing action. */
-export function Section({
-  title,
-  leading,
-  children,
-}: {
-  title: string;
-  leading?: ReactNode;
-  children?: ReactNode;
-}) {
+/** A group's header in sentence case, and what trails it. */
+export function Section({ title, children }: { title: string; children?: ReactNode }) {
   const styles = sheets[useScheme()];
   return (
     <View style={styles.section}>
-      {leading === undefined ? null : <View style={styles.sectionLeading}>{leading}</View>}
-      <Text accessibilityRole="header" style={styles.sectionTitle}>
+      <Text
+        accessibilityRole="header"
+        numberOfLines={1}
+        style={[text.section, styles.sectionTitle]}
+      >
         {title}
       </Text>
-      <View style={styles.sectionActions}>{children}</View>
+      {children === undefined ? null : <View style={styles.sectionActions}>{children}</View>}
     </View>
   );
 }
 
-/** A small round button carrying one icon, at least the platform's touch target. */
+/** The note under a group: what it means, at the footnote's size. */
+export function Footnote({ children }: { children: ReactNode }) {
+  const styles = sheets[useScheme()];
+  return <Text style={[text.footnote, styles.muted, styles.footnote]}>{children}</Text>;
+}
+
+/** A button carrying one icon, at least the platform's touch target. */
 export function IconButton({
   glyph,
   label,
@@ -184,49 +187,57 @@ export function IconButton({
       accessibilityLabel={label}
       accessibilityRole="button"
       android_ripple={{ color: colors.background.hover, borderless: true, radius: touch / 2 }}
-      hitSlop={(touch - 32) / 2}
+      hitSlop={(touch - 36) / 2}
       onPress={onPress}
       style={({ pressed }) => [styles.iconButton, ios && pressed && styles.pressed]}
     >
-      <Icon color={color ?? colors.content.secondary} name={glyph} size={size} />
+      <Icon color={color ?? colors.content.primary} name={glyph} size={size} />
     </Pressable>
   );
 }
 
-/** One row of a list: its icon, its name, a detail under it, and what trails it. */
+/**
+ * One row: an inset-grouped cell on iOS, its value and chevron trailing; a Material 3 list item on
+ * Android, its supporting text under it. `leading` holds a mark or an avatar.
+ */
 export function Row({
-  glyph,
-  emoji,
   title,
   detail,
+  value,
+  emoji,
   depth = 0,
-  onPress,
-  onLongPress,
-  selected = false,
-  tint,
   leading,
   trailing,
+  chevron = false,
+  strong = false,
+  destructive = false,
+  selected = false,
+  onPress,
+  onLongPress,
 }: {
-  glyph?: Meaning;
-  emoji?: string;
   title: string;
-  detail?: string;
+  detail?: ReactNode;
+  value?: string;
+  emoji?: string;
   depth?: number;
-  onPress?: () => void;
-  onLongPress?: () => void;
-  selected?: boolean;
-  tint?: string;
   leading?: ReactNode;
   trailing?: ReactNode;
+  chevron?: boolean;
+  strong?: boolean;
+  destructive?: boolean;
+  selected?: boolean;
+  onPress?: () => void;
+  onLongPress?: () => void;
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={onPress === undefined ? undefined : "button"}
       accessibilityState={{ selected }}
-      android_ripple={{ color: colors.background.hover }}
+      android_ripple={onPress === undefined ? undefined : { color: colors.background.hover }}
       delayLongPress={350}
+      disabled={onPress === undefined && onLongPress === undefined}
       onLongPress={
         onLongPress === undefined
           ? undefined
@@ -238,152 +249,128 @@ export function Row({
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
-        { paddingLeft: space.lg + depth * layout.indent },
+        detail !== undefined && styles.rowTwo,
+        { paddingLeft: (ios ? space.lg : space.xl) + depth * layout.indent },
         selected && styles.selected,
         ios && pressed && styles.rowPressed,
       ]}
     >
-      {leading}
-      {emoji !== undefined ? (
-        <Text style={styles.emoji}>{emoji}</Text>
-      ) : glyph !== undefined ? (
-        <Icon color={tint ?? colors.content.secondary} name={glyph} size={icon.md} />
-      ) : null}
-      <View style={styles.rowCopy}>
-        <Text numberOfLines={1} style={styles.rowTitle}>
+      {leading === undefined ? null : <View style={styles.leading}>{leading}</View>}
+      {emoji === undefined ? null : <Text style={styles.emoji}>{emoji}</Text>}
+      <View style={styles.flex}>
+        <Text
+          numberOfLines={2}
+          style={[
+            text.body,
+            styles.title,
+            strong && styles.strong,
+            destructive && { color: colors.content.error },
+          ]}
+        >
           {title}
         </Text>
         {detail === undefined ? null : (
-          <Text numberOfLines={1} style={styles.rowDetail}>
+          <Text numberOfLines={3} style={[text.subhead, styles.muted]}>
             {detail}
           </Text>
         )}
       </View>
+      {value === undefined ? null : (
+        <Text numberOfLines={1} style={[ios ? text.body : text.subhead, styles.muted]}>
+          {value}
+        </Text>
+      )}
       {trailing}
+      {chevron && ios ? <Chevron /> : null}
     </Pressable>
   );
 }
 
-/** A grouped list: an inset rounded card on iOS, a flat Material list on Android. */
-export function Group({ children }: { children: ReactNode }) {
-  const styles = sheets[useScheme()];
-  return <View style={styles.group}>{children}</View>;
-}
-
-/** A chip: a tag on its wash, or a state badge in its status color. */
-export function Chip({
-  label,
-  glyph,
-  color,
-  fill,
-  onPress,
-}: {
-  label: string;
-  glyph?: Meaning;
-  color?: string;
-  fill?: string;
-  onPress?: () => void;
-}) {
+/** The chevron trailing an iOS row that opens more. */
+export function Chevron() {
   const colors = usePalette();
+  return <Icon color={colors.content.tertiary} medium name="disclosure" size={13} />;
+}
+
+/**
+ * A grouped list: an inset group of paper on iOS, its rows ruled by hairlines inside it only; a
+ * flat Material list on Android. `inset` is where a rule starts past a row's leading mark.
+ */
+export function Group({ children, inset = 0 }: { children: ReactNode; inset?: number }) {
   const styles = sheets[useScheme()];
-  const ink = color ?? colors.content.secondary;
+  const rows = Children.toArray(children);
+  if (!ios) return <View>{rows}</View>;
   return (
-    <Pressable
-      accessibilityRole={onPress === undefined ? "text" : "button"}
-      disabled={onPress === undefined}
-      onPress={onPress}
-      style={[styles.chip, { backgroundColor: fill ?? colors.wash.gray }]}
-    >
-      {glyph === undefined ? null : <Icon color={ink} name={glyph} size={icon.sm - 2} />}
-      <Text style={[styles.chipLabel, { color: ink }]}>{label}</Text>
-    </Pressable>
+    <View style={styles.group}>
+      {rows.map((row, at) => (
+        <Fragment key={at}>
+          {at === 0 ? null : <View style={[styles.rule, { marginLeft: space.lg + inset }]} />}
+          {row}
+        </Fragment>
+      ))}
+    </View>
   );
 }
 
-/** A text field on the inset surface. */
+/** A text field: filled paper on iOS's grouped page, Material 3's filled field on Android. */
 export function Field(props: TextInputProps) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   return (
     <TextInput
-      cursorColor={colors.accent.base}
-      placeholderTextColor={colors.content.tertiary}
-      selectionColor={colors.accent.base}
+      placeholderTextColor={colors.content.secondary}
+      {...caret(colors)}
       underlineColorAndroid="transparent"
       {...props}
-      style={[styles.field, props.style]}
+      style={[text.body, styles.field, props.style]}
     />
   );
 }
 
-/** A screen's prose: interface body text in the secondary ink. */
+/** A screen's prose: the subhead in graphite. */
 export function Prose({ children, center = false }: { children: ReactNode; center?: boolean }) {
   const styles = sheets[useScheme()];
-  return <Text style={[styles.prose, center && styles.center]}>{children}</Text>;
-}
-
-/** A sheet or dialog's title. */
-export function Title({ children }: { children: ReactNode }) {
-  const styles = sheets[useScheme()];
-  return (
-    <Text accessibilityRole="header" style={styles.title}>
-      {children}
-    </Text>
-  );
+  return <Text style={[text.subhead, styles.muted, center && styles.center]}>{children}</Text>;
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
+    flex: { flex: 1 },
+    center: { textAlign: "center" },
+    muted: { color: colors.content.secondary },
+    strong: { fontWeight: "600", color: colors.content.primary },
+    title: { color: colors.content.primary },
     button: {
-      minHeight: touch,
+      minHeight: ios ? 50 : 48,
       paddingHorizontal: space.xl,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
       gap: space.sm,
       overflow: "hidden",
-      borderRadius: ios ? radius.small : radius.pill,
+      borderRadius: corner.button,
       borderCurve: "continuous",
     },
     primary: { backgroundColor: colors.accent.base },
-    primaryPressed: { backgroundColor: colors.accent.pressed },
-    secondary: {
-      backgroundColor: colors.background.secondary,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line.standard,
-    },
+    secondary: ios
+      ? { backgroundColor: colors.background.secondary }
+      : { borderWidth: 1, borderColor: colors.line.emphasis },
+    tonal: { backgroundColor: colors.background.primary },
+    plain: { minHeight: touch },
+    plainLabel: { fontWeight: "400" },
     pressed: { opacity: 0.6 },
-    disabled: { opacity: 0.45 },
-    buttonLabel: {
-      fontFamily: type.family,
-      fontSize: type.size.label,
-      fontWeight: "600",
-    },
+    off: { backgroundColor: colors.background.selected },
+    busy: { opacity: 0.7 },
     empty: {
       flexGrow: 1,
       alignItems: "center",
       justifyContent: "center",
-      gap: space.sm,
+      gap: space.xs,
       paddingHorizontal: space.xxl,
       paddingVertical: space.xxxl,
     },
-    emptyTitle: {
-      marginTop: space.sm,
-      fontFamily: type.family,
-      fontSize: type.size.headline,
-      fontWeight: "600",
-      color: colors.content.primary,
-      textAlign: "center",
-    },
-    emptyBody: {
-      maxWidth: 320,
-      marginBottom: space.sm,
-      fontFamily: type.family,
-      fontSize: type.size.body,
-      lineHeight: type.size.body * type.leading.body,
-      color: colors.content.secondary,
-      textAlign: "center",
-    },
+    emptyTitle: { fontWeight: "600", color: colors.content.primary, textAlign: "center" },
+    emptyAction: { marginTop: space.lg, alignSelf: "stretch" },
     loading: {
       flexGrow: 1,
       minHeight: 120,
@@ -392,117 +379,73 @@ function sheet(colors: Palette) {
     },
     banner: {
       flexDirection: "row",
-      alignItems: "center",
-      gap: space.sm,
-      padding: space.md,
-      backgroundColor: colors.background.error,
-      borderRadius: radius.small,
+      alignItems: "flex-start",
+      gap: space.md,
+      marginHorizontal: space.lg,
+      paddingVertical: space.md,
+      paddingHorizontal: space.lg,
+      backgroundColor: ios ? colors.background.secondary : colors.background.primary,
+      borderRadius: corner.card,
       borderCurve: "continuous",
-    },
-    bannerText: {
-      flex: 1,
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      lineHeight: type.size.footnote * type.leading.body,
-      color: colors.content.error,
-    },
-    bannerAction: {
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      fontWeight: "600",
-      color: colors.content.error,
     },
     section: {
-      minHeight: 32,
-      paddingLeft: space.lg,
-      paddingRight: space.sm,
-      paddingTop: space.lg,
+      paddingTop: ios ? 22 : space.lg,
+      paddingBottom: ios ? space.sm : space.xs,
+      paddingHorizontal: space.xl,
       flexDirection: "row",
       alignItems: "center",
     },
-    sectionTitle: {
-      flex: 1,
-      fontFamily: type.family,
-      fontSize: type.size.caption,
-      fontWeight: "500",
-      color: colors.content.tertiary,
-    },
-    sectionLeading: { marginRight: space.xs + 2 },
-    sectionActions: { flexDirection: "row", alignItems: "center", gap: space.xs },
+    sectionTitle: { flex: 1, color: ios ? colors.content.primary : colors.content.secondary },
+    sectionActions: { flexDirection: "row", alignItems: "center", gap: space.md },
+    footnote: { paddingTop: space.sm, paddingHorizontal: ios ? space.xxxl : space.xl },
     iconButton: {
-      width: 32,
-      height: 32,
+      width: 36,
+      height: 36,
       alignItems: "center",
       justifyContent: "center",
-      borderRadius: radius.pill,
+      borderRadius: 18,
     },
     row: {
-      minHeight: touch,
-      paddingRight: space.sm,
+      minHeight: ios ? 52 : 56,
+      paddingRight: ios ? space.lg : space.xxl,
+      paddingVertical: space.sm,
       flexDirection: "row",
       alignItems: "center",
-      gap: space.sm,
+      gap: ios ? space.md : space.lg,
     },
+    rowTwo: { minHeight: ios ? 60 : 72, paddingVertical: ios ? 11 : space.sm },
     selected: { backgroundColor: colors.background.selected },
     rowPressed: { backgroundColor: colors.background.hover },
-    rowCopy: { flex: 1, gap: 2 },
-    rowTitle: {
-      fontFamily: type.family,
-      fontSize: ios ? type.size.body : type.size.label,
-      fontWeight: "500",
-      color: colors.content.primary,
-    },
-    rowDetail: {
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      color: colors.content.tertiary,
-    },
-    emoji: { width: icon.md + 2, fontSize: icon.md - 2, textAlign: "center" },
-    group: ios
-      ? {
-          marginHorizontal: space.lg,
-          overflow: "hidden",
-          backgroundColor: colors.background.secondary,
-          borderRadius: radius.medium,
-          borderCurve: "continuous",
-        }
-      : { backgroundColor: colors.background.primary },
-    chip: {
-      minHeight: 24,
-      paddingHorizontal: space.sm + 2,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: space.xs,
-      borderRadius: radius.pill,
-    },
-    chipLabel: {
-      fontFamily: type.family,
-      fontSize: type.size.caption,
-      fontWeight: "500",
-    },
-    field: {
-      minHeight: touch,
-      paddingHorizontal: space.md,
-      fontFamily: type.family,
-      fontSize: type.size.text,
-      color: colors.content.primary,
-      backgroundColor: colors.background.inset,
-      borderRadius: radius.small,
+    leading: { minWidth: 28, alignItems: "center", justifyContent: "center" },
+    emoji: { fontSize: 18 },
+    group: {
+      marginHorizontal: space.lg,
+      overflow: "hidden",
+      backgroundColor: colors.background.secondary,
+      borderRadius: corner.group,
       borderCurve: "continuous",
     },
-    prose: {
-      fontFamily: type.family,
-      fontSize: type.size.body,
-      lineHeight: type.size.body * type.leading.body,
-      color: colors.content.secondary,
-    },
-    center: { textAlign: "center" },
-    title: {
-      fontFamily: type.family,
-      fontSize: type.size.title,
-      fontWeight: "600",
-      color: colors.content.primary,
-    },
+    rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line.standard },
+    field: ios
+      ? {
+          minHeight: 44,
+          paddingHorizontal: 14,
+          paddingVertical: 11,
+          color: colors.content.primary,
+          backgroundColor: colors.background.secondary,
+          borderRadius: corner.field,
+          borderCurve: "continuous",
+        }
+      : {
+          minHeight: 56,
+          paddingHorizontal: space.lg,
+          color: colors.content.primary,
+          backgroundColor: colors.background.primary,
+          borderTopLeftRadius: corner.field,
+          borderTopRightRadius: corner.field,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.content.secondary,
+        },
   });
 }
 

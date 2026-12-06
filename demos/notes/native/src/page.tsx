@@ -2,8 +2,9 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { pinned, toggle } from "$local/pins";
 import { visit } from "$local/recent";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -13,7 +14,8 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ScreenStackHeaderRightView,
   type ScreenStackHeaderConfigProps,
@@ -25,21 +27,25 @@ import { Shelf } from "./bodies";
 import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
+import { createPage, named } from "./commands";
 import { decodeForged, decodePending, said } from "./failure";
-import { Icon } from "./icon";
-import { named } from "./sidebar";
+import { Icon, type Meaning } from "./icon";
+import { useSpaceName } from "./space-name";
 import {
+  caret,
+  corner,
   icon,
+  ios,
   layout,
   palettes,
-  radius,
   space,
-  type,
+  text,
   usePalette,
   useScheme,
   type Palette,
 } from "./theme";
-import { Banner, Chip, Empty, IconButton, Loading } from "./ui";
+import { Banner, Empty, IconButton, Loading } from "./ui";
+import { ago } from "./when";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
 
@@ -55,8 +61,10 @@ function useHeld(space: Id<"spaces">, page: Id<"pages">) {
 const ICONS = ["📄", "📝", "📌", "💡", "✅", "📚", "🗂️", "🚀", "🎯", "🧭"];
 
 /**
- * One page: its icon, title, tags and lock, then its blocks, under the platform's bar (pushed on a
- * phone, with the edge swipe and Android's back) or beside the sidebar on a wide window.
+ * One page. Writing fills the screen: the title, one line saying when it was last written, then
+ * the blocks. iOS: a small navigation bar (back to where it opened from, Share, History, more) and
+ * floating tools on glass while nothing is being typed. Android: the top app bar and a bottom app
+ * bar with its small FAB. A wide window shows it beside the sidebar under its own bar.
  */
 export function PageScreen({
   space,
@@ -69,6 +77,7 @@ export function PageScreen({
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
   const held = useHeld(space, page);
   const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
   const favorite = pins?.page.some((row) => row._id === page) === true;
@@ -76,12 +85,20 @@ export function PageScreen({
   useEffect(() => {
     void record({ page, at: Date.now() }).catch(() => undefined);
   }, [page, record]);
-  const name = held?.read === null || held === undefined ? "" : named(held.read.page);
-  const actions = held === undefined || held.read === null ? null : <More held={held} />;
-  const bar = (
-    <PageBar favorite={favorite} name={name} page={page} space={space}>
-      {actions}
-    </PageBar>
+  const actions = (
+    <>
+      <IconButton
+        glyph="share"
+        label="Share"
+        onPress={() => navigator.push({ kind: "share", space })}
+      />
+      <IconButton
+        glyph="history"
+        label="History"
+        onPress={() => navigator.push({ kind: "history", space, page })}
+      />
+      {held === undefined || held.read === null ? null : <More favorite={favorite} held={held} />}
+    </>
   );
   const canvas = (
     <QueryBoundary fallback={(error, retry) => <Failed error={error} onRetry={retry} />}>
@@ -90,7 +107,6 @@ export function PageScreen({
       ) : held.read === null ? (
         <Empty
           body="It was moved to the trash or deleted on another device."
-          glyph="page"
           title="This page is no longer here"
         />
       ) : (
@@ -101,109 +117,71 @@ export function PageScreen({
   if (screen === null)
     return (
       <View style={styles.pane}>
-        {bar}
+        <View style={styles.bar}>
+          <Crumb space={space} />
+          <View style={styles.barActions}>{actions}</View>
+        </View>
         {canvas}
       </View>
     );
   return (
     <ScreenStackItem
       contentStyle={styles.page}
-      headerConfig={header(colors, name, {
-        favorite,
-        onShare: () => navigator.push({ kind: "share", space }),
-        onFavorite: () => void client.mutation(toggle, { page }),
-        more: actions,
-      })}
+      headerConfig={header(colors, actions)}
       onDismissed={() => navigator.dismissed(screen)}
       screenId={screen}
     >
+      {ios ? null : (
+        <View style={[styles.topBar, { paddingTop: insets.top }]}>
+          <IconButton
+            glyph="back"
+            label="Back"
+            onPress={() => navigator.dismissed(screen)}
+            size={24}
+          />
+          <View style={styles.barActions}>{actions}</View>
+        </View>
+      )}
       {canvas}
     </ScreenStackItem>
   );
 }
 
-function header(
-  colors: Palette,
-  title: string,
-  bar: { favorite: boolean; onShare: () => void; onFavorite: () => void; more: ReactNode },
-): ScreenStackHeaderConfigProps {
+function header(colors: Palette, actions: ReactNode): ScreenStackHeaderConfigProps {
+  if (!ios) return { hidden: true };
   return {
-    title,
+    title: "",
     backgroundColor: colors.background.secondary,
     color: colors.content.primary,
-    titleColor: colors.content.primary,
-    titleFontFamily: type.family,
     hideShadow: true,
     children: (
       <ScreenStackHeaderRightView>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-          <IconButton glyph="invite" label="Share" onPress={bar.onShare} />
-          <IconButton
-            color={bar.favorite ? colors.content.accent : undefined}
-            glyph={bar.favorite ? "favorited" : "favorite"}
-            label={bar.favorite ? "Remove from favorites" : "Add to favorites"}
-            onPress={bar.onFavorite}
-          />
-          {bar.more}
-        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.lg }}>{actions}</View>
       </ScreenStackHeaderRightView>
     ),
   };
 }
 
-/** The wide page's top bar: the breadcrumb, then Share, Favorite, History and more. */
-function PageBar({
-  space,
-  page,
-  name,
-  favorite,
-  children,
-}: {
-  space: Id<"spaces">;
-  page: Id<"pages">;
-  name: string;
-  favorite: boolean;
-  children: ReactNode;
-}) {
-  const colors = usePalette();
+/** The wide page's crumb: the space it is in. */
+function Crumb({ space }: { space: Id<"spaces"> }) {
   const styles = sheets[useScheme()];
-  const held = useQuery(api.spaces.get, { id: space });
-  const home = held?.space.home;
-  const homeRead = useQuery(api.pages.get, home === undefined ? "skip" : { id: home });
-  const spaceTitle = homeRead === undefined || homeRead === null ? "" : named(homeRead.page);
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const entry = spaces.results.find((each) => each.space._id === space);
+  return entry === undefined ? <View style={styles.flex} /> : <CrumbName space={entry} />;
+}
+
+function CrumbName({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
+  const styles = sheets[useScheme()];
+  const name = useSpaceName(space);
   return (
-    <View style={styles.bar}>
-      {held?.space.kind === "private" ? (
-        <Icon color={colors.status.sealed} name="locked" size={icon.sm} />
-      ) : null}
-      <Text numberOfLines={1} style={styles.crumbs}>
-        {home === page ? name : `${spaceTitle} › ${name}`}
-      </Text>
-      <View style={styles.barActions}>
-        <IconButton
-          glyph="invite"
-          label="Share"
-          onPress={() => navigator.push({ kind: "share", space })}
-        />
-        <IconButton
-          color={favorite ? colors.content.accent : undefined}
-          glyph={favorite ? "favorited" : "favorite"}
-          label={favorite ? "Remove from favorites" : "Add to favorites"}
-          onPress={() => void client.mutation(toggle, { page })}
-        />
-        <IconButton
-          glyph="history"
-          label="History"
-          onPress={() => navigator.push({ kind: "history", space, page })}
-        />
-        {children}
-      </View>
-    </View>
+    <Text numberOfLines={1} style={[text.subhead, styles.crumb]}>
+      {name ?? ""}
+    </Text>
   );
 }
 
-/** The page's `…` menu: history, comments, the icon, a tag, the lock and the trash. */
-function More({ held }: { held: Held }) {
+/** The page's more menu: favorite, comments, the icon, a tag, the lock and the trash. */
+function More({ held, favorite }: { held: Held; favorite: boolean }) {
   const { read, space } = held;
   if (read === null) return null;
   const { page, meta } = read;
@@ -213,9 +191,9 @@ function More({ held }: { held: Held }) {
   const open = () =>
     menus.show(named(page), [
       {
-        label: "History",
-        glyph: "history",
-        run: () => navigator.push({ kind: "history", space: page.space, page: page._id }),
+        label: favorite ? "Remove from favorites" : "Add to favorites",
+        glyph: favorite ? "favorited" : "favorite",
+        run: () => void client.mutation(toggle, { page: page._id }),
       },
       {
         label: "Comments",
@@ -293,40 +271,101 @@ function Canvas({ held, wide }: { held: Held; wide: boolean }) {
 function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
   const loaded = useSyncExternalStore(body.loaded.subscribe, body.loaded.get);
   const refused = useSyncExternalStore(body.refused.subscribe, body.refused.get);
+  const focused = useSyncExternalStore(body.focused.subscribe, body.focused.get);
+  const selected = useSyncExternalStore(body.selected.subscribe, body.selected.get);
   if (refused !== undefined) return <Sealed error={refused} />;
   if (!loaded) return <Loading />;
-  return <BlockList body={body} header={<Head body={body} held={held} />} wide={wide} />;
+  const editor = held.space.member.role !== "viewer";
+  return (
+    <>
+      <BlockList body={body} header={<Head body={body} held={held} />} wide={wide} />
+      {editor && focused === null && selected.size === 0 ? (
+        <Tools body={body} held={held} wide={wide} />
+      ) : null}
+    </>
+  );
 }
 
 /**
- * A private page this device cannot open (§8.7 Sealed, Forged): an inset row saying why, never
- * text that stands in for what it holds.
+ * The tools while nothing is being typed: write at the end, add a photo, and a new page in this
+ * space. iOS floats them on glass; Android sets them in a bottom app bar beside its small FAB.
  */
-function Sealed({ error }: { error: unknown }) {
+function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const forged = decodeForged(error) !== undefined;
-  if (!forged && decodePending(error) === undefined) throw error;
-  const ink = forged ? colors.status.rejected : colors.content.secondary;
+  const insets = useSafeAreaInsets();
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const entry = spaces.results.find((each) => each.space._id === held.space.space._id);
+  const tools: readonly { glyph: Meaning; label: string; run: () => void }[] = [
+    { glyph: "text", label: "Write at the end", run: () => body.append() },
+    { glyph: "camera", label: "Add a photo", run: () => void body.pick() },
+  ];
+  const compose = () => {
+    if (entry !== undefined) void createPage(entry, null, wide);
+  };
+  if (!ios)
+    return (
+      <View style={[styles.bottomBar, { paddingBottom: insets.bottom }]}>
+        <View style={styles.cluster}>
+          {tools.map((tool) => (
+            <IconButton
+              glyph={tool.glyph}
+              key={tool.label}
+              label={tool.label}
+              onPress={tool.run}
+              size={24}
+            />
+          ))}
+        </View>
+        <Pressable
+          accessibilityLabel="New page"
+          accessibilityRole="button"
+          android_ripple={{ color: colors.background.hover }}
+          onPress={compose}
+          style={styles.smallFab}
+        >
+          <Icon color={colors.content.onAccent} name="compose" size={icon.xl} />
+        </Pressable>
+      </View>
+    );
   return (
-    <View style={styles.column}>
-      <View
-        style={[styles.sealed, forged && { backgroundColor: colors.statusBackground.rejected }]}
-      >
-        <Icon color={ink} name="sealed" size={icon.md} />
-        <Text style={[styles.sealedText, { color: ink }]}>
-          {forged
-            ? "This content could not be verified."
-            : "Encrypted. Unlock this device to read it, or connect to receive its key."}
-        </Text>
+    <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
+      <View style={[styles.glass, styles.glassCluster]}>
+        {tools.map((tool) => (
+          <IconButton glyph={tool.glyph} key={tool.label} label={tool.label} onPress={tool.run} />
+        ))}
+      </View>
+      <View style={[styles.glass, styles.round]}>
+        <IconButton glyph="compose" label="New page" onPress={compose} />
       </View>
     </View>
   );
 }
 
-/** The page's head: its icon, the row of its tags and states, then its title and first line. */
-function Head({ body, held }: { body: Body; held: Held }) {
+/**
+ * A private page this device cannot open (§8.7 Sealed, Forged): one line saying why, never text
+ * that stands in for what it holds.
+ */
+function Sealed({ error }: { error: unknown }) {
+  const styles = sheets[useScheme()];
   const colors = usePalette();
+  const forged = decodeForged(error) !== undefined;
+  if (!forged && decodePending(error) === undefined) throw error;
+  return (
+    <View style={styles.column}>
+      <Text
+        style={[text.prose, { color: forged ? colors.content.error : colors.content.secondary }]}
+      >
+        {forged
+          ? "This page’s content couldn’t be verified, so it isn’t shown. Ask whoever wrote it to save it again."
+          : "This page is sealed. It opens once one of your devices adds this one, or once this device is back online."}
+      </Text>
+    </View>
+  );
+}
+
+/** The page's head: its icon, its title and first line, then when it was written and its state. */
+function Head({ body, held }: { body: Body; held: Held }) {
   const styles = sheets[useScheme()];
   const { read, space } = held;
   const failure = useSyncExternalStore(body.failure.subscribe, body.failure.get);
@@ -334,40 +373,37 @@ function Head({ body, held }: { body: Body; held: Held }) {
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
   const untag = (tag: string) =>
-    menus.show(`#${tag}`, [
+    menus.show(tag, [
       {
         label: "Remove tag",
         destructive: true,
         run: () => void client.mutation(api.pages.tag, { id: page._id, tag, present: false }),
       },
     ]);
+  const states = [
+    space.space.kind === "private" ? "Private" : null,
+    meta?.locked === true ? "Locked" : null,
+    space.member.role === "viewer" ? "You can read this page" : null,
+  ].filter((each) => each !== null);
   return (
     <View style={styles.head}>
       {page.icon === undefined ? null : <Text style={styles.icon}>{page.icon}</Text>}
-      <View style={styles.properties}>
-        {space.space.kind === "private" ? (
-          <Chip
-            color={colors.status.sealed}
-            fill={colors.statusBackground.sealed}
-            glyph="locked"
-            label="Private"
-          />
-        ) : null}
-        {meta?.locked === true ? (
-          <Chip
-            color={colors.status.offline}
-            fill={colors.statusBackground.offline}
-            glyph="locked"
-            label="Locked"
-          />
-        ) : null}
-        {(meta?.tags ?? []).map((tag) => (
-          <Chip key={tag} label={tag} onPress={editor ? () => untag(tag) : undefined} />
-        ))}
-      </View>
       <LeadField body={body} editable={editor} />
+      <Text style={[text.footnote, styles.meta]}>
+        {[`Edited ${ago(page.updatedAt, Date.now())}`, ...states].join(". ")}
+        {(meta?.tags ?? []).map((tag) => (
+          <Fragment key={tag}>
+            {". "}
+            <Text onPress={editor ? () => untag(tag) : undefined} style={styles.tag}>
+              {tag}
+            </Text>
+          </Fragment>
+        ))}
+      </Text>
       {failure === null ? null : (
-        <Banner action="Retry" message={failure} onPress={() => body.retry()} />
+        <View style={styles.failure}>
+          <Banner action="Try again" message={failure} onPress={() => body.retry()} />
+        </View>
       )}
     </View>
   );
@@ -396,7 +432,6 @@ function LeadField({ body, editable }: { body: Body; editable: boolean }) {
       <TextInput
         accessibilityLabel="Page title"
         autoCapitalize="sentences"
-        cursorColor={colors.accent.base}
         editable={editable}
         multiline
         onBlur={() => lead.focused(false)}
@@ -404,18 +439,18 @@ function LeadField({ body, editable }: { body: Body; editable: boolean }) {
         onFocus={() => lead.focused(true)}
         onSelectionChange={({ nativeEvent }) => lead.select(nativeEvent.selection.start)}
         placeholder="Untitled"
-        placeholderTextColor={colors.content.tertiary}
+        placeholderTextColor={colors.content.secondary}
         ref={attach}
         scrollEnabled={false}
-        selectionColor={colors.accent.base}
-        style={styles.title}
+        {...caret(colors)}
+        style={[text.page, styles.title]}
         underlineColorAndroid="transparent"
       >
-        <Text style={styles.heading}>{shown === null ? title : `${title}\n`}</Text>
-        {shown === null ? null : <Text style={styles.line}>{shown}</Text>}
+        <Text style={[text.page, styles.ink]}>{shown === null ? title : `${title}\n`}</Text>
+        {shown === null ? null : <Text style={[text.prose, styles.ink]}>{shown}</Text>}
       </TextInput>
       {failed ? (
-        <Banner action="Retry" message="The title was not saved." onPress={() => lead.retry()} />
+        <Banner action="Try again" message="The title wasn’t saved." onPress={() => lead.retry()} />
       ) : null}
     </>
   );
@@ -432,76 +467,85 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
+    flex: { flex: 1 },
+    ink: { color: colors.content.primary },
     page: { flex: 1, backgroundColor: colors.background.secondary },
     pane: { flex: 1, backgroundColor: colors.background.secondary },
     bar: {
       height: layout.bar,
       paddingLeft: space.xxl,
-      paddingRight: space.sm,
+      paddingRight: space.md,
       flexDirection: "row",
       alignItems: "center",
       gap: space.sm,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line.whisper,
     },
-    crumbs: {
-      flex: 1,
-      fontFamily: type.family,
-      fontSize: type.size.label,
-      fontWeight: "500",
-      color: colors.content.secondary,
+    topBar: {
+      minHeight: 64,
+      paddingHorizontal: space.xs,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.background.secondary,
     },
-    barActions: { flexDirection: "row", alignItems: "center", gap: space.xs },
+    crumb: { flex: 1, color: colors.content.secondary },
+    barActions: { flexDirection: "row", alignItems: "center", gap: space.lg },
     column: {
       width: "100%",
       maxWidth: layout.column,
       alignSelf: "center",
       padding: space.xxl,
     },
-    head: { gap: space.sm, paddingTop: space.lg, paddingBottom: space.sm },
-    icon: { fontSize: 48, lineHeight: 60 },
+    head: { paddingTop: space.sm, paddingBottom: space.md, paddingHorizontal: space.sm },
+    icon: { fontSize: 44, lineHeight: 56 },
     title: {
       paddingHorizontal: 0,
-      paddingVertical: space.xs,
-      fontFamily: type.family,
-      fontSize: type.size.display,
-      lineHeight: type.size.display * type.leading.tight,
-      letterSpacing: type.size.display * type.tracking.display,
-      fontWeight: "700",
+      paddingVertical: 0,
       color: colors.content.primary,
       textAlignVertical: "top",
     },
-    heading: {
-      fontFamily: type.family,
-      fontSize: type.size.display,
-      lineHeight: type.size.display * type.leading.tight,
-      letterSpacing: type.size.display * type.tracking.display,
-      fontWeight: "700",
-      color: colors.content.primary,
+    meta: { marginTop: space.xs, color: colors.content.secondary },
+    tag: { color: colors.content.primary, fontWeight: "500" },
+    failure: { marginTop: space.md, marginHorizontal: -space.lg },
+    glassBar: {
+      position: "absolute",
+      left: space.lg,
+      right: space.lg,
+      flexDirection: "row",
+      justifyContent: "space-between",
     },
-    line: {
-      fontFamily: type.family,
-      fontSize: type.size.text,
-      lineHeight: 24,
-      letterSpacing: 0,
-      fontWeight: "400",
-      color: colors.content.primary,
+    glass: {
+      height: 48,
+      alignItems: "center",
+      borderRadius: 24,
+      borderCurve: "continuous",
+      backgroundColor: `${colors.background.secondary}e0`,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line.standard,
+      shadowColor: colors.shadow.e2,
+      shadowOpacity: 1,
+      shadowRadius: 20,
+      shadowOffset: { width: 0, height: 6 },
     },
-    properties: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-    sealed: {
+    glassCluster: { flexDirection: "row", paddingHorizontal: space.sm, gap: space.sm },
+    round: { width: 48, justifyContent: "center" },
+    bottomBar: {
+      minHeight: 80,
+      paddingLeft: space.sm,
+      paddingRight: space.lg,
       flexDirection: "row",
       alignItems: "center",
-      gap: space.sm,
-      padding: space.lg,
-      backgroundColor: colors.background.inset,
-      borderRadius: radius.small,
-      borderCurve: "continuous",
+      justifyContent: "space-between",
+      backgroundColor: colors.background.tertiary,
     },
-    sealedText: {
-      flex: 1,
-      fontFamily: type.family,
-      fontSize: type.size.body,
-      lineHeight: type.size.body * type.leading.body,
+    cluster: { flexDirection: "row", gap: space.xs },
+    smallFab: {
+      width: 56,
+      height: 56,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
+      borderRadius: corner.card,
+      backgroundColor: colors.accent.base,
     },
   });
 }

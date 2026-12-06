@@ -8,22 +8,13 @@ import { account, menus } from "./client";
 import { said, saidOfCode } from "./failure";
 import { Icon } from "./icon";
 import { state as keysState, unlock } from "./keys";
+import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
-import { Avatar } from "./sidebar";
-import {
-  icon,
-  mono,
-  palettes,
-  radius,
-  space,
-  type,
-  usePalette,
-  useScheme,
-  type Palette,
-} from "./theme";
-import { Banner, Button, Chip, Field, Group, Loading, Prose, Row, Section } from "./ui";
+import { useSpaceName } from "./space-name";
+import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
+import { Banner, Field, Footnote, Group, Loading, Row, Section } from "./ui";
 
 import { decodeScanned } from "../../lib/devices";
 
@@ -35,34 +26,55 @@ function roleName(role: Role): string {
   return role === "owner" ? "Owner" : role === "editor" ? "Editor" : "Viewer";
 }
 
-/**
- * Who a space is shared with (§8.2 Share): invite by name with a role, each member's role, and in
- * a private space whether each person was verified in person, by their fingerprint's QR.
- */
-export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
+/** A role a press opens a menu on: graphite with the platform's up-down or drop-down mark. */
+function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; label: string }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  if (onPress === undefined)
+    return <Text style={[ios ? text.body : text.subhead, styles.muted]}>{roleName(role)}</Text>;
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      hitSlop={8}
+      onPress={onPress}
+      style={ios ? styles.roleIos : styles.roleChip}
+    >
+      <Text style={[ios ? text.body : text.button, ios ? styles.muted : styles.ink]}>
+        {roleName(role)}
+      </Text>
+      <Icon
+        color={ios ? colors.content.secondary : colors.content.primary}
+        medium
+        name={ios ? "updown" : "expand"}
+        size={ios ? 12 : 18}
+      />
+    </Pressable>
+  );
+}
+
+/**
+ * Who a space is shared with (§8.2 Share): invite by name, the members and a role menu on each,
+ * and in a private space whether each person was verified in person, by their code. iOS: a sheet
+ * with Cancel, the space's name and Invite. Android: a full-screen dialog.
+ */
+export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
+  const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
-  const home = held?.space.home;
-  const homeRead = useQuery(api.pages.get, home === undefined ? "skip" : { id: home });
+  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
+  const entry = listed.results.find((each) => each.space._id === space);
   const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: 64 });
   const keys = useQuery(keysState, {});
   const invite = useMutation(api.members.create);
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
-  const pin = useMutation(unlock);
   const me = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("editor");
   const [failure, setFailure] = useState<string | null>(null);
-  const [verifying, setVerifying] = useState(false);
   const fail = (error: unknown) => setFailure(said(error));
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
-  const title =
-    homeRead === undefined || homeRead === null
-      ? ""
-      : (homeRead.page.sealed ?? homeRead.page.title);
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
   const send = () => {
     const shown = name.trim();
@@ -72,14 +84,14 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   };
   return (
     <Sheet
+      action={owner ? { label: "Invite", disabled: name.trim() === "", run: send } : undefined}
+      detents={[1]}
+      full
       screen={screen}
-      title={`Share ${title || "space"}`}
-      trailing={sealed ? <Icon color={colors.status.sealed} name="locked" size={icon.md} /> : null}
+      title={entry === undefined ? "Share" : <Title space={entry} />}
     >
       {failure === null ? null : (
-        <View style={styles.pad}>
-          <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
-        </View>
+        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
       )}
       {owner ? (
         <View style={styles.invite}>
@@ -93,70 +105,71 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
             style={styles.field}
             value={name}
           />
-          <Pressable
-            accessibilityLabel={`Role: ${roleName(role)}`}
-            accessibilityRole="button"
+          <RoleMenu
+            label={`Joins as ${roleName(role)}`}
             onPress={() =>
               menus.show(
-                "Role",
+                "Joins as",
                 ROLES.map((each) => ({ label: roleName(each), run: () => setRole(each) })),
               )
             }
-            style={styles.role}
-          >
-            <Text style={styles.roleText}>{roleName(role)}</Text>
-          </Pressable>
-          <Button disabled={name.trim() === ""} glyph="invite" label="Invite" onPress={send} />
+            role={role}
+          />
         </View>
       ) : null}
       <Section title="Members" />
       {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <Group>
+        <Group inset={44}>
           {members.results.map((member) => {
             const you = member.name.toLowerCase() === me.toLowerCase();
             const verified = !unverified.has(member.user);
+            const change =
+              owner && !you
+                ? () =>
+                    menus.show(member.name, [
+                      ...ROLES.filter((each) => each !== member.role).map((each) => ({
+                        label: roleName(each),
+                        run: () => void update({ id: member._id, role: each }).catch(fail),
+                      })),
+                      {
+                        label: "Remove from this space",
+                        destructive: true,
+                        run: () => void remove({ id: member._id }).catch(fail),
+                      },
+                    ])
+                : you
+                  ? () =>
+                      menus.show(undefined, [
+                        {
+                          label: "Leave this space",
+                          destructive: true,
+                          run: () => void remove({ id: member._id }).catch(fail),
+                        },
+                      ])
+                  : undefined;
             return (
               <Row
-                detail={roleName(member.role)}
-                key={member._id}
-                leading={<Avatar name={member.name} size={28} />}
-                onPress={
-                  owner
-                    ? () =>
-                        menus.show(member.name, [
-                          ...ROLES.filter((each) => each !== member.role).map((each) => ({
-                            label: `Make ${roleName(each).toLowerCase()}`,
-                            run: () => void update({ id: member._id, role: each }).catch(fail),
-                          })),
-                          {
-                            label: you ? "Leave space" : "Remove from space",
-                            destructive: true,
-                            run: () => void remove({ id: member._id }).catch(fail),
-                          },
-                        ])
-                    : undefined
+                detail={
+                  ios
+                    ? sealed && !you
+                      ? verified
+                        ? "Verified in person"
+                        : "Not verified yet"
+                      : undefined
+                    : `${roleName(member.role)}${sealed && !you ? (verified ? ". Verified in person" : ". Not verified yet") : ""}`
                 }
-                title={you ? `${member.name} (you)` : member.name}
+                key={member._id}
+                leading={<Person name={member.name} size={ios ? 32 : 40} user={member.user} />}
+                title={you ? "You" : member.name}
                 trailing={
-                  sealed && !you ? (
-                    verified ? (
-                      <Chip
-                        color={colors.status.synced}
-                        fill={colors.background.success}
-                        glyph="verified"
-                        label="Verified"
-                      />
-                    ) : (
-                      <Chip
-                        color={colors.content.accent}
-                        fill={colors.background.selected}
-                        glyph="verified"
-                        label="Verify"
-                        onPress={() => setVerifying(true)}
-                      />
-                    )
+                  ios || (owner && !you) ? (
+                    <RoleMenu
+                      label={`${member.name}, ${roleName(member.role)}`}
+                      onPress={change}
+                      role={member.role}
+                    />
                   ) : null
                 }
               />
@@ -164,47 +177,37 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           })}
         </Group>
       )}
+      <Footnote>
+        Editors write pages. Viewers read them. Sealed pages open only on members’ own devices.
+      </Footnote>
       {sealed ? (
         <>
           <Section title="Verify in person" />
           <Verify fingerprint={keys?.fingerprint ?? null} onFailed={setFailure} />
-          <View style={styles.pad}>
-            <Prose>
-              A private space is end-to-end encrypted: only its members’ devices read its pages.
-              Each of you scans the other’s code before an invite, so nobody else can join in your
-              place.
-            </Prose>
-          </View>
+          <Footnote>
+            Before you invite someone to a private space, each of you scans the other’s code, so
+            nobody else can join in their place.
+          </Footnote>
         </>
-      ) : null}
-      {verifying ? (
-        <Scanner
-          hint="Their code is under Share, Verify in person, on their device."
-          onClose={() => setVerifying(false)}
-          onScanned={(text) => {
-            setVerifying(false);
-            const wrong = refused(text);
-            if (wrong === null)
-              pin({ value: text }).catch((error: unknown) => setFailure(saidOfCode(error)));
-            else setFailure(wrong);
-          }}
-          title="Scan their code"
-        />
       ) : null}
     </Sheet>
   );
 }
 
-/** Why a scanned text cannot verify a person, or `null` when it is a fingerprint. */
-function refused(text: string): string | null {
-  return decodeScanned(text)?.kind === "fingerprint"
+function Title({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
+  return <>{useSpaceName(space) ?? ""}</>;
+}
+
+/** Why a scanned text cannot verify a person, or `null` when it is a person's code. */
+function refused(read: string): string | null {
+  return decodeScanned(read)?.kind === "fingerprint"
     ? null
-    : "That is not a person’s code: scan the one under Verify in person on their device.";
+    : "That isn’t a person’s code. Scan the one under Verify in person on their device.";
 }
 
 /**
- * The Verify card: this account's fingerprint as a QR and its 40 digits, and a scan of the other
- * person's; scanning pins their account (docs/spec/sync/keys.yaml, Trusted).
+ * Verify in person: this account's code as a QR and its 40 digits, and a scan or typing of the
+ * other person's; reading theirs trusts their account (docs/spec/sync/keys.yaml, Trusted).
  */
 function Verify({
   fingerprint,
@@ -213,75 +216,60 @@ function Verify({
   fingerprint: string | null;
   onFailed: (message: string) => void;
 }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
-  const [segment, setSegment] = useState<"mine" | "scan">("mine");
+  const [showing, setShowing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [done, setDone] = useState(false);
-  const pin = (text: string) => {
+  const pin = (read: string) => {
     setScanning(false);
-    const wrong = refused(text);
+    const wrong = refused(read);
     if (wrong !== null) return onFailed(wrong);
-    run({ value: text }).then(
+    run({ value: read }).then(
       () => setDone(true),
       (error: unknown) => onFailed(saidOfCode(error)),
     );
   };
   return (
-    <View style={styles.card}>
-      <View style={styles.segments}>
-        {(["mine", "scan"] as const).map((each) => (
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: segment === each }}
-            key={each}
-            onPress={() => setSegment(each)}
-            style={[styles.segment, segment === each && styles.segmentOn]}
-          >
-            <Text style={[styles.segmentText, segment === each && styles.segmentTextOn]}>
-              {each === "mine" ? "My code" : "Scan"}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      {segment === "mine" ? (
+    <>
+      <Group>
+        <Row
+          chevron
+          onPress={() => setShowing(!showing)}
+          title={showing ? "Hide my code" : "Show my code"}
+        />
+        <Row
+          chevron
+          detail={done ? "Verified. They can be invited now." : undefined}
+          onPress={() => setScanning(true)}
+          title="Scan their code"
+        />
+        <Row
+          chevron
+          onPress={() =>
+            menus.ask({
+              title: "Their code",
+              message: "The 40 digits under their code.",
+              placeholder: "00000 00000 …",
+              action: "Verify",
+              answer: pin,
+            })
+          }
+          title="Type their code"
+        />
+      </Group>
+      {showing ? (
         fingerprint === null ? (
           <Loading />
         ) : (
-          <>
-            <Code value={fingerprint} />
-            <Text selectable style={styles.digits}>
+          <View style={styles.mine}>
+            <Code size={208} value={fingerprint} />
+            <Text selectable style={[text.subhead, styles.digits]}>
               {fingerprint}
             </Text>
-          </>
+          </View>
         )
-      ) : (
-        <>
-          {done ? (
-            <Chip
-              color={colors.status.synced}
-              fill={colors.background.success}
-              glyph="verified"
-              label="Verified"
-            />
-          ) : null}
-          <Button glyph="scanCode" label="Scan their code" onPress={() => setScanning(true)} />
-          <Button
-            kind="secondary"
-            label="Type their code"
-            onPress={() =>
-              menus.ask({
-                title: "Their code",
-                message: "The 40 digits under their QR.",
-                placeholder: "00000 00000 …",
-                action: "Verify",
-                answer: pin,
-              })
-            }
-          />
-        </>
-      )}
+      ) : null}
       {scanning ? (
         <Scanner
           hint="Their code is under Share, Verify in person, on their device."
@@ -290,71 +278,52 @@ function Verify({
           title="Scan their code"
         />
       ) : null}
-    </View>
+    </>
   );
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    pad: { paddingHorizontal: space.xl },
+    ink: { color: colors.content.primary },
+    muted: { color: colors.content.secondary },
     invite: {
       flexDirection: "row",
       alignItems: "center",
-      gap: space.sm,
-      paddingHorizontal: space.xl,
-    },
-    field: { flex: 1 },
-    role: {
-      minHeight: 44,
-      paddingHorizontal: space.md,
-      justifyContent: "center",
-      borderRadius: radius.small,
-      backgroundColor: colors.background.inset,
-    },
-    roleText: {
-      fontFamily: type.family,
-      fontSize: type.size.label,
-      fontWeight: "500",
-      color: colors.content.primary,
-    },
-    card: {
-      marginHorizontal: space.lg,
-      padding: space.lg,
       gap: space.md,
-      alignItems: "center",
-      backgroundColor: colors.background.primary,
-      borderRadius: radius.medium,
+      marginHorizontal: ios ? space.lg : space.xl,
+      paddingRight: ios ? space.lg : 0,
+      backgroundColor: ios ? colors.background.secondary : "transparent",
+      borderRadius: ios ? corner.field : 0,
       borderCurve: "continuous",
     },
-    segments: {
+    field: { flex: 1 },
+    roleIos: { flexDirection: "row", alignItems: "center", gap: 4 },
+    roleChip: {
+      height: 32,
+      paddingLeft: space.md,
+      paddingRight: space.sm,
       flexDirection: "row",
-      alignSelf: "stretch",
-      padding: 2,
-      borderRadius: radius.small,
-      backgroundColor: colors.background.inset,
-    },
-    segment: {
-      flex: 1,
-      minHeight: 32,
       alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 6,
+      gap: 4,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.line.emphasis,
     },
-    segmentOn: { backgroundColor: colors.background.secondary },
-    segmentText: {
-      fontFamily: type.family,
-      fontSize: type.size.label,
-      fontWeight: "500",
-      color: colors.content.secondary,
+    mine: {
+      marginHorizontal: space.lg,
+      marginTop: space.md,
+      padding: space.xl,
+      gap: space.md,
+      alignItems: "center",
+      backgroundColor: colors.background.secondary,
+      borderRadius: corner.card,
+      borderCurve: "continuous",
     },
-    segmentTextOn: { color: colors.content.primary },
     digits: {
       maxWidth: 240,
-      fontFamily: mono,
-      fontSize: type.size.label,
-      lineHeight: type.size.label * type.leading.body,
       color: colors.content.secondary,
       textAlign: "center",
+      fontVariant: ["tabular-nums"],
     },
   });
 }

@@ -4,8 +4,7 @@ import { useRef } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Icon } from "./icon";
-import { ios, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
+import { ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Button, Prose } from "./ui";
 
 /**
@@ -23,7 +22,6 @@ export function Scanner({
   onScanned: (text: string) => void;
   onClose: () => void;
 }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const [permission, request] = useCameraPermissions();
@@ -50,7 +48,6 @@ export function Scanner({
           />
         ) : (
           <View style={styles.ask}>
-            <Icon color={colors.content.tertiary} name="scanCode" size={32} />
             <Prose center>
               {permission?.canAskAgain === false
                 ? "Camera access is off for Notes. Turn it on in Settings to scan a code."
@@ -63,13 +60,13 @@ export function Scanner({
         )}
         <View style={[styles.top, { paddingTop: insets.top + space.sm }]}>
           <Pressable accessibilityRole="button" hitSlop={12} onPress={onClose}>
-            <Text style={styles.cancel}>Cancel</Text>
+            <Text style={[text.body, styles.cancel]}>Cancel</Text>
           </Pressable>
         </View>
         <View style={styles.frame} pointerEvents="none" />
         <View style={[styles.caption, { paddingBottom: insets.bottom + space.xxl }]}>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.hint}>{hint}</Text>
+          <Text style={[text.body, styles.title]}>{title}</Text>
+          <Text style={[text.subhead, styles.hint]}>{hint}</Text>
         </View>
       </View>
     </Modal>
@@ -92,12 +89,7 @@ function sheet(colors: Palette) {
       top: 0,
       left: space.lg,
     },
-    cancel: {
-      fontFamily: type.family,
-      fontSize: type.size.headline,
-      fontWeight: "500",
-      color: "#ffffff",
-    },
+    cancel: { fontWeight: "500", color: "#ffffff" },
     frame: {
       position: "absolute",
       alignSelf: "center",
@@ -106,7 +98,7 @@ function sheet(colors: Palette) {
       height: 240,
       borderWidth: 2,
       borderColor: "#ffffffcc",
-      borderRadius: radius.large,
+      borderRadius: 28,
       borderCurve: "continuous",
     },
     caption: {
@@ -118,19 +110,8 @@ function sheet(colors: Palette) {
       gap: space.xs,
       alignItems: "center",
     },
-    title: {
-      fontFamily: type.family,
-      fontSize: type.size.headline,
-      fontWeight: "600",
-      color: "#ffffff",
-      textAlign: "center",
-    },
-    hint: {
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      color: "#ffffffcc",
-      textAlign: "center",
-    },
+    title: { fontWeight: "600", color: "#ffffff", textAlign: "center" },
+    hint: { color: "#ffffffcc", textAlign: "center" },
   });
 }
 

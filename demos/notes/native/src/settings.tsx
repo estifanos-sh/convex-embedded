@@ -1,68 +1,88 @@
-import { useMutation, useQuery } from "convex/react";
-import { useState, useSyncExternalStore } from "react";
+import { api } from "$convex/_generated/api";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { Fragment, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { account, menus, navigator } from "./client";
 import { device } from "./device";
 import { saidOfCode } from "./failure";
-import { Chevron } from "./host";
 import { devices as deviceList, remove as removeDevice, state as keysState, unlock } from "./keys";
-import { StatusPill, Unsent } from "./pill";
+import { thisDevice } from "./locked";
+import { DeviceMark, Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
-import { Pushed } from "./screens";
-import { Avatar } from "./sidebar";
-import {
-  icon,
-  mono,
-  palettes,
-  radius,
-  space,
-  type,
-  usePalette,
-  useScheme,
-  type Palette,
-} from "./theme";
-import { Banner, Button, Group, IconButton, Loading, Prose, Row, Section } from "./ui";
+import { Pushed, Sheet } from "./screens";
+import { SpaceBoundary, useSpaceName } from "./space-name";
+import { edits, explain, sentence, useStanding, type Standing } from "./standing";
+import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
+import { Banner, Button, Footnote, Group, Loading, Prose, Row, Section } from "./ui";
 
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices";
+import type { Space } from "../../lib/workspace";
 
-/** Settings: who this device is signed in as, where its writes stand, and its devices. */
+/** The size of a mark in the devices list: the two-ring form. */
+const LISTED = 28;
+
+function useName(): string {
+  return useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+}
+
+/** Where sync stands, in one word or two, as the Settings row's title. */
+function standingWord(state: Standing): string {
+  switch (state.kind) {
+    case "synced":
+      return "Up to date";
+    case "syncing":
+      return "Sending";
+    case "connecting":
+      return "Connecting";
+    case "offline":
+      return "No internet";
+    case "stopped":
+      return "Stopped";
+    case "outdated":
+      return "Update needed";
+  }
+}
+
+/** Settings: who this device is signed in as, where its writes stand, its devices and Trash. */
 export function SettingsScreen({ screen }: { screen: string }) {
-  const name = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+  const name = useName();
+  const state = useStanding();
   return (
     <Pushed screen={screen} title="Settings">
-      <Section title="Account" />
-      <Group>
+      <Group inset={44}>
         <Row
-          leading={<Avatar name={name} size={28} />}
-          title={name}
           detail="Signed in on this device"
-        />
-        <Row
-          glyph="devices"
-          onPress={() => navigator.push({ kind: "devices" })}
-          title="Devices"
-          trailing={<Chevron />}
+          leading={<Person name={name} size={32} />}
+          title={name}
         />
       </Group>
       <Section title="Sync" />
-      <View style={{ paddingHorizontal: space.lg, gap: space.xs }}>
-        <StatusPill />
-        <Unsent />
-      </View>
-      <Section title="" />
       <Group>
         <Row
-          glyph="account"
+          detail={sentence(state) ?? undefined}
+          onPress={state.failure === null ? undefined : () => explain(state)}
+          title={standingWord(state)}
+        />
+        <Row chevron onPress={() => navigator.push({ kind: "devices" })} title="Devices" />
+      </Group>
+      <Section title="Pages" />
+      <Group>
+        <Row chevron onPress={() => navigator.push({ kind: "trash" })} title="Trash" />
+      </Group>
+      <View style={{ height: space.xxl }} />
+      <Group>
+        <Row
           onPress={() =>
             menus.confirm(
               "Sign out?",
-              "Writes this device has not sent stay on it and send when you sign in again.",
+              "Edits this device has not sent stay on it, and send when you sign in again.",
               "Sign out",
               () => account.signOut(),
             )
           }
+          destructive
           title="Sign out"
         />
       </Group>
@@ -73,229 +93,324 @@ export function SettingsScreen({ screen }: { screen: string }) {
 type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string };
 
 /**
- * Devices (§8.2): the account's devices by name, each removable; Add a device, which shows the
- * account's link code for a new device to scan and scans a new device's request; and the recovery
- * code, shown once until it is typed back.
+ * Devices (§8.2): the account's devices, each under its mark, this one first with what it still
+ * has to send; then Add a device and, until it is written down, the recovery code.
  */
 export function DevicesScreen({ screen }: { screen: string }) {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
   const keys = useQuery(keysState, {});
   const listed = useQuery(deviceList, {});
-  const run = useMutation(unlock);
   const drop = useMutation(removeDevice);
+  const state = useStanding();
   const lock = decodeLock(keys);
-  const [adding, setAdding] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const [step, setStep] = useState<Step>({ kind: "idle" });
-  const act = (work: Promise<unknown>, after?: () => void) => {
-    setStep({ kind: "busy" });
-    work.then(
-      () => {
-        setStep({ kind: "idle" });
-        after?.();
-      },
-      (error: unknown) => setStep({ kind: "failed", message: saidOfCode(error) }),
-    );
-  };
+  const [failure, setFailure] = useState<string | null>(null);
+  const waiting = state.unsent === null || state.unsent === 0 ? null : state.unsent;
   return (
-    <Pushed screen={screen} title="Devices">
-      {step.kind === "failed" ? (
-        <View style={styles.pad}>
-          <Banner
-            action="Dismiss"
-            message={step.message}
-            onPress={() => setStep({ kind: "idle" })}
-          />
-        </View>
-      ) : null}
-      {lock.kind === "locked" ? (
-        <View style={styles.pad}>
-          <Banner message="This device is locked: one of your other devices adds it." />
-        </View>
-      ) : null}
-      <Section title="Your devices" />
+    <Pushed
+      screen={screen}
+      subtitle={
+        lock.kind === "locked"
+          ? "This device isn’t added yet. One of your other devices adds it."
+          : (sentence(state) ?? undefined)
+      }
+      title="Devices"
+    >
+      {failure === null ? null : (
+        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+      )}
       {listed === undefined ? (
         <Loading />
       ) : (
-        <Group>
+        <Group inset={LISTED + 12}>
           {ordered(listed).map((each) => (
             <Row
-              detail={each.current ? "This device" : undefined}
-              glyph="devices"
+              detail={
+                each.current
+                  ? waiting === null
+                    ? "This device"
+                    : `${edits(waiting)} waiting to reach your notes`
+                  : undefined
+              }
               key={each.device}
-              title={each.name}
-              trailing={
-                each.current ? null : (
-                  <IconButton
-                    glyph="more"
-                    label={`More for ${each.name}`}
-                    onPress={() =>
+              leading={<DeviceMark of={each.device} size={LISTED} />}
+              onPress={
+                each.current
+                  ? undefined
+                  : () =>
                       menus.show(each.name, [
                         {
-                          label: "Remove device",
+                          label: `Remove ${each.name}`,
                           destructive: true,
-                          glyph: "trash",
                           run: () =>
                             menus.confirm(
                               `Remove ${each.name}?`,
-                              "It loses the keys to your private spaces, and the next write seals under fresh ones.",
+                              "It can no longer open your private spaces, and nothing written after reaches it.",
                               "Remove",
-                              () => act(drop({ device: each.device })),
+                              () =>
+                                void drop({ device: each.device }).catch((error: unknown) =>
+                                  setFailure(saidOfCode(error)),
+                                ),
                             ),
                         },
                       ])
-                    }
-                  />
-                )
               }
+              title={each.current ? `This ${thisDevice}` : each.name}
             />
           ))}
         </Group>
       )}
       {lock.kind === "unlocked" ? (
         <>
-          <View style={styles.actions}>
-            <Button
-              glyph="showCode"
-              kind={adding ? "secondary" : "primary"}
-              label={adding ? "Hide code" : "Add a device"}
-              onPress={() => setAdding(!adding)}
-            />
-          </View>
-          {adding ? (
-            <View style={styles.card}>
-              {keys?.link === null || keys?.link === undefined ? (
-                <Loading />
-              ) : (
-                <>
-                  <Code value={keys.link} />
-                  <Text selectable style={styles.code}>
-                    {keys.link}
-                  </Text>
-                  <View style={styles.row}>
-                    <Button
-                      kind="secondary"
-                      label="Copy"
-                      onPress={() => device.copy(keys.link ?? "")}
-                    />
-                    <Button
-                      glyph="scanCode"
-                      kind="secondary"
-                      label="Scan new device"
-                      onPress={() => setScanning(true)}
-                    />
-                  </View>
-                  <Prose center>On your new device, sign in and scan this.</Prose>
-                </>
-              )}
-            </View>
-          ) : null}
-          {lock.recovery === null ? null : (
-            <Recovery
-              busy={step.kind === "busy"}
-              code={lock.recovery}
-              onConfirm={(typed) => act(run({ value: typed }))}
-            />
-          )}
-          <Section title="This account’s fingerprint" />
-          <View style={styles.pad}>
-            <Text selectable style={styles.code}>
-              {lock.fingerprint}
-            </Text>
-          </View>
+          <View style={{ height: space.xxl }} />
+          <Group>
+            <Row chevron onPress={() => navigator.push({ kind: "add" })} title="Add a device" />
+            {lock.recovery === null ? null : (
+              <Row
+                chevron
+                onPress={() => navigator.push({ kind: "recovery" })}
+                title="Recovery code"
+              />
+            )}
+          </Group>
         </>
       ) : null}
-      {scanning ? (
-        <Scanner
-          hint="The new device shows it on its locked screen."
-          onClose={() => setScanning(false)}
-          onScanned={(text) => {
-            setScanning(false);
-            if (decodeScanned(text)?.kind === "fingerprint")
-              setStep({
-                kind: "failed",
-                message: "That is a person’s code: scan the new device’s screen.",
-              });
-            else act(run({ value: text }), () => setAdding(false));
-          }}
-          title="Scan the new device"
-        />
-      ) : null}
-      <View style={[styles.pad, styles.foot]}>
-        <Prose>
-          Each device holds its own keys. A device you add reads your private spaces; one you remove
-          reads none written after.
-        </Prose>
-      </View>
-      <View style={{ height: icon.xl }} />
-      <View style={{ backgroundColor: colors.background.primary }} />
+      <Footnote>A device can read your notes only after one of these adds it.</Footnote>
     </Pushed>
   );
 }
 
-/** The recovery code, shown once: written down, then typed back to confirm it (keys.yaml, Recovery). */
-function Recovery({
-  code,
-  busy,
-  onConfirm,
-}: {
-  code: string;
-  busy: boolean;
-  onConfirm: (typed: string) => void;
-}) {
-  const colors = usePalette();
+/**
+ * Add a device: the camera reads the new device's code, and the approval sheet shows its mark to
+ * compare. A device that cannot show a code scans this one's link code instead.
+ */
+export function AddScreen({ screen }: { screen: string }) {
   const styles = sheets[useScheme()];
+  const name = useName();
+  const keys = useQuery(keysState, {});
+  const [scanning, setScanning] = useState(false);
+  const [showing, setShowing] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   return (
-    <>
-      <Section title="Recovery code" />
-      <View style={[styles.card, { backgroundColor: colors.statusBackground.offline }]}>
-        <Text selectable style={[styles.code, { color: colors.content.primary }]}>
-          {code}
+    <Pushed screen={screen} title="Add a device">
+      <View style={styles.pad}>
+        <Text style={[text.prose, styles.muted]}>
+          On the new device, open Notes and sign in as {name}. It shows a code with its mark in the
+          middle.
         </Text>
-        <Prose center>
-          If you lose every device, this code unlocks your account on a new one. Write it down
-          somewhere safe: it is shown until you type it back.
-        </Prose>
+      </View>
+      {failure === null ? null : (
+        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+      )}
+      <View style={styles.actions}>
+        <Button glyph="scanCode" label="Scan its code" onPress={() => setScanning(true)} />
         <Button
-          busy={busy}
-          label="I wrote it down"
-          onPress={() =>
-            menus.ask({
-              title: "Type your recovery code",
-              placeholder: "XXXXXXX-XXXXXXX-XXXXXX-XXXXXX",
-              action: "Confirm",
-              answer: onConfirm,
-            })
-          }
+          kind={ios ? "plain" : "secondary"}
+          label={showing ? "Hide this device’s code" : "Show a code instead"}
+          onPress={() => setShowing(!showing)}
         />
       </View>
-    </>
+      {showing ? (
+        keys?.link === null || keys?.link === undefined ? (
+          <Loading />
+        ) : (
+          <View style={styles.link}>
+            <Code value={keys.link} size={232} />
+            <Prose center>On the new device, choose Scan a code instead and point it here.</Prose>
+            <Button
+              glyph="copy"
+              kind="plain"
+              label="Copy the code"
+              onPress={() => device.copy(keys.link ?? "")}
+            />
+          </View>
+        )
+      ) : null}
+      {scanning ? (
+        <Scanner
+          hint="The new device shows it when you sign in."
+          onClose={() => setScanning(false)}
+          onScanned={(read) => {
+            setScanning(false);
+            if (decodeScanned(read)?.kind === "fingerprint")
+              setFailure("That code is a person’s, from Share. Scan the code on the new device.");
+            else navigator.push({ kind: "approve", request: read });
+          }}
+          title="Scan the new device"
+        />
+      ) : null}
+    </Pushed>
+  );
+}
+
+/**
+ * The approval (docs/spec/sync/keys.yaml, Approved): the new device's mark, read from the key in
+ * its code, to compare with the one on its screen, what adding it gives it, and one action.
+ */
+export function ApproveSheet({ screen, request }: { screen: string; request: string }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const run = useMutation(unlock);
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
+  const [step, setStep] = useState<Step>({ kind: "idle" });
+  const sealed = spaces.results.some((each) => each.space.kind === "private");
+  const count = spaces.results.length;
+  const close = () => {
+    const add = navigator.screens.get().find((each) => each.route.kind === "add");
+    navigator.dismissed(add?.key ?? screen);
+  };
+  const add = () => {
+    setStep({ kind: "busy" });
+    run({ value: request }).then(close, (error: unknown) =>
+      setStep({ kind: "failed", message: saidOfCode(error) }),
+    );
+  };
+  return (
+    <Sheet detents={[0.72, 1]} screen={screen}>
+      <View style={styles.approveHead}>
+        <DeviceMark of={request} size={48} surface={colors.background.tertiary} />
+        <Text accessibilityRole="header" style={[text.title, styles.ink, styles.approveTitle]}>
+          Add the new device?
+        </Text>
+        <Text style={[text.subhead, styles.muted]}>
+          Check that this mark matches the one on its screen.
+        </Text>
+      </View>
+      {spaces.status === "LoadingFirstPage" ? (
+        <Loading />
+      ) : (
+        <Group>
+          <Row
+            detail={
+              <>
+                {spaces.results.map((each, at) => (
+                  <Fragment key={each.space._id}>
+                    {at === 0 ? "" : at === count - 1 ? " and " : ", "}
+                    <SpaceBoundary sealed="a private space">
+                      <Named space={each} />
+                    </SpaceBoundary>
+                  </Fragment>
+                ))}
+              </>
+            }
+            title={count === 1 ? "Reads your one space" : `Reads all ${count} spaces`}
+          />
+          {sealed ? (
+            <Row detail="The key stays on your devices." title="Opens sealed notes" />
+          ) : null}
+        </Group>
+      )}
+      {step.kind === "failed" ? <Banner message={step.message} /> : null}
+      <View style={styles.approveActions}>
+        <Button busy={step.kind === "busy"} label="Add" onPress={add} />
+        <Button
+          kind={ios ? "plain" : "secondary"}
+          label={ios ? "Not Now" : "Not now"}
+          onPress={() => navigator.dismissed(screen)}
+        />
+      </View>
+    </Sheet>
+  );
+}
+
+function Named({ space }: { space: Space }) {
+  return <>{useSpaceName(space) ?? ""}</>;
+}
+
+/**
+ * The recovery code, shown once: written down, then typed back to confirm it
+ * (docs/spec/sync/keys.yaml, Recovery).
+ */
+export function RecoveryScreen({ screen }: { screen: string }) {
+  const styles = sheets[useScheme()];
+  const keys = useQuery(keysState, {});
+  const run = useMutation(unlock);
+  const lock = decodeLock(keys);
+  const [step, setStep] = useState<Step>({ kind: "idle" });
+  const code = lock.kind === "unlocked" ? lock.recovery : null;
+  const confirm = (typed: string) => {
+    setStep({ kind: "busy" });
+    run({ value: typed }).then(
+      () => navigator.dismissed(screen),
+      (error: unknown) => setStep({ kind: "failed", message: saidOfCode(error) }),
+    );
+  };
+  return (
+    <Pushed screen={screen} title="Recovery code">
+      <View style={styles.pad}>
+        <Text style={[text.prose, styles.muted]}>
+          If you lose every device, this code adds a new one. Write it down and keep it somewhere
+          safe. It shows here until you type it back.
+        </Text>
+      </View>
+      {code === null ? (
+        lock.kind === "loading" ? (
+          <Loading />
+        ) : (
+          <Footnote>You typed it back, so it no longer shows here.</Footnote>
+        )
+      ) : (
+        <>
+          <View style={styles.recovery}>
+            <Text selectable style={[styles.code, styles.ink]}>
+              {code}
+            </Text>
+          </View>
+          {step.kind === "failed" ? <Banner message={step.message} /> : null}
+          <View style={styles.actions}>
+            <Button
+              busy={step.kind === "busy"}
+              label="I wrote it down"
+              onPress={() =>
+                menus.ask({
+                  title: "Type your recovery code",
+                  message: "To be sure it was written down right.",
+                  placeholder: "XXXXXXX-XXXXXXX-XXXXXX-XXXXXX",
+                  action: "Confirm",
+                  answer: confirm,
+                })
+              }
+            />
+          </View>
+        </>
+      )}
+    </Pushed>
   );
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    pad: { paddingHorizontal: space.lg },
-    foot: { paddingTop: space.lg },
-    actions: { paddingHorizontal: space.lg, paddingTop: space.lg },
-    row: { flexDirection: "row", gap: space.sm },
-    card: {
+    ink: { color: colors.content.primary },
+    muted: { color: colors.content.secondary },
+    pad: { paddingHorizontal: space.xl, paddingBottom: space.sm },
+    actions: { paddingHorizontal: space.lg, paddingTop: space.lg, gap: space.xs },
+    link: {
       marginHorizontal: space.lg,
       marginTop: space.md,
       padding: space.xl,
-      gap: space.lg,
+      gap: space.md,
       alignItems: "center",
       backgroundColor: colors.background.secondary,
-      borderRadius: radius.medium,
+      borderRadius: corner.card,
+      borderCurve: "continuous",
+    },
+    approveHead: { paddingHorizontal: space.xxl, paddingTop: space.xxl, paddingBottom: space.lg },
+    approveTitle: { marginTop: space.lg },
+    approveActions: { paddingHorizontal: space.lg, paddingTop: space.xl, gap: space.xs },
+    recovery: {
+      marginHorizontal: space.lg,
+      marginTop: space.md,
+      paddingVertical: space.xl,
+      paddingHorizontal: space.lg,
+      backgroundColor: colors.background.secondary,
+      borderRadius: corner.card,
       borderCurve: "continuous",
     },
     code: {
-      fontFamily: mono,
-      fontSize: type.size.label,
-      lineHeight: type.size.label * type.leading.body,
-      color: colors.content.secondary,
+      fontSize: 22,
+      lineHeight: 30,
+      fontWeight: "600",
+      letterSpacing: 1,
       textAlign: "center",
+      fontVariant: ["tabular-nums"],
     },
   });
 }

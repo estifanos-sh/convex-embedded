@@ -1,18 +1,21 @@
 import { create } from "qrcode";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 
-import { palettes, radius, usePalette, useScheme, type Palette } from "./theme";
+import { palettes } from "./theme";
 
 /** The quiet zone around the symbol, in modules; scanners read two reliably on a screen. */
 const QUIET = 2;
 
 /** One row's dark modules as runs: where each starts and how many it covers. */
-function runs(text: string): {
+function runs(
+  text: string,
+  level: "M" | "H",
+): {
   readonly size: number;
   readonly rows: readonly [number, number][][];
 } {
-  const { modules } = create(text, { errorCorrectionLevel: "M" });
+  const { modules } = create(text, { errorCorrectionLevel: level });
   const rows: [number, number][][] = [];
   for (let row = 0; row < modules.size; row++) {
     const line: [number, number][] = [];
@@ -31,20 +34,29 @@ function runs(text: string): {
 }
 
 /**
- * `value` as a QR code on its own card, ink on the sheet surface in either scheme, drawn as runs of
- * modules so a code costs a view a run rather than one a module. The text it carries is the text
- * `keys.unlock` reads (docs/spec/sync/keys.yaml, Texts).
+ * `value` as a QR code, ink on paper in either scheme since scanners read dark modules on a light
+ * ground, drawn as runs of modules so a code costs a view a run rather than one a module. The text
+ * is what `keys.unlock` reads (docs/spec/sync/keys.yaml, Texts). `children` sit at its centre on a
+ * paper disc; the code then carries the high error correction that reads through them.
  */
-export function Code({ value, size = 224 }: { value: string; size?: number }) {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
-  const symbol = useMemo(() => runs(value), [value]);
+export function Code({
+  value,
+  size = 264,
+  children,
+}: {
+  value: string;
+  size?: number;
+  children?: ReactNode;
+}) {
+  const centred = children !== undefined;
+  const symbol = useMemo(() => runs(value, centred ? "H" : "M"), [value, centred]);
   const module = size / (symbol.size + 2 * QUIET);
+  const { content, background } = palettes.light;
   return (
     <View
       accessibilityLabel="QR code"
       accessibilityRole="image"
-      style={[styles.card, { width: size, height: size }]}
+      style={[styles.card, { width: size, height: size, backgroundColor: background.secondary }]}
     >
       {symbol.rows.map((line, row) =>
         line.map(([start, length]) => (
@@ -56,26 +68,22 @@ export function Code({ value, size = 224 }: { value: string; size?: number }) {
               left: (start + QUIET) * module,
               width: length * module + 0.5,
               height: module + 0.5,
-              backgroundColor: colors.content.primary,
+              backgroundColor: content.primary,
             }}
           />
         )),
       )}
+      {centred ? (
+        <View style={[StyleSheet.absoluteFill, styles.centre]}>
+          <View style={[styles.disc, { backgroundColor: background.secondary }]}>{children}</View>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-function sheet(colors: Palette) {
-  return StyleSheet.create({
-    card: {
-      backgroundColor: colors.background.secondary,
-      borderRadius: radius.medium,
-      borderCurve: "continuous",
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line.whisper,
-      overflow: "hidden",
-    },
-  });
-}
-
-const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };
+const styles = StyleSheet.create({
+  card: { overflow: "hidden", borderRadius: 12, borderCurve: "continuous" },
+  centre: { alignItems: "center", justifyContent: "center" },
+  disc: { padding: 6, borderRadius: 999 },
+});

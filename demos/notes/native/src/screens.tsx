@@ -1,120 +1,299 @@
 import type { ReactNode } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
-import { ScreenStackItem } from "react-native-screens";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
 
 import { navigator } from "./client";
-import { palettes, space, type, usePalette, useScheme, type Palette } from "./theme";
-import { Title } from "./ui";
+import {
+  corner,
+  ground,
+  ios,
+  palettes,
+  space,
+  text,
+  usePalette,
+  useScheme,
+  type Palette,
+} from "./theme";
+import { IconButton } from "./ui";
 
 /**
- * A screen pushed over the workspace under the platform's own bar: iOS's back button and edge
- * swipe, Android's back arrow and system back.
+ * A screen pushed over the workspace. iOS: the navigation bar's large title, its back button and
+ * edge swipe. Android: a Material top app bar with its back arrow and the system back, the title
+ * at headline size under it. `subtitle` says the screen's state in a line under the title; `bar`
+ * replaces iOS's header items (a search bar), and `field` is Android's search field, which takes
+ * the top app bar's place and the headline's.
  */
 export function Pushed({
   screen,
   title,
+  subtitle,
   children,
-  trailing,
+  actions,
+  bar,
+  field,
   scrolls = true,
 }: {
   screen: string;
   title: string;
+  subtitle?: string;
   children: ReactNode;
-  trailing?: ReactNode;
+  actions?: ReactNode;
+  bar?: ReactNode;
+  field?: ReactNode;
   scrolls?: boolean;
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
+  const head = ios ? (
+    subtitle === undefined ? null : (
+      <Text style={[text.subhead, styles.subtitle]}>{subtitle}</Text>
+    )
+  ) : field !== undefined ? null : (
+    <View style={styles.headline}>
+      <Text accessibilityRole="header" style={[text.large, styles.ink]}>
+        {title}
+      </Text>
+      {subtitle === undefined ? null : <Text style={[text.subhead, styles.muted]}>{subtitle}</Text>}
+    </View>
+  );
   return (
     <ScreenStackItem
       contentStyle={styles.ground}
-      headerConfig={{
-        title,
-        backgroundColor: colors.background.primary,
-        color: colors.content.primary,
-        titleColor: colors.content.primary,
-        titleFontFamily: type.family,
-        hideShadow: true,
-        children: trailing,
-      }}
+      headerConfig={
+        ios
+          ? {
+              title,
+              largeTitle: true,
+              largeTitleBackgroundColor: ground(colors),
+              largeTitleHideShadow: true,
+              backgroundColor: ground(colors),
+              color: colors.content.primary,
+              titleColor: colors.content.primary,
+              largeTitleColor: colors.content.primary,
+              hideShadow: true,
+              children:
+                bar ??
+                (actions === undefined ? undefined : (
+                  <ScreenStackHeaderRightView>
+                    <View style={styles.actions}>{actions}</View>
+                  </ScreenStackHeaderRightView>
+                )),
+            }
+          : { hidden: true }
+      }
       onDismissed={() => navigator.dismissed(screen)}
       screenId={screen}
     >
+      {ios ? null : (
+        <TopBar onBack={() => navigator.dismissed(screen)} title={field} top={insets.top}>
+          {actions}
+        </TopBar>
+      )}
       {scrolls ? (
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.xxxl }]}
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
           style={styles.ground}
         >
+          {head}
           {children}
         </ScrollView>
       ) : (
-        children
+        <>
+          {head}
+          {children}
+        </>
       )}
     </ScreenStackItem>
   );
 }
 
+/** Material's small top app bar: the back arrow (or a close) leading, actions trailing. */
+export function TopBar({
+  onBack,
+  top,
+  close = false,
+  title,
+  children,
+}: {
+  onBack: () => void;
+  top: number;
+  close?: boolean;
+  title?: ReactNode;
+  children?: ReactNode;
+}) {
+  const styles = sheets[useScheme()];
+  return (
+    <View style={[styles.topBar, { paddingTop: top }]}>
+      <IconButton
+        glyph={close ? "close" : "back"}
+        label={close ? "Close" : "Back"}
+        onPress={onBack}
+        size={24}
+      />
+      {typeof title === "string" || title === undefined ? (
+        <Text numberOfLines={1} style={[text.body, styles.topTitle]}>
+          {title ?? ""}
+        </Text>
+      ) : (
+        <View style={styles.topField}>{title}</View>
+      )}
+      <View style={styles.actions}>{children}</View>
+    </View>
+  );
+}
+
 /**
- * A sheet over the screen that opened it: iOS's sheet with its medium and large detents and
- * grabber, Android's modal bottom sheet, both colored by the theme's sheet surface.
+ * A sheet over the screen that opened it: iOS's sheet with its grabber and detents on the sheet
+ * base; Android's modal bottom sheet, or with `full` a full-screen dialog, Material's container for
+ * a task with a list. A `title` heads it as the platform does: Cancel, the title and the one
+ * action on iOS; a close, the title and the action on Android.
  */
 export function Sheet({
   screen,
   title,
+  action,
   children,
-  trailing,
+  footer,
+  full = false,
+  done = false,
+  detents = [0.62, 1],
 }: {
   screen: string;
-  title: string;
+  title?: ReactNode;
+  action?: { label: string; disabled?: boolean; run: () => void };
   children: ReactNode;
-  trailing?: ReactNode;
+  footer?: ReactNode;
+  full?: boolean;
+  done?: boolean;
+  detents?: number[];
 }) {
   const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
+  const close = () => navigator.dismissed(screen);
+  const dialog = full && !ios;
   return (
     <ScreenStackItem
-      contentStyle={styles.sheet}
+      contentStyle={dialog ? styles.dialog : styles.sheet}
       headerConfig={{ hidden: true }}
-      onDismissed={() => navigator.dismissed(screen)}
+      onDismissed={close}
       screenId={screen}
-      sheetAllowedDetents={[0.62, 1]}
-      sheetCornerRadius={20}
+      sheetAllowedDetents={detents}
+      sheetCornerRadius={corner.sheet}
       sheetExpandsWhenScrolledToEdge
       sheetGrabberVisible
-      stackPresentation="formSheet"
+      stackPresentation={dialog ? "fullScreenModal" : "formSheet"}
     >
-      <View style={styles.sheetHead}>
-        <Title>{title}</Title>
-        <View style={styles.trailing}>{trailing}</View>
-      </View>
+      {title === undefined ? null : dialog ? (
+        <TopBar close onBack={close} title={title} top={insets.top}>
+          {action === undefined ? null : <Action {...action} />}
+        </TopBar>
+      ) : (
+        <View style={styles.sheetHead}>
+          {ios && !done ? (
+            <Pressable accessibilityRole="button" hitSlop={10} onPress={close}>
+              <Text style={[text.body, styles.ink]}>Cancel</Text>
+            </Pressable>
+          ) : (
+            <View />
+          )}
+          <Text accessibilityRole="header" numberOfLines={1} style={[text.body, styles.sheetTitle]}>
+            {title}
+          </Text>
+          <View style={styles.sheetAction}>
+            {action !== undefined ? (
+              <Action {...action} />
+            ) : done ? (
+              <Action label="Done" run={close} />
+            ) : null}
+          </View>
+        </View>
+      )}
       <ScrollView
-        contentContainerStyle={styles.sheetContent}
+        contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + space.xl }]}
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
-        style={styles.sheet}
+        style={dialog ? styles.dialog : styles.sheet}
       >
         {children}
       </ScrollView>
+      {footer}
     </ScreenStackItem>
+  );
+}
+
+function Action({
+  label,
+  disabled = false,
+  run,
+}: {
+  label: string;
+  disabled?: boolean;
+  run: () => void;
+}) {
+  const styles = sheets[useScheme()];
+  return (
+    <Pressable accessibilityRole="button" disabled={disabled} hitSlop={10} onPress={run}>
+      <Text style={[text.button, styles.ink, disabled && styles.off]}>{label}</Text>
+    </Pressable>
   );
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    ground: { flex: 1, backgroundColor: colors.background.primary },
-    content: { paddingBottom: space.xxxl, gap: space.sm },
-    sheet: { flex: 1, backgroundColor: colors.background.secondary },
-    sheetHead: {
-      paddingTop: space.xxl,
+    ground: { flex: 1, backgroundColor: ground(colors) },
+    content: { gap: space.xs },
+    ink: { color: colors.content.primary },
+    muted: { color: colors.content.secondary },
+    off: { color: colors.content.secondary, opacity: 0.6 },
+    subtitle: {
       paddingHorizontal: space.xl,
+      paddingBottom: space.sm,
+      color: colors.content.secondary,
+    },
+    headline: {
+      gap: space.sm,
+      paddingHorizontal: space.xl,
+      paddingTop: space.sm,
       paddingBottom: space.md,
+    },
+    actions: { flexDirection: "row", alignItems: "center", gap: space.lg },
+    topBar: {
+      minHeight: 64,
+      paddingHorizontal: space.xs,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: colors.background.secondary,
+      gap: space.xs,
+      backgroundColor: ground(colors),
     },
-    trailing: { marginLeft: "auto", flexDirection: "row", gap: space.xs },
-    sheetContent: { paddingBottom: space.xxxl, gap: space.sm },
+    topTitle: { flex: 1, color: colors.content.primary, fontWeight: "500" },
+    topField: { flex: 1 },
+    sheet: {
+      flex: 1,
+      backgroundColor: ios ? colors.background.tertiary : colors.background.secondary,
+    },
+    dialog: { flex: 1, backgroundColor: colors.background.secondary },
+    sheetHead: {
+      minHeight: 44,
+      marginTop: space.lg,
+      paddingHorizontal: space.lg,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    sheetTitle: {
+      position: "absolute",
+      left: 96,
+      right: 96,
+      textAlign: "center",
+      fontWeight: "600",
+      color: colors.content.primary,
+    },
+    sheetAction: { minWidth: 48, alignItems: "flex-end" },
+    sheetContent: { gap: space.xs, paddingTop: space.sm },
   });
 }
 

@@ -1,14 +1,23 @@
+import { useQuery } from "convex/react";
 import { useContext, useEffect, useState } from "react";
 import { KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Shelf } from "./bodies";
+import { QueryBoundary } from "./boundary";
 import { account, drill } from "./client";
-import { Icon } from "./icon";
-import { ios, palettes, space, type, usePalette, useScheme, type Palette } from "./theme";
-import { Button, Field, Prose } from "./ui";
+import { devices } from "./keys";
+import { DeviceMark } from "./mark";
+import { ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
+import { Button, Field } from "./ui";
 
-/** The first screen: the name this device signs in as. */
+/** The size of the mark at the head of the first screen. */
+const MARK = 56;
+
+/**
+ * The first screen: the name this device signs in as, under this device's own mark, made from its
+ * key the moment the store opened, the same mark its other devices will show for it.
+ */
 export function SignInScreen() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
@@ -26,15 +35,19 @@ export function SignInScreen() {
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + space.xxxl, paddingBottom: insets.bottom + space.xxl },
+          { paddingTop: insets.top + 96, paddingBottom: insets.bottom + space.xxl },
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <Icon color={colors.accent.base} name="page" size={48} />
-        <Text accessibilityRole="header" style={styles.title}>
+        <View style={styles.mark}>
+          <QueryBoundary fallback={() => null}>
+            <ThisDevice surface={colors.background.secondary} />
+          </QueryBoundary>
+        </View>
+        <Text accessibilityRole="header" style={[text.page, styles.title]}>
           Notes
         </Text>
-        <Prose center>Your pages, on every device, online or not.</Prose>
+        <Text style={[text.prose, styles.lede]}>Your pages on every device, online or not.</Text>
         <View style={styles.form}>
           <Field
             accessibilityLabel="Your name"
@@ -45,51 +58,38 @@ export function SignInScreen() {
             onSubmitEditing={submit}
             placeholder="Your name"
             returnKeyType="go"
+            style={styles.field}
             textContentType="name"
             value={name}
           />
           <Button disabled={name.trim() === ""} label="Continue" onPress={submit} />
         </View>
-        <Text style={styles.footnote}>
-          Use the same name on another device to add it to your account.
+        <Text style={[text.footnote, styles.footnote]}>
+          Signing in with the same name on another device lets you add it.
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
+/** This device's mark, once its keys answer. */
+function ThisDevice({ surface }: { surface: string }) {
+  const listed = useQuery(devices, {});
+  const current = listed?.find((each) => each.current);
+  if (current === undefined) return null;
+  return <DeviceMark of={current.device} size={MARK} surface={surface} />;
+}
+
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    screen: { flex: 1, backgroundColor: colors.background.primary },
-    content: {
-      flexGrow: 1,
-      justifyContent: "center",
-      alignItems: "center",
-      gap: space.lg,
-      paddingHorizontal: space.xxl,
-    },
-    title: {
-      fontFamily: type.family,
-      fontSize: type.size.display,
-      fontWeight: "700",
-      letterSpacing: type.size.display * type.tracking.display,
-      color: colors.content.primary,
-    },
-    form: {
-      alignSelf: "stretch",
-      maxWidth: 400,
-      width: "100%",
-      gap: space.md,
-      marginTop: space.lg,
-    },
-    footnote: {
-      maxWidth: 320,
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      lineHeight: type.size.footnote * type.leading.body,
-      color: colors.content.tertiary,
-      textAlign: "center",
-    },
+    screen: { flex: 1, backgroundColor: colors.background.secondary },
+    content: { flexGrow: 1, paddingHorizontal: ios ? space.xl : space.xxl },
+    mark: { height: MARK, marginBottom: space.xxl },
+    title: { color: colors.content.primary },
+    lede: { marginTop: space.sm, maxWidth: 320, color: colors.content.secondary },
+    form: { marginTop: space.xxxl, maxWidth: 440, gap: space.md },
+    field: ios ? { backgroundColor: colors.background.primary } : {},
+    footnote: { marginTop: space.md, maxWidth: 440, color: colors.content.secondary },
   });
 }
 

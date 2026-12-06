@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput } from "react-native";
 import {
   ScreenStackHeaderSearchBarView,
   SearchBar,
@@ -11,20 +11,19 @@ import {
 import { navigator } from "./client";
 import { Pushed } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { named } from "./sidebar";
+import { named } from "./commands";
 import {
-  icon,
+  caret,
   ios,
   palettes,
   space,
-  type,
+  text,
   usePalette,
   useScheme,
   useWide,
   type Palette,
 } from "./theme";
 import { Empty, Group, Loading, Row, Section } from "./ui";
-import { Icon } from "./icon";
 
 import {
   opened,
@@ -54,11 +53,27 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
     <Pushed
       screen={screen}
       title="Search"
-      trailing={
+      field={
+        ios ? undefined : (
+          <TextInput
+            accessibilityLabel="Search"
+            autoCapitalize="none"
+            autoFocus
+            defaultValue={initial}
+            onChangeText={setQuery}
+            placeholder="Search pages and text"
+            placeholderTextColor={colors.content.secondary}
+            returnKeyType="search"
+            {...caret(colors)}
+            style={[text.body, { color: colors.content.primary }]}
+            underlineColorAndroid="transparent"
+          />
+        )
+      }
+      bar={
         <ScreenStackHeaderSearchBarView>
           <SearchBar
             autoCapitalize="none"
-            barTintColor={ios ? undefined : colors.background.primary}
             headerIconColor={colors.content.primary}
             hideWhenScrolling={false}
             hintTextColor={colors.content.tertiary}
@@ -67,7 +82,7 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
             placement="stacked"
             ref={bar}
             textColor={colors.content.primary}
-            tintColor={colors.accent.base}
+            tintColor={colors.content.primary}
           />
         </ScreenStackHeaderSearchBarView>
       }
@@ -84,9 +99,8 @@ export function SearchResults({ query }: { query: string }) {
   if (asked === "")
     return (
       <Empty
-        body="Titles and the text of every block, in every space you belong to."
-        glyph="search"
-        title="Search your workspace"
+        body="Titles and the text of every page, in every space you belong to."
+        title="Search your notes"
       />
     );
   if (spaces.status === "LoadingFirstPage") return <Loading />;
@@ -145,7 +159,6 @@ function Found({ space, found }: { space: Space; found: readonly Result[] }) {
         {pages.map((page) => (
           <Row
             emoji={page.icon}
-            glyph="page"
             key={page._id}
             onPress={() => navigator.open(page.space, page._id, wide)}
             title={named(page)}
@@ -173,13 +186,10 @@ function HitRow({ hit, snippet }: { hit: Hit; snippet: Snippet }) {
       onPress={() => navigator.open(hit.space, hit.page, wide)}
       style={({ pressed }) => [styles.hit, ios && pressed && styles.pressed]}
     >
-      <View style={styles.hitHead}>
-        <Icon color={colors.content.secondary} name="text" size={icon.md} />
-        <Text numberOfLines={1} style={styles.hitTitle}>
-          {title}
-        </Text>
-      </View>
-      <Text numberOfLines={2} style={styles.snippet}>
+      <Text numberOfLines={1} style={[text.body, styles.hitTitle]}>
+        {title}
+      </Text>
+      <Text numberOfLines={2} style={[text.subhead, styles.snippet]}>
         {snippet.text.slice(0, snippet.from)}
         <Text style={styles.match}>{snippet.text.slice(snippet.from, snippet.to)}</Text>
         {snippet.text.slice(snippet.to)}
@@ -190,24 +200,16 @@ function HitRow({ hit, snippet }: { hit: Hit; snippet: Snippet }) {
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    hit: { gap: space.xs, paddingHorizontal: space.lg, paddingVertical: space.sm },
+    hit: {
+      gap: 2,
+      paddingHorizontal: ios ? space.lg : space.xl,
+      paddingVertical: space.md,
+      backgroundColor: ios ? colors.background.secondary : "transparent",
+    },
     pressed: { backgroundColor: colors.background.hover },
-    hitHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
-    hitTitle: {
-      flex: 1,
-      fontFamily: type.family,
-      fontSize: ios ? type.size.body : type.size.label,
-      fontWeight: "500",
-      color: colors.content.primary,
-    },
-    match: { backgroundColor: colors.background.selected, color: colors.content.primary },
-    snippet: {
-      paddingLeft: icon.md + space.sm,
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      lineHeight: type.size.footnote * type.leading.body,
-      color: colors.content.secondary,
-    },
+    hitTitle: { color: colors.content.primary },
+    match: { color: colors.content.primary, fontWeight: "600" },
+    snippet: { color: colors.content.secondary },
   });
 }
 

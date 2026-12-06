@@ -6,11 +6,10 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { account, menus } from "./client";
 import { said } from "./failure";
-import { Icon } from "./icon";
 import { Sheet } from "./screens";
-import { Avatar } from "./sidebar";
-import { icon, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
-import { Banner, Button, Empty, Field, Loading } from "./ui";
+import { Person } from "./mark";
+import { palettes, space, text, useScheme, type Palette } from "./theme";
+import { Banner, Button, Empty, Field, Footnote, Loading } from "./ui";
 import { ago } from "./when";
 
 /**
@@ -26,7 +25,6 @@ export function CommentsSheet({
   space: Id<"spaces">;
   page: Id<"pages">;
 }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
   const comments = usePaginatedQuery(api.comments.list, { page }, { initialNumItems: 64 });
@@ -46,18 +44,15 @@ export function CommentsSheet({
   };
   const now = Date.now();
   return (
-    <Sheet screen={screen} title="Comments">
+    <Sheet done screen={screen} title="Comments">
       {failure === null ? null : (
-        <View style={styles.pad}>
-          <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
-        </View>
+        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
       )}
       {comments.status === "LoadingFirstPage" ? (
         <Loading />
       ) : comments.results.length === 0 ? (
         <Empty
-          body="Start the discussion about this page."
-          glyph="comment"
+          body="Say something about this page to the people it’s shared with."
           title="No comments yet"
         />
       ) : (
@@ -76,14 +71,15 @@ export function CommentsSheet({
             }
             style={styles.comment}
           >
-            <Avatar name={comment.name} size={28} />
+            <Person name={comment.name} size={32} />
             <View style={styles.copy}>
-              <Text style={styles.meta}>
-                <Text style={styles.author}>{comment.name}</Text>
-                {comment.name.toLowerCase() === me.toLowerCase() ? " · you" : ""} ·{" "}
-                {ago(comment._creationTime, now)}
-              </Text>
-              <Text selectable style={styles.body}>
+              <View style={styles.meta}>
+                <Text style={[text.subhead, styles.author]}>
+                  {comment.name.toLowerCase() === me.toLowerCase() ? "You" : comment.name}
+                </Text>
+                <Text style={[text.footnote, styles.muted]}>{ago(comment._creationTime, now)}</Text>
+              </View>
+              <Text selectable style={[text.prose, styles.body]}>
                 {comment.sealed ?? comment.body}
               </Text>
               <Pressable
@@ -93,7 +89,7 @@ export function CommentsSheet({
                 onPress={() => void react({ id: comment._id, delta: 1 }).catch(fail)}
                 style={styles.reaction}
               >
-                <Text style={styles.reactionText}>👍 {comment.reactions}</Text>
+                <Text style={[text.footnote, styles.muted]}>👍 {comment.reactions}</Text>
               </Pressable>
             </View>
           </Pressable>
@@ -109,21 +105,15 @@ export function CommentsSheet({
         />
         <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
       </View>
-      <View style={styles.footnote}>
-        {sealed ? (
-          <>
-            <Icon color={colors.status.sealed} name="locked" size={icon.sm - 2} />
-            <Text style={styles.note}>Comments in a private space are end-to-end encrypted.</Text>
-          </>
-        ) : null}
-      </View>
+      {sealed ? (
+        <Footnote>Comments in a private space are sealed to its members’ devices.</Footnote>
+      ) : null}
     </Sheet>
   );
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    pad: { paddingHorizontal: space.lg },
     comment: {
       flexDirection: "row",
       gap: space.md,
@@ -131,41 +121,25 @@ function sheet(colors: Palette) {
       paddingVertical: space.sm,
     },
     copy: { flex: 1, gap: space.xs },
-    meta: { fontFamily: type.family, fontSize: type.size.caption, color: colors.content.tertiary },
+    meta: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
     author: { fontWeight: "600", color: colors.content.primary },
-    body: {
-      fontFamily: type.family,
-      fontSize: type.size.body,
-      lineHeight: type.size.body * type.leading.body,
-      color: colors.content.primary,
-    },
+    muted: { color: colors.content.secondary },
+    body: { color: colors.content.primary },
     reaction: {
       alignSelf: "flex-start",
       paddingHorizontal: space.sm,
       paddingVertical: 2,
-      borderRadius: radius.pill,
-      backgroundColor: colors.background.inset,
-    },
-    reactionText: {
-      fontFamily: type.family,
-      fontSize: type.size.caption,
-      color: colors.content.secondary,
+      borderRadius: 999,
+      backgroundColor: colors.background.primary,
     },
     composer: {
       flexDirection: "row",
       alignItems: "flex-end",
       gap: space.sm,
-      paddingHorizontal: space.xl,
+      paddingHorizontal: space.lg,
       paddingTop: space.lg,
     },
-    field: { flex: 1, minHeight: 44, paddingTop: 12 },
-    footnote: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: space.xs,
-      paddingHorizontal: space.xl,
-    },
-    note: { fontFamily: type.family, fontSize: type.size.footnote, color: colors.content.tertiary },
+    field: { flex: 1, minHeight: 44 },
   });
 }
 

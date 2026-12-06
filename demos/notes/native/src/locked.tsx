@@ -1,21 +1,28 @@
 import { useMutation } from "convex/react";
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { account, menus } from "./client";
+import { menus } from "./client";
 import { saidOfCode } from "./failure";
-import { Icon } from "./icon";
 import { unlock } from "./keys";
+import { DeviceMark } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
-import { mono, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
-import { Banner, Button, Prose } from "./ui";
+import { ios, palettes, space, text, useScheme, type Palette } from "./theme";
+import { Banner, Button } from "./ui";
+
+/** What this device is called in a sentence: "iPhone", "iPad", "phone". */
+export const thisDevice = Platform.OS === "ios" ? (Platform.isPad ? "iPad" : "iPhone") : "phone";
+
+type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string };
 
 /**
- * A signed-in device whose account already has devices, before one of them approves it (§8.2
- * Locked device): it shows its request for an unlocked device to scan, or reads that device's
- * link code by camera or typed. Either way the text goes to `keys.unlock` once.
+ * A signed-in device whose account already has devices, before one of them adds it (§8.2 Locked
+ * device). It holds no notes yet and asks for one scan: its request as a QR code with its own mark
+ * at the centre, which the approving device shows too, so matching marks name this device. It can
+ * read another device's code instead, or take the recovery code. Every text goes to `keys.unlock`
+ * once.
  */
 export function LockedScreen({
   request,
@@ -24,14 +31,11 @@ export function LockedScreen({
   request: string | null;
   onLater: () => void;
 }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const run = useMutation(unlock);
   const [scanning, setScanning] = useState(false);
-  const [step, setStep] = useState<
-    { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string }
-  >({ kind: "idle" });
+  const [step, setStep] = useState<Step>({ kind: "idle" });
   const tried = (value: string) => {
     setScanning(false);
     setStep({ kind: "busy" });
@@ -40,119 +44,105 @@ export function LockedScreen({
       (error: unknown) => setStep({ kind: "failed", message: saidOfCode(error) }),
     );
   };
-  const ask = (title: string, message: string) =>
+  const recover = () =>
     menus.ask({
-      title,
-      message,
+      title: "Use a recovery code",
+      message: "The code you wrote down when you first used Notes.",
       placeholder: "XXXXXXX-XXXXXXX-XXXXXX-XXXXXX",
-      action: "Unlock",
+      action: "Add",
       answer: tried,
     });
   return (
-    <ScrollView
-      contentContainerStyle={[
-        styles.content,
-        { paddingTop: insets.top + space.xxxl, paddingBottom: insets.bottom + space.xxl },
-      ]}
-      style={styles.screen}
-    >
-      <Icon color={colors.status.sealed} name="sealed" size={48} />
-      <Text accessibilityRole="header" style={styles.title}>
-        This device is locked
-      </Text>
-      <Prose center>
-        {request === null
-          ? `Private spaces open on the devices ${account.state.get().name ?? "you"} already uses. Scan the code under Settings, Devices, Add a device on one of them.`
-          : "Open Settings, Devices, Add a device on one of your other devices and point it at this code."}
-      </Prose>
-      {request === null ? null : (
-        <View style={styles.request}>
-          <Code size={240} value={request} />
-          <Text selectable style={styles.mono}>
-            {request}
+    <View style={styles.screen}>
+      <View style={[styles.later, { paddingTop: insets.top }]}>
+        <Pressable accessibilityRole="button" hitSlop={12} onPress={onLater}>
+          <Text style={[ios ? text.body : text.button, styles.ink]}>
+            {ios ? "Not Now" : "Not now"}
           </Text>
-        </View>
-      )}
-      {step.kind === "failed" ? <Banner message={step.message} /> : null}
-      <View style={styles.actions}>
-        <Button
-          busy={step.kind === "busy"}
-          glyph="scanCode"
-          label="Scan code"
-          onPress={() => setScanning(true)}
-        />
-        <Button
-          kind="secondary"
-          label="Type code"
-          onPress={() => ask("Type the link code", "Settings, Devices, Add a device shows it.")}
-        />
+        </Pressable>
       </View>
-      <Text
-        onPress={() => ask("Recovery code", "The code you wrote down when this account was made.")}
-        style={styles.footnote}
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.xl }]}
       >
-        Lost every device? Use your recovery code.
-      </Text>
-      <Text onPress={onLater} style={styles.later}>
-        Not now
-      </Text>
+        <Text accessibilityRole="header" style={[text.large, styles.ink]}>
+          Add this {thisDevice}
+        </Text>
+        <Text style={[text.prose, styles.lede]}>
+          {request === null
+            ? "Scan the code under Settings, Devices, Add a device, on a device that already has your notes."
+            : `Scan this with a ${ios ? "phone or Mac" : "phone"} that already has your notes.`}
+        </Text>
+        {request === null ? null : (
+          <>
+            <View style={styles.code}>
+              <Code value={request}>
+                <DeviceMark of={request} size={56} surface={palettes.light.background.secondary} />
+              </Code>
+            </View>
+            <Text style={[text.subhead, styles.foot]}>
+              The other screen shows this same mark. If they match, it’s this {thisDevice}.
+            </Text>
+          </>
+        )}
+        {step.kind === "failed" ? (
+          <View style={styles.failed}>
+            <Banner message={step.message} />
+          </View>
+        ) : null}
+        <View style={styles.spacer} />
+        <View style={styles.actions}>
+          {request === null ? (
+            <Button
+              busy={step.kind === "busy"}
+              label="Scan its code"
+              onPress={() => setScanning(true)}
+            />
+          ) : (
+            <Button
+              busy={step.kind === "busy"}
+              kind={ios ? "plain" : "tonal"}
+              label="Scan a code instead"
+              onPress={() => setScanning(true)}
+            />
+          )}
+          <Button kind="plain" label="Use a recovery code" onPress={recover} />
+        </View>
+      </ScrollView>
       {scanning ? (
         <Scanner
-          hint="On your other device: Settings, Devices, Add a device."
+          hint="On a device that has your notes: Settings, Devices, Add a device."
           onClose={() => setScanning(false)}
           onScanned={tried}
-          title="Scan the link code"
+          title="Scan its code"
         />
       ) : null}
-    </ScrollView>
+    </View>
   );
 }
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    screen: { flex: 1, backgroundColor: colors.background.primary },
-    content: {
-      flexGrow: 1,
-      alignItems: "center",
-      justifyContent: "center",
-      gap: space.lg,
-      paddingHorizontal: space.xxl,
-    },
-    title: {
-      fontFamily: type.family,
-      fontSize: type.size.title,
-      fontWeight: "600",
-      color: colors.content.primary,
-      textAlign: "center",
-    },
-    request: {
-      alignItems: "center",
-      gap: space.md,
-      padding: space.lg,
-      backgroundColor: colors.background.secondary,
-      borderRadius: radius.large,
-      borderCurve: "continuous",
-    },
-    mono: {
-      maxWidth: 240,
-      fontFamily: mono,
-      fontSize: type.size.caption,
-      color: colors.content.secondary,
-      textAlign: "center",
-    },
-    actions: { alignSelf: "stretch", maxWidth: 400, width: "100%", gap: space.sm },
-    footnote: {
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      color: colors.content.accent,
-      textAlign: "center",
-    },
+    screen: { flex: 1, backgroundColor: colors.background.secondary },
+    ink: { color: colors.content.primary },
     later: {
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      color: colors.content.tertiary,
-      textAlign: "center",
+      paddingHorizontal: space.xl,
+      minHeight: 44,
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      alignItems: "center",
     },
+    content: { flexGrow: 1, paddingHorizontal: ios ? space.xl : space.xxl, paddingTop: space.sm },
+    lede: { marginTop: space.sm, maxWidth: 340, color: colors.content.secondary },
+    code: { marginTop: 64, alignItems: "center" },
+    foot: {
+      marginTop: space.xxl,
+      paddingHorizontal: space.xxl,
+      textAlign: "center",
+      color: colors.content.secondary,
+    },
+    failed: { marginTop: space.lg },
+    spacer: { flexGrow: 1, minHeight: space.xxl },
+    actions: { gap: space.xs },
   });
 }
 

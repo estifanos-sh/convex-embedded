@@ -5,10 +5,14 @@ import { Signal } from "../../lib/signal";
 /** Where a screen of the app stands. */
 export type Route =
   | { readonly kind: "page"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
+  | { readonly kind: "space"; readonly space: Id<"spaces"> }
   | { readonly kind: "search"; readonly query: string }
   | { readonly kind: "trash" }
   | { readonly kind: "settings" }
   | { readonly kind: "devices" }
+  | { readonly kind: "add" }
+  | { readonly kind: "approve"; readonly request: string }
+  | { readonly kind: "recovery" }
   | { readonly kind: "share"; readonly space: Id<"spaces"> }
   | { readonly kind: "history"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
   | { readonly kind: "comments"; readonly space: Id<"spaces">; readonly page: Id<"pages"> };

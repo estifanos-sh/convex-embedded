@@ -2,14 +2,12 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import { useEffect, useState } from "react";
-import { View } from "react-native";
 
 import { menus } from "./client";
 import { said } from "./failure";
 import { Pushed } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { named } from "./sidebar";
-import { space as spacing, usePalette } from "./theme";
+import { named } from "./commands";
 import { Banner, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
@@ -32,15 +30,12 @@ export function TrashScreen({ screen }: { screen: string }) {
   return (
     <Pushed screen={screen} title="Trash">
       {failure === null ? null : (
-        <View style={{ paddingHorizontal: spacing.lg }}>
-          <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
-        </View>
+        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
       )}
       {spaces.status === "LoadingFirstPage" ? <Loading /> : null}
       {empty ? (
         <Empty
           body="Pages you move to Trash stay here for 30 days, then are deleted for good."
-          glyph="trash"
           title="Trash is empty"
         />
       ) : null}
@@ -62,7 +57,6 @@ function Trashed({
   onCount: (space: Id<"spaces">, count: number) => void;
   onFailed: (error: unknown) => void;
 }) {
-  const colors = usePalette();
   const id = space.space._id;
   const pages = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: 32 });
   const restore = useMutation(api.pages.restore);
@@ -81,9 +75,8 @@ function Trashed({
       <Group>
         {pages.results.map((page) => (
           <Row
-            detail={`Trashed ${ago(page.trashedAt ?? page.updatedAt, now).toLowerCase()}`}
+            detail={`Moved here ${ago(page.trashedAt ?? page.updatedAt, now)}`}
             emoji={page.icon}
-            glyph="page"
             key={page._id}
             onLongPress={
               editor
@@ -113,7 +106,6 @@ function Trashed({
             trailing={
               editor ? (
                 <IconButton
-                  color={colors.content.accent}
                   glyph="restore"
                   label={`Restore ${named(page)}`}
                   onPress={() => void restore({ id: page._id }).catch(onFailed)}

@@ -46,24 +46,39 @@ import {
 } from "./body";
 import { device } from "./device";
 import {
+  caret,
+  ios,
   layout,
   mono,
   palettes,
-  radius,
   space,
-  type,
+  text,
   usePalette,
   useScheme,
   type Palette,
 } from "./theme";
+
+/** The editor's own sizes: its text at the platform's reading size, three heading levels. */
+const prose = text.prose.fontSize ?? 17;
+const heading: Readonly<Record<"h1" | "h2" | "h3", TextStyle>> = ios
+  ? {
+      h1: { fontSize: 24, lineHeight: 30, fontWeight: "700" },
+      h2: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
+      h3: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
+    }
+  : {
+      h1: { fontSize: 24, lineHeight: 32, fontWeight: "400" },
+      h2: { fontSize: 22, lineHeight: 28, fontWeight: "400" },
+      h3: { fontSize: 16, lineHeight: 24, fontWeight: "500" },
+    };
+const small = text.footnote.fontSize ?? 13;
+const radius = { small: 8 };
 
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
 import { decodeTable } from "../../lib/table";
 import { decodeColor } from "../../lib/theme";
 import type { Signal } from "../../lib/signal";
-
-const ios = process.env.EXPO_OS === "ios";
 
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;
@@ -96,7 +111,7 @@ function markStyle(colors: Palette, marks: ReadonlyMap<string, unknown>): TextSt
         }
       : {}),
     ...(code ? { fontFamily: mono, backgroundColor: colors.background.inset } : {}),
-    ...(link ? { textDecorationColor: colors.accent.base } : {}),
+    ...(link ? { textDecorationColor: colors.content.secondary } : {}),
     ...(text === undefined ? {} : { color: colors.mark[text] }),
     ...(background === undefined ? {} : { backgroundColor: colors.wash[background] }),
   };
@@ -314,13 +329,13 @@ function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry 
         style={styles.marker}
       >
         <Symbol
-          color={checked ? colors.accent.base : colors.content.secondary}
+          color={checked ? colors.content.primary : colors.content.secondary}
           name={
             checked
-              ? { ios: "checkmark.square.fill", android: "check_box" }
-              : { ios: "square", android: "check_box_outline_blank" }
+              ? { ios: "checkmark.circle.fill", android: "check_box" }
+              : { ios: "circle", android: "check_box_outline_blank" }
           }
-          size={20}
+          size={22}
         />
       </Pressable>
     );
@@ -341,7 +356,7 @@ function Marker({ body, row, entry }: { body: Body; row: Row; entry: BlockEntry 
     return (
       <View style={styles.marker}>
         <Symbol
-          color={colors.stripe.yellow}
+          color={colors.content.secondary}
           name={{ ios: "lightbulb", android: "lightbulb" }}
           size={18}
         />
@@ -389,7 +404,6 @@ function Typed({
       accessibilityLabel={row.type}
       autoCapitalize="sentences"
       autoCorrect={!code}
-      cursorColor={colors.content.primary}
       multiline
       onBlur={() => body.focusChanged(block, false)}
       onChangeText={(text) => body.typed(block, text)}
@@ -401,10 +415,10 @@ function Typed({
       onSelectionChange={({ nativeEvent }) => body.selectionChanged(block, nativeEvent.selection)}
       onSubmitEditing={() => body.enter(block)}
       placeholder={placeholder(row, focused)}
-      placeholderTextColor={colors.content.tertiary}
+      placeholderTextColor={colors.content.secondary}
       ref={attach}
       scrollEnabled={false}
-      selectionColor={colors.accent.base}
+      {...caret(colors)}
       spellCheck={!code}
       submitBehavior={code ? "newline" : "submit"}
       style={[styles.input, kindStyle(styles, row)]}
@@ -417,9 +431,7 @@ function Typed({
     return (
       <View style={styles.quote}>
         <View style={styles.stripes}>
-          <View style={[styles.stripe, { backgroundColor: colors.stripe.yellow }]} />
-          <View style={[styles.stripe, { backgroundColor: colors.stripe.red }]} />
-          <View style={[styles.stripe, { backgroundColor: colors.stripe.plum }]} />
+          <View style={[styles.stripe, { backgroundColor: colors.line.emphasis }]} />
         </View>
         {input}
       </View>
@@ -793,8 +805,8 @@ function LinkPrompt({
             keyboardType="url"
             onChangeText={setUrl}
             onSubmitEditing={save}
-            placeholderTextColor={colors.content.tertiary}
-            selectionColor={colors.accent.base}
+            placeholderTextColor={colors.content.secondary}
+            {...caret(colors)}
             style={styles.dialogInput}
             value={url}
           />
@@ -1084,7 +1096,6 @@ function sheet(colors: Palette) {
       transform: [{ rotate: "90deg" }],
     },
     bullet: {
-      fontFamily: type.family,
       minWidth: 24,
       color: colors.content.primary,
       fontSize: 20,
@@ -1093,49 +1104,38 @@ function sheet(colors: Palette) {
       marginRight: 2,
     },
     number: {
-      fontFamily: type.family,
       minWidth: 24,
       color: colors.content.primary,
-      fontSize: type.size.text,
+      fontSize: prose,
       lineHeight: 34,
       textAlign: "right",
       marginRight: 6,
       fontVariant: ["tabular-nums"],
     },
     input: {
-      fontFamily: type.family,
       flex: 1,
       color: colors.content.primary,
-      fontSize: type.size.text,
-      lineHeight: 24,
+      fontSize: prose,
+      lineHeight: ios ? 25 : 24,
       paddingHorizontal: 0,
-      paddingVertical: 5,
+      paddingVertical: ios ? 4.5 : 5,
       textAlignVertical: "top",
     },
     h1: {
-      fontFamily: type.family,
-      fontSize: type.size.heading1,
-      lineHeight: 34,
-      fontWeight: "700",
+      ...heading.h1,
       paddingTop: space.md,
     },
     h2: {
-      fontFamily: type.family,
-      fontSize: type.size.heading2,
-      lineHeight: 28,
-      fontWeight: "700",
+      ...heading.h2,
       paddingTop: space.sm,
     },
     h3: {
-      fontFamily: type.family,
-      fontSize: type.size.heading3,
-      lineHeight: 24,
-      fontWeight: "600",
+      ...heading.h3,
       paddingTop: space.xs,
     },
     code: {
       fontFamily: mono,
-      fontSize: type.size.label,
+      fontSize: 14,
       lineHeight: 20,
     },
     codeBox: {
@@ -1156,7 +1156,7 @@ function sheet(colors: Palette) {
       marginVertical: 2,
     },
     stripes: {
-      width: 4,
+      width: 3,
     },
     stripe: {
       flex: 1,
@@ -1188,9 +1188,8 @@ function sheet(colors: Palette) {
       backgroundColor: colors.background.primary,
     },
     caption: {
-      fontFamily: type.family,
       color: colors.content.secondary,
-      fontSize: type.size.footnote,
+      fontSize: small,
     },
     storing: {
       opacity: 0.55,
@@ -1212,10 +1211,9 @@ function sheet(colors: Palette) {
       backgroundColor: colors.background.error,
     },
     badgeText: {
-      fontFamily: type.family,
       flexShrink: 1,
       color: colors.content.primary,
-      fontSize: type.size.footnote,
+      fontSize: small,
     },
     file: {
       flexDirection: "row",
@@ -1231,10 +1229,9 @@ function sheet(colors: Palette) {
       marginVertical: space.xs,
     },
     fileName: {
-      fontFamily: type.family,
       flex: 1,
       color: colors.content.primary,
-      fontSize: type.size.body,
+      fontSize: text.subhead.fontSize,
     },
     table: {
       marginVertical: space.xs,
@@ -1243,12 +1240,11 @@ function sheet(colors: Palette) {
       flexDirection: "row",
     },
     cell: {
-      fontFamily: type.family,
       minWidth: 96,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line.standard,
       color: colors.content.primary,
-      fontSize: type.size.body,
+      fontSize: text.subhead.fontSize,
       padding: space.sm,
     },
     headCell: {
@@ -1297,9 +1293,8 @@ function sheet(colors: Palette) {
       flex: 1,
     },
     count: {
-      fontFamily: type.family,
       color: colors.content.secondary,
-      fontSize: type.size.footnote,
+      fontSize: small,
       paddingHorizontal: space.sm,
     },
     menu: {
@@ -1329,14 +1324,12 @@ function sheet(colors: Palette) {
       gap: 1,
     },
     menuLabel: {
-      fontFamily: type.family,
       color: colors.content.primary,
-      fontSize: type.size.body,
+      fontSize: text.subhead.fontSize,
     },
     menuHint: {
-      fontFamily: type.family,
       color: colors.content.tertiary,
-      fontSize: type.size.caption,
+      fontSize: small,
     },
     scrim: {
       flex: 1,
@@ -1355,15 +1348,13 @@ function sheet(colors: Palette) {
       padding: space.xl,
     },
     dialogTitle: {
-      fontFamily: type.family,
       color: colors.content.primary,
-      fontSize: type.size.title,
+      fontSize: text.title.fontSize,
       fontWeight: "600",
     },
     dialogInput: {
-      fontFamily: type.family,
       color: colors.content.primary,
-      fontSize: type.size.body,
+      fontSize: text.subhead.fontSize,
       borderRadius: radius.small,
       backgroundColor: colors.background.primary,
       paddingHorizontal: space.md,
@@ -1379,14 +1370,12 @@ function sheet(colors: Palette) {
       paddingVertical: space.sm,
     },
     dialogCancel: {
-      fontFamily: type.family,
       color: colors.content.secondary,
-      fontSize: type.size.body,
+      fontSize: text.subhead.fontSize,
     },
     dialogSave: {
-      fontFamily: type.family,
-      color: colors.content.accent,
-      fontSize: type.size.body,
+      color: colors.content.primary,
+      fontSize: text.subhead.fontSize,
       fontWeight: "600",
     },
     viewer: {

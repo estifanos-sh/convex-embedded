@@ -5,16 +5,18 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { menus } from "./client";
 import { Icon } from "./icon";
 import type { Question } from "./menus";
-import { icon, palettes, radius, space, type, usePalette, useScheme, type Palette } from "./theme";
-import { Field, Row } from "./ui";
+import { corner, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
+import { Field } from "./ui";
 
-/** Android's menus and questions: a Material bottom sheet of actions, and a dialog with a field. */
+/** Android's menus and questions: a Material modal bottom sheet of actions, a dialog with a field. */
 export function MenuHost() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const shown = useSyncExternalStore(menus.shown.subscribe, menus.shown.get);
   if (shown === null) return null;
+  const glyphs =
+    shown.kind === "menu" && shown.choices.some((choice) => choice.glyph !== undefined);
   return (
     <Modal
       animationType="fade"
@@ -31,19 +33,46 @@ export function MenuHost() {
       {shown.kind === "menu" ? (
         <View style={[styles.sheet, { paddingBottom: insets.bottom + space.sm }]}>
           <View style={styles.handle} />
-          {shown.title === undefined ? null : <Text style={styles.heading}>{shown.title}</Text>}
-          {shown.message === undefined ? null : <Text style={styles.message}>{shown.message}</Text>}
+          {shown.title === undefined ? null : (
+            <Text style={[text.body, styles.heading]}>{shown.title}</Text>
+          )}
+          {shown.message === undefined ? null : (
+            <Text style={[text.subhead, styles.message]}>{shown.message}</Text>
+          )}
           {shown.choices.map((choice) => (
-            <Row
-              glyph={choice.glyph}
+            <Pressable
+              accessibilityRole="button"
+              android_ripple={{ color: colors.background.hover }}
               key={choice.label}
               onPress={() => {
                 menus.dismiss();
                 choice.run();
               }}
-              tint={choice.destructive === true ? colors.content.error : undefined}
-              title={choice.label}
-            />
+              style={styles.item}
+            >
+              {choice.glyph === undefined ? (
+                glyphs ? (
+                  <View style={styles.glyph} />
+                ) : null
+              ) : (
+                <Icon
+                  color={
+                    choice.destructive === true ? colors.content.error : colors.content.secondary
+                  }
+                  name={choice.glyph}
+                  size={24}
+                />
+              )}
+              <Text
+                style={[
+                  text.body,
+                  styles.label,
+                  choice.destructive === true && { color: colors.content.error },
+                ]}
+              >
+                {choice.label}
+              </Text>
+            </Pressable>
           ))}
         </View>
       ) : (
@@ -54,44 +83,37 @@ export function MenuHost() {
 }
 
 function Ask({ question }: { question: Question }) {
-  const colors = usePalette();
   const styles = sheets[useScheme()];
-  const [text, setText] = useState("");
-  const answer = () => {
+  const [answer, setAnswer] = useState("");
+  const submit = () => {
     menus.dismiss();
-    question.answer(text);
+    question.answer(answer);
   };
   return (
     <View style={styles.center} pointerEvents="box-none">
       <View style={styles.dialog}>
-        <Text style={styles.dialogTitle}>{question.title}</Text>
+        <Text style={[text.title, styles.label]}>{question.title}</Text>
         {question.message === undefined ? null : (
-          <Text style={styles.dialogBody}>{question.message}</Text>
+          <Text style={[text.subhead, styles.message]}>{question.message}</Text>
         )}
         <Field
           autoFocus
-          onChangeText={setText}
-          onSubmitEditing={answer}
+          onChangeText={setAnswer}
+          onSubmitEditing={submit}
           placeholder={question.placeholder}
-          value={text}
+          value={answer}
         />
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" hitSlop={8} onPress={() => menus.dismiss()}>
-            <Text style={styles.action}>Cancel</Text>
+            <Text style={[text.button, styles.label]}>Cancel</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={answer}>
-            <Text style={[styles.action, { color: colors.content.accent }]}>{question.action}</Text>
+          <Pressable accessibilityRole="button" hitSlop={8} onPress={submit}>
+            <Text style={[text.button, styles.label]}>{question.action}</Text>
           </Pressable>
         </View>
       </View>
     </View>
   );
-}
-
-/** A trailing chevron for a row that opens more. */
-export function Chevron() {
-  const colors = usePalette();
-  return <Icon color={colors.content.tertiary} name="disclosure" size={icon.sm} />;
 }
 
 function sheet(colors: Palette) {
@@ -102,62 +124,49 @@ function sheet(colors: Palette) {
       left: 0,
       right: 0,
       bottom: 0,
-      paddingTop: space.sm,
+      paddingTop: space.lg,
       backgroundColor: colors.background.secondary,
-      borderTopLeftRadius: radius.large,
-      borderTopRightRadius: radius.large,
+      borderTopLeftRadius: corner.sheet,
+      borderTopRightRadius: corner.sheet,
     },
     handle: {
       alignSelf: "center",
       width: 32,
       height: 4,
-      marginBottom: space.sm,
+      marginBottom: space.md,
       borderRadius: 2,
       backgroundColor: colors.line.emphasis,
     },
     heading: {
-      paddingHorizontal: space.lg,
-      paddingVertical: space.sm,
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
-      color: colors.content.tertiary,
+      paddingHorizontal: space.xxl,
+      paddingTop: space.xs,
+      fontWeight: "500",
+      color: colors.content.primary,
     },
     message: {
-      marginTop: -space.xs,
-      paddingHorizontal: space.lg,
+      paddingHorizontal: space.xxl,
       paddingBottom: space.sm,
-      fontFamily: type.family,
-      fontSize: type.size.footnote,
       color: colors.content.secondary,
     },
+    item: {
+      minHeight: 56,
+      paddingHorizontal: space.xxl,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.lg,
+    },
+    glyph: { width: 24 },
+    label: { color: colors.content.primary },
     center: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
     dialog: {
       width: "86%",
       maxWidth: 420,
       gap: space.lg,
       padding: space.xxl,
-      backgroundColor: colors.background.tertiary,
-      borderRadius: radius.large,
-    },
-    dialogTitle: {
-      fontFamily: type.family,
-      fontSize: type.size.title,
-      fontWeight: "600",
-      color: colors.content.primary,
-    },
-    dialogBody: {
-      fontFamily: type.family,
-      fontSize: type.size.body,
-      lineHeight: type.size.body * type.leading.body,
-      color: colors.content.secondary,
+      backgroundColor: colors.background.secondary,
+      borderRadius: corner.sheet,
     },
     actions: { flexDirection: "row", justifyContent: "flex-end", gap: space.xxl },
-    action: {
-      fontFamily: type.family,
-      fontSize: type.size.label,
-      fontWeight: "600",
-      color: colors.content.secondary,
-    },
   });
 }
 
