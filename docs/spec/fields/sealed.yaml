@@ -121,16 +121,25 @@ Frozen:
     again before release, its member `Kind` gaining `sealer` after `account` (sync/keys.yaml,
     Sealer), an addition that leaves every earlier entry's bytes as they were, and once more
     before release, its `Op` gaining `approved` after `succeeds` (sync/keys.yaml, Approved), an
-    addition that leaves every earlier entry's bytes as they were; it is frozen again from there.
+    addition that leaves every earlier entry's bytes as they were, and once more before release,
+    its `Op` gaining `invite` and `invited` after `approved` (sync/keys.yaml, Invited) and `anchor`
+    after `invited` (sync/keys.yaml, Anchored), an addition that leaves every earlier entry's bytes
+    as they were; it is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:
   rule: >-
-    `e.sealed(validator, audience)` names, in its own table, a required `v.id` of a replicated table
-    whose rows a membership table's one `e.readers(audience, { verified })` field makes the user it
-    names a member of; each is a top-level field of a replicatedTable object, never of a union, a
-    `localTable` or below another field, and the bundler refuses any other shape
-    `EMBEDDED_DEFINITION`.
+    `e.sealed(validator, audience)` and `e.audience(v.id(table))` each name, in their own table, a
+    required `v.id` of a replicated table whose rows a membership table's one `e.readers(audience)`
+    field makes the user it names a member of; each is a top-level field of a replicatedTable
+    object, never of a union, a `localTable` or below another field, and the bundler refuses any
+    other shape `EMBEDDED_DEFINITION`. Every audience is verified: a member adds only accounts it
+    pins (sync/keys.yaml, Trusted). `e.audience` names a table's audience and seals nothing: an
+    audience whose tables seal no field holds no `Key` (sync/keys.yaml, Generation), and a table
+    declaring either form is shared with the audience's members whole, every plain field of every
+    row of it reaching every member's devices whatever the application's queries return
+    (sync/peers.yaml, Projected), so a field members must not read is sealed or kept in a table that
+    names no audience.
   from: [principles.Authorization, principles.Typed]
 
 Unindexed:

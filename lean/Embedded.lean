@@ -32,3 +32,7 @@ import Embedded.RichBorn
 import Embedded.Paired
 import Embedded.Behind
 import Embedded.Snapshot
+import Embedded.Room
+import Embedded.RoomOrder
+import Embedded.RoomSwitch
+import Embedded.RoomPin
