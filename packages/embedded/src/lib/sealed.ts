@@ -16,7 +16,7 @@ export interface Link {
 }
 export type Op =
   | { op: "root"; name: Name; member: Member }
-  | { op: "add"; member: Member; recipient?: Uint8Array }
+  | { op: "add"; member: Member; recipient?: Uint8Array; via: Uint8Array[] }
   | { op: "remove"; member: Member }
   | { op: "key"; id: Uint8Array; recipient: Uint8Array; members: Uint8Array; prev?: Link }
   | { op: "pin"; root: Uint8Array }
@@ -25,7 +25,16 @@ export type Op =
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array }
-  | { op: "approved"; member: Uint8Array; proof: Uint8Array };
+  | { op: "approved"; member: Uint8Array; proof: Uint8Array }
+  | { op: "invite"; key: Uint8Array; recipient: Uint8Array }
+  | {
+      op: "invited";
+      member: Uint8Array;
+      recipient: Uint8Array;
+      invite: Uint8Array;
+      proof: Uint8Array;
+    }
+  | { op: "anchor" };
 export interface Anchor {
   length: number;
   tip: Uint8Array;
@@ -159,6 +168,10 @@ export function writeOp(out: Writer, value: Op): void {
         out.byte(1);
         out.raw(value.recipient);
       }
+      out.count(value.via.length);
+      for (const v0 of value.via) {
+        out.raw(v0);
+      }
       return;
     case "remove":
       out.u32(2);
@@ -209,10 +222,26 @@ export function writeOp(out: Writer, value: Op): void {
       out.raw(value.member);
       out.raw(value.proof);
       return;
+    case "invite":
+      out.u32(11);
+      out.raw(value.key);
+      out.raw(value.recipient);
+      return;
+    case "invited":
+      out.u32(12);
+      out.raw(value.member);
+      out.raw(value.recipient);
+      out.raw(value.invite);
+      out.raw(value.proof);
+      return;
+    case "anchor":
+      out.u32(13);
+
+      return;
   }
 }
 export function readOp(input: Reader): Op {
-  switch (input.tag(11)) {
+  switch (input.tag(14)) {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
@@ -222,7 +251,8 @@ export function readOp(input: Reader): Op {
     case 1: {
       const $member = readMember(input);
       const $recipient = input.bool() ? input.take(32) : undefined;
-      const result: Extract<Op, { op: "add" }> = { op: "add", member: $member };
+      const $via = input.list(() => input.take(32));
+      const result: Extract<Op, { op: "add" }> = { op: "add", member: $member, via: $via };
       if ($recipient !== undefined) result.recipient = $recipient;
       return result;
     }
@@ -294,7 +324,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    default: {
+    case 10: {
       const $member = input.take(32);
       const $proof = input.take(32);
       const result: Extract<Op, { op: "approved" }> = {
@@ -302,6 +332,34 @@ export function readOp(input: Reader): Op {
         member: $member,
         proof: $proof,
       };
+      return result;
+    }
+    case 11: {
+      const $key = input.take(32);
+      const $recipient = input.take(32);
+      const result: Extract<Op, { op: "invite" }> = {
+        op: "invite",
+        key: $key,
+        recipient: $recipient,
+      };
+      return result;
+    }
+    case 12: {
+      const $member = input.take(32);
+      const $recipient = input.take(32);
+      const $invite = input.take(32);
+      const $proof = input.take(64);
+      const result: Extract<Op, { op: "invited" }> = {
+        op: "invited",
+        member: $member,
+        recipient: $recipient,
+        invite: $invite,
+        proof: $proof,
+      };
+      return result;
+    }
+    default: {
+      const result: Extract<Op, { op: "anchor" }> = { op: "anchor" };
       return result;
     }
   }

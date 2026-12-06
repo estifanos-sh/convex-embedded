@@ -16,6 +16,7 @@ import {
   query,
   type QueryCtx,
 } from "./server";
+import { Keyrings } from "./keyring";
 import { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { handlesValidator } from "./handles";
@@ -116,6 +117,7 @@ import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutation
 import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
@@ -979,7 +981,7 @@ export const resent = mutation({
   },
 });
 
-/** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs} */
+/** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs}, {@link Invited} */
 export const push = mutation({
   get args() {
     return {
@@ -1010,6 +1012,8 @@ export const push = mutation({
       out.push(
         await logged(ctx, record, tails, { replicas, admissions, insertions, fences }, spent),
       );
+      for (const { principal, table, row } of record.admits ?? [])
+        await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
     await fences.close();
     const closing = spent.now();

@@ -239,7 +239,7 @@ export class KeyringsCheck {
             name: { kind: "audience", table: "teams", row: `${run}-paged` },
             member: member(owner.root),
           },
-          ...named.slice(1).map((each): Op => ({ op: "add", member: member(each.root) })),
+          ...named.slice(1).map((each): Op => ({ op: "add", member: member(each.root), via: [] })),
         );
         await owner.client.mutation(append, {
           entries: chained.slice(0, PAGE),
@@ -299,6 +299,7 @@ export class KeyringsCheck {
         await call({
           entries: await ring.chain({
             op: "add",
+            via: [],
             member: member(joined.root),
             recipient: joined.public,
           }),
@@ -321,6 +322,7 @@ export class KeyringsCheck {
         await call({
           entries: await ring.chain({
             op: "add",
+            via: [],
             member: member(joined.root),
             recipient: joined.public,
           }),
@@ -400,6 +402,7 @@ export class KeyringsCheck {
     }));
     const add = (each: { root: string }): Op => ({
       op: "add",
+      via: [],
       member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
       recipient: random(32),
     });
@@ -475,6 +478,7 @@ export class KeyringsCheck {
         },
         ...members.map((root): Op => ({
           op: "add",
+          via: [],
           member: account(root),
           recipient: random(32),
         })),
@@ -498,7 +502,12 @@ export class KeyringsCheck {
         const chained = await ghost.chain({ op: "remove", member: account(member) });
         ghost.signer = await Signer.open();
         chained.push(
-          ...(await ghost.chain({ op: "add", member: account(member), recipient: random(32) })),
+          ...(await ghost.chain({
+            op: "add",
+            member: account(member),
+            recipient: random(32),
+            via: [],
+          })),
         );
         try {
           await send(ghost, chained);
@@ -627,6 +636,7 @@ export class KeyringsCheck {
           },
           ...named.slice(1).map((each): Op => ({
             op: "add",
+            via: [],
             member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
           })),
         ];
@@ -655,6 +665,7 @@ export class KeyringsCheck {
           root: audience.root,
           entries: await audience.chain({
             op: "add",
+            via: [],
             member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
             recipient: joining.public,
           }),
@@ -677,6 +688,7 @@ export class KeyringsCheck {
             entries: [
               await KeyringsCheck.entry(stale, {
                 op: "add",
+                via: [],
                 member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
                 recipient: joining.public,
               }),
@@ -801,8 +813,8 @@ export class KeyringsCheck {
           await each.client.mutation(append, {
             root: ring.root,
             entries: await ring.chain(
-              { op: "add", member: { kind: "device", key: dropped } },
-              { op: "add", member: { kind: "recovery", key: signer.key } },
+              { op: "add", member: { kind: "device", key: dropped }, via: [] },
+              { op: "add", member: { kind: "recovery", key: signer.key }, via: [] },
             ),
             wraps: [],
             senders: [],
@@ -825,7 +837,11 @@ export class KeyringsCheck {
           const rejoin = await usage(async () => {
             await each.client.mutation(append, {
               root: ring.root,
-              entries: await ring.chain({ op: "add", member: { kind: "device", key: dropped } }),
+              entries: await ring.chain({
+                op: "add",
+                member: { kind: "device", key: dropped },
+                via: [],
+              }),
               wraps: [],
               senders: [],
             });
@@ -853,6 +869,7 @@ export class KeyringsCheck {
         );
         const device = (signer: Signer | undefined): Op => ({
           op: "add",
+          via: [],
           member: { kind: "device", key: signer?.key ?? ZERO },
         });
         const send = async (chained: ArrayBuffer[], wraps: Wrapped[] = []): Promise<void> => {

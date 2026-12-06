@@ -223,6 +223,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
                 key: added.key(),
             },
             recipient: None,
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -246,6 +247,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
                 key: recovery.key(),
             },
             recipient: None,
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;

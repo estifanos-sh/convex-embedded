@@ -22,6 +22,7 @@ import type {
   Appended,
   Approved,
   Attributed,
+  Invited,
   Keyring as Log,
   Paged,
   Retained,
@@ -65,6 +66,15 @@ export const stageValidator = () =>
     device: v.string(),
     entries: v.array(v.bytes()),
   });
+/**
+ * What an `Invite` registers beside it ({@link Invited}): the token the application keeps, and in
+ * a keyed audience the escrow, the newest generation wrapped to the invite's recipient.
+ */
+export const inviteValidator = () =>
+  v.object({
+    token: v.string(),
+    escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
+  });
 /** What a device appends in one call. */
 export const appendedValidator = () =>
   v.object({
@@ -73,6 +83,17 @@ export const appendedValidator = () =>
     wraps: v.array(wrapValidator()),
     senders: v.array(senderValidator()),
     stage: v.optional(stageValidator()),
+    invite: v.optional(inviteValidator()),
+  });
+/** A join's filing ({@link Invited}): the invite's token, the joining account and its proof. */
+export const joinValidator = () =>
+  v.object({ token: v.string(), account: v.string(), proof: v.bytes() });
+/** The invite a join or an escrow read names: its keyring's root and its `Invite`'s digest. */
+export const joinedValidator = () =>
+  v.object({
+    root: v.string(),
+    invite: v.string(),
+    escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
   });
 export const appendValidator = () =>
   v.object({ principal: v.string(), ...appendedValidator().fields });
@@ -117,6 +138,9 @@ const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
 /** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
 const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
+/** What a join's proof is signed under: `INVITED` of `crates/seal/src/invite.rs`. */
+const INVITED = new TextEncoder().encode("convex-embedded/seal/invited\0");
+const TOKEN = /^[0-9a-f]{32}$/;
 const SIGNATURE = 64;
 /**
  * The encodings of Ed25519's points of small order, the sign bit aside, as libsodium's
@@ -158,9 +182,20 @@ export class Keyrings {
         throw refused("an entry whose signature does not verify");
     const first = entries[0];
     const rooting = first?.entry.body.op.op === "root";
+    // {@link Invited}: the joining account's own add, by a caller the log names no member yet.
+    const joining = first?.entry.body.op.op === "invited";
+    if (joining && (entries.length !== 1 || call.stage !== undefined))
+      throw refused("an `Invited` beside other entries of its call");
     const { head, seat } = rooting
       ? { head: await this.#root(ctx, call, first.entry, first.digest), seat: "member" as const }
-      : await this.#admitted(call.principal, call.root);
+      : joining
+        ? { head: await this.#audience(call.root), seat: "member" as const }
+        : await this.#admitted(call.principal, call.root);
+    if (
+      call.invite !== undefined &&
+      entries.filter(({ entry }) => entry.body.op.op === "invite").length !== 1
+    )
+      throw refused("an invite's token beside no one `Invite`");
     if (
       seat === "sealer" &&
       (entries.length > 0 || call.wraps.length > 0 || call.stage !== undefined)
@@ -236,6 +271,9 @@ export class Keyrings {
         audience
       )
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
+      if ((op.op === "invite" || op.op === "invited" || op.op === "anchor") && !audience)
+        throw refused(`a \`${op.op}\` entry in an account's log, which only an audience holds`);
+      if (op.op === "invited" && !joining) throw refused("an `Invited` its call does not join by");
       if (op.op === "approved" && key === undefined)
         throw refused(`an \`Approved\` before the first \`Key\` of keyring ${head.root}`);
       if (op.op === "succeeds" && length !== 1)
@@ -249,7 +287,7 @@ export class Keyrings {
             ? op.key
             : op.op === "reset"
               ? op.keep
-              : op.op === "approved"
+              : op.op === "approved" || op.op === "invited"
                 ? op.member
                 : undefined;
       if (audience !== (entry.body.anchor !== undefined))
@@ -262,6 +300,7 @@ export class Keyrings {
           : await this.#signs(head, call.principal, entry.body.signer, known, joined);
       if (signs === undefined)
         throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+      if (op.op === "invited") await this.#invited(head, op, signs.root);
       const { anchor } = entry.body;
       if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
         throw refused(`an entry anchored where account ${signs.root} holds no such entry`);
@@ -274,7 +313,11 @@ export class Keyrings {
           throw refused(`an \`Add\` of sealer ${hex}, which keyring ${head.root} names`);
         await named.add(hex, "sealer");
         fields = { member: hex, sealer: true };
-      } else if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
+      } else if (
+        hex !== undefined &&
+        audience &&
+        (op.op === "root" || op.op === "add" || op.op === "invited")
+      ) {
         if ((await named.seat(hex)) === "sealer")
           throw refused(`an \`Add\` of ${hex}, which keyring ${head.root} names a sealer`);
         fields = { member: hex };
@@ -282,6 +325,7 @@ export class Keyrings {
         known.members.set(hex, true);
       } else if (hex !== undefined && audience && op.op === "remove") {
         fields = { member: hex, removed: true };
+        await this.#void(ctx, head._id);
         if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
         else await release(hex, key);
       } else if (hex !== undefined) {
@@ -321,6 +365,8 @@ export class Keyrings {
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
+      if (op.op === "invite") await this.#invite(ctx, head, call, { at: length, digest, op, key });
+      if (op.op === "invited") await this.#spent(ctx, head, Hex.encode(op.invite));
       key = generation ?? key;
       tip = digest;
       length += 1;
@@ -368,6 +414,176 @@ export class Keyrings {
     if (staged.reaping) await reaper.start(head._id);
     for (const each of outrun) await reaper.start(each);
     return { root: head.root, head: tip, length };
+  }
+
+  /**
+   * {@link Invited}: files a join of the invite `token` names for the caller's account `account`,
+   * its proof the invite key's over the `Invite`'s digest and that account. The first join filed
+   * is the invite's one; another account's is refused, so a link spent by another answers its
+   * holder at once, and the same join filed again is answered as filed.
+   */
+  async join(
+    ctx: MutationCtx,
+    principal: string,
+    join: Infer<ReturnType<typeof joinValidator>>,
+  ): Promise<Infer<ReturnType<typeof joinedValidator>>> {
+    const invite = await this.#token(join.token);
+    const head = await ctx.db.get("keyrings", invite.keyring);
+    if (head === null) throw refused(`no keyring of invite ${join.token}`);
+    if (!(await this.#owns(principal, join.account)))
+      throw refused(`a join for account ${join.account}, which is not the caller's`);
+    if (invite.state === "void" || invite.state === "joined")
+      throw refused(`invite ${join.token} is spent or voided`);
+    if (invite.state !== "open") {
+      if (invite.account !== join.account)
+        throw refused(`invite ${join.token} holds another account's join`);
+      return { root: head.root, invite: invite.invite };
+    }
+    if (!(await Keyrings.#proves(invite.key, join.proof, invite.invite, join.account)))
+      throw refused(`a join of invite ${join.token} whose proof does not verify`);
+    await ctx.db.patch("invites", invite._id, {
+      state: "filed",
+      account: join.account,
+      user: principal,
+    });
+    return { root: head.root, invite: invite.invite };
+  }
+
+  /**
+   * {@link Invited}: the application's join, a membership row the caller's own run inserted
+   * naming its own user in the audience row `table`/`row`, marks the join it filed there
+   * `admitted` in that transaction; one under no join it filed marks nothing.
+   */
+  async admit(ctx: MutationCtx, principal: string, table: string, row: string): Promise<boolean> {
+    const head = await this.#newest(ctx, table, row);
+    if (head === null) return false;
+    let admitted = false;
+    for await (const invite of ctx.db
+      .query("invites")
+      .withIndex("by_keyring_and_user_and_state", (q) =>
+        q.eq("keyring", head._id).eq("user", principal).eq("state", "filed"),
+      )) {
+      await ctx.db.patch("invites", invite._id, { state: "admitted" });
+      admitted = true;
+    }
+    return admitted;
+  }
+
+  /**
+   * {@link Invited}: the escrow of the invite `token` names, answered to the caller whose join it
+   * holds, and only once the application's join admitted it (`escrow_gated`).
+   */
+  async escrow(
+    principal: string,
+    token: string,
+  ): Promise<Infer<ReturnType<typeof joinedValidator>>> {
+    const invite = await this.#token(token);
+    if (invite.user !== principal || (invite.state !== "admitted" && invite.state !== "joined"))
+      throw refused(`invite ${token} holds no admitted join of the caller`);
+    const head = await this.ctx.db.get("keyrings", invite.keyring);
+    if (head === null) throw refused(`no keyring of invite ${token}`);
+    return {
+      root: head.root,
+      invite: invite.invite,
+      ...(invite.escrow === undefined ? {} : { escrow: invite.escrow }),
+    };
+  }
+
+  async #token(token: string): Promise<Doc<"invites">> {
+    const invite = TOKEN.test(token)
+      ? await this.ctx.db
+          .query("invites")
+          .withIndex("by_token", (q) => q.eq("token", token))
+          .unique()
+      : null;
+    if (invite === null) throw refused(`no invite ${token}`);
+    return invite;
+  }
+
+  /** {@link Invited}: an audience keyring a joining caller appends its `Invited` to. */
+  async #audience(root: string | undefined): Promise<Head> {
+    const head = root === undefined ? null : await this.#head(root);
+    if (head === null || head.user !== undefined) throw refused(`no audience ${root ?? "named"}`);
+    return head;
+  }
+
+  /**
+   * {@link Attributed}: an `Invited` only on the join kept for its invite and account, admitted
+   * by the application's join, signed by a device of that account, its proof the invite key's.
+   */
+  async #invited(
+    head: Head,
+    op: Extract<Entry["body"]["op"], { op: "invited" }>,
+    account: string,
+  ): Promise<void> {
+    const member = Hex.encode(op.member);
+    if (account !== member) throw refused(`an \`Invited\` of ${member} signed for ${account}`);
+    const invite = await this.ctx.db
+      .query("invites")
+      .withIndex("by_keyring_and_invite", (q) =>
+        q.eq("keyring", head._id).eq("invite", Hex.encode(op.invite)),
+      )
+      .unique();
+    if (invite?.state !== "admitted" || invite.account !== member)
+      throw refused(`an \`Invited\` of ${member} under no admitted join`);
+    if (!(await Keyrings.#proves(invite.key, op.proof.slice().buffer, invite.invite, member)))
+      throw refused(`an \`Invited\` of ${member} whose proof does not verify`);
+  }
+
+  /** {@link Invited}: an `Invite` registers its token and, in a keyed audience, its escrow. */
+  async #invite(
+    ctx: MutationCtx,
+    head: Head,
+    call: Append,
+    entry: {
+      at: number;
+      digest: string;
+      op: Extract<Entry["body"]["op"], { op: "invite" }>;
+      key: string | undefined;
+    },
+  ): Promise<void> {
+    const registered = call.invite;
+    if (registered === undefined || !TOKEN.test(registered.token))
+      throw refused("an `Invite` registering no token");
+    const { escrow } = registered;
+    if (
+      (escrow === undefined) !== (entry.key === undefined) ||
+      (escrow !== undefined && escrow.key !== entry.key)
+    )
+      throw refused(`an \`Invite\` of ${head.root} escrowing other than its newest generation`);
+    if (escrow !== undefined) Keyrings.#decoded(escrow.bytes, readWrap, "an escrow");
+    const taken = await ctx.db
+      .query("invites")
+      .withIndex("by_token", (q) => q.eq("token", registered.token))
+      .first();
+    if (taken !== null) throw refused(`a second invite of token ${registered.token}`);
+    await ctx.db.insert("invites", {
+      keyring: head._id,
+      invite: entry.digest,
+      at: entry.at,
+      key: Hex.encode(entry.op.key),
+      token: registered.token,
+      ...(escrow === undefined ? {} : { escrow }),
+      state: "open",
+    });
+  }
+
+  /** {@link Invited}: an ordered `Invited` spends its invite. */
+  async #spent(ctx: MutationCtx, head: Head, digest: string): Promise<void> {
+    const invite = await ctx.db
+      .query("invites")
+      .withIndex("by_keyring_and_invite", (q) => q.eq("keyring", head._id).eq("invite", digest))
+      .unique();
+    if (invite !== null) await ctx.db.patch("invites", invite._id, { state: "joined" });
+  }
+
+  /** {@link Invited}: a `Remove` voids every invite before it, spent or not. */
+  async #void(ctx: MutationCtx, keyring: Id<"keyrings">): Promise<void> {
+    for (const state of ["open", "filed", "admitted"] as const)
+      for await (const invite of ctx.db
+        .query("invites")
+        .withIndex("by_keyring_and_state", (q) => q.eq("keyring", keyring).eq("state", state)))
+        await ctx.db.patch("invites", invite._id, { state: "void" });
   }
 
   /** {@link Staging}: a staging page of the generation `stage` names, by a device of the caller's. */
@@ -937,6 +1153,46 @@ export class Keyrings {
     try {
       const key = await crypto.subtle.importKey("raw", signer, ed25519, false, ["verify"]);
       return await crypto.subtle.verify(ed25519, key, signature, message);
+    } catch {
+      // A key that is no point on the curve signs nothing.
+      return false;
+    }
+  }
+
+  /**
+   * {@link Invited}: whether `proof` is the invite key `key`'s over the `Invite`'s digest and the
+   * joining account, verified as {@link Strict} has it.
+   */
+  static async #proves(
+    this: void,
+    key: string,
+    proof: ArrayBuffer,
+    invite: string,
+    account: string,
+  ): Promise<boolean> {
+    const signer = Hex.decode(key);
+    const digest = Hex.decode(invite);
+    const joining = Hex.decode(account);
+    const signature = new Uint8Array(proof);
+    if (
+      signer?.length !== 32 ||
+      digest?.length !== 32 ||
+      joining?.length !== 32 ||
+      signature.length !== SIGNATURE ||
+      Keyrings.#small(signer) ||
+      Keyrings.#small(signature.subarray(0, 32))
+    )
+      return false;
+    const message = new Uint8Array(INVITED.length + 64);
+    message.set(INVITED);
+    message.set(digest, INVITED.length);
+    message.set(joining, INVITED.length + 32);
+    const ed25519 = { name: "Ed25519" } as const;
+    try {
+      const imported = await crypto.subtle.importKey("raw", signer.slice(), ed25519, false, [
+        "verify",
+      ]);
+      return await crypto.subtle.verify(ed25519, imported, signature, message);
     } catch {
       // A key that is no point on the curve signs nothing.
       return false;

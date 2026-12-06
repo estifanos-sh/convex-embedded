@@ -51,6 +51,7 @@ import { Packed } from "./packed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
+import { Principal } from "./principal";
 import { Digests } from "./digests";
 import { Same } from "./same";
 import { digest } from "../component/chunked/version";
@@ -82,7 +83,7 @@ import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Admitted,
@@ -218,6 +219,35 @@ export class Replays {
       await Folds.left(guarded, Folds.crossed(replay.trial, [])),
     );
     return { ...replayed, contexts: replayed.contexts + 1 };
+  }
+
+  /**
+   * {@link Invited}: each membership row this record inserted naming its own caller, the
+   * application's join, which the record's one `fields.push` admits, in its transaction, as the
+   * join that caller filed with the keyring of the audience row it names.
+   */
+  async #admits(
+    ctx: Ctx,
+    capture: Capture,
+  ): Promise<Array<{ principal: string; table: string; row: string }>> {
+    const { memberships } = this.mutation.installation;
+    const admits: Array<{ principal: string; table: string; row: string }> = [];
+    let principal: string | undefined;
+    for (const { table, id, inserted } of capture.ledger.rows()) {
+      const readers = memberships.get(table);
+      if (!inserted || readers === undefined) continue;
+      const row = await capture.known(table, id);
+      const user = row?.[readers.field];
+      const audience = row?.[readers.audience];
+      if (typeof user !== "string" || typeof audience !== "string") continue;
+      if (principal === undefined) {
+        const opened = await Principal.open(ctx);
+        principal = opened?.user ?? opened?.identity.tokenIdentifier;
+      }
+      if (principal === undefined || user !== principal) continue;
+      admits.push({ principal, table: readers.table, row: audience });
+    }
+    return admits;
   }
 
   /** {@link ForwardLaw}, {@link Added} */
@@ -431,6 +461,7 @@ export class Replays {
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;
+    const admits = await this.#admits(ctx, capture);
     const inserts = Inserts.match(Inserts.decode(pushed.inserts), capture.ledger.inserts());
     // The rows the device's inserts took, by hosted id, go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
@@ -562,6 +593,7 @@ export class Replays {
       filed: [...new Set(inserts.taken.map(({ table }) => table))].filter((table) =>
         this.installation.named.has(table),
       ),
+      ...(admits.length === 0 ? {} : { admits }),
       seq: replay.seq,
       fields: await Promise.all(
         verdicts.map(async (verdict) => {

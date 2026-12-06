@@ -5,12 +5,14 @@ import {
   appendValidator,
   entriesValidator,
   headValidator,
+  joinValidator,
+  joinedValidator,
   recipientValidator,
   recipientsValidator,
 } from "./keyring";
 import { Reaper } from "./reaper";
 import { internalMutation, mutation, query } from "./server";
-import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -125,4 +127,26 @@ export const find = query({
     return v.array(v.string());
   },
   handler: async (ctx, { principal, name, user }) => new Keyrings(ctx).find(principal, name, user),
+});
+
+/** {@link Invited}: a join of an invite, filed by the joining account's user. */
+export const join = mutation({
+  get args() {
+    return { principal: v.string(), ...joinValidator().fields };
+  },
+  get returns() {
+    return joinedValidator();
+  },
+  handler: async (ctx, { principal, ...join }) => new Keyrings(ctx).join(ctx, principal, join),
+});
+
+/** {@link Invited}: an admitted join's escrow, to the caller holding it. */
+export const escrow = query({
+  get args() {
+    return { principal: v.string(), token: v.string() };
+  },
+  get returns() {
+    return joinedValidator();
+  },
+  handler: async (ctx, { principal, token }) => new Keyrings(ctx).escrow(principal, token),
 });

@@ -33,6 +33,7 @@ mod linked;
 mod moved;
 mod readded;
 mod resent;
+mod rooms;
 mod rotated;
 mod sealers;
 mod succession;
@@ -112,6 +113,7 @@ impl Account {
                         key: other.key(),
                     },
                     recipient: None,
+                    via: Vec::new(),
                 },
             )?);
         }
@@ -311,6 +313,7 @@ fn audience_with(
                 key: root,
             },
             recipient: None,
+            via: Vec::new(),
         });
         recipients.push(Recipient {
             member: Member {
@@ -493,6 +496,7 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
                 key: joining.root().map_err(fail)?,
             },
             recipient: Some(joining.public),
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -1067,6 +1071,7 @@ fn forged(seed: Digest) -> Result<Forged, String> {
                 key: carol_root,
             },
             recipient: None,
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -1342,6 +1347,19 @@ fn removed(lines: &mut Vec<String>) -> Result<bool, String> {
 }
 
 const MEMBERS: &str = "vaultMembers";
+
+/// The `rooms` row alone: the keys half of rooms' seeds (`rooms.rs`).
+pub(crate) fn rooms() -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    if rooms::run(&mut lines)? {
+        Ok(lines)
+    } else {
+        for line in &lines {
+            println!("{line}");
+        }
+        Err("sealer: rooms: a seed is not held".to_owned())
+    }
+}
 
 fn membership_schema() -> StoreSchema {
     let table = |name: &str| {
@@ -2354,6 +2372,7 @@ fn covered(seed: Digest, n: usize) -> Result<(u64, u64, u64), String> {
                 key: added.key(),
             },
             recipient: None,
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -2585,7 +2604,9 @@ fn flooded(seed: Digest, n: usize) -> Result<(u64, u64), String> {
 /// The flooded handle row's gate and counted lines, and whether it holds.
 fn floods(lines: &mut Vec<String>) -> Result<bool, String> {
     let (small, large) = (flooded([22; 32], 10)?, flooded([23; 32], 100)?);
-    let pages = |n: usize| (30 * n / 256 + 2) as u64;
+    // docs/spec/sync/keys.yaml, Sender: a page short of 256 ends the read, which stays held at its
+    // cursor, so no read of the last page again follows it.
+    let pages = |n: usize| (30 * n).div_ceil(256) as u64;
     let held = small == (1, pages(10)) && large == (1, pages(100));
     lines.push(super::gate(
         "sealer: a value beside 30 n records of another member under its handle opens once its writer's, filed above them, arrives",
@@ -2597,7 +2618,7 @@ fn floods(lines: &mut Vec<String>) -> Result<bool, String> {
         held,
     ));
     lines.push(format!(
-        "sealer: a value beside a flood of another member's records under its handle: the reads to the flood's end {} at n (300 records), {} at 10n (3000), a page of 256 each and one read of the last page again that held nothing new, expected {} and {}; opened once its writer's record was filed above it {} at n, {} at 10n",
+        "sealer: a value beside a flood of another member's records under its handle: the reads to the flood's end {} at n (300 records), {} at 10n (3000), a page of 256 each, the last one short, expected {} and {}; opened once its writer's record was filed above it {} at n, {} at 10n",
         small.1,
         large.1,
         pages(10),
@@ -3456,7 +3477,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= moved::run(&mut lines)? & rotated::run(&mut lines)?;
     pass &= resent::run(&mut lines)? & walks::run(&mut lines)?;
     pass &= readded::run(&mut lines)? & unlocked::run(&mut lines)?;
-    pass &= texts::run(&mut lines) & sealers::run(&mut lines)?;
+    pass &= texts::run(&mut lines) & sealers::run(&mut lines)? & rooms::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

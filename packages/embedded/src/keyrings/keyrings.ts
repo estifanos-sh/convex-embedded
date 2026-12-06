@@ -11,12 +11,14 @@ import {
   appendedValidator,
   entriesValidator,
   headValidator,
+  joinValidator,
+  joinedValidator,
   recipientValidator,
   recipientsValidator,
 } from "../component/keyring";
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
-import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * `_embedded/keyrings`, the module the bundler generates: a keyring's appends and reads, each one
@@ -121,6 +123,36 @@ export class Keyrings {
     },
     handler: async (ctx, read) =>
       ctx.runQuery(this.component.keyrings.find, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Invited} */
+  readonly join = mutationGeneric({
+    get args() {
+      return joinValidator().fields;
+    },
+    get returns() {
+      return joinedValidator();
+    },
+    handler: async (ctx, join) =>
+      ctx.runMutation(this.component.keyrings.join, {
+        ...join,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Invited} */
+  readonly escrow = queryGeneric({
+    get args() {
+      return { token: v.string() };
+    },
+    get returns() {
+      return joinedValidator();
+    },
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.escrow, {
         ...read,
         principal: await Keyrings.#principal(ctx),
       }),

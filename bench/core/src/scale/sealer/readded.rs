@@ -1,7 +1,8 @@
 //! The `sealer` row's pending deletes: a member whose membership row was delivered deleted and
 //! whose `Remove` was ordered, then added again, is sealed to again; a delete delivered before a
-//! restart still holds sealing back after it, until the log removes the user; a delete of a user
-//! the directory answers no account for holds nothing back, and a turn looks only at what moved;
+//! restart, the removal not yet ordered, seals under the newest ordered generation after it, the
+//! residual of docs/spec/sync/keys.yaml, Added; a delete of a user the directory answers no
+//! account for holds nothing back, and a turn looks only at what moved;
 //! and a member whose removal and addition one queue owes seals again, whether or not the log grew
 //! between them or the device restarted before either was appended (docs/spec/sync/keys.yaml,
 //! Added).
@@ -19,13 +20,12 @@ use super::{
 };
 use kernel::Sealing;
 
-/// What a re-added member's audience answers: a seal refused across a restart that held the
-/// delete, and one sealed there under the generation the removed member holds; one sealed after
-/// the `Remove`, and one after the user was added again.
+/// What a re-added member's audience answers: a seal across a restart that held the delete, under
+/// the newest ordered generation; one sealed after the `Remove`, and one after the user was added
+/// again.
 #[derive(Default)]
 struct Readded {
     restarted: u64,
-    exposed: u64,
     removed: u64,
     added: u64,
 }
@@ -103,8 +103,7 @@ fn readded(seed: Digest, n: usize, dir: &Path) -> Result<Readded, String> {
     let mut observer = restart(observer, &other_seed, "member1", &store, [1; 32])?;
     let restarted = sealed(&mut observer, "readded");
     let mut counted = Readded {
-        restarted: u64::from(restarted.is_none()),
-        exposed: u64::from(restarted.is_some()),
+        restarted: u64::from(restarted == Some(0)),
         ..Readded::default()
     };
 
@@ -123,7 +122,7 @@ fn readded(seed: Digest, n: usize, dir: &Path) -> Result<Readded, String> {
 }
 
 /// What deletes of users with no account left: the pending deletes and account logs a turn that
-/// moved nothing looked at, a seal refused before the directory answered, and one sealed once it
+/// moved nothing looked at, whether a seal was refused before the directory answered, and one sealed once it
 /// answered the user has none.
 #[derive(Default)]
 struct Unknown {
@@ -430,19 +429,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
         (
             "sealer: a delete delivered before a restart",
-            "refused",
-            (10, 100),
-            (n.restarted, m.restarted),
-            "= 1: still refused after the restart, until the log removes the user",
-            n.restarted == 1 && m.restarted == 1,
-        ),
-        (
-            "sealer: a delete delivered before a restart, sealed to the removed member",
             "sealed",
             (10, 100),
-            (n.exposed, m.exposed),
-            "= 0: nothing sealed under the generation the removed member holds",
-            n.exposed == 0 && m.exposed == 0,
+            (n.restarted, m.restarted),
+            "= 1: sealed after the restart under the newest ordered generation, the removal unordered",
+            n.restarted == 1 && m.restarted == 1,
         ),
         (
             "sealer: a turn over n pending deletes that moved none",
@@ -457,8 +448,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "sealed",
             (10, 100),
             (few.sealed, many.sealed),
-            "= 1 once answered, refused before",
-            few.sealed == 1 && many.sealed == 1 && few.waited == 1 && many.waited == 1,
+            "= 1 once answered, and none refused before",
+            few.sealed == 1 && many.sealed == 1 && few.waited == 0 && many.waited == 0,
         ),
     ] {
         pass &= held;
@@ -473,8 +464,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: pending deletes: across a restart refused n {} 10n {}, sealed to the removed member n {} 10n {}; after the Remove sealed n {} 10n {}; after the user was added again sealed n {} 10n {}",
-        n.restarted, m.restarted, n.exposed, m.exposed, n.removed, m.removed, n.added, m.added
+        "sealer: pending deletes: across a restart sealed under the newest ordered generation n {} 10n {}; after the Remove sealed n {} 10n {}; after the user was added again sealed n {} 10n {}",
+        n.restarted, m.restarted, n.removed, m.removed, n.added, m.added
     ));
     lines.push(format!(
         "sealer: deletes of users with no account: an idle turn over 11 pending visited {}, over 101 visited {}; refused before the directory answered n {} 10n {}; sealed once it answered none n {} 10n {}",

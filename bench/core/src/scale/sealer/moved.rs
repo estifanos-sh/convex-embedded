@@ -146,6 +146,7 @@ fn holds(deployment: &Deployment, member: &Digest) -> Result<Vec<u32>, String> {
             Op::Add {
                 member: added,
                 recipient: Some(_),
+                ..
             } if added.key == *member => held.push(keys.saturating_sub(1)),
             Op::Key { .. } => {
                 if entry.recipients.iter().any(|each| each.member == *member) {

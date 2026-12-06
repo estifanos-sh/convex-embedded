@@ -330,6 +330,7 @@ fn split(device: &mut Sealing, vault: &Vault, chain: &[Signed<'_>]) -> Result<()
                     key: [u8::try_from(at).unwrap_or(u8::MAX).wrapping_add(7); 32],
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )
         .map_err(fail)?;

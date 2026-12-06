@@ -258,6 +258,7 @@ impl Listed {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
+        Some("rooms") => lines(sealer::rooms()),
         Some("device") => device::run(&args[1..]),
         Some("deleted") => deleted::run(&args[1..]),
         Some("dormant") => dormant::run(&args[1..]),

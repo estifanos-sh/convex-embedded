@@ -460,6 +460,7 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
                 key: account.root().map_err(fail)?,
             },
             recipient: Some(account.public),
+            via: Vec::new(),
         })
     };
     (counted.late, counted.fresh_verified) = afresh(

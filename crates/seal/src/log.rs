@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use value::{Digest, Domain, Hasher, Limits, Writer};
 
+use crate::invite::proves;
 use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use crate::text::Fingerprint;
 use crate::wrap::wrappable;
 use crate::{Device, Entropy, Holder, Key, Message, SealError, agreement, unwrap, wrap};
 
@@ -181,6 +183,18 @@ fn wrapped_at<'h>(
     log.publics.get(recipient).map(|at| (log, *at))
 }
 
+/// An audience's `Invite` as its log holds it: its keys' public halves, its place, the member
+/// account and device that signed it, and whether it is live: no `Invited` names it, no `Remove`
+/// follows it and its signer's account still holds the device (docs/spec/sync/keys.yaml, Invited).
+struct Invite {
+    key: [u8; 32],
+    recipient: [u8; 32],
+    at: u64,
+    by: Digest,
+    signer: [u8; 32],
+    live: bool,
+}
+
 /// A keyring's log as one device verified it: its root and name, its tip, the members at the
 /// tip, every generation in order, what its ops pinned, and whom each account was admitted by.
 pub struct Log {
@@ -246,6 +260,19 @@ pub struct Log {
     /// An account's: each current device an `Approved` added, by the proof it carries, which only
     /// that device checks (docs/spec/sync/keys.yaml, Approved).
     approvals: BTreeMap<[u8; 32], [u8; 32]>,
+    /// An audience's invites, by their entries' digests (docs/spec/sync/keys.yaml, Invited).
+    invites: BTreeMap<Digest, Invite>,
+    /// An audience's: each member account's basis, the accounts whose entries gave the device
+    /// that added it the pin it added under, the signer's own account among them
+    /// (docs/spec/sync/keys.yaml, Trusted, Added).
+    bases: BTreeMap<Digest, Vec<Digest>>,
+    /// A keyless audience's: the account generation each member's `Add` or `Invited` names
+    /// (docs/spec/sync/keys.yaml, Generation).
+    named: BTreeMap<Digest, [u8; 32]>,
+    /// An audience's: the device that signed each member's admitting entry and the account it
+    /// signed for, which a keyless re-anchor voids once that account removed the device
+    /// (docs/spec/sync/keys.yaml, Anchored).
+    entered: BTreeMap<Digest, ([u8; 32], Digest)>,
 }
 
 /// An account's `Linked` entry, at the generation newest at its place.
@@ -343,6 +370,10 @@ impl Log {
             coded: None,
             labels: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            invites: BTreeMap::new(),
+            bases: BTreeMap::new(),
+            named: BTreeMap::new(),
+            entered: BTreeMap::new(),
         })
     }
 
@@ -385,7 +416,7 @@ impl Log {
                 self.own(entry)?;
                 self.tips.push(tip);
             }
-            Name::Audience { .. } => self.audience(entry, held)?,
+            Name::Audience { .. } => self.audience(entry, &tip, held)?,
         }
         self.tip = tip;
         self.length += 1;
@@ -407,10 +438,12 @@ impl Log {
                 Op::Add {
                     member,
                     recipient: None,
+                    via,
                 },
                 Kind::Device,
-            ) if member.kind == Kind::Device
-                || (member.kind == Kind::Recovery && !self.holds(Kind::Recovery)) =>
+            ) if via.is_empty()
+                && (member.kind == Kind::Device
+                    || (member.kind == Kind::Recovery && !self.holds(Kind::Recovery))) =>
             {
                 self.add(member)?;
             }
@@ -455,9 +488,10 @@ impl Log {
                 Op::Add {
                     member,
                     recipient: None,
+                    via,
                 },
                 Kind::Link,
-            ) if member.kind == Kind::Device && !self.spent.contains(&signer) => {
+            ) if via.is_empty() && member.kind == Kind::Device && !self.spent.contains(&signer) => {
                 self.add(member)?;
                 self.spent.insert(signer);
             }
@@ -638,7 +672,7 @@ impl Log {
         clippy::too_many_lines,
         reason = "one arm per op an audience's log holds"
     )]
-    fn audience(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
+    fn audience(&mut self, entry: &Entry, tip: &Digest, held: &dyn Held) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let anchor = entry
             .body
@@ -646,11 +680,36 @@ impl Log {
             .as_ref()
             .ok_or_else(|| SealError::malformed("an audience entry's anchor"))?;
         let newest = self.generations.len().checked_sub(1);
-        let account = self.signer(held, &signer, anchor)?;
+        // docs/spec/sync/keys.yaml, Invited: an `Invited` is signed by a device of the account it
+        // adds, no member yet, so its signer is read from that account's own log.
+        let account = match &entry.body.op {
+            Op::Invited { .. } => None,
+            _ => self.signer(held, &signer, anchor)?,
+        };
+        // docs/spec/sync/keys.yaml, Generation: an audience that holds no `Key` reads each entry's
+        // signer at its anchor alone, the account generation its member's `Add` names.
+        let keyless = newest.is_none()
+            && matches!(
+                &entry.body.op,
+                Op::Add {
+                    recipient: Some(_),
+                    ..
+                } | Op::Invite { .. }
+                    | Op::Anchor
+            );
+        let account = if keyless {
+            Some(self.keyless(held, &signer, anchor)?)
+        } else {
+            account
+        };
         match &entry.body.op {
-            Op::Add { member, recipient } if member.kind == Kind::Account => {
+            Op::Add {
+                member,
+                recipient,
+                via,
+            } if member.kind == Kind::Account => {
                 let joining = !self.generations.is_empty();
-                if joining != recipient.is_some() {
+                if joining != recipient.is_some() && !keyless {
                     return Err(SealError::malformed("an add's recipient"));
                 }
                 let at = match recipient {
@@ -663,12 +722,54 @@ impl Log {
                 match account {
                     Some(by) => {
                         self.admissions.insert(member.key, (by, self.length));
-                        self.adders.insert(member.key, signer);
+                        if !keyless {
+                            self.adders.insert(member.key, signer);
+                        }
+                        self.entered.insert(member.key, (signer, by));
+                        let mut basis = via.clone();
+                        basis.retain(|each| *each != member.key);
+                        basis.push(by);
+                        self.bases.insert(member.key, basis);
                     }
                     None => self.joining.push((member.key, signer, self.length)),
                 }
+                if let Some((recipient, _)) = at.filter(|_| keyless) {
+                    self.named.insert(member.key, *recipient);
+                }
                 if let Some((newest, (recipient, _))) = newest.zip(at) {
                     self.wrap_to(newest, member.key, *recipient);
+                }
+            }
+            // docs/spec/sync/keys.yaml, Invited: a member's device mints an invite, live until an
+            // `Invited` names it or a `Remove` follows it.
+            Op::Invite { key, recipient } => {
+                let by = account.ok_or_else(|| SealError::unadmitted("an invite of no member"))?;
+                if !strong(key) || !wrappable(recipient) {
+                    return Err(SealError::unadmitted("an invite's keys"));
+                }
+                self.invites.insert(
+                    *tip,
+                    Invite {
+                        key: *key,
+                        recipient: *recipient,
+                        at: self.length,
+                        by,
+                        signer,
+                        live: true,
+                    },
+                );
+            }
+            Op::Invited {
+                member,
+                recipient,
+                invite,
+                proof,
+            } => self.invited(held, (&signer, anchor), (member, recipient), invite, proof)?,
+            // docs/spec/sync/keys.yaml, Anchored: a keyless audience's re-anchor past a removal
+            // voids every entry the removed device signed; past the first `Key` a re-key does it.
+            Op::Anchor => {
+                if let (true, Some(by)) = (keyless, account) {
+                    self.reanchor(held, &by, anchor);
                 }
             }
             // docs/spec/sync/keys.yaml, Sealer: a sealer is added past the first `Key`, at the
@@ -677,6 +778,7 @@ impl Log {
             Op::Add {
                 member,
                 recipient: Some(recipient),
+                ..
             } if member.kind == Kind::Sealer => {
                 let (Some(newest), Some(by)) = (newest, account) else {
                     return Err(SealError::unadmitted("a sealer before the first key"));
@@ -708,6 +810,12 @@ impl Log {
             Op::Remove { member } if member.kind == Kind::Account => {
                 self.remove(member)?;
                 self.adders.remove(&member.key);
+                self.named.remove(&member.key);
+                self.entered.remove(&member.key);
+                // docs/spec/sync/keys.yaml, Invited: a `Remove` voids every invite before it.
+                for invite in self.invites.values_mut() {
+                    invite.live = false;
+                }
                 if let Some(by) = account {
                     self.removers.insert(member.key, (signer, by));
                 }
@@ -744,10 +852,123 @@ impl Log {
         if let Some((newest, account)) = newest.zip(account) {
             self.signed.insert((signer, newest), account);
         }
-        if self.generations.is_empty() {
+        if self.generations.is_empty() && !keyless && !matches!(entry.body.op, Op::Invited { .. }) {
             self.pending.push((signer, anchor.clone()));
         }
         Ok(())
+    }
+
+    /// The member account a keyless audience's entry is signed for: the account whose log holds
+    /// its anchor's tip, a member, its signer a device of it at that anchor, never behind an
+    /// anchor of that account the log already reached (docs/spec/sync/keys.yaml, Generation,
+    /// Anchored).
+    fn keyless(
+        &self,
+        held: &dyn Held,
+        signer: &[u8; 32],
+        anchor: &Anchor,
+    ) -> Result<Digest, SealError> {
+        let log = held
+            .anchored(&anchor.tip)
+            .ok_or_else(|| SealError::unadmitted("an anchor no member's log holds"))?;
+        let account = log.root;
+        if self.members.get(&account) != Some(&Kind::Account) {
+            return Err(SealError::unadmitted("an audience entry's signer"));
+        }
+        log.anchors(anchor, signer)?;
+        if self
+            .reached
+            .get(&account)
+            .is_some_and(|reached| u64::from(anchor.length) < *reached)
+        {
+            return Err(SealError::unadmitted(
+                "an anchor behind its account's place in the log",
+            ));
+        }
+        Ok(account)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: the joining account's own add under a live invite,
+    /// signed by a device of that account at its anchor, its proof the invite key's over the
+    /// `Invite` entry's digest and the account, wrapped in a keyed audience to the newest
+    /// generation at the account generation it names.
+    fn invited(
+        &mut self,
+        held: &dyn Held,
+        by: (&[u8; 32], &Anchor),
+        joining: (&Digest, &[u8; 32]),
+        invite: &Digest,
+        proof: &[u8; 64],
+    ) -> Result<(), SealError> {
+        let (signer, anchor) = by;
+        let (member, recipient) = joining;
+        let log = held
+            .anchored(&anchor.tip)
+            .filter(|log| log.root == *member)
+            .ok_or_else(|| {
+                SealError::unadmitted("an invited entry anchored outside its account")
+            })?;
+        log.anchors(anchor, signer)?;
+        let held_invite = self
+            .invites
+            .get(invite)
+            .filter(|held| held.live)
+            .ok_or_else(|| SealError::unadmitted("a join of no live invite"))?;
+        if !proves(&held_invite.key, proof, invite, member) {
+            return Err(SealError::forged("a join's proof"));
+        }
+        let by = held_invite.by;
+        wrapped(held, member, recipient)?;
+        self.add(&Member {
+            kind: Kind::Account,
+            key: *member,
+        })?;
+        if let Some(held) = self.invites.get_mut(invite) {
+            held.live = false;
+        }
+        self.removers.remove(member);
+        self.removing.remove(member);
+        self.admissions.insert(*member, (by, self.length));
+        self.entered.insert(*member, (*signer, *member));
+        self.bases.insert(*member, vec![by]);
+        match self.generations.len().checked_sub(1) {
+            Some(newest) => self.wrap_to(newest, *member, *recipient),
+            None => {
+                self.named.insert(*member, *recipient);
+            }
+        }
+        self.reach(*member, anchor);
+        Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored: a keyless audience's `Anchor{}` by a device of `by` at
+    /// `anchor` voids every member an entry of a device `by`'s log no longer held there admitted,
+    /// and every invite such a device signed, for no place the deployment orders tells a backdated
+    /// entry from an honest one; the same append adds again whom it keeps.
+    fn reanchor(&mut self, held: &dyn Held, by: &Digest, anchor: &Anchor) {
+        let Some(log) = held.account(by).filter(|log| log.root == *by) else {
+            return;
+        };
+        let gone = |device: &[u8; 32]| log.anchors(anchor, device).is_err();
+        let voided: Vec<Digest> = self
+            .entered
+            .iter()
+            .filter(|(_, (device, account))| account == by && gone(device))
+            .map(|(member, _)| *member)
+            .collect();
+        for member in voided {
+            self.members.remove(&member);
+            self.entered.remove(&member);
+            self.named.remove(&member);
+            self.bases.remove(&member);
+            self.admissions.remove(&member);
+            self.removals.insert(member, self.length);
+        }
+        for invite in self.invites.values_mut() {
+            if invite.by == *by && gone(&invite.signer) {
+                invite.live = false;
+            }
+        }
     }
 
     /// An audience's `Key`: a fresh generation wrapped to every member account, its signer's own
@@ -1117,6 +1338,40 @@ impl Log {
             return Err(SealError::malformed("a key's link"));
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: whether this log holds, as the entry whose digest is
+    /// `invite`, an `Invite` of `key` signed by a device of an account `inviter` names, the
+    /// account the invite's text pinned: what a joiner admits a log by, so a log the deployment
+    /// roots for the row, or a copied `Invite`, is refused.
+    #[must_use]
+    pub fn invited_by(&self, invite: &Digest, key: &[u8; 32], inviter: &Fingerprint) -> bool {
+        self.invites
+            .get(invite)
+            .is_some_and(|held| held.key == *key && inviter.names(&held.by))
+    }
+
+    /// The live invite whose key is `key`: its entry's digest and its escrow's recipient.
+    #[must_use]
+    pub fn invite(&self, key: &[u8; 32]) -> Option<(&Digest, &[u8; 32])> {
+        self.invites
+            .iter()
+            .find(|(_, held)| held.live && held.key == *key)
+            .map(|(digest, held)| (digest, &held.recipient))
+    }
+
+    /// The place of the invite entry `invite`, and whether it is live.
+    #[must_use]
+    pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
+        self.invites.get(invite).map(|held| (held.at, held.live))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted: the basis a via pin of `account` taken from this
+    /// audience has, the accounts whose entries gave the device that added it its pin, that
+    /// device's own account among them.
+    #[must_use]
+    pub fn basis(&self, account: &Digest) -> Option<&[Digest]> {
+        self.bases.get(account).map(Vec::as_slice)
     }
 
     /// Whether this log's root names `name` (docs/spec/sync/keys.yaml, Rooted).

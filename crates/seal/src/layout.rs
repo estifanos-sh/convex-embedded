@@ -149,6 +149,7 @@ pub enum Op {
     Add {
         member: Member,
         recipient: Option<[u8; 32]>,
+        via: Vec<[u8; 32]>,
     },
     Remove {
         member: Member,
@@ -186,6 +187,17 @@ pub enum Op {
         member: [u8; 32],
         proof: [u8; 32],
     },
+    Invite {
+        key: [u8; 32],
+        recipient: [u8; 32],
+    },
+    Invited {
+        member: [u8; 32],
+        recipient: [u8; 32],
+        invite: [u8; 32],
+        proof: [u8; 64],
+    },
+    Anchor,
 }
 
 impl Op {
@@ -202,6 +214,9 @@ impl Op {
             Self::Labeled { .. } => self.encode_labeled(out),
             Self::Succeeds { .. } => self.encode_succeeds(out),
             Self::Approved { .. } => self.encode_approved(out),
+            Self::Invite { .. } => self.encode_invite(out),
+            Self::Invited { .. } => self.encode_invited(out),
+            Self::Anchor => out.u64(13),
         }
     }
 
@@ -217,12 +232,20 @@ impl Op {
 
     #[inline(never)]
     fn encode_add(&self, out: &mut Writer) {
-        let Self::Add { member, recipient } = self else {
+        let Self::Add {
+            member,
+            recipient,
+            via,
+        } = self
+        else {
             return;
         };
         out.u64(1);
         member.encode(out);
         out.option(recipient.as_ref(), &mut |out, v0| {
+            out.raw(v0);
+        });
+        out.list(via, &mut |out, v0| {
             out.raw(v0);
         });
     }
@@ -325,8 +348,36 @@ impl Op {
         out.raw(proof);
     }
 
+    #[inline(never)]
+    fn encode_invite(&self, out: &mut Writer) {
+        let Self::Invite { key, recipient } = self else {
+            return;
+        };
+        out.u64(11);
+        out.raw(key);
+        out.raw(recipient);
+    }
+
+    #[inline(never)]
+    fn encode_invited(&self, out: &mut Writer) {
+        let Self::Invited {
+            member,
+            recipient,
+            invite,
+            proof,
+        } = self
+        else {
+            return;
+        };
+        out.u64(12);
+        out.raw(member);
+        out.raw(recipient);
+        out.raw(invite);
+        out.raw(proof);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(11)? {
+        Ok(match input.tag(14)? {
             0 => Self::decode_root(input)?,
             1 => Self::decode_add(input)?,
             2 => Self::decode_remove(input)?,
@@ -337,7 +388,10 @@ impl Op {
             7 => Self::decode_linked(input)?,
             8 => Self::decode_labeled(input)?,
             9 => Self::decode_succeeds(input)?,
-            _ => Self::decode_approved(input)?,
+            10 => Self::decode_approved(input)?,
+            11 => Self::decode_invite(input)?,
+            12 => Self::decode_invited(input)?,
+            _ => Self::Anchor,
         })
     }
 
@@ -354,6 +408,7 @@ impl Op {
         Ok(Self::Add {
             member: Member::decode(input)?,
             recipient: input.option(&mut |input| input.array::<32>())?,
+            via: input.list(&mut |input| input.array::<32>())?,
         })
     }
 
@@ -424,6 +479,24 @@ impl Op {
         Ok(Self::Approved {
             member: input.array::<32>()?,
             proof: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_invite(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Invite {
+            key: input.array::<32>()?,
+            recipient: input.array::<32>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_invited(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Invited {
+            member: input.array::<32>()?,
+            recipient: input.array::<32>()?,
+            invite: input.array::<32>()?,
+            proof: input.array::<64>()?,
         })
     }
 }

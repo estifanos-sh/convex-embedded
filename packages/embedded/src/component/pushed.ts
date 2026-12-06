@@ -83,6 +83,12 @@ export const pushedValidator = () =>
     /** The tables of its inserts whose rows file their lineage (`insertions`); each insert's
      * row is what `effects.inserts` names by its place in `envelope.inserts`. */
     filed: v.array(v.string()),
+    /** The audience rows whose membership row the record inserted naming its own caller, the
+     * application's join of the invite that caller filed there (docs/spec/sync/keys.yaml,
+     * Invited). */
+    admits: v.optional(
+      v.array(v.object({ principal: v.string(), table: v.string(), row: v.string() })),
+    ),
     seq: v.number(),
     fields: v.array(writeValidator()),
     rendering: v.boolean(),

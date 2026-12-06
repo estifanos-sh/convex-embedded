@@ -144,6 +144,7 @@ fn sealed() -> Result<Sealed, String> {
         Op::Add {
             member: sealer(&kiosk).map_err(fail)?,
             recipient: Some(kiosk.public),
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -155,6 +156,7 @@ fn sealed() -> Result<Sealed, String> {
         Op::Add {
             member: sealer(&stray).map_err(fail)?,
             recipient: Some(stray.public),
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;

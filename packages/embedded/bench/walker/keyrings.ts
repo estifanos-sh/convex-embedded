@@ -11,11 +11,12 @@
 import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
 import type { Op } from "../../src/lib/sealed";
-import { append } from "../../src/component/keyrings";
+import { append, escrow, join } from "../../src/component/keyrings";
+import { Keyrings } from "../../src/component/keyring";
 import { Versions, type Ctx } from "../oracle/store";
 import { Ring, type Wrapped } from "../ring";
 import { Signer } from "../signer";
-import type { Appended, Attributed, Paged } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Attributed, Invited, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 const ZERO = new Uint8Array(32);
 const MEMBERS = 200;
@@ -30,6 +31,7 @@ type Call = {
   entries: ArrayBuffer[];
   wraps?: Wrapped[];
   stage?: { key: string; device: string; entries: ArrayBuffer[] };
+  invite?: { token: string; escrow?: { key: string; bytes: ArrayBuffer } };
 };
 
 interface Account {
@@ -40,13 +42,43 @@ interface Account {
 }
 
 const random = (length: number): Uint8Array => crypto.getRandomValues(new Uint8Array(length));
+const ED25519 = { name: "Ed25519" } as const;
+/** What a join's proof is signed under: `INVITED` of `crates/seal/src/invite.rs`. */
+const INVITED = new TextEncoder().encode("convex-embedded/seal/invited\0");
+
+/** An invite's key pair: its public half the `Invite` names, its secret the link's alone. */
+class Invitation {
+  private constructor(
+    readonly key: Uint8Array,
+    private readonly secret: CryptoKey,
+  ) {}
+
+  static async open(): Promise<Invitation> {
+    const pair = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
+    return new Invitation(
+      new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
+      pair.privateKey,
+    );
+  }
+
+  /** {@link Invited}: a join's proof, over the `Invite`'s digest and the joining account. */
+  async prove(invite: Uint8Array, account: Uint8Array): Promise<ArrayBuffer> {
+    const message = new Uint8Array(INVITED.length + 64);
+    message.set(INVITED);
+    message.set(invite, INVITED.length);
+    message.set(account, INVITED.length + 32);
+    return await crypto.subtle.sign(ED25519, this.secret, message);
+  }
+}
 const account = (each: Account, recipient?: Uint8Array): Op => ({
   op: "add",
+  via: [],
   member: { kind: "account", key: Hex.decode(each.ring.root) ?? ZERO },
   ...(recipient === undefined ? {} : { recipient }),
 });
 const device = (signer: Signer): Op => ({
   op: "add",
+  via: [],
   member: { kind: "device", key: signer.key },
 });
 
@@ -109,7 +141,213 @@ export class KeyringAppends {
     const run = new KeyringAppends();
     await run.#walk(members);
     for (const line of run.#lines) process.stdout.write(`${line}\n`);
+    return run.#failed === 0 && (await KeyringAppends.rooms());
+  }
+
+  /** {@link Invited}: the invite seeds alone, over a store of their own. */
+  static async rooms(): Promise<boolean> {
+    const run = new KeyringAppends();
+    await run.#rooms();
+    for (const line of run.#lines) process.stdout.write(`${line}\n`);
     return run.#failed === 0;
+  }
+
+  /** One call of a component function's handler, its writes discarded whole when it throws. */
+  async #call(fn: unknown, args: Record<string, unknown>): Promise<Outcome & { value?: unknown }> {
+    const counts = { read: 0, written: 0, ranges: 0 };
+    const handler: unknown = Reflect.get(Object(fn), "_handler");
+    if (typeof handler !== "function") throw new TypeError("keyrings: a function has no handler");
+    let value: unknown;
+    try {
+      await this.#store.write(async (ctx) => {
+        value = await Promise.resolve(Reflect.apply(handler, undefined, [ctx, args]));
+      });
+      return { admitted: true, counts, value };
+    } catch (error) {
+      return { admitted: false, refusal: String(error), counts };
+    }
+  }
+
+  /**
+   * {@link Invited}: what `fields.push` does for a record whose membership insert names its own
+   * caller: the component's admission of that caller's filed join.
+   */
+  async #admit(principal: string, table: string, row: string): Promise<Outcome> {
+    const counts = { read: 0, written: 0, ranges: 0 };
+    let admitted = false;
+    try {
+      await this.#store.write(async (ctx) => {
+        const keyrings: unknown = Reflect.construct(Keyrings, [ctx]);
+        const admit: unknown = Reflect.get(Object(keyrings), "admit");
+        if (typeof admit !== "function") throw new TypeError("keyrings: no admit");
+        admitted =
+          (await Promise.resolve(Reflect.apply(admit, keyrings, [ctx, principal, table, row]))) ===
+          true;
+      });
+      return { admitted, counts };
+    } catch (error) {
+      return { admitted: false, refusal: String(error), counts };
+    }
+  }
+
+  /**
+   * {@link Invited}: an invite a member mints, its join filed, admitted by the application's join
+   * and completed by the joiner's own `Invited`; a phished join, a forwarded link, a replayed
+   * proof, an escrow asked before the application's join and an `Invited` past a `Remove`, each
+   * refused.
+   */
+  async #rooms(): Promise<void> {
+    const accounts = await this.#accounts(4);
+    const [alice, bob, carol, mallory] = accounts ?? [];
+    if (alice === undefined || bob === undefined || carol === undefined || mallory === undefined)
+      return;
+    const root = (each: Account): Uint8Array => Hex.decode(each.ring.root) ?? ZERO;
+    const anchored = (each: Account) => ({ length: each.ring.length, tip: each.ring.tip });
+    const audience = new Ring();
+    audience.signer = alice.signer;
+    audience.anchor = anchored(alice);
+    const row = "room";
+    this.#expect(
+      "an audience rooted",
+      await this.#append(alice.user, {
+        entries: await audience.chain({
+          op: "root",
+          name: { kind: "audience", table: "teams", row },
+          member: { kind: "account", key: root(alice) },
+        }),
+      }),
+      true,
+    );
+    const keyed = await audience.chain(audience.rekey());
+    const filed = {
+      ...audience.wrap("account", alice.ring.root, alice.public),
+      filed: true as const,
+    };
+    this.#expect(
+      "its first generation keyed",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: keyed,
+        wraps: [filed],
+        stage: {
+          key: Hex.encode(audience.key ?? ZERO),
+          device: Hex.encode(alice.signer.key),
+          entries: [],
+        },
+      }),
+      true,
+    );
+    const invitation = await Invitation.open();
+    const token = Hex.encode(random(16));
+    const escrowed = { key: Hex.encode(audience.key ?? ZERO), bytes: random(80).slice().buffer };
+    this.#expect(
+      "an Invite registering its token and escrow",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: await audience.chain({ op: "invite", key: invitation.key, recipient: random(32) }),
+        invite: { token, escrow: escrowed },
+      }),
+      true,
+    );
+    const invite = audience.tip;
+    const filing = async (each: Account, proof: ArrayBuffer) =>
+      await this.#call(join, {
+        principal: each.user,
+        token,
+        account: each.ring.root,
+        proof,
+      });
+    const stranger = await Invitation.open();
+    this.#expect(
+      "phished join: a proof no invite key made",
+      await filing(mallory, await stranger.prove(invite, root(mallory))),
+      false,
+    );
+    this.#expect(
+      "phished join: a proof made for another account",
+      await filing(mallory, await invitation.prove(invite, root(bob))),
+      false,
+    );
+    this.#expect(
+      "honest join filed",
+      await filing(bob, await invitation.prove(invite, root(bob))),
+      true,
+    );
+    this.#expect(
+      "forwarded link: another account's join of a filed invite",
+      await filing(carol, await invitation.prove(invite, root(carol))),
+      false,
+    );
+    this.#expect(
+      "escrow asked before the application's join",
+      await this.#call(escrow, { principal: bob.user, token }),
+      false,
+    );
+    const completion = async (proof: ArrayBuffer, on: Uint8Array = invite): Promise<Outcome> => {
+      const ring = new Ring();
+      ring.signer = bob.signer;
+      ring.anchor = anchored(bob);
+      ring.root = audience.root;
+      ring.tip = invite;
+      ring.length = audience.length;
+      ring.key = audience.key;
+      return await this.#append(bob.user, {
+        root: audience.root,
+        entries: await ring.chain({
+          op: "invited",
+          member: root(bob),
+          recipient: bob.public,
+          invite: on,
+          proof: new Uint8Array(proof),
+        }),
+        wraps: [audience.wrap("account", bob.ring.root, bob.public)],
+      });
+    };
+    this.#expect(
+      "an Invited before the application's join",
+      await completion(await invitation.prove(invite, root(bob))),
+      false,
+    );
+    this.#expect(
+      "the application's join admits the filed join, in the record's fields.push",
+      await this.#admit(bob.user, "teams", row),
+      true,
+    );
+    this.#expect(
+      "escrow to another caller",
+      await this.#call(escrow, { principal: carol.user, token }),
+      false,
+    );
+    const answered = await this.#call(escrow, { principal: bob.user, token });
+    const held: unknown = answered.value;
+    this.#expect(
+      "escrow answered to the admitted joiner",
+      {
+        ...answered,
+        admitted:
+          answered.admitted &&
+          typeof held === "object" &&
+          held !== null &&
+          Reflect.get(held, "invite") === Hex.encode(invite),
+      },
+      true,
+    );
+    const copied = random(32);
+    this.#expect(
+      "copied Invite: a proof made over another log's invite",
+      await completion(await invitation.prove(copied, root(bob)), copied),
+      false,
+    );
+    this.#expect(
+      "honest self-completed join: the joiner's own Invited",
+      await completion(await invitation.prove(invite, root(bob))),
+      true,
+    );
+    this.#expect(
+      "forwarded link: a join of a spent invite",
+      await filing(carol, await invitation.prove(invite, root(carol))),
+      false,
+    );
   }
 
   /**
@@ -461,6 +699,7 @@ export class KeyringAppends {
         root: ring.root,
         entries: await signed(owner.signer, device(dropped), {
           op: "add",
+          via: [],
           member: { kind: "recovery", key: recovery.key },
         }),
       }),

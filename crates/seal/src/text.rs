@@ -2,14 +2,16 @@
 //! code's text is its 128 bits after the spare bits `10`, so its first symbol is a letter from G
 //! to Q, as 26 Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`. A fingerprint is
 //! an account root: its text is the first 128 bits as 40 decimal digits in 8 groups of 5 joined
-//! by spaces. A request's is its 512 bits after the spare bits `000`, 103 symbols in one run. A
-//! code's text holds a letter, a fingerprint's none, and a request's is 103 symbols, so a value
-//! decodes as one of them alone; a QR carries the same text.
+//! by spaces. A request's is its 512 bits after the spare bits `000`, 103 symbols in one run, and
+//! an invite's its 256 after `001`, 52 symbols. A code's text holds a letter, a fingerprint's none,
+//! a request's is 103 symbols and an invite's 52, so a value decodes as one of them alone; a QR
+//! carries the same text.
 
 use value::Digest;
 use zeroize::Zeroize as _;
 
 use crate::code::{CODE, Code};
+use crate::invite::{INVITE, Invitation};
 use crate::request::{REQUEST, Request};
 
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -21,6 +23,10 @@ const DIGITS: usize = 40;
 /// A request's symbols: three spare bits, then its 512, which fill 103 whole.
 const REQUEST_SYMBOLS: usize = 103;
 const REQUEST_SPARE: u32 = 0b000;
+/// An invite's symbols: three spare bits, then its inviter's root prefix and its seed, 256 bits.
+const INVITE_SYMBOLS: usize = 52;
+const INVITE_SPARE: u32 = 0b001;
+const INVITE_BYTES: usize = 16 + INVITE;
 
 /// `bytes` after `lead`'s `bits` bits, as Crockford symbols, the last padded with zero bits.
 fn encode(lead: u32, bits: u32, bytes: &[u8]) -> Vec<u8> {
@@ -155,6 +161,42 @@ impl Request {
         let request = decoded.as_ref().map(Self::from_bytes);
         decoded.zeroize();
         request
+    }
+}
+
+impl Invitation {
+    /// This invite's text, the fragment of the link its share carries: 52 symbols in one run,
+    /// after the inviter's account root's first 16 bytes (docs/spec/sync/keys.yaml, Texts).
+    #[must_use]
+    pub fn text(&self, inviter: &Digest) -> String {
+        let mut bytes = [0; INVITE_BYTES];
+        bytes[..16].copy_from_slice(inviter.get(..16).unwrap_or(&[0; 16]));
+        bytes[16..].copy_from_slice(self.seed());
+        let mut symbols = encode(INVITE_SPARE, 3, &bytes);
+        bytes.zeroize();
+        let text = symbols.iter().copied().map(char::from).collect();
+        symbols.zeroize();
+        text
+    }
+
+    /// The invite `text` spells and the fingerprint of the inviter's root it names, none for
+    /// anything else.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<(Fingerprint, Self)> {
+        let mut symbols = compact(text);
+        let mut decoded = (symbols.len() == INVITE_SYMBOLS)
+            .then(|| decode::<INVITE_BYTES>(&symbols, INVITE_SPARE, 3))
+            .flatten();
+        symbols.zeroize();
+        let invite = decoded.as_ref().map(|bytes| {
+            let mut prefix = [0; 16];
+            let mut seed = [0; INVITE];
+            prefix.copy_from_slice(&bytes[..16]);
+            seed.copy_from_slice(&bytes[16..]);
+            (Fingerprint { prefix }, Self::new(seed))
+        });
+        decoded.zeroize();
+        invite
     }
 }
 

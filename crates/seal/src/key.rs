@@ -99,7 +99,7 @@ pub struct Holder {
 }
 
 impl Holder {
-    fn new(private: <Kem as hpke::Kem>::PrivateKey) -> Result<Self, SealError> {
+    pub(crate) fn new(private: <Kem as hpke::Kem>::PrivateKey) -> Result<Self, SealError> {
         let public = <Kem as hpke::Kem>::sk_to_pk(&private).to_bytes();
         Ok(Self {
             public: public

@@ -83,7 +83,8 @@
  * - `pages <trace> [plain]` replays a pages trace through the deployment's step, the pages
  *   domain's TypeScript port (`walker/pages.ts`).
  * - `keyrings [members]` runs the keyrings check's forged and honest appends, and a `Reset`'s
- *   call, over the component's `append` (`walker/keyrings.ts`); `keyrings paged [sizes]` counts
+ *   call, over the component's `append` (`walker/keyrings.ts`); `keyrings rooms` its invite
+ *   seeds alone; `keyrings paged [sizes]` counts
  *   the index ranges each call of a paged audience spends at 1,000 and 10,000 members.
  */
 import { FenceGate } from "./walker/fence";
@@ -143,6 +144,8 @@ if (command === "scale") {
   OutcomeTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "pages" && rest[0] !== undefined) {
   PagesTrace.run(rest[0], rest[1] === "plain");
+} else if (command === "keyrings" && rest[0] === "rooms") {
+  if (!(await KeyringAppends.rooms())) process.exitCode = 1;
 } else if (command === "keyrings" && rest[0] === "paged") {
   const sizes = rest.slice(1).map(Number);
   if (!(await KeyringAppends.paged(sizes.length === 0 ? [1_000, 10_000] : sizes)))

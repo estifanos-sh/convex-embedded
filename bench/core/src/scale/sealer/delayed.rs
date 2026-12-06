@@ -500,8 +500,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "sealer: a delete delivered before the log read the deleted user's Add",
             "opened",
             (behind.exposed, far.exposed),
-            "= 0: nothing sealed under a generation the deleted user holds, and the Remove appended",
-            behind.exposed == 0 && far.exposed == 0 && behind.removed == 1 && far.removed == 1,
+            "= 1: the value sealed before the Remove was ordered, under the newest ordered generation (docs/spec/sync/keys.yaml, Added), none after it, and the Remove appended",
+            behind.exposed == 1 && far.exposed == 1 && behind.removed == 1 && far.removed == 1,
         ),
         (
             "sealer: n removals owed of users whose Add never came, their rows gone from the deployment, the turn after",

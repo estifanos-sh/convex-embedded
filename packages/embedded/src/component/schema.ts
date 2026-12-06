@@ -36,6 +36,7 @@ import type {
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type {
   Appended,
+  Invited,
   Retained,
   Sealer,
   Staged,
@@ -46,7 +47,7 @@ import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -660,6 +661,33 @@ export default defineSchema({
   })
     .index("by_keyring_and_key_and_member", ["keyring", "key", "member"])
     .index("by_keyring_and_key_and_filed_and_member", ["keyring", "key", "filed", "member"]),
+  /**
+   * An audience's invite ({@link Invited}): the digest of its `Invite` entry, its place and key,
+   * the token the application keeps, the escrow (the newest generation wrapped to the invite's
+   * recipient) and its one join: `open`, `filed` by the account and user named, `admitted` by the
+   * application's join, `joined` by its `Invited`, or `void`, a `Remove` having followed it.
+   */
+  invites: defineTable({
+    keyring: v.id("keyrings"),
+    invite: v.string(),
+    at: v.number(),
+    key: v.string(),
+    token: v.string(),
+    escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
+    state: v.union(
+      v.literal("open"),
+      v.literal("filed"),
+      v.literal("admitted"),
+      v.literal("joined"),
+      v.literal("void"),
+    ),
+    account: v.optional(v.string()),
+    user: v.optional(v.string()),
+  })
+    .index("by_token", ["token"])
+    .index("by_keyring_and_invite", ["keyring", "invite"])
+    .index("by_keyring_and_state", ["keyring", "state"])
+    .index("by_keyring_and_user_and_state", ["keyring", "user", "state"]),
   /** A sender record: a sender key a device drew for one generation, wrapped to it and signed. */
   senders: defineTable({
     keyring: v.id("keyrings"),

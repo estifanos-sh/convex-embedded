@@ -13,6 +13,7 @@ mod entropy;
 mod envelope;
 mod error;
 mod file;
+mod invite;
 mod key;
 pub mod layout;
 mod log;
@@ -29,6 +30,7 @@ pub use envelope::{
 };
 pub use error::SealError;
 pub use file::Stream;
+pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Coded, Held, Labeled, Log, Recipient, committed};
 use message::Message;

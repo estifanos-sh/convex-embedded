@@ -45,7 +45,8 @@ struct Attacked {
     unwaited: u64,
     ended: u64,
     /// Another device of the remover's account, delivered the membership row's delete before the
-    /// `Remove`: sealed then, and once a read gave it the `Remove`.
+    /// `Remove`: sealed then other than under the newest ordered generation, and under the re-key
+    /// once a read gave it the `Remove`.
     unremoved: u64,
     learned: u64,
 }
@@ -406,21 +407,19 @@ fn inflated(deployment: &Deployment) -> Value {
 }
 
 /// N3 and N15: a removal owed, unanswered, answered with an error and with an inflated head, each
-/// time sealing; then a read, the removal signed again and ordered, sealing under its generation.
+/// time sealing at once under the newest ordered generation, as a removal the deployment has not
+/// ordered holds nothing back (docs/spec/sync/keys.yaml, Added); then a read, the removal signed
+/// again and ordered, sealing under its generation.
 fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String> {
     let mut vault = vault(seed, "pending", n)?;
     let mut owing = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     owing.owe((TABLE, "pending"), "member0", (MEMBERS, "gone"), true);
-    attacked.owed = u64::from(sealed(&mut owing, "pending").is_some());
-    let owed = waits(&mut owing, "pending");
+    attacked.owed = u64::from(sealed(&mut owing, "pending") != Some(0));
 
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     device.remove((TABLE, "pending"), "member0")?;
     let appends = device.appends();
-    attacked.unanswered = u64::from(sealed(&mut device, "pending").is_some());
-    let unanswered = waits(&mut device, "pending");
-    attacked.waited += u64::from(owed) + u64::from(unanswered);
-    attacked.unwaited += u64::from(!owed) + u64::from(!unanswered);
+    attacked.unanswered = u64::from(sealed(&mut device, "pending") != Some(0));
     device.answer(
         appends
             .iter()
@@ -430,7 +429,7 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
             })
             .collect(),
     );
-    attacked.errored = u64::from(sealed(&mut device, "pending").is_some());
+    attacked.errored = u64::from(sealed(&mut device, "pending") != Some(0));
 
     vault.deployment.served(&mut device);
     let again = device.remove((TABLE, "pending"), "member0")?;
@@ -444,7 +443,7 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
             })
             .collect(),
     );
-    attacked.inflated = u64::from(sealed(&mut device, "pending").is_some());
+    attacked.inflated = u64::from(sealed(&mut device, "pending") != Some(0));
 
     vault.deployment.served(&mut device);
     let last = device.remove((TABLE, "pending"), "member0")?;
@@ -480,7 +479,7 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
     )?;
     let before = sealed(&mut observer, "pending");
     observer.deleted((TABLE, "pending"), "member0", "");
-    attacked.unremoved = u64::from(sealed(&mut observer, "pending").is_some());
+    attacked.unremoved = u64::from(sealed(&mut observer, "pending") != Some(0));
     vault.deployment.served(&mut observer);
     let member = Hex::encode(&other.root().map_err(fail)?);
     if let Some(wrap) = wraps
@@ -511,6 +510,7 @@ fn unreadable(vault: &mut Vault) -> Result<KeyringEntry, String> {
                 key: bogus.root().map_err(fail)?,
             },
             recipient: Some(bogus.public),
+            via: Vec::new(),
         },
     )
     .map_err(fail)?;
@@ -756,6 +756,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
                     key: recovery.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?);
         admitted.push(u64::from(Log::verify(&log, &Alone).is_ok()));
@@ -808,7 +809,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed by another device holding the membership delete before the Remove {}, once a read gave it {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -837,19 +838,19 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let unwaited = (sizes.0.unwaited, sizes.1.unwaited);
     let waited = [&sizes.0, &sizes.1]
         .iter()
-        .all(|at| at.waited == 3 && at.ended == 1);
+        .all(|at| at.waited == 1 && at.ended == 1);
     lines.push(super::super::gate(
         "sealer: an online sealed call before its answers",
         "refused",
         "calls",
         (10, 100),
         unwaited,
-        "= 0, and 3 waited, 1 refused once answered",
+        "= 0, and 1 waited, 1 refused once answered",
         unwaited == (0, 0) && waited,
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: online sealed calls at {label}: before the answer they need (an invitee's directory, an owed removal, an unanswered one) waited {}, refused or sealed {}; refused once the deployment answered an untrusted inviter {}",
+            "sealer: online sealed calls at {label}: before the answer they need (an invitee's directory) waited {}, refused or sealed {}; refused once the deployment answered an untrusted inviter {}",
             at.waited, at.unwaited, at.ended,
         ));
     }

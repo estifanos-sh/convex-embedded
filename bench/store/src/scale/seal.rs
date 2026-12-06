@@ -330,6 +330,7 @@ impl Account {
                     key: recovery.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?;
         let devices_held = vec![first];
@@ -371,6 +372,7 @@ impl Account {
                     key: device.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?;
         acts.entry(
@@ -439,6 +441,7 @@ impl Account {
                     key: recovery.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?;
         self.devices = vec![phone];
@@ -564,6 +567,7 @@ impl Audience {
                         key: member.root()?,
                     },
                     recipient: None,
+                    via: Vec::new(),
                 },
             )?;
         }
@@ -773,6 +777,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
                 key: joiner.root()?,
             },
             recipient: Some(joiner.public),
+            via: Vec::new(),
         },
     )?;
     acts.wrap(&root, &joiner.public, &team.key)?;
@@ -793,6 +798,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
                 key: joiner.root()?,
             },
             recipient: None,
+            via: Vec::new(),
         },
     )?;
     let bare = Log::verify(&bare, &held);
@@ -841,6 +847,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
                     key: device.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?;
     }
@@ -1220,6 +1227,7 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
                 key: stolen.key(),
             },
             recipient: None,
+            via: Vec::new(),
         },
     )?;
     refusals.push(("a thief's second recovery member", unadmitted(&thief)));
@@ -1235,6 +1243,7 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
                 key: joining.key(),
             },
             recipient: None,
+            via: Vec::new(),
         },
     )?;
     refusals.push(("a used link code's add of a device", unadmitted(&used)));
@@ -1250,6 +1259,7 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
                 key: extra,
             },
             recipient: None,
+            via: Vec::new(),
         },
     )?;
     refusals.push(("a link member added but by `Linked`", unadmitted(&added)));

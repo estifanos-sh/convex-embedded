@@ -845,6 +845,7 @@ impl Keys {
                     key: device,
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )?;
         let mut bytes = vec![encoded(&added, Entry::encode)];
@@ -1016,6 +1017,7 @@ impl Keys {
                     key: next.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
             Op::Key {
                 id: *key.id(),

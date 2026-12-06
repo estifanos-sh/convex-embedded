@@ -267,6 +267,7 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
                     key: Device::new(&entropy.draw()).map_err(fail)?.key(),
                 },
                 recipient: None,
+                via: Vec::new(),
             },
         )
         .map_err(fail)?;

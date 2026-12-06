@@ -2169,12 +2169,6 @@ impl Keys {
                 Unopened::Pending("keyring a member this device trusts admitted it to")
             });
         }
-        let removing = self.owed.values().any(|owed| {
-            owed.removed
-                && owed.table == name.0
-                && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
-                && self.names(name, &owed.user) != Some(false)
-        });
         // docs/spec/fields/sealed.yaml, Pending: a `Key` held whose recipients are not yet read
         // whole seals nothing under the generation before it.
         if !held.ring.reading.is_empty() {
@@ -2183,8 +2177,16 @@ impl Keys {
             ));
         }
         // docs/spec/sync/keys.yaml, Generation: a `Remove` the log holds past its newest `Key`
-        // waits for the generation a member's device then keys past it.
-        if removing || log.removing() || held.ring.rekeying() || self.unremoved(name, log) {
+        // waits for the generation a member's device then keys past it. A removal this device
+        // owes or holds unordered is no wait: it seals under the newest ordered generation until
+        // the deployment orders it (Added).
+        if log.removing()
+            || held
+                .ring
+                .ordered
+                .as_ref()
+                .is_some_and(|ordered| ordered.rekeys)
+        {
             return Err(wait("generation past its pending removal"));
         }
         let own = self.rings.get(&account);
@@ -2409,24 +2411,6 @@ impl Keys {
                 at,
             });
         }
-    }
-
-    /// Whether a user whose membership row of the audience `name` was delivered deleted is still
-    /// one of its log's members: its accounts not yet known, or one of them a member the log has
-    /// not removed since the delete.
-    fn unremoved(&self, name: &(String, String), log: &Log) -> bool {
-        let from = (name.0.clone(), name.1.clone(), String::new());
-        self.deleted
-            .range(from..)
-            .take_while(|((table, row, _), _)| *table == name.0 && *row == name.1)
-            .any(|(_, deleted)| {
-                deleted.accounts.as_deref().is_none_or(|accounts| {
-                    deleted.at.map_or_else(
-                        || joined(name, log, accounts),
-                        |at| pending(name, log, accounts, at),
-                    )
-                })
-            })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted: whether the member that admitted this account to `log`
@@ -3282,6 +3266,7 @@ impl Keys {
                 Op::Add {
                     member: rescue.member.clone(),
                     recipient: None,
+                    via: Vec::new(),
                 },
                 Op::Key {
                     id: *key.id(),
@@ -3665,6 +3650,7 @@ impl Keys {
                     key: member.0,
                 },
                 recipient: Some(member.1),
+                via: Vec::new(),
             }],
         )?;
         let stored: Vec<KeyringEntry> = bytes
@@ -3952,6 +3938,7 @@ impl Keys {
             ops.push(Op::Add {
                 member: member.clone(),
                 recipient: Some(*public),
+                via: Vec::new(),
             });
         }
         ops.push(Op::Key {
@@ -4514,6 +4501,7 @@ impl Keys {
                     key: *root,
                 },
                 recipient: None,
+                via: Vec::new(),
             });
         }
         let recipients: Vec<Recipient> = joined
@@ -5845,12 +5833,6 @@ fn audience_name(name: &(String, String)) -> Name {
         table: name.0.clone(),
         row: name.1.clone(),
     }
-}
-
-/// Whether the audience `name`'s `log` holds one of `accounts` as a member.
-fn joined(name: &(String, String), log: &Log, accounts: &[Digest]) -> bool {
-    let named = audience_name(name);
-    accounts.iter().any(|root| log.rooted(&named, root).is_ok())
 }
 
 /// Whether one of `accounts` is a member of the audience `name`'s `log` that it has not removed at
