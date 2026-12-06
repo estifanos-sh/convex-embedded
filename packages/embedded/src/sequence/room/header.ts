@@ -12,6 +12,9 @@ import { Reference } from "./reference";
 /** An honest end names no frame of its own era at or past this depth (`honest_bounded`). */
 export const BOUND = 1n << 62n;
 
+/** The greatest depth a 64-bit reference carries; a depth saturates here as the Rust port's does. */
+const MAXIMUM = (1n << 64n) - 1n;
+
 /** The references a header may carry, `prev` and `top`. */
 const REFERENCES = 2;
 
@@ -51,7 +54,7 @@ export class Header {
     for (const reference of this.references)
       if (Rank.eras(reference.era, this.era) === 0 && reference.depth > deepest)
         deepest = reference.depth;
-    return deepest + 1n;
+    return deepest < MAXIMUM ? deepest + 1n : MAXIMUM;
   }
 
   /** A header that refutes itself: a depth past the bound, more than two references, a reference to

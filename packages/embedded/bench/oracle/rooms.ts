@@ -103,6 +103,20 @@ export class Rooms {
     const out = new Writer();
     marks.encode(out);
     const asks = record.get("asks");
+    const takes = record.get("takes");
+    if (Array.isArray(takes)) {
+      const taken = new Marks();
+      for (const take of takes) {
+        if (!Array.isArray(take) || take.length !== 3) return false;
+        const [account, device, turn] = take;
+        if (typeof account !== "number" || typeof device !== "number" || typeof turn !== "number")
+          return false;
+        taken.take({ account, device }, turn);
+      }
+      const again = new Writer();
+      taken.encode(again);
+      if (Hex.encode(again.finish()) !== Hex.encode(bytes)) return false;
+    }
     return (
       Hex.encode(out.finish()) === Hex.encode(bytes) &&
       Array.isArray(asks) &&

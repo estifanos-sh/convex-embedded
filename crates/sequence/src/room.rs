@@ -123,13 +123,13 @@ impl Header {
     /// counting 0 (`depth_frame_only`).
     #[must_use]
     pub fn depth(&self) -> u64 {
-        1 + self
-            .references
+        self.references
             .iter()
             .filter(|reference| reference.era == self.era)
             .map(|reference| reference.depth)
             .max()
             .unwrap_or(0)
+            .saturating_add(1)
     }
 
     #[must_use]

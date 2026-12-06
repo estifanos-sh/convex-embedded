@@ -46,6 +46,7 @@
 //! scenarios, each run in both worlds.
 
 mod ends;
+mod hostile;
 mod probes;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1689,6 +1690,7 @@ fn parity(path: &str, from: u32, count: u32) -> bool {
         world.run(&history);
         lines.extend(world.parity.unwrap_or_default());
     }
+    lines.extend(hostile::parity());
     lines.push(String::new());
     let written = std::fs::write(path, lines.join("\n"));
     println!(
@@ -1850,12 +1852,15 @@ fn growth(writes: usize) -> bool {
 }
 
 /// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`,
-/// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`.
+/// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`.
 pub(super) fn command(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
     let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
     if text(0) == Some("probes") {
         return logged(&designs(text(1)), text(2));
+    }
+    if text(0) == Some("hostile") {
+        return hostile::run();
     }
     if text(0) == Some("growth") {
         return growth(usize::try_from(number(1, 100)).unwrap_or(100));
@@ -1872,5 +1877,6 @@ pub(super) fn command(args: &[String]) -> bool {
 
 /// `twin [count] [from] all`: each seed under the device's own room rule, the probes after.
 pub(super) fn seeded(from: u32, count: u32) -> bool {
-    rooms(from, count, &[Design::Product], false)
+    let hostile = hostile::run();
+    rooms(from, count, &[Design::Product], false) && hostile
 }

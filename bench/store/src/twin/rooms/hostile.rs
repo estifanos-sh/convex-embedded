@@ -1,0 +1,321 @@
+//! Frames an honest end never writes, taken by one device's room (docs/spec/sync/peers.yaml,
+//! Checked, Ranked): a reference at the greatest depth, sums at the `i64` limits in two arrival
+//! orders, a convicted author never named as `top`, and the work of repeated proofs and of a log's
+//! growth over frames that never place, each as a 1x/10x row. `twin rooms hostile`.
+
+use std::sync::atomic::Ordering;
+
+use sequence::room::{Author, Era, Header, Marks, Reference};
+use storage::room::{Effect, Frame, Room, Taken, WORK, Write};
+use value::{Hex, Writer};
+
+const CONVICTED: usize = 6;
+const SCANNED: usize = 7;
+
+const fn author(account: u32, device: u32) -> Author {
+    Author { account, device }
+}
+
+fn header(by: Author, turn: u32, references: Vec<Reference>, digest: u8) -> Header {
+    Header {
+        author: by,
+        turn,
+        anchor: 0,
+        log: [0; 32],
+        era: Era::default(),
+        body: [0; 32],
+        deletes: Vec::new(),
+        references,
+        digest: [digest; 32],
+    }
+}
+
+fn work(at: usize) -> u64 {
+    WORK.get(at)
+        .map_or(0, |counter| counter.load(Ordering::Relaxed))
+}
+
+fn depth() -> Result<(), String> {
+    let named = Reference {
+        author: author(2, 1),
+        turn: 0,
+        digest: [7; 32],
+        era: Era::default(),
+        depth: u64::MAX,
+    };
+    let frame = Frame {
+        header: header(author(1, 1), 0, vec![named], 1),
+        writes: Vec::new(),
+    };
+    match Room::new(author(3, 1)).take(&frame) {
+        Taken::Convicted => Ok(()),
+        taken => Err(format!(
+            "a reference at depth u64::MAX is {taken:?}, not Convicted"
+        )),
+    }
+}
+
+fn sums() -> Result<(), String> {
+    let frame = |account: u32, amount: i64| Frame {
+        header: header(
+            author(account, 1),
+            0,
+            Vec::new(),
+            u8::try_from(account).unwrap_or(0),
+        ),
+        writes: vec![Write {
+            unit: 0,
+            cell: 0,
+            effect: Effect::Sum(amount),
+        }],
+    };
+    let frames = [frame(1, i64::MAX), frame(2, 1), frame(3, -1)];
+    let mut shown = Vec::new();
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let mut room = Room::new(author(9, 1));
+        for at in order {
+            if let Some(frame) = frames.get(at) {
+                room.take(frame);
+            }
+        }
+        shown.push(room.render(0).sum);
+    }
+    if shown.iter().all(|sum| *sum == i64::MAX) {
+        Ok(())
+    } else {
+        Err(format!(
+            "i64::MAX, 1 and -1 render {shown:?} by arrival order, not one i64::MAX"
+        ))
+    }
+}
+
+fn tops() -> Result<(), String> {
+    let mut room = Room::new(author(3, 1));
+    let honest = header(author(2, 1), 0, Vec::new(), 2);
+    let convicted = header(author(1, 1), 0, Vec::new(), 1);
+    for header in [&convicted, &honest] {
+        room.take(&Frame {
+            header: header.clone(),
+            writes: Vec::new(),
+        });
+    }
+    let proof = Header {
+        digest: [9; 32],
+        ..convicted
+    };
+    if room.take(&Frame {
+        header: proof,
+        writes: Vec::new(),
+    }) != Taken::Convicted
+    {
+        return Err("an equivocation is not Convicted".to_owned());
+    }
+    let frame = room.write(Vec::new(), [0; 32], &mut |_| [5; 32]);
+    let named: Vec<Author> = frame
+        .header
+        .references
+        .iter()
+        .map(|reference| reference.author)
+        .collect();
+    if named == [honest.author] {
+        Ok(())
+    } else {
+        Err(format!(
+            "a write names {named:?}, not the honest author alone"
+        ))
+    }
+}
+
+/// One author's `size` chained frames taken, then one equivocation at each turn from the first:
+/// the frames the convictions visited, and the proofs.
+fn repeated(size: u32) -> Result<(u64, u64), String> {
+    let by = author(1, 1);
+    let mut source = Room::new(by);
+    let mut next = 0u32;
+    let frames: Vec<Frame> = (0..size)
+        .map(|_| {
+            source.write(Vec::new(), [0; 32], &mut |_| {
+                next += 1;
+                let mut digest = [0; 32];
+                digest[..4].copy_from_slice(&next.to_le_bytes());
+                digest
+            })
+        })
+        .collect();
+    let mut room = Room::new(author(9, 1));
+    for frame in &frames {
+        room.take(frame);
+    }
+    let before = work(CONVICTED);
+    for frame in &frames {
+        let mut header = frame.header.clone();
+        header.digest[31] ^= 1;
+        let taken = room.take(&Frame {
+            header,
+            writes: Vec::new(),
+        });
+        if taken != Taken::Convicted {
+            return Err(format!("an equivocation is {taken:?}"));
+        }
+    }
+    Ok((work(CONVICTED) - before, u64::from(size)))
+}
+
+/// `size` frames anchored past the first root's end once the audience succeeded, then `extends`
+/// log entries: the waiting frames the growth visited, and the frames still waiting.
+fn stuck(size: u32) -> Result<(u64, usize), String> {
+    let mut room = Room::new(author(9, 1));
+    room.succeed([5; 32]);
+    for account in 1..=size {
+        let mut stuck = header(author(account, 1), 0, Vec::new(), 1);
+        stuck.anchor = 1;
+        if room.take(&Frame {
+            header: stuck,
+            writes: Vec::new(),
+        }) != Taken::Waits
+        {
+            return Err("a frame anchored past its root does not wait".to_owned());
+        }
+    }
+    let mut live = header(author(size + 1, 1), 0, Vec::new(), 1);
+    live.era = Era {
+        successions: 1,
+        removals: 0,
+    };
+    live.anchor = 1;
+    live.log = [6; 32];
+    room.take(&Frame {
+        header: live,
+        writes: Vec::new(),
+    });
+    let before = work(SCANNED);
+    for at in 0..8u8 {
+        room.extend(
+            Era {
+                successions: 1,
+                removals: 0,
+            },
+            [6 + at; 32],
+        );
+    }
+    Ok((work(SCANNED) - before, room.waits()))
+}
+
+fn repeats() -> Result<(), String> {
+    let (small, large) = (50, 500);
+    let ((a, _), (b, _)) = (repeated(small)?, repeated(large)?);
+    println!(
+        "rooms hostile repeated proofs: {a} frame(s) visited at {small} proofs, {b} at {large}"
+    );
+    if b * u64::from(small) > 2 * a * u64::from(large) {
+        return Err(format!(
+            "repeated proofs visit {a} frames at {small} and {b} at {large}, growing past 2x per proof"
+        ));
+    }
+    Ok(())
+}
+
+fn waiting() -> Result<(), String> {
+    let (small, large) = (50, 500);
+    let ((a, held), (b, held_large)) = (stuck(small)?, stuck(large)?);
+    println!("rooms hostile stuck frames: {a} visit(s) at {small} waiting, {b} at {large}");
+    if held != small as usize || held_large != large as usize {
+        return Err(format!(
+            "{held} and {held_large} frames wait, not {small} and {large}"
+        ));
+    }
+    if b > 2 * a + 8 {
+        return Err(format!(
+            "log growth visits {a} waiting frames at {small} and {b} at {large}, past 2x"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> bool {
+    let mut green = true;
+    for (name, outcome) in [
+        ("depth", depth()),
+        ("sums", sums()),
+        ("tops", tops()),
+        ("repeats", repeats()),
+        ("waiting", waiting()),
+    ] {
+        println!(
+            "rooms hostile {name}: {}",
+            outcome
+                .as_ref()
+                .map_or_else(|why| format!("RED {why}"), |()| "green".to_owned())
+        );
+        green &= outcome.is_ok();
+    }
+    green
+}
+
+/// The parity lines the TypeScript port decides again: a header whose reference is at the
+/// greatest depth, and marks taken at the greatest turn.
+pub(super) fn parity() -> Vec<String> {
+    let named = Reference {
+        author: author(2, 1),
+        turn: 0,
+        digest: [7; 32],
+        era: Era::default(),
+        depth: u64::MAX,
+    };
+    let header = header(author(1, 1), 0, vec![named], 1);
+    let mut bytes = Writer::new();
+    header.encode(&mut bytes);
+    let ranks: Vec<String> = (0..3)
+        .map(|op| {
+            let rank = header.rank(op);
+            format!(
+                "[{},{},\"{}\",{},{},{},{}]",
+                rank.era.successions,
+                rank.era.removals,
+                rank.depth,
+                rank.author.account,
+                rank.author.device,
+                rank.turn,
+                rank.op
+            )
+        })
+        .collect();
+    let mut lines = vec![format!(
+        "{{\"header\":\"{}\",\"digest\":\"{}\",\"depth\":\"{}\",\"malformed\":{},\"ranks\":[{}]}}",
+        Hex::encode(&bytes.finish()),
+        Hex::encode(&header.digest),
+        header.depth(),
+        header.malformed(),
+        ranks.join(",")
+    )];
+    let takes = [(author(1, 1), u32::MAX), (author(1, 2), 0)];
+    let mut marks = Marks::default();
+    for (by, turn) in takes {
+        marks.take(by, turn);
+    }
+    let mut out = Writer::new();
+    marks.encode(&mut out);
+    let spelled: Vec<String> = takes
+        .iter()
+        .map(|(by, turn)| format!("[{},{},{turn}]", by.account, by.device))
+        .collect();
+    let asks: Vec<String> = takes
+        .iter()
+        .flat_map(|(by, turn)| [turn.saturating_sub(1), *turn].map(|at| (*by, at)))
+        .map(|(by, at)| {
+            format!(
+                "[{},{},{at},{}]",
+                by.account,
+                by.device,
+                marks.decides(by, at)
+            )
+        })
+        .collect();
+    lines.push(format!(
+        "{{\"takes\":[{}],\"marks\":\"{}\",\"asks\":[{}]}}",
+        spelled.join(","),
+        Hex::encode(&out.finish()),
+        asks.join(",")
+    ));
+    lines
+}

@@ -38,11 +38,12 @@ export class Marks {
 
   /** The render that writes the unit took in `author`'s record at `turn`, applied or refused. */
   take(author: Author, turn: number): void {
+    const next = Math.min(turn + 1, 0xffffffff);
     const at = this.#find(author);
     const held = this.#marks[at];
     if (held !== undefined && Rank.authors(held.author, author) === 0)
-      this.#marks[at] = { author, mark: Math.max(held.mark, turn + 1) };
-    else this.#marks.splice(at, 0, { author, mark: turn + 1 });
+      this.#marks[at] = { author, mark: Math.max(held.mark, next) };
+    else this.#marks.splice(at, 0, { author, mark: next });
   }
 
   /** Each mark as it travels with the unit's cells: author 8, mark 4. */

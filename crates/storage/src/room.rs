@@ -62,11 +62,12 @@ pub enum Taken {
 
 /// The work every room's paths did, which the bench reads: frames taken, lookups of the
 /// conviction and digest indexes a take made, writes placed at their cells, placed writes a
-/// landing, a verdict, a removal or a cut took out, placed writes a render walked, and fences a
-/// send burst carrying a room frame took.
+/// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
+/// burst carrying a room frame took, frames a conviction visited, and waiting frames a log's growth
+/// visited.
 #[cfg(feature = "counters")]
-pub static WORK: [std::sync::atomic::AtomicU64; 6] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+pub static WORK: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 #[cfg(feature = "counters")]
 fn count(at: usize, by: usize) {
@@ -87,6 +88,8 @@ const PLACED: usize = 2;
 const UNPLACED: usize = 3;
 const WALKED: usize = 4;
 const FENCES: usize = 5;
+const CONVICTED: usize = 6;
+const SCANNED: usize = 7;
 
 struct Held {
     header: Header,
@@ -114,7 +117,7 @@ struct Cell {
     floor: Option<Rank>,
     resets: BTreeSet<Rank>,
     sums: BTreeMap<Rank, i64>,
-    total: i64,
+    total: i128,
     authored: BTreeMap<(Author, u32, u32), (Rank, Effect)>,
 }
 
@@ -128,7 +131,7 @@ impl Cell {
             }
             Effect::Sum(amount) => {
                 self.sums.insert(rank, amount);
-                self.total = self.total.saturating_add(amount);
+                self.total += i128::from(amount);
             }
         }
     }
@@ -140,7 +143,7 @@ impl Cell {
         match effect {
             Effect::Reset => self.resets.remove(&rank),
             Effect::Sum(amount) => {
-                self.total = self.total.saturating_sub(amount);
+                self.total -= i128::from(amount);
                 self.sums.remove(&rank).is_some()
             }
         }
@@ -169,6 +172,17 @@ impl Tops {
             self.second = self.first.replace(reference);
         } else if deeper(self.second) {
             self.second = Some(reference);
+        }
+    }
+
+    /// A conviction cut `author`'s chain from `cut`: those frames are no longer named.
+    fn cut(&mut self, author: Author, cut: u32) {
+        let kept =
+            |held: Option<Reference>| held.filter(|held| held.author != author || held.turn < cut);
+        self.first = kept(self.first);
+        self.second = kept(self.second);
+        if self.first.is_none() {
+            self.first = self.second.take();
         }
     }
 
@@ -447,6 +461,9 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Forked: the author's chain is cut from the least proof's turn
     /// on, its frames there leaving every cell once.
     fn convict(&mut self, author: Author, turn: u32) {
+        if self.cut(author, turn) {
+            return;
+        }
         let cut = self
             .cuts
             .get(&author)
@@ -457,6 +474,10 @@ impl Room {
             .range((author, cut)..=(author, u32::MAX))
             .map(|(key, _)| *key)
             .collect();
+        count(CONVICTED, keys.len());
+        for tops in self.tops.values_mut() {
+            tops.cut(author, cut);
+        }
         for key in keys {
             self.unplace(key);
             if let Some(held) = self.frames.get_mut(&key) {
@@ -490,9 +511,13 @@ impl Room {
         let length = self.length();
         let ready: Vec<(u32, u32, Author, u32)> = self
             .waiting
-            .range(..(root, length.saturating_add(1), Author::default(), 0))
+            .range(
+                (root, 0, Author::default(), 0)
+                    ..(root, length.saturating_add(1), Author::default(), 0),
+            )
             .copied()
             .collect();
+        count(SCANNED, ready.len());
         for key in ready {
             self.waiting.remove(&key);
             let (_, _, author, turn) = key;
@@ -527,6 +552,7 @@ impl Room {
             let floor = source.map(|(reference, op)| reference.rank(op));
             if let Some((reference, _)) = source
                 && self.sources.insert(reference.digest)
+                && !self.cut(reference.author, reference.turn)
             {
                 self.tops
                     .entry(reference.era)
@@ -611,11 +637,12 @@ impl Room {
         let sum = standing.map_or(held.total, |rank| {
             held.sums
                 .range((Excluded(rank), Unbounded))
-                .fold(0, |sum: i64, (_, amount)| {
+                .fold(0, |sum: i128, (_, amount)| {
                     walked += 1;
-                    sum.saturating_add(*amount)
+                    sum + i128::from(*amount)
                 })
         });
+        let sum = i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX });
         count(WALKED, walked);
         Rendered {
             standing: standing.map(|rank| (rank.author, rank.turn, rank.op)),
