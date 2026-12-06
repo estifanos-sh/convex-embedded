@@ -56,6 +56,7 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Coarser).
 | `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                        |
 | `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                               |
 | `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                                        |
+| `link::room`             | one room's stream: its order, its members' links, withholding, the lease a body crosses under, heads and the witness (`docs/spec/sync/peers.yaml`, Room)                      |
 | `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                               |
 | `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                            |
 | `Reconnect`, `Silence`   | two of the three clocks                                                                                                                                                       |

@@ -8,7 +8,7 @@
 //! The order itself is `sequence::room`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 
@@ -63,11 +63,11 @@ pub enum Taken {
 /// The work every room's paths did, which the bench reads: frames taken, lookups of the
 /// conviction and digest indexes a take made, writes placed at their cells, placed writes a
 /// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
-/// burst carrying a room frame took, frames a conviction visited, and waiting frames a log's growth
-/// visited.
+/// burst carrying a room frame took, frames a conviction visited, waiting frames a log's growth
+/// visited, and placed resets a landed floor's move or a record's absorption crossed.
 #[cfg(feature = "counters")]
-pub static WORK: [std::sync::atomic::AtomicU64; 8] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+pub static WORK: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 
 #[cfg(feature = "counters")]
 fn count(at: usize, by: usize) {
@@ -90,6 +90,7 @@ const WALKED: usize = 4;
 const FENCES: usize = 5;
 const CONVICTED: usize = 6;
 const SCANNED: usize = 7;
+const FLOORED: usize = 8;
 
 struct Held {
     header: Header,
@@ -109,44 +110,23 @@ impl Held {
     }
 }
 
-/// A cell's landed floor and its placed writes: its resets and its sums in rank order with the
-/// sums' total, and each write by its author's turn, so a landing's marks take out exactly the
-/// writes they decide.
+/// A cell's landed floor and its placed writes: its resets in rank order, those whose record the
+/// record floor does not absorb apart, so a render reads the standing reset with no walk; its sums
+/// in rank order with their total; and each write by its author's turn, so a landing's marks take
+/// out exactly the writes they decide.
 #[derive(Default)]
 struct Cell {
     floor: Option<Rank>,
     resets: BTreeSet<Rank>,
+    live: BTreeSet<Rank>,
     sums: BTreeMap<Rank, i64>,
     total: i128,
     authored: BTreeMap<(Author, u32, u32), (Rank, Effect)>,
 }
 
 impl Cell {
-    fn place(&mut self, rank: Rank, effect: Effect) {
-        self.authored
-            .insert((rank.author, rank.turn, rank.op), (rank, effect));
-        match effect {
-            Effect::Reset => {
-                self.resets.insert(rank);
-            }
-            Effect::Sum(amount) => {
-                self.sums.insert(rank, amount);
-                self.total += i128::from(amount);
-            }
-        }
-    }
-
-    fn unplace(&mut self, key: (Author, u32, u32)) -> bool {
-        let Some((rank, effect)) = self.authored.remove(&key) else {
-            return false;
-        };
-        match effect {
-            Effect::Reset => self.resets.remove(&rank),
-            Effect::Sum(amount) => {
-                self.total -= i128::from(amount);
-                self.sums.remove(&rank).is_some()
-            }
-        }
+    fn below(&self, rank: Rank) -> bool {
+        self.floor.is_some_and(|floor| rank < floor)
     }
 }
 
@@ -208,6 +188,11 @@ pub struct Room {
     /// Frames anchored past the log held: by root and anchor, then author and turn.
     waiting: BTreeSet<(u32, u32, Author, u32)>,
     cells: BTreeMap<u32, Cell>,
+    /// docs/spec/sync/peers.yaml, Ranked (the record floor): each placed record's resets ranked
+    /// below their cell's landed floor; a record counted here is absorbed at every cell it resets.
+    under: BTreeMap<(Author, u32), u32>,
+    /// The cells each fold unit's placed writes touched, so its marks reach all of them.
+    touched: BTreeMap<u32, BTreeSet<u32>>,
     units: BTreeMap<u32, Marks>,
     rejected: BTreeSet<(Author, u32)>,
     removed: BTreeSet<u32>,
@@ -231,6 +216,8 @@ impl Room {
             naming: BTreeMap::new(),
             waiting: BTreeSet::new(),
             cells: BTreeMap::new(),
+            under: BTreeMap::new(),
+            touched: BTreeMap::new(),
             units: BTreeMap::new(),
             rejected: BTreeSet::new(),
             removed: BTreeSet::new(),
@@ -276,6 +263,7 @@ impl Room {
         &mut self,
         writes: Vec<Write>,
         body: [u8; 32],
+        deletes: Vec<[u8; 32]>,
         sign: &mut dyn FnMut(&Header) -> [u8; 32],
     ) -> Frame {
         let (log, era) = self.head();
@@ -288,7 +276,7 @@ impl Room {
             log,
             era,
             body,
-            deletes: Vec::new(),
+            deletes,
             references,
             digest: [0; 32],
         };
@@ -433,12 +421,139 @@ impl Room {
         let mut placed = Vec::with_capacity(held.writes.len());
         for (op, write) in held.writes.iter().enumerate() {
             if !self.decides(write.unit, key.0, key.1) {
-                placed.push((write.cell, held.rank(op), write.effect));
+                placed.push((*write, held.rank(op)));
             }
         }
         count(PLACED, placed.len());
-        for (cell, rank, effect) in placed {
-            self.cells.entry(cell).or_default().place(rank, effect);
+        for (write, rank) in placed {
+            self.put(write, rank);
+        }
+    }
+
+    fn put(&mut self, write: Write, rank: Rank) {
+        self.touched
+            .entry(write.unit)
+            .or_default()
+            .insert(write.cell);
+        let record = (rank.author, rank.turn);
+        let absorbed = self.under.contains_key(&record);
+        let cell = self.cells.entry(write.cell).or_default();
+        cell.authored
+            .insert((rank.author, rank.turn, rank.op), (rank, write.effect));
+        match write.effect {
+            Effect::Sum(amount) => {
+                cell.sums.insert(rank, amount);
+                cell.total += i128::from(amount);
+            }
+            Effect::Reset => {
+                cell.resets.insert(rank);
+                if !absorbed {
+                    cell.live.insert(rank);
+                }
+                if cell.below(rank) {
+                    self.shift(record, true);
+                }
+            }
+        }
+    }
+
+    /// Takes one placed write out of `cell`; whether it was placed.
+    fn out(&mut self, cell: u32, key: (Author, u32, u32)) -> bool {
+        let Some(held) = self.cells.get_mut(&cell) else {
+            return false;
+        };
+        let Some((rank, effect)) = held.authored.remove(&key) else {
+            return false;
+        };
+        match effect {
+            Effect::Sum(amount) => {
+                held.total -= i128::from(amount);
+                held.sums.remove(&rank);
+            }
+            Effect::Reset => {
+                held.resets.remove(&rank);
+                held.live.remove(&rank);
+                if held.below(rank) {
+                    self.shift((rank.author, rank.turn), false);
+                }
+            }
+        }
+        true
+    }
+
+    /// One of `record`'s placed resets went below its cell's floor, or came back above it or out:
+    /// a record that becomes absorbed, or stops being, moves its placed resets out of every cell's
+    /// live set, or back.
+    fn shift(&mut self, record: (Author, u32), below: bool) {
+        let held = self.under.get(&record).copied().unwrap_or(0);
+        let now = if below {
+            held.saturating_add(1)
+        } else {
+            held.saturating_sub(1)
+        };
+        if now == 0 {
+            self.under.remove(&record);
+        } else {
+            self.under.insert(record, now);
+        }
+        if (held == 0) == (now == 0) {
+            return;
+        }
+        let Some(frame) = self.frames.get(&record) else {
+            return;
+        };
+        let mut moved = 0;
+        for (op, write) in frame.writes.iter().enumerate() {
+            if write.effect != Effect::Reset {
+                continue;
+            }
+            let rank = frame.rank(op);
+            let Some(cell) = self.cells.get_mut(&write.cell) else {
+                continue;
+            };
+            if !cell
+                .authored
+                .contains_key(&(rank.author, rank.turn, rank.op))
+            {
+                continue;
+            }
+            moved += 1;
+            if now == 0 {
+                cell.live.insert(rank);
+            } else {
+                cell.live.remove(&rank);
+            }
+        }
+        count(FLOORED, moved);
+    }
+
+    /// `cell`'s landed floor moves to `floor`: each placed reset it crosses goes below it or comes
+    /// back above it.
+    fn floor(&mut self, cell: u32, floor: Option<Rank>) {
+        let held = self.cells.entry(cell).or_default();
+        let old = held.floor;
+        if old == floor {
+            return;
+        }
+        held.floor = floor;
+        let (below, low, high) = match (old, floor) {
+            (None, Some(high)) => (true, None, Some(high)),
+            (Some(high), None) => (false, None, Some(high)),
+            (Some(old), Some(new)) if old < new => (true, Some(old), Some(new)),
+            (Some(old), Some(new)) => (false, Some(new), Some(old)),
+            (None, None) => return,
+        };
+        let crossed: Vec<(Author, u32)> = held
+            .resets
+            .range((
+                low.map_or(Unbounded, Included),
+                high.map_or(Unbounded, Excluded),
+            ))
+            .map(|rank| (rank.author, rank.turn))
+            .collect();
+        count(FLOORED, crossed.len());
+        for record in crossed {
+            self.shift(record, below);
         }
     }
 
@@ -446,13 +561,14 @@ impl Room {
         let Some(held) = self.frames.get(&key) else {
             return;
         };
-        for (op, write) in held.writes.iter().enumerate() {
-            let rank = held.rank(op);
-            if self
-                .cells
-                .get_mut(&write.cell)
-                .is_some_and(|cell| cell.unplace((rank.author, rank.turn, rank.op)))
-            {
+        let writes: Vec<(u32, Rank)> = held
+            .writes
+            .iter()
+            .enumerate()
+            .map(|(op, write)| (write.cell, held.rank(op)))
+            .collect();
+        for (cell, rank) in writes {
+            if self.out(cell, (rank.author, rank.turn, rank.op)) {
                 count(UNPLACED, 1);
             }
         }
@@ -547,6 +663,7 @@ impl Room {
 
     /// One fold unit's answer, landed whole: its cells' sources, each with the op index of the
     /// write that stands, and the unit's marks, one snapshot (docs/spec/sync/peers.yaml, Ranked).
+    /// The marks take out the writes they decide at every cell the unit's placed writes touched.
     pub fn land(&mut self, unit: u32, cells: &[(u32, Option<(Reference, u32)>)], marks: Marks) {
         for (cell, source) in cells {
             let floor = source.map(|(reference, op)| reference.rank(op));
@@ -559,22 +676,25 @@ impl Room {
                     .or_default()
                     .offer(*reference);
             }
-            self.cells.entry(*cell).or_default().floor = floor;
+            self.floor(*cell, floor);
         }
-        for (cell, _) in cells {
-            let Some(held) = self.cells.get_mut(cell) else {
+        let mut reached: BTreeSet<u32> = cells.iter().map(|(cell, _)| *cell).collect();
+        reached.extend(self.touched.get(&unit).into_iter().flatten());
+        for cell in reached {
+            let Some(held) = self.cells.get(&cell) else {
                 continue;
             };
+            let mut decided = Vec::new();
             for (author, mark) in marks.iter() {
-                let decided: Vec<(Author, u32, u32)> = held
-                    .authored
-                    .range((author, 0, 0)..(author, mark, 0))
-                    .map(|(key, _)| *key)
-                    .collect();
-                count(UNPLACED, decided.len());
-                for key in decided {
-                    held.unplace(key);
-                }
+                decided.extend(
+                    held.authored
+                        .range((author, 0, 0)..(author, mark, 0))
+                        .map(|(key, _)| *key),
+                );
+            }
+            count(UNPLACED, decided.len());
+            for key in decided {
+                self.out(cell, key);
             }
         }
         self.units.insert(unit, marks);
@@ -616,24 +736,19 @@ impl Room {
 
     /// What `cell` renders over its landed content (docs/spec/sync/peers.yaml, Ranked; the record
     /// floor): its standing reset and the sums ranked above it, every placed sum where none
-    /// stands, which the cell's total holds with no walk.
+    /// stands, which the cell's total holds with no walk. A record the floor absorbs keeps no reset
+    /// in a cell's live set, so the standing reset is the greatest live one above the floor.
     #[must_use]
     pub fn render(&self, cell: u32) -> Rendered {
         let Some(held) = self.cells.get(&cell) else {
             return Rendered::default();
         };
-        let mut walked = 0;
-        // Every placed reset below the landed source is one the record floor absorbs, and none is
-        // the source (its record's render wrote the mark that took it out), so the walk starts
-        // above the floor: the bound changes no answer, only what a render walks.
         let above = held.floor.map_or(Unbounded, Excluded);
         let standing = room::stand(
-            &mut held.resets.range((above, Unbounded)).rev().copied(),
-            &mut |rank| {
-                walked += 1;
-                self.absorbed(rank.author, rank.turn)
-            },
+            &mut held.live.range((above, Unbounded)).rev().copied(),
+            &mut |_| false,
         );
+        let mut walked = usize::from(standing.is_some());
         let sum = standing.map_or(held.total, |rank| {
             held.sums
                 .range((Excluded(rank), Unbounded))
@@ -653,18 +768,7 @@ impl Room {
     /// The record floor: a placed record some cell's source outranks at a cell it resets, that
     /// cell's unit leaving it undecided, is absorbed at every cell it resets.
     fn absorbed(&self, author: Author, turn: u32) -> bool {
-        let Some(held) = self.frames.get(&(author, turn)) else {
-            return false;
-        };
-        held.writes.iter().enumerate().any(|(op, write)| {
-            write.effect == Effect::Reset
-                && !self.decides(write.unit, author, turn)
-                && self
-                    .cells
-                    .get(&write.cell)
-                    .and_then(|cell| cell.floor)
-                    .is_some_and(|floor| held.rank(op) < floor)
-        })
+        self.under.contains_key(&(author, turn))
     }
 
     /// `cell`'s placed resets from the greatest rank down, each with whether the record floor
@@ -676,6 +780,80 @@ impl Room {
             .into_iter()
             .flat_map(|held| held.resets.iter().rev())
             .map(|rank| (*rank, self.absorbed(rank.author, rank.turn)))
+            .collect()
+    }
+
+    /// Each author this end holds a frame of and the turn past the greatest it holds, a room
+    /// stream's `hello` (docs/spec/sync/peers.yaml, Link).
+    #[must_use]
+    pub fn vector(&self) -> Vec<(Author, u32)> {
+        let mut vector = Vec::new();
+        let mut from = Some((Author::default(), 0));
+        while let Some(start) = from {
+            let Some(((author, _), _)) = self.frames.range(start..).next() else {
+                break;
+            };
+            let author = *author;
+            if let Some(((_, turn), _)) = self
+                .frames
+                .range((author, 0)..=(author, u32::MAX))
+                .next_back()
+            {
+                vector.push((author, turn.saturating_add(1)));
+            }
+            from = Self::after(author).map(|next| (next, 0));
+        }
+        vector
+    }
+
+    const fn after(author: Author) -> Option<Author> {
+        if author.device < u32::MAX {
+            Some(Author {
+                account: author.account,
+                device: author.device + 1,
+            })
+        } else if author.account < u32::MAX {
+            Some(Author {
+                account: author.account + 1,
+                device: 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// The frames past `held`, a far end's vector, that this end may relay: every author's.
+    #[must_use]
+    pub fn lacks(&self, held: &BTreeMap<Author, u32>) -> Vec<Frame> {
+        let mut lacked = Vec::new();
+        for (author, _) in self.vector() {
+            lacked.extend(self.chain(author, held.get(&author).copied().unwrap_or(0)));
+        }
+        lacked
+    }
+
+    /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none
+    /// its author's `rejected` or an ordered `Remove` decided, and none anchored past the log it
+    /// holds or on a log whose digest there is not the frame's (docs/spec/sync/peers.yaml, Room,
+    /// Projected).
+    #[must_use]
+    pub fn chain(&self, author: Author, from: u32) -> Vec<Frame> {
+        if self.removed.contains(&author.account) {
+            return Vec::new();
+        }
+        self.frames
+            .range((author, from)..=(author, u32::MAX))
+            .filter(|((author, turn), held)| {
+                !self.cut(*author, *turn)
+                    && !self.rejected.contains(&(*author, *turn))
+                    && self
+                        .entry(&held.header)
+                        .is_some_and(|(log, _)| log == held.header.log)
+            })
+            .map(|(_, held)| Frame {
+                header: held.header.clone(),
+                writes: held.writes.clone(),
+            })
             .collect()
     }
 

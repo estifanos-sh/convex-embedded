@@ -311,6 +311,13 @@ export interface PeersRoute {
   link?: number;
   leaving: boolean;
   held: number;
+  heard: number;
+}
+export interface PeersRemoval {
+  table: string;
+  row: string;
+  account: number;
+  holders: number;
 }
 export interface PeersFrames {
   frames: number;
@@ -345,6 +352,7 @@ export interface PeersReport {
   strangers: PeersLink[];
   routes: PeersRoute[];
   frames?: PeersFrames;
+  removals: PeersRemoval[];
 }
 export interface KeysDevice {
   key: Uint8Array;
@@ -1502,8 +1510,17 @@ function readPeersRoute(input: Reader): PeersRoute {
   const $link = input.bool() ? input.u32() : undefined;
   const $leaving = input.bool();
   const $held = input.i64();
-  const result: PeersRoute = { author: $author, leaving: $leaving, held: $held };
+  const $heard = input.i64();
+  const result: PeersRoute = { author: $author, leaving: $leaving, held: $held, heard: $heard };
   if ($link !== undefined) result.link = $link;
+  return result;
+}
+function readPeersRemoval(input: Reader): PeersRemoval {
+  const $table = input.str();
+  const $row = input.str();
+  const $account = input.u32();
+  const $holders = input.u32();
+  const result: PeersRemoval = { table: $table, row: $row, account: $account, holders: $holders };
   return result;
 }
 function readPeersFrames(input: Reader): PeersFrames {
@@ -1559,6 +1576,7 @@ function readPeersReport(input: Reader): PeersReport {
   const $strangers = input.list(() => readPeersLink(input));
   const $routes = input.list(() => readPeersRoute(input));
   const $frames = input.bool() ? readPeersFrames(input) : undefined;
+  const $removals = input.list(() => readPeersRemoval(input));
   const result: PeersReport = {
     open: $open,
     endpoint: $endpoint,
@@ -1567,6 +1585,7 @@ function readPeersReport(input: Reader): PeersReport {
     members: $members,
     strangers: $strangers,
     routes: $routes,
+    removals: $removals,
   };
   if ($key !== undefined) result.key = $key;
   if ($index !== undefined) result.index = $index;

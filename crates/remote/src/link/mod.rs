@@ -25,6 +25,7 @@
 //!   naming it are dropped and its frames and records are taken from no one.
 
 pub mod fingers;
+pub mod room;
 mod tree;
 pub mod wire;
 

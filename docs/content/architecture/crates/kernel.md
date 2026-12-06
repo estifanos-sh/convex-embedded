@@ -72,6 +72,7 @@ so the tree's shape is a function of its contents.
 | `Sealer`                | sealed fields: the partition's keyrings, verified once; a call's sealed arguments sealed, an answer's opened     |
 | `Slot`                  | the device's key, kept in the host's secret slot for the deployment's principal                                  |
 | `Peers`, `Session`      | the device's session members and the book, and the link machine over the store's session                         |
+| `Rooms`                 | the device's rooms, seated from the verified logs, framing each record's projection at its commit                |
 
 ## A mutation
 

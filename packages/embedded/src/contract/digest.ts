@@ -201,6 +201,17 @@ export const DIGEST_DECLARATION = {
     about:
       "An account's place in a device's witness order: the device's secret and the account's root.",
   },
+  roomFrame: {
+    path: "sync/room-frame",
+    hash: "sha256",
+    about:
+      "What a device key signs for each room frame it authors: the room and the frame's header.",
+  },
+  roomBody: {
+    path: "sync/room-body",
+    hash: "sha256",
+    about: "A room frame's body: the room and the frame's writes.",
+  },
 
   sealKey: {
     path: "seal/key",

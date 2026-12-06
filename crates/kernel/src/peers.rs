@@ -18,6 +18,7 @@ use value::Time;
 use crate::client::Client;
 use crate::hold::Hold;
 use crate::outbox::Outbox;
+use crate::rooms::Rooms;
 use crate::session::Session;
 use crate::slot::Slot;
 use crate::watches::Watches;
@@ -77,6 +78,10 @@ pub(crate) struct Peers {
     /// the link to it last went down, none since it came up.
     relayed: bool,
     down: Option<String>,
+    /// docs/spec/sync/peers.yaml, Room: the device's rooms, and the device key and keyring moves
+    /// they were last seated at.
+    pub(crate) rooms: Rooms,
+    seated: Option<([u8; 32], u64)>,
 }
 
 impl Peers {
@@ -436,6 +441,7 @@ impl Peers {
             }
         }
         self.stand(store, slot, runtime, outbox)?;
+        self.seat(store, slot, outbox);
         if let Some(session) = &mut self.session {
             session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint
@@ -460,6 +466,24 @@ impl Peers {
             });
         }
         Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the rooms the verified logs seat the slot's key in, read
+    /// again only when the key or a keyring moved.
+    fn seat(&mut self, store: &EmbeddedStore, slot: &Slot, outbox: &Outbox) {
+        let held = slot
+            .listed()
+            .map(|(_, key, _)| *key)
+            .zip(slot.seed(store).map(|seed| *seed.bytes()));
+        let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
+        if self.seated == at {
+            return;
+        }
+        self.seated = at;
+        match held {
+            Some((key, secret)) => self.rooms.stand(outbox.sealer.seated(&key), &key, &secret),
+            None => self.rooms.stand(Vec::new(), &[0; 32], &[0; 32]),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each wanted member as
@@ -523,6 +547,7 @@ impl Peers {
             strangers,
             routes: self.session.as_ref().map_or_default(Session::routes),
             frames: self.session.as_ref().map(Session::frames),
+            removals: self.rooms.removals(),
         })
     }
 

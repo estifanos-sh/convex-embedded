@@ -23,8 +23,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use remote::link::room::{Lease, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
-use storage::room::{self as rooms, Effect, Room, Write};
+use storage::room::{self as rooms, Effect, Write};
 use value::{Hex, Writer};
 
 use super::{Act, Answer, CELLS, Content, Frame, ROWS, Record, Ref, row};
@@ -577,10 +578,20 @@ impl End for Rev6 {
     }
 }
 
-/// The device's own room rule over the world's frames and answers: a harness room author is a
-/// device's place among the world's (`rooms::author`), its account the device's principal.
+/// The world delivers every body: each end takes what it was handed.
+struct Delivered;
+
+impl Lease for Delivered {
+    fn covers(&self, _: u32, _: &rooms::Frame) -> bool {
+        true
+    }
+}
+
+/// The device's own room stream over the world's frames and answers, its links the world's: a
+/// harness room author is a device's place among the world's (`rooms::author`), its account the
+/// device's principal.
 pub(super) struct Product {
-    room: Room,
+    room: Stream,
     principals: Vec<u32>,
     records: BTreeMap<(Author, u32), Record>,
     landed: BTreeMap<usize, Content>,
@@ -593,7 +604,13 @@ impl Product {
     fn new(author: u32, principals: &[u32]) -> Self {
         let principals = principals.to_vec();
         Self {
-            room: Room::new(Self::author(&principals, author)),
+            room: Stream::new(
+                [0; 32],
+                [0; 32],
+                Self::author(&principals, author),
+                &[0; 32],
+                &[],
+            ),
             principals,
             records: BTreeMap::new(),
             landed: BTreeMap::new(),
@@ -683,7 +700,7 @@ impl End for Product {
         let digest = Self::digest(Frame::digest(record.id));
         let written = self
             .room
-            .write(Self::writes(record), digest, &mut |_| digest);
+            .write(Self::writes(record), digest, &mut |_| digest, &Delivered);
         let header = &written.header;
         self.records
             .insert((header.author, header.turn), record.clone());
@@ -719,26 +736,33 @@ impl End for Product {
         self.records
             .insert((header.author, header.turn), frame.record.clone());
         self.taken.push(header.clone());
-        self.room.take(&rooms::Frame {
-            header,
-            writes: Self::writes(&frame.record),
-        });
+        self.room.take(
+            None,
+            &rooms::Frame {
+                header,
+                writes: Self::writes(&frame.record),
+            },
+            &Delivered,
+        );
     }
 
     fn send(&mut self, frame: &Frame) {
         self.room
+            .order()
             .send(Self::author(&self.principals, frame.author), frame.turn);
     }
 
     fn land(&mut self, answer: &Answer<'_>) {
-        while self.room.successions() < answer.successions {
-            let successions = self.room.successions() + 1;
-            self.room.succeed(Self::digest(super::log(successions, 0)));
+        while self.room.room().successions() < answer.successions {
+            let successions = self.room.room().successions() + 1;
+            self.room
+                .order()
+                .succeed(Self::digest(super::log(successions, 0)));
         }
-        while self.room.length() < answer.removals {
-            let removals = self.room.length() + 1;
-            let successions = self.room.successions();
-            self.room.extend(
+        while self.room.room().length() < answer.removals {
+            let removals = self.room.room().length() + 1;
+            let successions = self.room.room().successions();
+            self.room.order().extend(
                 Era {
                     successions,
                     removals,
@@ -747,11 +771,12 @@ impl End for Product {
             );
         }
         for principal in &answer.removed {
-            self.room.remove(*principal);
+            self.room.order().remove(*principal);
         }
         for commit in answer.commits.iter().filter(|commit| commit.refused) {
             if let Some(frame) = &commit.header {
                 self.room
+                    .order()
                     .reject(Self::author(&self.principals, frame.author), frame.turn);
             }
         }
@@ -776,6 +801,7 @@ impl End for Product {
             .collect();
         self.marked.push(marks.clone());
         self.room
+            .order()
             .land(u32::try_from(answer.row).unwrap_or(0), &cells, marks);
     }
 
@@ -789,18 +815,20 @@ impl End for Product {
             .find(|(_, held)| held.id == record)
             .map(|(key, _)| *key);
         if let Some((author, turn)) = written {
-            self.room.reject(author, turn);
+            self.room.order().reject(author, turn);
         }
     }
 
     fn reopen(&mut self) {}
 
     fn restore(&mut self, author: u32) {
-        self.room.restore(Self::author(&self.principals, author));
+        self.room
+            .order()
+            .restore(Self::author(&self.principals, author));
     }
 
     fn render(&self, cell: usize) -> Content {
-        let rendered = self.room.render(u32::try_from(cell).unwrap_or(0));
+        let rendered = self.room.room().render(u32::try_from(cell).unwrap_or(0));
         let standing = rendered.standing.and_then(|(author, turn, op)| {
             self.records
                 .get(&(author, turn))
@@ -816,11 +844,15 @@ impl End for Product {
     }
 
     fn waits(&self) -> usize {
-        self.room.waits()
+        self.room.room().waits()
     }
 
     fn convicted(&self) -> Vec<u32> {
-        self.room.convicted().map(|author| author.device).collect()
+        self.room
+            .room()
+            .convicted()
+            .map(|author| author.device)
+            .collect()
     }
 
     fn parity(&mut self, out: &mut Vec<String>) {
@@ -860,7 +892,7 @@ impl End for Product {
             ));
         }
         for cell in 0..CELLS {
-            let resets = self.room.resets(u32::try_from(cell).unwrap_or(0));
+            let resets = self.room.room().resets(u32::try_from(cell).unwrap_or(0));
             if resets.is_empty() {
                 continue;
             }
@@ -883,6 +915,7 @@ impl End for Product {
 
     fn blamed(&self) -> Vec<u32> {
         self.room
+            .room()
             .deepest()
             .map(|author| author.device)
             .into_iter()

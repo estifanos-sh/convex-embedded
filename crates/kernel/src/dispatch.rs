@@ -408,6 +408,25 @@ impl Core {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: the record `mutation` committed, and each room it wrote
+    /// rows of frames it in this commit.
+    fn framed(&mut self, mutation: &str) {
+        match self.store.remote().envelope().push(mutation) {
+            Ok(Some(push)) => {
+                let (store, sealer) = (&self.store, &self.outbox.sealer);
+                self.peers
+                    .rooms
+                    .committed(&push, &|audience, table, row, value| {
+                        sealer.ours(store, audience, table, row, value)
+                    });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
+    }
+
     fn landed(&mut self, commit: &Commit) -> u64 {
         self.outbox.sealer.committed(
             &self.store,
@@ -416,6 +435,9 @@ impl Core {
             &commit.removed,
             &commit.moved,
         );
+        if let Some(mutation) = commit.pushed.as_deref() {
+            self.framed(mutation);
+        }
         if commit.scheduled {
             self.schedule.stale();
         }

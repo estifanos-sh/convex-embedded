@@ -11,6 +11,7 @@ mod tips;
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{Failure, KeysRing};
+use remote::link::room;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
@@ -615,6 +616,18 @@ fn settled(owed: &Owed) -> Settled {
         owed.user.clone(),
         owed.push,
     )
+}
+
+/// docs/spec/sync/peers.yaml, Room: an audience this device trusts whose verified log admits its
+/// account, as the logs it verified alone name it: its root, this device's room author, each
+/// member account with the devices its verified log names, and the accounts a membership delete
+/// this device holds removed.
+pub(crate) struct Seated {
+    pub(crate) audience: (String, String),
+    pub(crate) root: Digest,
+    pub(crate) me: room::Author,
+    pub(crate) members: Vec<room::Member>,
+    pub(crate) withheld: Vec<u32>,
 }
 
 /// The hosted id of an audience row as this device holds it, the store's or, with none, itself.
@@ -1247,6 +1260,85 @@ impl Keys {
                 None => self.unkept.sent.push(unsent),
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: each room of this device `device`, read from the logs it
+    /// verified alone and never from a directory row. A room author is the place, from 1, of the
+    /// audience-log entry that admitted the account and of the account-log entry that made the
+    /// device its own.
+    pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Vec::new();
+        };
+        let mut rooms = Vec::new();
+        for (name, held) in &self.audiences {
+            let (Some(log), Some(root)) = (held.ring.log.as_ref(), held.ring.root()) else {
+                continue;
+            };
+            if !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
+                continue;
+            }
+            let mut me = None;
+            let mut places = BTreeMap::new();
+            let mut members = Vec::new();
+            for member in log.members().filter(|member| member.kind == Kind::Account) {
+                let (Some((_, at)), Some(account)) = (
+                    log.admitted(&member.key),
+                    self.holdings.accounts.get(&member.key),
+                ) else {
+                    continue;
+                };
+                let Some(admitted) = log.digests().get(usize::try_from(at).unwrap_or(usize::MAX))
+                else {
+                    continue;
+                };
+                let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
+                places.insert(member.key, place);
+                let mut devices = Vec::new();
+                for device_member in account.members() {
+                    if device_member.kind != Kind::Device {
+                        continue;
+                    }
+                    let Some(seated) = account.seated(&device_member.key) else {
+                        continue;
+                    };
+                    let author = room::Author {
+                        account: place,
+                        device: u32::try_from(seated.saturating_add(1)).unwrap_or(u32::MAX),
+                    };
+                    if device_member.key == *device {
+                        me = Some(author);
+                    }
+                    devices.push(room::Device {
+                        key: device_member.key,
+                        author,
+                    });
+                }
+                members.push(room::Member {
+                    root: member.key,
+                    admitted: *admitted,
+                    devices,
+                });
+            }
+            let Some(me) = me else {
+                continue;
+            };
+            let withheld = self
+                .deleted
+                .iter()
+                .filter(|((table, row, _), _)| *table == name.0 && *row == name.1)
+                .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
+                .filter_map(|account| places.get(account).copied())
+                .collect();
+            rooms.push(Seated {
+                audience: name.clone(),
+                root,
+                me,
+                members,
+                withheld,
+            });
+        }
+        rooms
     }
 
     pub(crate) fn partition(&self) -> &str {

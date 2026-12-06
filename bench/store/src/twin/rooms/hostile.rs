@@ -1,7 +1,8 @@
 //! Frames an honest end never writes, taken by one device's room (docs/spec/sync/peers.yaml,
 //! Checked, Ranked): a reference at the greatest depth, sums at the `i64` limits in two arrival
 //! orders, a convicted author never named as `top`, and the work of repeated proofs and of a log's
-//! growth over frames that never place, each as a 1x/10x row. `twin rooms hostile`.
+//! growth over frames that never place, and of a render over resets the record floor absorbs at
+//! another cell or over a record of many writes, each as a 1x/10x row. `twin rooms hostile`.
 
 use std::sync::atomic::Ordering;
 
@@ -9,6 +10,8 @@ use sequence::room::{Author, Era, Header, Marks, Reference};
 use storage::room::{Effect, Frame, Room, Taken, WORK, Write};
 use value::{Hex, Writer};
 
+const WALKED: usize = 4;
+const FLOORED: usize = 8;
 const CONVICTED: usize = 6;
 const SCANNED: usize = 7;
 
@@ -110,7 +113,7 @@ fn tops() -> Result<(), String> {
     {
         return Err("an equivocation is not Convicted".to_owned());
     }
-    let frame = room.write(Vec::new(), [0; 32], &mut |_| [5; 32]);
+    let frame = room.write(Vec::new(), [0; 32], Vec::new(), &mut |_| [5; 32]);
     let named: Vec<Author> = frame
         .header
         .references
@@ -134,7 +137,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
     let mut next = 0u32;
     let frames: Vec<Frame> = (0..size)
         .map(|_| {
-            source.write(Vec::new(), [0; 32], &mut |_| {
+            source.write(Vec::new(), [0; 32], Vec::new(), &mut |_| {
                 next += 1;
                 let mut digest = [0; 32];
                 digest[..4].copy_from_slice(&next.to_le_bytes());
@@ -232,6 +235,98 @@ fn waiting() -> Result<(), String> {
     Ok(())
 }
 
+/// `size` records, each resetting cell 0 (unit 0) and cell 1 (unit 1), then unit 1's answer
+/// whose source at cell 1 outranks them all, so the record floor absorbs every one: the placed
+/// writes a render of cell 0 walked, a render.
+fn buried(size: u32) -> (u64, u64) {
+    let mut room = Room::new(author(9, 1));
+    for account in 1..=size {
+        room.take(&Frame {
+            header: header(author(account, 1), 0, Vec::new(), 1),
+            writes: vec![
+                Write {
+                    unit: 0,
+                    cell: 0,
+                    effect: Effect::Reset,
+                },
+                Write {
+                    unit: 1,
+                    cell: 1,
+                    effect: Effect::Reset,
+                },
+            ],
+        });
+    }
+    let source = Reference {
+        author: author(size + 1, 1),
+        turn: 0,
+        digest: [3; 32],
+        era: Era::default(),
+        depth: 2,
+    };
+    let floored = work(FLOORED);
+    room.land(1, &[(1, Some((source, 0)))], Marks::default());
+    let floored = work(FLOORED) - floored;
+    let before = work(WALKED);
+    for _ in 0..10 {
+        std::hint::black_box(room.render(0));
+    }
+    ((work(WALKED) - before) / 10, floored)
+}
+
+/// One record resetting cell 0 (unit 0) and `size` cells of unit 1, none absorbed: the placed
+/// writes a render of cell 0 walked or looked at, a render.
+fn wide(size: u32) -> u64 {
+    let mut room = Room::new(author(9, 1));
+    let mut writes = vec![Write {
+        unit: 0,
+        cell: 0,
+        effect: Effect::Reset,
+    }];
+    writes.extend((1..=size).map(|cell| Write {
+        unit: 1,
+        cell,
+        effect: Effect::Reset,
+    }));
+    room.take(&Frame {
+        header: header(author(1, 1), 0, Vec::new(), 1),
+        writes,
+    });
+    let before = work(WALKED);
+    for _ in 0..10 {
+        std::hint::black_box(room.render(0));
+    }
+    (work(WALKED) - before) / 10
+}
+
+fn absorbed() -> Result<(), String> {
+    let (small, large) = (50, 500);
+    let ((a, landed_a), (b, landed_b)) = (buried(small), buried(large));
+    println!(
+        "rooms hostile absorbed elsewhere: {a} write(s) walked a render at {small} absorbed records, {b} at {large}; the landing that absorbed them crossed {landed_a} and {landed_b} resets"
+    );
+    if b > 2 * a + 2 {
+        return Err(format!(
+            "a render walks {a} absorbed resets at {small} and {b} at {large}, past 2x"
+        ));
+    }
+    Ok(())
+}
+
+fn scanned() -> Result<(), String> {
+    let (small, large) = (50, 500);
+    let (a, b) = (wide(small), wide(large));
+    println!(
+        "rooms hostile wide record: {a} write(s) walked a render at {small} cells, {b} at {large}"
+    );
+    if b > 2 * a + 2 {
+        return Err(format!(
+            "a render looks at {a} writes of a {small}-cell record and {b} of a {large}-cell one, past 2x"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> bool {
     let mut green = true;
     for (name, outcome) in [
@@ -240,6 +335,8 @@ pub(super) fn run() -> bool {
         ("tops", tops()),
         ("repeats", repeats()),
         ("waiting", waiting()),
+        ("absorbed", absorbed()),
+        ("scanned", scanned()),
     ] {
         println!(
             "rooms hostile {name}: {}",

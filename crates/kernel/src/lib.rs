@@ -31,6 +31,7 @@ mod peers;
 mod reads;
 mod replication;
 mod report;
+mod rooms;
 mod schedule;
 mod scope;
 mod sealer;

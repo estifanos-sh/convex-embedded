@@ -48,6 +48,7 @@
 mod ends;
 mod hostile;
 mod probes;
+mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -1852,7 +1853,8 @@ fn growth(writes: usize) -> bool {
 }
 
 /// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`,
-/// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`.
+/// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`,
+/// `twin rooms session`.
 pub(super) fn command(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
     let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
@@ -1861,6 +1863,9 @@ pub(super) fn command(args: &[String]) -> bool {
     }
     if text(0) == Some("hostile") {
         return hostile::run();
+    }
+    if text(0) == Some("session") {
+        return session::run();
     }
     if text(0) == Some("growth") {
         return growth(usize::try_from(number(1, 100)).unwrap_or(100));
@@ -1878,5 +1883,6 @@ pub(super) fn command(args: &[String]) -> bool {
 /// `twin [count] [from] all`: each seed under the device's own room rule, the probes after.
 pub(super) fn seeded(from: u32, count: u32) -> bool {
     let hostile = hostile::run();
-    rooms(from, count, &[Design::Product], false) && hostile
+    let session = session::run();
+    rooms(from, count, &[Design::Product], false) && hostile && session
 }

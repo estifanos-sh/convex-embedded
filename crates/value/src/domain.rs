@@ -91,6 +91,10 @@ impl Domain {
     pub const ROOM_WEIGHT: Self = Self::new(b"convex-embedded/sync/room-weight\0");
     /// An account's place in a device's witness order: the device's secret and the account's root.
     pub const ROOM_WITNESS: Self = Self::new(b"convex-embedded/sync/room-witness\0");
+    /// What a device key signs for each room frame it authors: the room and the frame's header.
+    pub const ROOM_FRAME: Self = Self::new(b"convex-embedded/sync/room-frame\0");
+    /// A room frame's body: the room and the frame's writes.
+    pub const ROOM_BODY: Self = Self::new(b"convex-embedded/sync/room-body\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -152,6 +156,8 @@ impl Domain {
         ("ROOM_RING", Self::ROOM_RING),
         ("ROOM_WEIGHT", Self::ROOM_WEIGHT),
         ("ROOM_WITNESS", Self::ROOM_WITNESS),
+        ("ROOM_FRAME", Self::ROOM_FRAME),
+        ("ROOM_BODY", Self::ROOM_BODY),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),

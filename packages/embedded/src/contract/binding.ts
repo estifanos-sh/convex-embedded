@@ -356,9 +356,12 @@ export const BINDING_DECLARATION = {
     // that holds it. A link: its id, whether this end dialed it, and its life's state
     // (\`endpoint::peer::State\`). A member: its key, author index and home relay, how many of the
     // book's addresses of it are IPv4 and IPv6 (never the addresses), and its link. A route: the
-    // link an author's frames come over, \`leaving\` while its \`left\` is not yet in, and the
-    // counter of its last frame held. The frames: the link machine's counts, the frames waiting on
-    // a barrier, and this member's records held back from the deployment.
+    // link an author's frames come over, \`leaving\` while its \`left\` is not yet in, the
+    // counter of its last frame held and the greatest a head or \`hello\` named. A removal: a
+    // membership delete pending at this device, its audience row, the room account it removes and
+    // how many of the room's member devices' frames show they hold it. The frames: the link
+    // machine's counts, the frames waiting on a barrier, and this member's records held back from
+    // the deployment.
     PeersLink: { fields: { link: "u32", key: "bytes", dialed: "bool", state: "str" } },
     PeersMember: {
       fields: {
@@ -370,7 +373,10 @@ export const BINDING_DECLARATION = {
         link: "PeersLink?",
       },
     },
-    PeersRoute: { fields: { author: "u32", link: "u32?", leaving: "bool", held: "i64" } },
+    PeersRoute: {
+      fields: { author: "u32", link: "u32?", leaving: "bool", held: "i64", heard: "i64" },
+    },
+    PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
     PeersFrames: {
       fields: {
         frames: "i64",
@@ -395,7 +401,8 @@ export const BINDING_DECLARATION = {
     // Where the session and the endpoint stand: \`open\` while a handle is, the endpoint's state
     // and this device's key, author index and home relay, the relay's state (\`relayed\` once its
     // handshake completed, \`down\` the reason it last went down, none since), the members wanted,
-    // the links to no member, the routes and the frames, none while no session runs.
+    // the links to no member, the routes and the frames, none while no session runs, and the
+    // removals pending in the device's rooms.
     PeersReport: {
       fields: {
         open: "bool",
@@ -411,6 +418,7 @@ export const BINDING_DECLARATION = {
         strangers: "PeersLink[]",
         routes: "PeersRoute[]",
         frames: "PeersFrames?",
+        removals: "PeersRemoval[]",
       },
     },
     // The \`keys\` report (docs/spec/sync/keys.yaml, Observed), never a code: the device's state

@@ -100,6 +100,10 @@ export class Domain {
   static readonly ROOM_WEIGHT = new Domain("convex-embedded/sync/room-weight");
   /** An account's place in a device's witness order: the device's secret and the account's root. */
   static readonly ROOM_WITNESS = new Domain("convex-embedded/sync/room-witness");
+  /** What a device key signs for each room frame it authors: the room and the frame's header. */
+  static readonly ROOM_FRAME = new Domain("convex-embedded/sync/room-frame");
+  /** A room frame's body: the room and the frame's writes. */
+  static readonly ROOM_BODY = new Domain("convex-embedded/sync/room-body");
   /** A sealing key's id, which commits to its secret. */
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
@@ -161,6 +165,8 @@ export class Domain {
     ["ROOM_RING", Domain.ROOM_RING],
     ["ROOM_WEIGHT", Domain.ROOM_WEIGHT],
     ["ROOM_WITNESS", Domain.ROOM_WITNESS],
+    ["ROOM_FRAME", Domain.ROOM_FRAME],
+    ["ROOM_BODY", Domain.ROOM_BODY],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],

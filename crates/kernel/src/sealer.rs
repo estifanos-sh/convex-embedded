@@ -21,7 +21,7 @@ pub(crate) use files::{Opening, Unread};
 pub use keys::Bench;
 pub use keys::Share;
 use keys::{Keys, Unopened};
-pub(crate) use keys::{Listed, Moved, Read, Status, Wanted};
+pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Wanted};
 
 /// The share a host presents nothing through: an invite's link goes nowhere until the host's own
 /// share sheet takes it (docs/spec/sync/keys.yaml, Invited).
@@ -1197,6 +1197,44 @@ impl Sealer {
         let name = self.audience_of(store, audience);
         let online = self.online;
         self.moving(|keys| keys.invite(entropy, name, url, online))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the rooms of this device `device`, from the logs its keys
+    /// verified.
+    pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
+        self.keys
+            .as_ref()
+            .map_or_default(|keys| keys.seated(device))
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: whether the row `row` of `table`, as `value` holds
+    /// it, is the audience row `audience` or one whose audience field names it.
+    pub(crate) fn ours(
+        &self,
+        store: &EmbeddedStore,
+        audience: &(String, String),
+        table: &str,
+        row: &str,
+        value: Option<&Value>,
+    ) -> bool {
+        if table == audience.0 && hosted(store, table, row).as_deref() == Some(audience.1.as_str())
+        {
+            return true;
+        }
+        let Some(Value::Object(object)) = value else {
+            return false;
+        };
+        self.fields.get(table).into_iter().flatten().any(|field| {
+            field.table == audience.0
+                && object
+                    .get(&field.audience)
+                    .and_then(|named| match named {
+                        Value::String(id) => hosted(store, &field.table, id),
+                        _ => None,
+                    })
+                    .as_deref()
+                    == Some(audience.1.as_str())
+        })
     }
 
     /// The audience table and hosted row the id `id` names: a row of a table a membership table

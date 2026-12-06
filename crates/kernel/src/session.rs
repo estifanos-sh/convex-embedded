@@ -137,6 +137,7 @@ impl Session {
                 link: route.link,
                 leaving: route.leaving,
                 held: i64::try_from(route.held).unwrap_or(i64::MAX),
+                heard: i64::try_from(route.held).unwrap_or(i64::MAX),
             })
             .collect()
     }

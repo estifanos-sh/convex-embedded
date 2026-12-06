@@ -1483,6 +1483,17 @@ impl Log {
         self.tenure.keys()
     }
 
+    /// The place of the entry that made `device` this account's device in its current tenure,
+    /// none once removed: its room author's device place (docs/spec/sync/peers.yaml, Room).
+    #[must_use]
+    pub fn seated(&self, device: &[u8; 32]) -> Option<u64> {
+        self.tenure
+            .get(device)?
+            .last()
+            .filter(|span| span.1 == u64::MAX)
+            .map(|span| span.0)
+    }
+
     /// The place of this audience's last `Remove` of `member`.
     #[must_use]
     pub fn removed(&self, member: &Digest) -> Option<u64> {
