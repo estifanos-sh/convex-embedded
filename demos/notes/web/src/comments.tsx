@@ -6,7 +6,8 @@ import type { Id } from "~convex/_generated/dataModel";
 import { principal } from "~convex/lib/access";
 
 import { Icon } from "./icon";
-import { ago, Avatar, Banner, decodeFailure, Empty, Loading, when, type Failure } from "./ui";
+import { Person } from "./mark";
+import { ago, Banner, decodeFailure, Empty, Loading, when, type Failure } from "./ui";
 
 /**
  * A page's comments, oldest first, and a composer. A private space's comment is sealed: its text
@@ -56,23 +57,19 @@ export function Comments(props: {
           aria-label="Close comments"
           onClick={props.onClose}
         >
-          <Icon name="close" size={18} />
+          <Icon name="close" size={20} />
         </button>
       </header>
       <div className="inspectorScroll">
         {status === "LoadingFirstPage" ? (
           <Loading />
         ) : results.length === 0 ? (
-          <Empty
-            icon="comment"
-            title="No comments yet"
-            body="Start the conversation about this page."
-          />
+          <Empty title="No comments yet" body="A comment here is seen by everyone in the space." />
         ) : (
           <ul className="comments">
             {results.map((comment) => (
               <li key={comment._id} className="comment">
-                <Avatar name={comment.name} size={28} />
+                <Person user={comment.author} name={comment.name} size={28} />
                 <div className="commentBody">
                   <p className="commentMeta">
                     <strong>{comment.name}</strong>

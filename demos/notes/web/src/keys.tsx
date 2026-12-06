@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "convex/react";
+import { Dialog } from "@base-ui/react/dialog";
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   useEffect,
   useRef,
@@ -8,12 +9,16 @@ import {
   type ReactElement,
 } from "react";
 
+import { api } from "~convex/_generated/api";
 import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
 import { decodeLock, decodeScanned, ordered, type Keys, type Lock } from "../../lib/devices";
+import { Mark } from "../../lib/mark";
 import { Icon } from "./icon";
 import { Scanner } from "./lib/scanner";
+import { DeviceMark } from "./mark";
 import { QrCode } from "./qr-code";
+import { useShell } from "./shell";
 import { Banner, decodeFailure, Loading, type Failure } from "./ui";
 
 /** This device's lock as the Devices screen and the locked canvas read it. */
@@ -41,23 +46,31 @@ function grouped(text: string, size: number, separator: string): string {
  * One way in for every code: the camera reads it, or the person types it. Either is the same
  * `keys.unlock({ value })`, which decodes the text by its kind (docs/spec/sync/keys.yaml, Unlock):
  * a link code or a recovery code on a locked device, a request, a recovery code or a fingerprint
- * on an unlocked one.
+ * on an unlocked one. `onRequest` takes a new device's request before it is sent, so the person
+ * can compare its mark first.
  */
 export function CodeEntry(props: {
-  /** What a read code does here, said under the field. */
+  /** What a read code does here, said under the camera or the field. */
   hint: string;
+  start?: "scan" | "type";
   onDone?: () => void;
+  onRequest?: (text: string) => void;
 }): ReactElement {
   const run = useMutation(unlock);
-  const [mode, setMode] = useState<"scan" | "type">("scan");
+  const [mode, setMode] = useState<"scan" | "type">(props.start ?? "scan");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const submit = async (value: string): Promise<void> => {
+    const text = value.trim();
+    if (props.onRequest !== undefined && Mark.decode(text) !== undefined) {
+      props.onRequest(text);
+      return;
+    }
     setBusy(true);
     setFailure(null);
     try {
-      await run({ value: value.trim() });
+      await run({ value: text });
       setDraft("");
       props.onDone?.();
     } catch (error) {
@@ -69,26 +82,6 @@ export function CodeEntry(props: {
   const scanned = decodeScanned(draft);
   return (
     <div className="codeEntry">
-      <div className="segments" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "scan"}
-          onClick={() => setMode("scan")}
-        >
-          <Icon name="scanCode" size={16} />
-          Scan
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "type"}
-          onClick={() => setMode("type")}
-        >
-          <Icon name="keyboard" size={16} />
-          Type code
-        </button>
-      </div>
       {mode === "scan" ? (
         <Viewfinder busy={busy} onRead={(text) => void submit(text)} />
       ) : (
@@ -100,11 +93,12 @@ export function CodeEntry(props: {
           }}
         >
           <input
-            className="input mono"
+            className="input code"
             aria-label="Code"
             autoComplete="off"
+            autoFocus
             spellCheck={false}
-            placeholder="XXXXXXX-XXXXXXX-XXXXXX-XXXXXX"
+            placeholder="Code"
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
@@ -116,6 +110,13 @@ export function CodeEntry(props: {
       )}
       <p className="footnote">{props.hint}</p>
       {failure === null ? null : <Banner failure={failure} />}
+      <button
+        className="plainButton"
+        type="button"
+        onClick={() => setMode(mode === "scan" ? "type" : "scan")}
+      >
+        {mode === "scan" ? "Type the code instead" : "Use the camera instead"}
+      </button>
     </div>
   );
 }
@@ -133,7 +134,6 @@ function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): R
   if (current.kind === "unsupported")
     return (
       <div className="viewfinder idle">
-        <Icon name="scanCode" size={32} />
         <p>This browser can't read codes with its camera. Type the code instead.</p>
       </div>
     );
@@ -154,8 +154,7 @@ function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): R
                 if (video.current !== null) void scanner.open(video.current);
               }}
             >
-              <Icon name="scanCode" size={18} />
-              Start camera
+              Turn on camera
             </button>
           )}
         </div>
@@ -165,169 +164,334 @@ function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): R
 }
 
 /**
- * The locked device's canvas: its request as a large code its account's other device scans
- * (arch/tap-approval.md), and the link-code way in, scanned or typed. Shared spaces stay usable
- * behind it; only private content waits for the keys.
+ * A locked browser: its request as a code, with its own mark in the middle, for a device that
+ * already has the notes to scan (arch/tap-approval.md); or a code typed or scanned. Shared spaces
+ * stay usable behind it; only private content waits for the keys.
  */
 export function Locked(): ReactElement {
   const keys = useQuery(state, {});
-  const [entering, setEntering] = useState(false);
+  const listed = useQuery(devices, {});
+  const [entering, setEntering] = useState<"recovery" | "code" | null>(null);
   if (keys === undefined) return <Loading />;
   const request = decodeRequest(keys);
+  const current = listed?.find((device) => device.current);
   return (
-    <div className="locked">
-      {request === null ? (
-        <Icon name="sealed" size={48} className="lockedGlyph" />
-      ) : (
-        <QrCode text={request} size={280} label="This device's request" />
-      )}
-      <h2 className="lockedTitle">
-        {request === null ? "This device is locked" : "Add this device from your other device"}
-      </h2>
-      <p className="lockedBody">
+    <div className="adding">
+      <h1 className="largeTitle">Add this browser</h1>
+      <p className="lede">
         {request === null
-          ? "Your private spaces are encrypted. Scan the code another of your devices shows, or type it, to unlock them here."
-          : "On a device you already use, open Settings, Devices, Add a device, and point it at this code."}
+          ? "Use a code from a device that already has your notes, or your recovery code."
+          : "Scan this with a phone or computer that already has your notes."}
       </p>
-      {entering ? (
-        <CodeEntry hint="Use the code under Settings › Devices › Add a device on another of your devices." />
-      ) : (
-        <div className="actions">
-          <button className="button primary" type="button" onClick={() => setEntering(true)}>
-            <Icon name="scanCode" size={18} />
-            Scan code
-          </button>
-          <button className="button" type="button" onClick={() => setEntering(true)}>
-            <Icon name="keyboard" size={18} />
-            Type code
+      {entering !== null ? (
+        <div className="addingEntry">
+          <CodeEntry
+            start={entering === "recovery" ? "type" : "scan"}
+            hint={
+              entering === "recovery"
+                ? "Type the recovery code you wrote down when you made your first private space."
+                : "On a device that has your notes, open Settings, then Add a device, then Show a code."
+            }
+          />
+          <button className="plainButton" type="button" onClick={() => setEntering(null)}>
+            Back
           </button>
         </div>
+      ) : (
+        <>
+          {request === null ? null : (
+            <>
+              <QrCode
+                text={request}
+                size={264}
+                label="This browser's code"
+                {...(current === undefined ? {} : { mark: current.device })}
+              />
+              <p className="foot">
+                The other screen shows this same mark. If they match, it's this browser.
+              </p>
+            </>
+          )}
+          <div className="addingActions">
+            <button className="plainButton" type="button" onClick={() => setEntering("code")}>
+              Scan a code instead
+            </button>
+            <button className="plainButton" type="button" onClick={() => setEntering("recovery")}>
+              Use a recovery code
+            </button>
+          </div>
+        </>
       )}
-      <p className="footnote">Lost every device? Use your recovery code.</p>
     </div>
   );
 }
 
-/** The Devices screen: every device by its label, adding one, and the recovery code. */
+/** The Devices section of Settings: every device under its mark, adding one, the recovery code. */
 export function Devices(): ReactElement {
   const keys = useQuery(state, {});
   const lock = decodeLock(keys);
   const listed = useQuery(devices, {});
   const drop = useMutation(remove);
-  const [adding, setAdding] = useState<"show" | "scan" | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   if (lock.kind === "loading" || keys === undefined) return <Loading />;
-  if (lock.kind === "locked")
-    return (
-      <section className="settingsSection">
-        <Locked />
-      </section>
-    );
+  if (lock.kind === "locked") return <Locked />;
   return (
-    <>
-      <section className="settingsSection">
-        <header className="sectionHeader">
-          <h2>Devices</h2>
-          <div className="actions">
-            <button className="button" type="button" onClick={() => setAdding("scan")}>
-              <Icon name="scanCode" size={18} />
-              Scan a code
-            </button>
-            <button className="button primary" type="button" onClick={() => setAdding("show")}>
-              <Icon name="new" size={18} />
-              Add a device
-            </button>
-          </div>
-        </header>
-        {adding === "show" && keys.link !== null ? (
-          <div className="card addDevice">
-            <QrCode text={keys.link} size={224} label="Your account's link code" />
-            <div className="addDeviceCopy">
-              <p className="code mono">{keys.link}</p>
-              <p className="body">On your new device, sign in and scan this.</p>
-              <div className="actions">
+    <section>
+      <header className="groupHeader">
+        <h2>Devices</h2>
+      </header>
+      {listed === undefined ? (
+        <Loading />
+      ) : (
+        <ul className="group">
+          {ordered(listed).map((device) => (
+            <li key={device.device} className="row device">
+              <DeviceMark device={device.device} size={32} />
+              <span className="rowText">
+                <span className="rowName">{device.name || "Unnamed device"}</span>
+                {device.current ? <span className="rowSub">This browser</span> : null}
+              </span>
+              {device.current ? null : (
                 <button
-                  className="button"
+                  className="button quiet small"
                   type="button"
-                  onClick={() => void navigator.clipboard.writeText(keys.link ?? "")}
+                  onClick={() => {
+                    setFailure(null);
+                    drop({ device: device.device }).catch((error: unknown) =>
+                      setFailure(decodeFailure(error)),
+                    );
+                  }}
                 >
-                  <Icon name="copy" size={18} />
-                  Copy
+                  Remove
                 </button>
-                <button className="button quiet" type="button" onClick={() => setAdding(null)}>
-                  Done
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
-        {adding === "scan" ? (
-          <div className="card">
-            <CodeEntry
-              hint="Point at the code your new device shows to add it to your account."
-              onDone={() => setAdding(null)}
-            />
-          </div>
-        ) : null}
-        {listed === undefined ? (
-          <Loading />
-        ) : (
-          <ul className="list">
-            {ordered(listed).map((device) => (
-              <li key={device.device} className="listRow">
-                <Icon name="devices" size={20} />
-                <span className="listLabel">{device.name || "Unnamed device"}</span>
-                {device.current ? <span className="tag">This device</span> : null}
-                {device.current ? null : (
-                  <button
-                    className="button quiet danger"
-                    type="button"
-                    onClick={() => {
-                      setFailure(null);
-                      drop({ device: device.device }).catch((error: unknown) =>
-                        setFailure(decodeFailure(error)),
-                      );
-                    }}
-                  >
-                    Remove
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {failure === null ? null : <Banner failure={failure} />}
+      <div className="group">
+        <button className="row" type="button" onClick={() => setAdding(true)}>
+          <span className="rowName">Add a device</span>
+          <Icon name="disclosure" size={20} className="chevron" />
+        </button>
+        {lock.recovery === null ? null : (
+          <button className="row" type="button" onClick={() => setRecovering(true)}>
+            <span className="rowName">Recovery code</span>
+            <span className="rowValue">Not written down yet</span>
+            <Icon name="disclosure" size={20} className="chevron" />
+          </button>
         )}
-        {failure === null ? null : <Banner failure={failure} />}
-      </section>
-      {lock.recovery === null ? null : <Recovery code={lock.recovery} />}
-    </>
+      </div>
+      <p className="footnote groupFoot">
+        A device can open your private spaces only after one of these adds it.
+      </p>
+      <AddDevice open={adding} link={keys.link} onClose={() => setAdding(false)} />
+      {lock.recovery === null ? null : (
+        <Recovery code={lock.recovery} open={recovering} onClose={() => setRecovering(false)} />
+      )}
+    </section>
   );
 }
 
-/** The recovery code, shown once until it is typed back (keys.yaml, Recovery). */
-function Recovery(props: { code: string }): ReactElement {
-  const [confirming, setConfirming] = useState(false);
+type Adding =
+  | { readonly kind: "scan" }
+  | { readonly kind: "show" }
+  | { readonly kind: "confirm"; readonly request: string };
+
+/**
+ * Adding a device: scan the code the new one shows, compare its mark, then add it. The mark is
+ * read from the key the request carries, so the two screens draw the same one
+ * (docs/spec/sync/keys.yaml, Approved). A device that cannot show a code scans this account's
+ * link code instead.
+ */
+function AddDevice(props: {
+  open: boolean;
+  link: string | null;
+  onClose: () => void;
+}): ReactElement {
+  const [step, setStep] = useState<Adding>({ kind: "scan" });
+  const close = (): void => {
+    setStep({ kind: "scan" });
+    props.onClose();
+  };
   return (
-    <section className="settingsSection">
-      <header className="sectionHeader">
-        <h2>Recovery code</h2>
-      </header>
-      <div className="card recovery">
-        <p className="body">
-          If you lose every device, this code unlocks your private spaces on a new one. Write it
-          down and keep it somewhere safe. It's shown until you type it back.
-        </p>
-        <p className="code mono">{props.code}</p>
-        {confirming ? (
-          <CodeEntry hint="Type the recovery code you wrote down." />
-        ) : (
-          <div className="actions">
-            <button className="button primary" type="button" onClick={() => setConfirming(true)}>
-              <Icon name="check" size={18} />I wrote it down
-            </button>
+    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="backdrop" />
+        <Dialog.Popup className="sheet">
+          {step.kind === "confirm" ? (
+            <Approve request={step.request} onDone={close} onCancel={close} />
+          ) : step.kind === "show" && props.link !== null ? (
+            <>
+              <SheetHead title="Show a code" onClose={close} />
+              <p className="sheetLede">
+                On the new device, sign in with the same name, choose Scan a code instead, and point
+                it here.
+              </p>
+              <div className="sheetCode">
+                <QrCode text={props.link} size={224} label="Your account's link code" />
+              </div>
+              <div className="sheetActions">
+                <button
+                  className="button"
+                  type="button"
+                  onClick={() => void navigator.clipboard.writeText(props.link ?? "")}
+                >
+                  Copy code
+                </button>
+                <button
+                  className="plainButton"
+                  type="button"
+                  onClick={() => setStep({ kind: "scan" })}
+                >
+                  Scan its code instead
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <SheetHead title="Add a device" onClose={close} />
+              <p className="sheetLede">
+                On the new device, sign in with the same name. It shows a code: point this camera at
+                it.
+              </p>
+              <CodeEntry
+                hint="You'll see its mark next, to check it's the one in your hand."
+                onRequest={(request) => setStep({ kind: "confirm", request })}
+                onDone={close}
+              />
+              {props.link === null ? null : (
+                <button
+                  className="plainButton"
+                  type="button"
+                  onClick={() => setStep({ kind: "show" })}
+                >
+                  Show a code for it to scan instead
+                </button>
+              )}
+            </>
+          )}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** The one security step: the new device's mark, what adding it gives it, and Add. */
+function Approve(props: {
+  request: string;
+  onDone: () => void;
+  onCancel: () => void;
+}): ReactElement {
+  const shell = useShell();
+  const run = useMutation(unlock);
+  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const add = async (): Promise<void> => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await run({ value: props.request });
+      shell.toast({ text: "Added the new device", tone: "plain" });
+      props.onDone();
+    } catch (error) {
+      setFailure(decodeFailure(error));
+      setBusy(false);
+    }
+  };
+  const count = spaces.status === "Exhausted" ? spaces.results.length : null;
+  const sealed = spaces.results.filter((space) => space.space.kind === "private").length;
+  return (
+    <div className="approve">
+      <DeviceMark device={props.request} size={56} label="The new device's mark" />
+      <Dialog.Title className="sheetTitle">Add the new device?</Dialog.Title>
+      <Dialog.Description className="sheetLede">
+        Check that this mark matches the one on its screen.
+      </Dialog.Description>
+      <div className="group">
+        {count === null ? null : (
+          <div className="row two">
+            <span className="rowText">
+              <span className="rowName">
+                {count === 1 ? "Reads your 1 space" : `Reads all ${count} spaces`}
+              </span>
+              <span className="rowSub">The same spaces this browser reads</span>
+            </span>
+          </div>
+        )}
+        {sealed === 0 ? null : (
+          <div className="row two">
+            <span className="rowText">
+              <span className="rowName">Opens private spaces</span>
+              <span className="rowSub">Their keys stay on your devices</span>
+            </span>
           </div>
         )}
       </div>
-    </section>
+      {failure === null ? null : <Banner failure={failure} />}
+      <button
+        className="button primary block"
+        type="button"
+        disabled={busy}
+        onClick={() => void add()}
+      >
+        {busy ? <span className="spinner" /> : null}
+        Add this device
+      </button>
+      <button className="plainButton" type="button" onClick={props.onCancel}>
+        Not now
+      </button>
+    </div>
+  );
+}
+
+function SheetHead(props: { title: string; onClose: () => void }): ReactElement {
+  return (
+    <header className="sheetHead">
+      <Dialog.Title className="sheetTitle">{props.title}</Dialog.Title>
+      <button className="iconButton" type="button" aria-label="Close" onClick={props.onClose}>
+        <Icon name="close" size={20} />
+      </button>
+    </header>
+  );
+}
+
+/** The recovery code, shown until it is typed back (keys.yaml, Recovery). */
+function Recovery(props: { code: string; open: boolean; onClose: () => void }): ReactElement {
+  const [confirming, setConfirming] = useState(false);
+  const close = (): void => {
+    setConfirming(false);
+    props.onClose();
+  };
+  return (
+    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="backdrop" />
+        <Dialog.Popup className="sheet">
+          <SheetHead title="Recovery code" onClose={close} />
+          <p className="sheetLede">
+            If you lose every device, this code opens your private spaces on a new one. Write it
+            down and keep it somewhere safe. It stays here until you type it back.
+          </p>
+          <p className="recoveryCode">{props.code}</p>
+          {confirming ? (
+            <CodeEntry start="type" hint="Type the code you wrote down." onDone={close} />
+          ) : (
+            <button
+              className="button primary block"
+              type="button"
+              onClick={() => setConfirming(true)}
+            >
+              I wrote it down
+            </button>
+          )}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -340,40 +504,21 @@ export function Verify(props: { name: string }): ReactElement {
   const [side, setSide] = useState<"mine" | "theirs">("mine");
   if (keys === undefined) return <Loading />;
   const digits = keys.fingerprint.replace(/\D/g, "");
-  return (
+  return side === "mine" ? (
     <div className="verify">
-      <div className="segments" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={side === "mine"}
-          onClick={() => setSide("mine")}
-        >
-          <Icon name="showCode" size={16} />
-          My code
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={side === "theirs"}
-          onClick={() => setSide("theirs")}
-        >
-          <Icon name="scanCode" size={16} />
-          Scan
-        </button>
-      </div>
-      {side === "mine" ? (
-        <div className="verifyMine">
-          <QrCode text={keys.fingerprint} size={224} label="Your fingerprint" />
-          <p className="digits mono">{grouped(digits, 5, " ")}</p>
-          <p className="footnote">Show this to {props.name}, and scan theirs.</p>
-        </div>
-      ) : (
-        <CodeEntry
-          hint={`Scan ${props.name}'s code, or type their 40 digits.`}
-          onDone={() => setSide("mine")}
-        />
-      )}
+      <QrCode text={keys.fingerprint} size={200} label="Your fingerprint" />
+      <p className="digits">{grouped(digits, 5, " ")}</p>
+      <p className="footnote">
+        Show this to {props.name}, then scan theirs. If the numbers match, their devices are theirs.
+      </p>
+      <button className="button" type="button" onClick={() => setSide("theirs")}>
+        Scan {props.name}'s code
+      </button>
     </div>
+  ) : (
+    <CodeEntry
+      hint={`Scan ${props.name}'s code, or type their 40 digits.`}
+      onDone={() => setSide("mine")}
+    />
   );
 }

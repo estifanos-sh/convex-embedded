@@ -16,9 +16,9 @@ import {
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned, toggle } from "~local/pins";
-import { visit } from "~local/recent";
+import { list as recentList, visit } from "~local/recent";
 
-import { ancestors, title as named, type Page } from "../../lib/workspace";
+import { ancestors, title as named, type Page, type Space } from "../../lib/workspace";
 import type { Title } from "../../lib/title";
 import { Signal } from "../../lib/signal";
 import { Comments } from "./comments";
@@ -31,9 +31,10 @@ import { Locked, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
 import { FirstSpace } from "./new-space";
-import { Pill } from "./pill";
+import { SpaceName } from "./space-name";
+import { Status } from "./status";
 import { useShell } from "./shell";
-import { Banner, Empty, Loading, pending, Region, SealedRow, when, type Failure } from "./ui";
+import { ago, Banner, Empty, Loading, pending, Region, SealedRow, when, type Failure } from "./ui";
 
 const ICONS = [
   "📄",
@@ -99,12 +100,11 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
       <div className="canvas">
         <TopBar crumbs={[]} />
         <Empty
-          icon="page"
-          title="This page is gone"
-          body="It was deleted, or you no longer have access."
+          title="This page isn't here"
+          body="It was deleted, or you're no longer a member of its space."
         >
           <button className="button" type="button" onClick={() => router.go({ kind: "home" })}>
-            Back to your workspace
+            Go to Notes
           </button>
         </Empty>
       </div>
@@ -151,45 +151,18 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
   );
   const trashed = page.trashedAt !== undefined;
   const restore = useMutation(api.pages.restore);
-  const revert = useMutation(api.rev.restore);
   return (
     <div className="pageArea">
-      <div className="canvas">
+      <div className="canvas" data-surface="page">
         <TopBar crumbs={crumbs}>
           <PageActions page={page} meta={meta} space={page.space} sealed={sealed} />
         </TopBar>
         <div className="canvasScroll">
-          {viewing === null ? null : (
-            <div className="viewing" role="status">
-              <Icon name="history" size={18} />
-              <span className="viewingText">
-                Viewing {viewing.origin === "rejected" ? "a refused edit" : "a savepoint"} from{" "}
-                {when(viewing.createdAt)}
-              </span>
-              <button className="button quiet small" type="button" onClick={() => setViewing(null)}>
-                Back to now
-              </button>
-              <button
-                className="button primary small"
-                type="button"
-                onClick={() =>
-                  revert({ id, revId: viewing.revId }).then(() => {
-                    setViewing(null);
-                    setReopen((at) => at + 1);
-                  }, shell.report)
-                }
-              >
-                <Icon name="restore" size={16} />
-                Restore
-              </button>
-            </div>
-          )}
           {trashed ? (
-            <div className="viewing" data-tone="refused" role="status">
-              <Icon name="trash" size={18} />
-              <span className="viewingText">This page is in the trash.</span>
+            <div className="notice" role="status">
+              <span className="noticeText">This page is in Trash.</span>
               <button
-                className="button quiet small"
+                className="button small"
                 type="button"
                 onClick={() => restore({ id }).catch(shell.report)}
               >
@@ -197,7 +170,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
               </button>
             </div>
           ) : null}
-          <article className="column">
+          <article className="column page">
             <PageIcon page={page} />
             {space === undefined ? null : (
               <TitleField
@@ -207,7 +180,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
                 onKey={(stroke) => editor.current?.hold(stroke) === true}
               />
             )}
-            <Properties page={id} meta={meta} sealed={sealed} />
+            <Properties page={page} meta={meta} sealed={sealed} now={now} />
             <Saving status={status} />
             {space === undefined ? (
               <Loading />
@@ -227,20 +200,21 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
             )}
           </article>
         </div>
+        {shell.inspector === "history" ? (
+          <History
+            page={id}
+            now={now}
+            selected={viewing}
+            onSelect={setViewing}
+            onRestored={() => setReopen((at) => at + 1)}
+            onClose={() => {
+              setViewing(null);
+              shell.inspect(null);
+            }}
+          />
+        ) : null}
       </div>
-      {shell.inspector === "history" ? (
-        <History
-          page={id}
-          now={now}
-          selected={viewing}
-          onSelect={setViewing}
-          onRestored={() => setReopen((at) => at + 1)}
-          onClose={() => {
-            setViewing(null);
-            shell.inspect(null);
-          }}
-        />
-      ) : shell.inspector === "comments" ? (
+      {shell.inspector === "comments" ? (
         <Comments
           page={id}
           space={page.space}
@@ -288,8 +262,8 @@ function useRefusals(page: Id<"pages">, title: string): void {
       seen.current.add(revision.revId);
       shell.toast({
         tone: "refused",
-        text: `Your edit to ${title || "Untitled"} was refused: ${reason(revision)}. It is kept in History.`,
-        action: { label: "View", run: () => shell.inspect("history") },
+        text: `Your edit to ${title || "Untitled"} wasn't saved: ${reason(revision)}. It's kept in the page's history.`,
+        action: { label: "Review", run: () => shell.inspect("history") },
       });
     }
   }, [listed, shell, title]);
@@ -322,46 +296,38 @@ function useCrumbs(
   };
 }
 
-/** The bar over the canvas: the sidebar's toggle when it is closed, the breadcrumb, the actions. */
+/** The bar over the canvas: the sidebar's toggle when it is hidden, the way back up, the actions. */
 function TopBar(props: {
   crumbs: { space: { sealed: boolean } | null; pages: Crumb[] } | readonly [];
   children?: ReactElement;
 }): ReactElement {
   const shell = useShell();
-  const crumbs = "pages" in props.crumbs ? props.crumbs : null;
+  const above = "pages" in props.crumbs ? props.crumbs.pages.slice(0, -1) : [];
   return (
     <header className="topBar">
       {shell.sidebar && !shell.compact ? null : (
         <button
           className="iconButton"
           type="button"
-          aria-label="Open sidebar"
-          title="Open sidebar (⌘\)"
+          aria-label="Show sidebar"
+          title="Show sidebar (⌘\)"
           onClick={shell.toggleSidebar}
         >
-          <Icon name="sidebar" size={18} />
+          <Icon name="sidebar" size={20} />
         </button>
       )}
       <nav className="crumbs" aria-label="Breadcrumb">
-        {crumbs?.space?.sealed === true ? (
-          <Icon name="locked" size={16} className="sealedGlyph" label="Private space" />
-        ) : null}
-        {crumbs?.pages.map((crumb, at) => (
+        {above.map((crumb, at) => (
           <span key={crumb.id} className="crumb">
-            {at === 0 ? null : <span className="crumbSeparator">›</span>}
+            {at === 0 ? null : <Icon name="disclosure" size={16} className="crumbSeparator" />}
             <button type="button" onClick={() => router.go({ kind: "page", id: crumb.id })}>
-              {crumb.icon === undefined ? null : <span className="emoji">{crumb.icon}</span>}
-              {crumb.title === "" && at < crumbs.pages.length - 1 ? (
-                <CrumbTitle id={crumb.id} />
-              ) : (
-                crumb.title || "Untitled"
-              )}
+              {crumb.title === "" ? <CrumbTitle id={crumb.id} /> : crumb.title}
             </button>
           </span>
         ))}
       </nav>
       <div className="topActions">
-        {shell.compact ? <Pill /> : null}
+        {shell.compact ? <Status /> : null}
         {props.children}
       </div>
     </header>
@@ -370,18 +336,19 @@ function TopBar(props: {
 
 function CrumbTitle(props: { id: Id<"pages"> }): ReactElement {
   return (
-    <Region fallback={() => <>…</>}>
+    <Region fallback={() => <>Private page</>}>
       <Named id={props.id} />
     </Region>
   );
 }
 
-function Named(props: { id: Id<"pages"> }): ReactElement {
+function Named(props: { id: Id<"pages"> }): ReactElement | null {
   const answer = useQuery(api.pages.get, { id: props.id });
-  return <>{answer === undefined || answer === null ? "…" : named(answer.page) || "Untitled"}</>;
+  if (answer === undefined) return null;
+  return <>{answer === null ? "Untitled" : named(answer.page) || "Untitled"}</>;
 }
 
-/** Share, Favorite, History, Comments, and the page's menu. */
+/** Share, History, Comments, and the page's menu, which holds Favorites, the lock and Trash. */
 function PageActions(props: {
   page: Page;
   meta: Meta;
@@ -398,87 +365,56 @@ function PageActions(props: {
   const locked = meta?.locked === true;
   return (
     <>
-      <button className="button quiet small" type="button" onClick={() => shell.share(props.space)}>
-        {props.sealed ? <Icon name="locked" size={16} className="sealedGlyph" /> : null}
+      <button className="button quiet" type="button" onClick={() => shell.share(props.space)}>
         Share
       </button>
-      {shell.compact ? null : (
-        <>
-          <button
-            className="iconButton"
-            type="button"
-            aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
-            aria-pressed={favorite}
-            onClick={() => pin({ page: page._id }).catch(shell.report)}
-          >
-            <Icon
-              name={favorite ? "favorited" : "favorite"}
-              size={18}
-              className={favorite ? "accent" : undefined}
-            />
-          </button>
-          <button
-            className="iconButton"
-            type="button"
-            aria-label="Comments"
-            aria-pressed={shell.inspector === "comments"}
-            onClick={() => shell.inspect(shell.inspector === "comments" ? null : "comments")}
-          >
-            <Icon name="comment" size={18} />
-          </button>
-          <button
-            className="iconButton"
-            type="button"
-            aria-label="History"
-            aria-pressed={shell.inspector === "history"}
-            onClick={() => shell.inspect(shell.inspector === "history" ? null : "history")}
-          >
-            <Icon name="history" size={18} />
-          </button>
-        </>
-      )}
+      <button
+        className="iconButton"
+        type="button"
+        aria-label="Comments"
+        title="Comments"
+        aria-pressed={shell.inspector === "comments"}
+        onClick={() => shell.inspect(shell.inspector === "comments" ? null : "comments")}
+      >
+        <Icon name="comment" size={20} />
+      </button>
+      <button
+        className="iconButton"
+        type="button"
+        aria-label="History"
+        title="History"
+        aria-pressed={shell.inspector === "history"}
+        onClick={() => shell.inspect(shell.inspector === "history" ? null : "history")}
+      >
+        <Icon name="history" size={20} />
+      </button>
       <Menu.Root>
-        <Menu.Trigger className="iconButton" aria-label="Page actions">
-          <Icon name="more" size={18} />
+        <Menu.Trigger className="iconButton" aria-label="More">
+          <Icon name="more" size={20} />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
             <Menu.Popup className="popup menu">
-              {shell.compact ? (
-                <>
-                  <Menu.Item
-                    className="menuItem"
-                    onClick={() => pin({ page: page._id }).catch(shell.report)}
-                  >
-                    <Icon name={favorite ? "favorited" : "favorite"} size={18} />
-                    {favorite ? "Remove from favorites" : "Add to favorites"}
-                  </Menu.Item>
-                  <Menu.Item className="menuItem" onClick={() => shell.inspect("comments")}>
-                    <Icon name="comment" size={18} />
-                    Comments
-                  </Menu.Item>
-                  <Menu.Item className="menuItem" onClick={() => shell.inspect("history")}>
-                    <Icon name="history" size={18} />
-                    History
-                  </Menu.Item>
-                  <Menu.Separator className="menuSeparator" />
-                </>
-              ) : null}
+              <Menu.Item
+                className="menuItem"
+                onClick={() => pin({ page: page._id }).catch(shell.report)}
+              >
+                {favorite ? "Remove from favorites" : "Add to favorites"}
+              </Menu.Item>
               <Menu.Item
                 className="menuItem"
                 onClick={() => lock({ id: page._id, locked: !locked }).catch(shell.report)}
               >
-                <Icon name="locked" size={18} />
                 {locked ? "Unlock page" : "Lock page"}
               </Menu.Item>
+              <Menu.Separator className="menuSeparator" />
               <Menu.Item
                 className="menuItem danger"
                 onClick={() =>
                   trash({ id: page._id }).then(() => router.go({ kind: "home" }), shell.report)
                 }
               >
-                <Icon name="trash" size={18} />
-                Move to trash
+                Move to Trash
               </Menu.Item>
             </Menu.Popup>
           </Menu.Positioner>
@@ -501,12 +437,7 @@ function PageIcon(props: { page: Page }): ReactElement {
         className="pageIcon"
         data-empty={props.page.icon === undefined ? "" : undefined}
       >
-        {props.page.icon ?? (
-          <>
-            <Icon name="new" size={16} />
-            Add icon
-          </>
-        )}
+        {props.page.icon ?? "Add icon"}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner className="positioner" side="bottom" align="start" sideOffset={6}>
@@ -570,33 +501,31 @@ const TitleField = memo(function TitleField(props: {
   );
 });
 
-/** Tags as chips and the lock badge. Tags merge across devices; a locked page refuses edits. */
-function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): ReactElement {
+/**
+ * The line under the title: when the page was last edited, whether it is private or locked, and
+ * its tags. Tags merge across devices; a locked page refuses edits. Which device wrote the last
+ * edit is not something any API names, so the line does not say.
+ */
+function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: number }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
   const [draft, setDraft] = useState<string | null>(null);
   const tags = [...(props.meta?.tags ?? [])].sort();
+  const id = props.page._id;
   return (
     <div className="properties">
-      {props.sealed ? (
-        <span className="badge" data-tone="sealed">
-          <Icon name="locked" size={16} />
-          Private
-        </span>
-      ) : null}
-      {props.meta?.locked === true ? (
-        <span className="badge">
-          <Icon name="locked" size={16} />
-          Locked
-        </span>
-      ) : null}
+      <time className="edited" title={when(props.page.updatedAt)}>
+        Edited {ago(props.page.updatedAt, props.now)}
+      </time>
+      {props.sealed ? <span className="property">Private</span> : null}
+      {props.meta?.locked === true ? <span className="property">Locked</span> : null}
       {tags.map((name) => (
-        <span key={name} className="chip tagChip">
+        <span key={name} className="tag">
           {name}
           <button
             type="button"
             aria-label={`Remove tag ${name}`}
-            onClick={() => tag({ id: props.page, tag: name, present: false }).catch(shell.report)}
+            onClick={() => tag({ id, tag: name, present: false }).catch(shell.report)}
           >
             <Icon name="close" size={16} />
           </button>
@@ -604,13 +533,12 @@ function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): 
       ))}
       {draft === null ? (
         <button
-          className="chip ghost"
+          className="addTag"
           type="button"
           disabled={props.meta === null}
           onClick={() => setDraft("")}
         >
-          <Icon name="new" size={16} />
-          Tag
+          Add tag
         </button>
       ) : (
         <form
@@ -618,12 +546,13 @@ function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): 
             event.preventDefault();
             const name = draft.trim();
             setDraft(null);
-            if (name !== "") tag({ id: props.page, tag: name, present: true }).catch(shell.report);
+            if (name !== "") tag({ id, tag: name, present: true }).catch(shell.report);
           }}
         >
           <input
-            className="chip input tagInput"
+            className="tagInput"
             aria-label="New tag"
+            placeholder="Tag"
             autoFocus
             maxLength={32}
             value={draft}
@@ -639,24 +568,20 @@ function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): 
   );
 }
 
-/** The canvas when no page is open: the locked device's way in, or a quiet start. */
+/** Notes with no page open: the locked browser's way in, or what needs you, the spaces and recent pages. */
 export function Home(): ReactElement {
   const lock = useLock();
+  if (lock.kind === "locked") return <Locked />;
   return (
-    <div className="canvas">
-      <TopBar crumbs={[]} />
-      {lock.kind === "locked" ? (
-        <Locked />
-      ) : (
-        <Region>
-          <Start />
-        </Region>
-      )}
+    <div className="grouped">
+      <h1 className="largeTitle">Notes</h1>
+      <Region>
+        <Start />
+      </Region>
     </div>
   );
 }
 
-/** The canvas with no page open: the first space to create, or a page to pick. */
 function Start(): ReactElement {
   const shell = useShell();
   const { results, status, loadMore } = usePaginatedQuery(
@@ -664,13 +589,127 @@ function Start(): ReactElement {
     {},
     { initialNumItems: 32 },
   );
+  const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 5 });
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(32);
   }, [status, loadMore]);
   if (status === "LoadingFirstPage") return <Loading />;
   if (results.length === 0)
     return status === "Exhausted" ? <FirstSpace onMore={shell.newSpace} /> : <Loading />;
-  return <Empty icon="page" title="Pick a page" body="Open a page from the sidebar." />;
+  const now = Date.now();
+  return (
+    <>
+      <div className="group needs">
+        {recent.results.map(({ page }) => (
+          <Region key={page._id} fallback={() => null}>
+            <Refused page={page._id} />
+          </Region>
+        ))}
+      </div>
+      <section>
+        <header className="groupHeader">
+          <h2>Spaces</h2>
+          <button className="button quiet small" type="button" onClick={shell.newSpace}>
+            New space
+          </button>
+        </header>
+        <div className="group">
+          {results.map((space) => (
+            <Region
+              key={space.space._id}
+              fallback={(failure) => (pending(failure) ? null : <Banner failure={failure} />)}
+            >
+              <SpaceRow space={space} />
+            </Region>
+          ))}
+        </div>
+      </section>
+      {recent.results.length === 0 ? null : (
+        <section>
+          <header className="groupHeader">
+            <h2>Recent</h2>
+          </header>
+          <div className="group">
+            {recent.results.map(({ page }) => (
+              <button
+                key={page._id}
+                className="row"
+                type="button"
+                onClick={() => router.go({ kind: "page", id: page._id })}
+              >
+                <span className="rowText">
+                  <span className="rowName">
+                    <Region fallback={() => <>Private page</>}>
+                      <Named id={page._id} />
+                    </Region>
+                  </span>
+                  <span className="rowSub">Edited {ago(page.updatedAt, now)}</span>
+                </span>
+                <Icon name="disclosure" size={20} className="chevron" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+/** One space on Notes' home: its name, whether it is private, and its home page one click away. */
+function SpaceRow(props: { space: Space }): ReactElement {
+  const home = props.space.space.home;
+  return (
+    <button
+      className="row"
+      type="button"
+      disabled={home === undefined}
+      onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
+    >
+      <span className="rowName">
+        <SpaceName space={props.space} />
+      </span>
+      {props.space.space.kind === "private" ? <span className="rowValue">Private</span> : null}
+      <Icon name="disclosure" size={20} className="chevron" />
+    </button>
+  );
+}
+
+/**
+ * The newest write of a recent page the deployment refused, if any: what needs you comes first on
+ * Notes' home, and opens the page's history, where the device keeps it.
+ */
+function Refused(props: { page: Id<"pages"> }): ReactElement | null {
+  const shell = useShell();
+  const listed = useQuery(api.rev.list, {
+    id: props.page,
+    paginationOpts: { cursor: null, numItems: 16 },
+  });
+  const answer = useQuery(api.pages.get, { id: props.page });
+  const refused = listed?.page.find(
+    (revision) => revision.origin === "rejected" && revision.status === "retained",
+  );
+  if (refused === undefined || answer === undefined || answer === null) return null;
+  return (
+    <button
+      className="row"
+      type="button"
+      onClick={() => {
+        router.go({ kind: "page", id: props.page });
+        shell.inspect("history");
+      }}
+    >
+      <span className="dot" aria-hidden="true" />
+      <span className="rowText">
+        <span className="rowName">
+          Your edit to {named(answer.page) || "Untitled"} wasn't saved
+        </span>
+        <span className="rowSub">
+          Not saved because {reason(refused)}. It's kept in the page's history.
+        </span>
+      </span>
+      <Icon name="disclosure" size={20} className="chevron" />
+    </button>
+  );
 }
 
 export { TopBar };

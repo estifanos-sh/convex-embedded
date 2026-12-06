@@ -12,17 +12,19 @@ import {
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
+import { principal } from "~convex/lib/access";
+import { devices } from "~convex/_embedded/keys";
 import { pinned, toggle } from "~local/pins";
-import { list as recentList } from "~local/recent";
 
 import { title, Tree, type Drop, type Page, type Row, type Space } from "../../lib/workspace";
 import { Icon } from "./icon";
 import { SpaceName } from "./space-name";
 import { router, session } from "./lib/client";
 import { useLock } from "./keys";
-import { Pill } from "./pill";
+import { DeviceMark, Person } from "./mark";
+import { Status } from "./status";
 import { useShell } from "./shell";
-import { Avatar, Banner, Loading, pending, Region, SealedRow, type Failure } from "./ui";
+import { Banner, Loading, pending, Region, SealedRow, type Failure } from "./ui";
 
 /** How many pages of a space's tree one page of `pages:list` loads. */
 const PAGE = 64;
@@ -35,49 +37,37 @@ function useRoute() {
 }
 
 /**
- * The sidebar: who is signed in beside the sync status, search, this device's favorites and recent
- * pages, one section per space with its page tree, then Trash and Settings.
+ * The sidebar: the app's name over the sync state in words, search, this device's favorites, one
+ * section per space with its page tree, Trash and Settings, and who is signed in on this browser.
  */
 export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElement {
   const shell = useShell();
   const route = useRoute();
   return (
     <nav className="sidebar" aria-label="Workspace">
-      <div className="sidebarTop">
-        <Menu.Root>
-          <Menu.Trigger className="account">
-            <Avatar name={props.name} />
-            <span className="accountName">{props.name}</span>
-            <Icon name="expand" size={16} className="muted" />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
-              <Menu.Popup className="popup menu">
-                <Menu.Item className="menuItem" onClick={() => router.go({ kind: "settings" })}>
-                  <Icon name="settings" size={18} />
-                  Settings
-                </Menu.Item>
-                <Menu.Item className="menuItem" onClick={() => session.signOut()}>
-                  <Icon name="signOut" size={18} />
-                  Sign out
-                </Menu.Item>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
-        <Pill />
-        {shell.compact ? null : (
+      <header className="sidebarHead">
+        <div className="sidebarTitleRow">
           <button
-            className="iconButton"
+            className="sidebarTitle"
             type="button"
-            aria-label="Close sidebar"
-            title="Close sidebar (⌘\)"
-            onClick={shell.toggleSidebar}
+            onClick={() => router.go({ kind: "home" })}
           >
-            <Icon name="sidebar" size={18} />
+            Notes
           </button>
-        )}
-      </div>
+          {shell.compact ? null : (
+            <button
+              className="iconButton"
+              type="button"
+              aria-label="Hide sidebar"
+              title="Hide sidebar (⌘\)"
+              onClick={shell.toggleSidebar}
+            >
+              <Icon name="sidebar" size={20} />
+            </button>
+          )}
+        </div>
+        <Status />
+      </header>
       <button className="sidebarSearch" type="button" onClick={shell.search}>
         <Icon name="search" size={18} />
         <span className="sidebarSearchLabel">Search</span>
@@ -87,9 +77,6 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
         <Region fallback={quiet}>
           <Favorites route={route} />
         </Region>
-        <Region fallback={quiet}>
-          <Recent route={route} />
-        </Region>
         <Spaces route={route} />
         <div className="sidebarSection">
           <button
@@ -98,7 +85,6 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
             data-active={route.kind === "trash" ? "" : undefined}
             onClick={() => router.go({ kind: "trash" })}
           >
-            <Icon name="trash" size={18} />
             <span className="rowTitle">Trash</span>
           </button>
           <button
@@ -107,14 +93,47 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
             data-active={route.kind === "settings" ? "" : undefined}
             onClick={() => router.go({ kind: "settings" })}
           >
-            <Icon name="settings" size={18} />
             <span className="rowTitle">Settings</span>
           </button>
         </div>
       </div>
+      <Account name={props.name} />
     </nav>
   );
 });
+
+/** Who is signed in, beside this browser's own mark: the same mark its Devices row shows. */
+function Account(props: { name: string }): ReactElement {
+  const listed = useQuery(devices, {});
+  const current = listed?.find((device) => device.current);
+  return (
+    <Menu.Root>
+      <Menu.Trigger className="account">
+        {current === undefined ? (
+          <Person user={principal(props.name)} name={props.name} size={28} />
+        ) : (
+          <DeviceMark device={current.device} size={28} />
+        )}
+        <span className="accountText">
+          <span className="accountName">{props.name}</span>
+          <span className="accountSub">This browser</span>
+        </span>
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="positioner" side="top" align="start" sideOffset={6}>
+          <Menu.Popup className="popup menu">
+            <Menu.Item className="menuItem" onClick={() => router.go({ kind: "settings" })}>
+              Settings
+            </Menu.Item>
+            <Menu.Item className="menuItem" onClick={() => session.signOut()}>
+              Sign out
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
 
 /** A device-wide list that reads a private page this device cannot open yet shows nothing. */
 function quiet(failure: Failure): ReactElement | null {
@@ -127,10 +146,8 @@ function active(route: Routed["route"], page: Id<"pages">): boolean {
   return route.kind === "page" && route.id === page;
 }
 
-function PageGlyph(props: { page: Pick<Page, "icon"> }): ReactElement {
-  return props.page.icon === undefined ? (
-    <Icon name="page" size={18} className="muted" />
-  ) : (
+function PageGlyph(props: { page: Pick<Page, "icon"> }): ReactElement | null {
+  return props.page.icon === undefined ? null : (
     <span className="emoji" aria-hidden="true">
       {props.page.icon}
     </span>
@@ -145,22 +162,6 @@ function Favorites(props: Routed): ReactElement | null {
     <section className="sidebarSection">
       <h3 className="sectionLabel">Favorites</h3>
       {results.map((page) => (
-        <Region key={page._id} fallback={quiet}>
-          <Linked page={page._id} active={active(props.route, page._id)} />
-        </Region>
-      ))}
-    </section>
-  );
-}
-
-/** The pages this device opened last. */
-function Recent(props: Routed): ReactElement | null {
-  const { results } = usePaginatedQuery(recentList, {}, { initialNumItems: 5 });
-  if (results.length === 0) return null;
-  return (
-    <section className="sidebarSection">
-      <h3 className="sectionLabel">Recent</h3>
-      {results.map(({ page }) => (
         <Region key={page._id} fallback={quiet}>
           <Linked page={page._id} active={active(props.route, page._id)} />
         </Region>
@@ -218,7 +219,6 @@ function Spaces(props: Routed): ReactElement {
         <Loading />
       ) : results.length === 0 ? (
         <button className="sidebarRow quiet" type="button" onClick={shell.newSpace}>
-          <Icon name="new" size={18} />
           <span className="rowTitle">New space</span>
         </button>
       ) : (
@@ -315,14 +315,10 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
           type="button"
           onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
         >
-          <Icon
-            name={sealed ? "locked" : "space"}
-            size={18}
-            className={sealed ? "sealedGlyph" : "muted"}
-          />
           <span className="rowTitle">
             <SpaceName space={space} />
           </span>
+          {sealed ? <Icon name="locked" size={16} className="muted" label="Private" /> : null}
         </button>
         <span className="rowActions">
           <SpaceMenu space={id} />
@@ -341,7 +337,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         pages.status === "LoadingFirstPage" ? (
           <Loading />
         ) : tree.rows.length === 0 ? (
-          <p className="treeEmpty">No pages inside</p>
+          <p className="treeEmpty">No pages yet</p>
         ) : (
           <div role="tree" aria-label="Pages">
             {tree.rows.map((row) => (
@@ -373,8 +369,7 @@ function SpaceMenu(props: { space: Id<"spaces"> }): ReactElement {
         <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
           <Menu.Popup className="popup menu">
             <Menu.Item className="menuItem" onClick={() => shell.share(props.space)}>
-              <Icon name="invite" size={18} />
-              Share
+              Share space
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -423,7 +418,7 @@ const TreeRow = memo(function TreeRow(props: {
       aria-expanded={row.children ? props.open : undefined}
       data-active={props.active ? "" : undefined}
       data-drop={over ?? undefined}
-      style={{ paddingInlineStart: 4 + row.depth * 16 }}
+      style={{ paddingInlineStart: 4 + row.depth * 14 }}
       draggable
       onDragStart={(event) => {
         event.dataTransfer.setData(pageType, row.page);
@@ -474,15 +469,13 @@ const TreeRow = memo(function TreeRow(props: {
                   className="menuItem"
                   onClick={() => pin({ page: row.page }).catch(shell.report)}
                 >
-                  <Icon name="favorite" size={18} />
-                  Favorite
+                  Add to favorites
                 </Menu.Item>
                 <Menu.Item
                   className="menuItem danger"
                   onClick={() => trash({ id: row.page }).catch(shell.report)}
                 >
-                  <Icon name="trash" size={18} />
-                  Move to trash
+                  Move to Trash
                 </Menu.Item>
               </Menu.Popup>
             </Menu.Positioner>

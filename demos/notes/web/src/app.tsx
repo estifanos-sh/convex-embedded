@@ -159,25 +159,22 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
             </div>
           </>
         ) : null}
-        <main className="main">
+        <main className="main" data-surface={route.kind === "page" ? "page" : "grouped"}>
           {route.kind === "page" ? (
             <PageView id={route.id} />
-          ) : route.kind === "trash" ? (
-            <div className="canvas">
-              <TopBar crumbs={[]} />
-              <div className="canvasScroll">
-                <Trash now={Date.now()} />
-              </div>
-            </div>
-          ) : route.kind === "settings" ? (
-            <div className="canvas">
-              <TopBar crumbs={[]} />
-              <div className="canvasScroll">
-                <Settings name={props.name} />
-              </div>
-            </div>
           ) : (
-            <Home />
+            <div className="canvas">
+              <TopBar crumbs={[]} />
+              <div className="canvasScroll">
+                {route.kind === "trash" ? (
+                  <Trash now={Date.now()} />
+                ) : route.kind === "settings" ? (
+                  <Settings name={props.name} />
+                ) : (
+                  <Home />
+                )}
+              </div>
+            </div>
           )}
         </main>
         <SearchPalette open={searching} onOpenChange={setSearching} />
@@ -186,11 +183,10 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
         <div className="toasts" role="status" aria-live="polite">
           {toasts.map((each) => (
             <div key={each.id} className="toast" data-tone={each.tone}>
-              {each.tone === "refused" ? <Icon name="refused" size={18} /> : null}
               <span className="toastText">{each.text}</span>
               {each.action === undefined ? null : (
                 <button
-                  className="button quiet small"
+                  className="toastAction"
                   type="button"
                   onClick={() => {
                     each.action?.run();
@@ -201,12 +197,12 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
                 </button>
               )}
               <button
-                className="iconButton small"
+                className="toastClose"
                 type="button"
                 aria-label="Dismiss"
                 onClick={() => dismiss(each.id)}
               >
-                <Icon name="close" size={16} />
+                <Icon name="close" size={18} />
               </button>
             </div>
           ))}

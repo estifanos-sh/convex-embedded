@@ -5,7 +5,6 @@ import { useState, type ReactElement } from "react";
 import { api } from "~convex/_generated/api";
 
 import { title, type Page, type Space } from "../../lib/workspace";
-import { Icon } from "./icon";
 import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { useShell } from "./shell";
@@ -18,9 +17,9 @@ export function Trash(props: { now: number }): ReactElement {
   const shell = useShell();
   const purge = useMutation(api.pages.purge);
   return (
-    <div className="column">
-      <h1 className="screenTitle">Trash</h1>
-      <p className="footnote">Pages stay in Trash for 30 days, then are deleted for good.</p>
+    <div className="grouped">
+      <h1 className="largeTitle">Trash</h1>
+      <p className="lede">Pages stay in Trash for 30 days, then are deleted for good.</p>
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
@@ -32,11 +31,11 @@ export function Trash(props: { now: number }): ReactElement {
       >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="backdrop" />
-          <AlertDialog.Popup className="dialog confirm">
-            <AlertDialog.Title className="dialogTitle">
+          <AlertDialog.Popup className="sheet confirm">
+            <AlertDialog.Title className="sheetTitle">
               Delete “{purging === null ? "" : title(purging) || "Untitled"}” for good?
             </AlertDialog.Title>
-            <AlertDialog.Description className="body">
+            <AlertDialog.Description className="sheetLede">
               It and every page inside it are deleted on every device. This can't be undone.
             </AlertDialog.Description>
             <div className="actions end">
@@ -76,7 +75,7 @@ function Groups(props: {
         </Region>
       ))}
       <div className="trashEmpty">
-        <Empty icon="trash" title="Trash is empty" />
+        <Empty title="Trash is empty" body="A page you move to Trash waits here for 30 days." />
       </div>
     </div>
   );
@@ -98,38 +97,34 @@ function Group(props: {
   if (trashed.results.length === 0) return null;
   return (
     <section className="trashGroup">
-      <h3 className="sectionLabel">
-        {props.space.space.kind === "private" ? (
-          <Icon name="locked" size={16} className="sealedGlyph" />
-        ) : null}
-        <SpaceName space={props.space} />
-      </h3>
-      <ul className="list">
+      <header className="groupHeader">
+        <h2>
+          <SpaceName space={props.space} />
+        </h2>
+      </header>
+      <ul className="group">
         {trashed.results.map((page) => (
-          <li key={page._id} className="listRow">
-            {page.icon === undefined ? (
-              <Icon name="page" size={20} className="muted" />
-            ) : (
-              <span className="emoji">{page.icon}</span>
-            )}
+          <li key={page._id} className="row">
             <button
-              className="listLabel link"
+              className="rowText link"
               type="button"
               onClick={() => router.go({ kind: "page", id: page._id })}
             >
-              {title(page) || "Untitled"}
+              <span className="rowName">
+                {page.icon === undefined ? null : <span className="emoji">{page.icon} </span>}
+                {title(page) || "Untitled"}
+              </span>
+              {page.trashedAt === undefined ? null : (
+                <time className="rowSub" title={when(page.trashedAt)}>
+                  Moved to Trash {ago(page.trashedAt, props.now)}
+                </time>
+              )}
             </button>
-            {page.trashedAt === undefined ? null : (
-              <time className="muted" title={when(page.trashedAt)}>
-                {ago(page.trashedAt, props.now)}
-              </time>
-            )}
             <button
               className="button quiet small"
               type="button"
               onClick={() => restore({ id: page._id }).catch(shell.report)}
             >
-              <Icon name="restore" size={16} />
               Restore
             </button>
             <button

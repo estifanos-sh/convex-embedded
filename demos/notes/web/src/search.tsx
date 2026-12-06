@@ -38,7 +38,7 @@ export function SearchPalette(props: {
     >
       <Dialog.Portal>
         <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="dialog palette" aria-label="Search">
+        <Dialog.Popup className="sheet palette" aria-label="Search">
           <div className="paletteField">
             <Icon name="search" size={20} className="muted" />
             <input
@@ -52,7 +52,7 @@ export function SearchPalette(props: {
           </div>
           <div className="paletteResults">
             {deferred === "" ? (
-              <p className="paletteHint">Type to search titles and text in every space.</p>
+              <p className="paletteHint">Search titles and text in every space.</p>
             ) : (
               <Spaces query={deferred} close={() => props.onOpenChange(false)} />
             )}
@@ -91,7 +91,10 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
       ))}
       <Further status={status} label="Search more spaces" onClick={() => loadMore(SPACES)} />
       <div className="paletteEmpty">
-        <Empty icon="search" title={`No results for “${props.query}”`} />
+        <Empty
+          title={`Nothing matches “${props.query}”`}
+          body="Private spaces match titles only: their text is sealed, so only your devices read it."
+        />
       </div>
     </>
   );
@@ -107,7 +110,6 @@ function Further(props: {
   if (props.status !== "CanLoadMore") return null;
   return (
     <button className="paletteRow paletteMore" type="button" onClick={props.onClick}>
-      <Icon name="search" size={18} className="muted" />
       <span className="rowTitle">{props.label}</span>
     </button>
   );
@@ -173,10 +175,7 @@ function Group(props: {
   };
   return (
     <section className="paletteGroup">
-      <h3 className="sectionLabel">
-        {props.space.space.kind === "private" ? (
-          <Icon name="locked" size={16} className="sealedGlyph" />
-        ) : null}
+      <h3 className="paletteSpace">
         <SpaceName space={props.space} />
       </h3>
       {pages.map((result) =>
@@ -187,9 +186,7 @@ function Group(props: {
             type="button"
             onClick={() => go(result)}
           >
-            {result.page.icon === undefined ? (
-              <Icon name="page" size={18} className="muted" />
-            ) : (
+            {result.page.icon === undefined ? null : (
               <span className="emoji">{result.page.icon}</span>
             )}
             <span className="rowTitle">{title(result.page) || "Untitled"}</span>
@@ -205,7 +202,6 @@ function Group(props: {
             type="button"
             onClick={() => go(result)}
           >
-            <Icon name="text" size={18} className="muted" />
             <span className="snippet">
               {result.snippet.text.slice(0, result.snippet.from)}
               <mark>{result.snippet.text.slice(result.snippet.from, result.snippet.to)}</mark>

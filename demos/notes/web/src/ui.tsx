@@ -2,7 +2,6 @@ import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 import { ConvexError } from "convex/values";
 import { Component, type ReactElement, type ReactNode } from "react";
 
-import type { icons } from "../../lib/icons";
 import { Icon } from "./icon";
 
 /** What a failure shows: its typed code where it carries one, and its message. */
@@ -51,16 +50,10 @@ export function pending(failure: Failure): boolean {
   return failure.code === "EMBEDDED_PENDING";
 }
 
-/** A region's empty answer: its meaning's icon, one line, one line of help, one action at most. */
-export function Empty(props: {
-  icon: keyof typeof icons;
-  title: string;
-  body?: string;
-  children?: ReactNode;
-}): ReactElement {
+/** A region's empty answer: one line, one line of help, one action at most. */
+export function Empty(props: { title: string; body?: string; children?: ReactNode }): ReactElement {
   return (
     <div className="empty">
-      <Icon name={props.icon} size={32} className="emptyIcon" />
       <p className="emptyTitle">{props.title}</p>
       {props.body === undefined ? null : <p className="emptyBody">{props.body}</p>}
       {props.children}
@@ -84,7 +77,6 @@ export function Banner(props: {
 }): ReactElement {
   return (
     <div className="banner" role="alert">
-      <Icon name="refused" size={18} />
       <span className="bannerText">{props.failure.message}</span>
       {props.action === undefined ? null : (
         <button className="button quiet" type="button" onClick={props.action.run}>
@@ -106,10 +98,10 @@ export function SealedRow(props: { failure: Failure; locked: boolean }): ReactEl
       <Icon name={forged ? "refused" : "sealed"} size={18} />
       <span>
         {forged
-          ? "This content could not be verified."
+          ? "This was changed by someone outside the space, so it isn't shown."
           : props.locked
-            ? "Encrypted. Unlock this device to read it."
-            : "Waiting for the key."}
+            ? "Private. Add this browser from a device that has your notes to read it."
+            : "Private. It opens here once its key arrives."}
       </span>
     </div>
   );
@@ -145,29 +137,6 @@ export class Region extends Component<
 
 function Keyed(props: { children: ReactNode }): ReactNode {
   return props.children;
-}
-
-/** A person's initial on their presence color, picked by their name. */
-export function Avatar(props: { name: string; size?: 24 | 28 | 32 }): ReactElement {
-  const colors = ["brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"];
-  let hash = 0;
-  for (const char of props.name) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) >>> 0;
-  const color = colors[hash % colors.length] ?? "blue";
-  const size = props.size ?? 24;
-  return (
-    <span
-      className="avatar"
-      aria-hidden="true"
-      style={{
-        width: size,
-        height: size,
-        fontSize: size * 0.46,
-        background: `var(--presence-${color})`,
-      }}
-    >
-      {(Array.from(props.name.trim())[0] ?? "?").toUpperCase()}
-    </span>
-  );
 }
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });

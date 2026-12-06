@@ -6,7 +6,7 @@ export type PausedState = "token" | "identity" | null;
 /**
  * Whether the session waits to sign in: a token it asked of the tab holding it, or the
  * deployment's answer of whom that token names (`queued.paused` on each `remote.tick` span). The
- * status pill reads it.
+ * status line reads it.
  */
 export class Paused {
   #state: PausedState = null;

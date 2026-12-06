@@ -6,7 +6,7 @@ const CLOSED: SessionState = { kind: "closed" };
 /**
  * This browser's session with its user's other devices, opened once at the composition root and
  * never toggled: a session with no member in reach dials nothing (docs/spec/sync/peers.yaml,
- * Dialed). The status pill reads its links.
+ * Dialed). The status line reads its links.
  */
 export class Peers {
   #state: SessionState = CLOSED;

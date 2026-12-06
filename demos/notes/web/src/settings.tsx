@@ -1,54 +1,40 @@
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
-import { Icon } from "./icon";
+import { principal } from "~convex/lib/access";
+
 import { Devices } from "./keys";
 import { session } from "./lib/client";
-import { Avatar, Region } from "./ui";
+import { Person } from "./mark";
+import { Region } from "./ui";
 
-type Section = "devices" | "account";
-
-/** Settings: this device's account and the account's devices. */
+/** Settings: who is signed in on this browser, and the account's devices. */
 export function Settings(props: { name: string }): ReactElement {
-  const [section, setSection] = useState<Section>("devices");
   return (
-    <div className="column settings">
-      <h1 className="screenTitle">Settings</h1>
-      <div className="segments" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={section === "devices"}
-          onClick={() => setSection("devices")}
-        >
-          <Icon name="devices" size={16} />
-          Devices
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={section === "account"}
-          onClick={() => setSection("account")}
-        >
-          <Icon name="account" size={16} />
-          Account
-        </button>
-      </div>
-      {section === "devices" ? (
-        <Region>
-          <Devices />
-        </Region>
-      ) : (
-        <section className="settingsSection">
-          <div className="card accountCard">
-            <Avatar name={props.name} size={32} />
-            <span className="listLabel">{props.name}</span>
-            <button className="button" type="button" onClick={() => session.signOut()}>
-              <Icon name="signOut" size={18} />
+    <div className="grouped">
+      <h1 className="largeTitle">Settings</h1>
+      <section>
+        <header className="groupHeader">
+          <h2>Account</h2>
+        </header>
+        <div className="group">
+          <div className="row">
+            <Person user={principal(props.name)} name={props.name} size={32} />
+            <span className="rowText">
+              <span className="rowName">{props.name}</span>
+              <span className="rowSub">Signed in on this browser</span>
+            </span>
+            <button className="button quiet small" type="button" onClick={() => session.signOut()}>
               Sign out
             </button>
           </div>
-        </section>
-      )}
+        </div>
+        <p className="footnote groupFoot">
+          Signing in with the same name on another device lets you add it below.
+        </p>
+      </section>
+      <Region>
+        <Devices />
+      </Region>
     </div>
   );
 }

@@ -51,38 +51,12 @@ export function NewSpace(props: {
     <Dialog.Root open={props.open} onOpenChange={props.onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="dialog newSpace">
-          <header className="dialogHeader">
-            <Dialog.Title className="dialogTitle">New space</Dialog.Title>
-            <Dialog.Close className="iconButton" aria-label="Close">
-              <Icon name="close" size={18} />
-            </Dialog.Close>
+        <Dialog.Popup className="sheet newSpace">
+          <header className="sheetHead">
+            <Dialog.Title className="sheetTitle">New space</Dialog.Title>
+            <Dialog.Close className="plainButton">Cancel</Dialog.Close>
           </header>
           <form onSubmit={(event) => void submit(event)}>
-            <div className="choices" role="radiogroup" aria-label="Kind of space">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={kind === "shared"}
-                className="choice"
-                onClick={() => setKind("shared")}
-              >
-                <Icon name="shared" size={24} />
-                <strong>Shared</strong>
-                <small>Invite people. The deployment can search it.</small>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={kind === "private"}
-                className="choice"
-                onClick={() => setKind("private")}
-              >
-                <Icon name="locked" size={24} className="sealedGlyph" />
-                <strong>Private</strong>
-                <small>End-to-end encrypted. Only members' devices can read it.</small>
-              </button>
-            </div>
             <input
               className="input"
               aria-label="Space name"
@@ -91,16 +65,41 @@ export function NewSpace(props: {
               value={name}
               onChange={(event) => setName(event.currentTarget.value)}
             />
-            {failure === null ? null : <Banner failure={failure} />}
-            <div className="actions end">
-              <Dialog.Close className="button" type="button">
-                Cancel
-              </Dialog.Close>
-              <button className="button primary" type="submit" disabled={busy}>
-                {busy ? <span className="spinner" /> : null}
-                Create
+            <div className="group choices" role="radiogroup" aria-label="Kind of space">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={kind === "shared"}
+                className="row two"
+                onClick={() => setKind("shared")}
+              >
+                <span className="rowText">
+                  <span className="rowName">Shared</span>
+                  <span className="rowSub">Invite people by name. Search reads its text.</span>
+                </span>
+                <Icon name="check" size={20} className="chosen" />
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={kind === "private"}
+                className="row two"
+                onClick={() => setKind("private")}
+              >
+                <span className="rowText">
+                  <span className="rowName">Private</span>
+                  <span className="rowSub">
+                    Sealed on your devices. Only members' devices can read it.
+                  </span>
+                </span>
+                <Icon name="check" size={20} className="chosen" />
               </button>
             </div>
+            {failure === null ? null : <Banner failure={failure} />}
+            <button className="button primary block" type="submit" disabled={busy}>
+              {busy ? <span className="spinner" /> : null}
+              Create space
+            </button>
           </form>
         </Dialog.Popup>
       </Dialog.Portal>
@@ -129,9 +128,8 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
   };
   return (
     <div className="firstSpace">
-      <Icon name="space" size={32} className="emptyIcon" />
-      <h1 className="firstSpaceTitle">Create your first space</h1>
-      <p className="emptyBody">A space holds your pages and the people you share them with.</p>
+      <h2 className="firstSpaceTitle">Make your first space</h2>
+      <p className="lede">A space holds your pages and the people you share them with.</p>
       <form className="firstSpaceForm" onSubmit={(event) => void submit(event)}>
         <input
           className="input"
@@ -143,12 +141,11 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
         />
         <button className="button primary" type="submit" disabled={busy || name.trim() === ""}>
           {busy ? <span className="spinner" /> : null}
-          Create
+          Create space
         </button>
       </form>
       {failure === null ? null : <Banner failure={failure} />}
-      <button className="button quiet small" type="button" onClick={props.onMore}>
-        <Icon name="locked" size={16} />
+      <button className="plainButton" type="button" onClick={props.onMore}>
         Make a private space instead
       </button>
     </div>

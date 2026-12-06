@@ -257,33 +257,32 @@ writes the page's tags (`api` comes from `convex/_generated/api`):
 <!-- sample: demos/notes/web/src/page.tsx -->
 
 ```tsx
-/** Tags as chips and the lock badge. Tags merge across devices; a locked page refuses edits. */
-function Properties(props: { page: Id<"pages">; meta: Meta; sealed: boolean }): ReactElement {
+function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: number }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
   const [draft, setDraft] = useState<string | null>(null);
   const tags = [...(props.meta?.tags ?? [])].sort();
 ```
 
-The status pill follows the connection with `useConvexConnectionState()`; a write the device
+The status line follows the connection with `useConvexConnectionState()`; a write the device
 committed counts in `inflightMutations` until the deployment settles it, and `client.failure()`
 says when sync stopped for good:
 
-<!-- sample: demos/notes/web/src/pill.tsx -->
+<!-- sample: demos/notes/web/src/status.tsx -->
 
 ```tsx
-export function Pill(): ReactElement {
+export function Status(): ReactElement {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
   const failure = useFailure();
-  const unsent = connection.inflightMutations;
+  const waiting = useSyncExternalStore(paused.subscribe, () => paused.state) !== null;
   const link: Link = outdated
     ? "outdated"
     : failure !== null
       ? "stopped"
       : connection.isWebSocketConnected
-        ? unsent > 0
+        ? connection.inflightMutations > 0
           ? "syncing"
           : "synced"
         : connection.hasEverConnected || connection.connectionRetries > 0

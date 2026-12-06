@@ -11,12 +11,13 @@ import { state } from "~convex/_embedded/keys";
 import { title } from "../../lib/workspace";
 import { Icon } from "./icon";
 import { Verify } from "./keys";
-import { Avatar, Banner, decodeFailure, Loading, Region, type Failure } from "./ui";
+import { Person } from "./mark";
+import { Banner, decodeFailure, Loading, Region, type Failure } from "./ui";
 
 type Role = Doc<"members">["role"];
 
 const ROLES: readonly { role: Role; label: string; body: string }[] = [
-  { role: "owner", label: "Owner", body: "Manages members" },
+  { role: "owner", label: "Owner", body: "Writes pages and manages members" },
   { role: "editor", label: "Editor", body: "Writes pages" },
   { role: "viewer", label: "Viewer", body: "Reads pages" },
 ];
@@ -42,10 +43,10 @@ export function ShareDialog(props: {
     >
       <Dialog.Portal>
         <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="dialog share">
+        <Dialog.Popup className="sheet share">
           {props.space === null ? null : (
             <Region>
-              <Body space={props.space} me={props.me} />
+              <Body space={props.space} me={props.me} onClose={props.onClose} />
             </Region>
           )}
         </Dialog.Popup>
@@ -54,7 +55,7 @@ export function ShareDialog(props: {
   );
 }
 
-function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
+function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): ReactElement {
   const space = useQuery(api.spaces.get, { id: props.space });
   const members = usePaginatedQuery(
     api.members.list,
@@ -83,38 +84,27 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   if (verifying !== null)
     return (
       <>
-        <header className="dialogHeader">
-          <button
-            className="iconButton"
-            type="button"
-            aria-label="Back"
-            onClick={() => setVerifying(null)}
-          >
-            <Icon name="back" size={18} />
+        <header className="sheetHead">
+          <button className="plainButton" type="button" onClick={() => setVerifying(null)}>
+            Back
           </button>
-          <Dialog.Title className="dialogTitle">Verify {verifying}</Dialog.Title>
+          <Dialog.Title className="sheetTitle">Verify {verifying}</Dialog.Title>
         </header>
         <Verify name={verifying} />
       </>
     );
   return (
     <>
-      <header className="dialogHeader">
-        <Dialog.Title className="dialogTitle">
-          {sealed ? <Icon name="locked" size={20} className="sealedGlyph" /> : null}
-          Share{" "}
-          {space.space.home === undefined ? "this space" : <HomeTitle id={space.space.home} />}
+      <header className="sheetHead">
+        <Dialog.Title className="sheetTitle">
+          {space.space.home === undefined ? (
+            "Share this space"
+          ) : (
+            <HomeTitle id={space.space.home} />
+          )}
         </Dialog.Title>
-        <Dialog.Close className="iconButton" aria-label="Close">
-          <Icon name="close" size={18} />
-        </Dialog.Close>
+        <Dialog.Close className="plainButton strong">Done</Dialog.Close>
       </header>
-      {sealed ? (
-        <p className="footnote">
-          Members' devices hold this space's keys. Verify a member in person to be sure their
-          devices are theirs.
-        </p>
-      ) : null}
       {owner ? (
         <form className="invite" onSubmit={send}>
           <input
@@ -131,10 +121,13 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
         </form>
       ) : null}
       {failure === null ? null : <Banner failure={failure} />}
+      <header className="groupHeader">
+        <h2>Members</h2>
+      </header>
       {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <ul className="list members">
+        <ul className="group">
           {members.results.map((member) => (
             <Member
               key={member._id}
@@ -149,6 +142,12 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
           ))}
         </ul>
       )}
+      <p className="footnote groupFoot">
+        Editors write pages. Viewers read them.
+        {sealed
+          ? " This space is private: its pages open only on members' own devices. Verify a member in person to be sure their devices are theirs."
+          : ""}
+      </p>
     </>
   );
 }
@@ -166,31 +165,26 @@ function Member(props: {
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
   return (
-    <li className="listRow">
-      <Avatar name={member.name} size={32} />
-      <span className="listLabel">
-        {member.name}
-        {props.me ? <span className="muted"> (you)</span> : null}
+    <li className="row">
+      <Person user={member.user} name={member.name} size={28} />
+      <span className="rowText">
+        <span className="rowName">{props.me ? "You" : member.name}</span>
+        {props.sealed && !props.me && props.unverified ? (
+          <span className="rowSub refused">
+            Their key changed. Verify them again before sharing more.
+          </span>
+        ) : null}
       </span>
       {props.sealed && !props.me ? (
-        props.unverified ? (
-          <span className="badge" data-tone="refused">
-            <Icon name="refused" size={16} />
-            Key changed
-          </span>
-        ) : null
-      ) : null}
-      {props.sealed && !props.me ? (
         <button className="button quiet small" type="button" onClick={props.onVerify}>
-          <Icon name="verified" size={16} />
           Verify
         </button>
       ) : null}
-      {props.owner ? (
+      {props.owner && !props.me ? (
         <Menu.Root>
-          <Menu.Trigger className="button quiet small">
+          <Menu.Trigger className="roleButton">
             {label(member.role)}
-            <Icon name="expand" size={16} />
+            <Icon name="expand" size={18} />
           </Menu.Trigger>
           <Menu.Portal>
             <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
@@ -226,7 +220,7 @@ function Member(props: {
           </Menu.Portal>
         </Menu.Root>
       ) : (
-        <span className="muted">{label(member.role)}</span>
+        <span className="rowValue">{label(member.role)}</span>
       )}
     </li>
   );
@@ -235,9 +229,9 @@ function Member(props: {
 function RoleMenu(props: { role: Role; onChange: (role: Role) => void }): ReactElement {
   return (
     <Menu.Root>
-      <Menu.Trigger className="button" type="button">
+      <Menu.Trigger className="roleButton field" type="button">
         {label(props.role)}
-        <Icon name="expand" size={16} />
+        <Icon name="expand" size={18} />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
@@ -269,5 +263,5 @@ function RoleMenu(props: { role: Role; onChange: (role: Role) => void }): ReactE
 /** A space's name: its home page's title. */
 function HomeTitle(props: { id: Id<"pages"> }): ReactElement {
   const answer = useQuery(api.pages.get, { id: props.id });
-  return <>{answer === undefined || answer === null ? "" : title(answer.page) || "this space"}</>;
+  return <>{answer === undefined || answer === null ? "" : title(answer.page) || "This space"}</>;
 }
