@@ -1,0 +1,308 @@
+{
+  "devices": [
+    {
+      "key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "large": {
+        "hue": 1,
+        "rings": [
+          [
+            {
+              "start": 175.78,
+              "sweep": 174.96
+            },
+            {
+              "start": 372.74,
+              "sweep": 141.04
+            }
+          ],
+          [
+            {
+              "start": 59.06,
+              "sweep": 77.21
+            },
+            {
+              "start": 158.27,
+              "sweep": 62.2
+            },
+            {
+              "start": 242.47,
+              "sweep": 80.28
+            },
+            {
+              "start": 344.75,
+              "sweep": 52.31
+            }
+          ],
+          [
+            {
+              "start": 29.53,
+              "sweep": 101.04
+            },
+            {
+              "start": 152.57,
+              "sweep": 57.06
+            },
+            {
+              "start": 231.63,
+              "sweep": 135.9
+            }
+          ]
+        ]
+      },
+      "small": {
+        "hue": 1,
+        "rings": [
+          [
+            {
+              "start": 175.78,
+              "sweep": 161.67
+            },
+            {
+              "start": 371.45,
+              "sweep": 130.33
+            }
+          ],
+          [
+            {
+              "start": 59.06,
+              "sweep": 63.58
+            },
+            {
+              "start": 156.65,
+              "sweep": 51.23
+            },
+            {
+              "start": 241.87,
+              "sweep": 66.11
+            },
+            {
+              "start": 341.98,
+              "sweep": 43.08
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "large": {
+        "hue": 4,
+        "rings": [
+          [
+            {
+              "start": 277.03,
+              "sweep": 54.85
+            },
+            {
+              "start": 353.88,
+              "sweep": 70.02
+            },
+            {
+              "start": 445.9,
+              "sweep": 89.76
+            },
+            {
+              "start": 557.66,
+              "sweep": 57.38
+            }
+          ],
+          [
+            {
+              "start": 149.06,
+              "sweep": 71.89
+            },
+            {
+              "start": 242.95,
+              "sweep": 61.25
+            },
+            {
+              "start": 326.2,
+              "sweep": 75.16
+            },
+            {
+              "start": 423.36,
+              "sweep": 63.7
+            }
+          ],
+          [
+            {
+              "start": 267.19,
+              "sweep": 71.06
+            },
+            {
+              "start": 360.25,
+              "sweep": 60.77
+            },
+            {
+              "start": 443.01,
+              "sweep": 96.1
+            },
+            {
+              "start": 561.12,
+              "sweep": 44.07
+            }
+          ]
+        ]
+      },
+      "small": {
+        "hue": 4,
+        "rings": [
+          [
+            {
+              "start": 277.03,
+              "sweep": 45.17
+            },
+            {
+              "start": 356.2,
+              "sweep": 57.67
+            },
+            {
+              "start": 447.86,
+              "sweep": 73.92
+            },
+            {
+              "start": 555.78,
+              "sweep": 47.25
+            }
+          ],
+          [
+            {
+              "start": 149.06,
+              "sweep": 59.2
+            },
+            {
+              "start": 242.27,
+              "sweep": 50.44
+            },
+            {
+              "start": 326.7,
+              "sweep": 61.9
+            },
+            {
+              "start": 422.6,
+              "sweep": 52.46
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "request": "3ZZZZZZZZZZZZZZZZZZZZZZZZZ\nZZZZZZZZZZZZZZZZZZZZZZZZZZ\n9D5MPJTB9D5MPJTB9D5MPJTB99\nW7GY3RF1W7GY3RF1W7GY3RF1W",
+      "large": {
+        "hue": 5,
+        "rings": [
+          [
+            {
+              "start": 320.63,
+              "sweep": 76.2
+            },
+            {
+              "start": 418.83,
+              "sweep": 95.39
+            },
+            {
+              "start": 536.22,
+              "sweep": 122.41
+            }
+          ],
+          [
+            {
+              "start": 285.47,
+              "sweep": 125.86
+            },
+            {
+              "start": 433.33,
+              "sweep": 190.14
+            }
+          ],
+          [
+            {
+              "start": 216.56,
+              "sweep": 79.85
+            },
+            {
+              "start": 318.41,
+              "sweep": 66.67
+            },
+            {
+              "start": 407.08,
+              "sweep": 67.6
+            },
+            {
+              "start": 496.68,
+              "sweep": 57.89
+            }
+          ]
+        ]
+      },
+      "small": {
+        "hue": 5,
+        "rings": [
+          [
+            {
+              "start": 320.63,
+              "sweep": 66.87
+            },
+            {
+              "start": 421.5,
+              "sweep": 83.71
+            },
+            {
+              "start": 539.21,
+              "sweep": 107.42
+            }
+          ],
+          [
+            {
+              "start": 285.47,
+              "sweep": 116.3
+            },
+            {
+              "start": 435.77,
+              "sweep": 175.7
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "person": {
+    "id": "k57abc123userid",
+    "large": {
+      "hue": 3,
+      "rings": [
+        [
+          {
+            "start": 37.97,
+            "sweep": 226.49
+          },
+          {
+            "start": 286.46,
+            "sweep": 89.51
+          }
+        ],
+        [
+          {
+            "start": 118.13,
+            "sweep": 172.26
+          },
+          {
+            "start": 312.38,
+            "sweep": 143.74
+          }
+        ],
+        [
+          {
+            "start": 320.63,
+            "sweep": 158
+          },
+          {
+            "start": 500.63,
+            "sweep": 158
+          }
+        ]
+      ]
+    }
+  }
+}

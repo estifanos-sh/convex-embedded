@@ -3,9 +3,11 @@ import { fileURLToPath } from "node:url";
 
 import { icons } from "./icons.ts";
 import {
+  corner,
   curve,
   elevation,
   focus,
+  hues,
   icon,
   layout,
   motion,
@@ -49,20 +51,21 @@ const argb = (hex: string): string => {
 const pairs = <T extends Record<string, number>>(scale: T): [string, number][] =>
   Object.entries(scale);
 
+const cornersOf = (platform: "ios" | "android" | "web"): [string, number][] =>
+  Object.entries<Partial<Record<string, number>>>(corner).flatMap(
+    ([name, sizes]): [string, number][] => {
+      const size = sizes[platform];
+      return size === undefined ? [] : [[name, size]];
+    },
+  );
+const scales = Object.entries(type.scale);
+
 const upper = (name: string): string => name[0]?.toUpperCase() + name.slice(1);
 const named = (prefix: string, name: string): string => `${prefix}${upper(name)}`;
 const fixed = (value: number): string => String(value);
 
 const css = [
   `/* ${header} */`,
-  "",
-  "@font-face {",
-  `  font-family: ${type.family};`,
-  "  font-display: block;",
-  "  font-style: normal;",
-  `  font-weight: 300 900;`,
-  `  src: url("../../lib/fonts/figtree.woff2") format("woff2");`,
-  "}",
   "",
   ":root {",
   "  color-scheme: light dark;",
@@ -72,7 +75,15 @@ const css = [
   ...pairs(type.size).map(([name, value]) => `  --type-${kebab([name])}: ${value}px;`),
   ...pairs(type.weight).map(([name, value]) => `  --weight-${name}: ${value};`),
   ...pairs(type.leading).map(([name, value]) => `  --leading-${name}: ${value};`),
-  `  --font-sans: "${type.family}", ui-sans-serif, system-ui, sans-serif;`,
+  `  --font-sans: ${type.stack};`,
+  ...cornersOf("web").map(([name, value]) => `  --corner-${name}: ${value}px;`),
+  ...scales.flatMap(([name, t]) => [
+    `  --scale-${kebab([name])}-size: ${t.size}px;`,
+    `  --scale-${kebab([name])}-line: ${t.line}px;`,
+    `  --scale-${kebab([name])}-weight: ${t.weight};`,
+    `  --scale-${kebab([name])}-tracking: ${t.tracking}px;`,
+  ]),
+  ...hues.map((name, at) => `  --device-${at}: var(--device-${name});`),
   `  --font-mono: ${type.mono.web};`,
   ...pairs(type.tracking).map(([name, value]) => `  --tracking-${name}: ${value}em;`),
   ...pairs(motion).map(([name, value]) => `  --motion-${name}: ${value}ms;`),
@@ -117,6 +128,15 @@ const swift = [
     ([name, value]) => `  static let size${camel(["", name])}: CGFloat = ${value}`,
   ),
   `  static let family = "${type.family}"`,
+  ...cornersOf("ios").map(
+    ([name, value]) => `  static let ${named("corner", name)}: CGFloat = ${value}`,
+  ),
+  ...scales.flatMap(([name, t]) => [
+    `  static let ${named("scale", name)}Size: CGFloat = ${t.size}`,
+    `  static let ${named("scale", name)}Line: CGFloat = ${t.line}`,
+    `  static let ${named("scale", name)}Tracking: CGFloat = ${t.tracking}`,
+  ]),
+  `  static let deviceHues: [Color] = [${hues.map((name) => named("device", name)).join(", ")}]`,
   `  static let monoFamily = "${type.mono.ios}"`,
   ...pairs(type.tracking).map(
     ([name, value]) => `  static let ${named("tracking", name)}: CGFloat = ${fixed(value)}`,
@@ -172,7 +192,9 @@ const kotlin = [
   "",
   "class Palette(",
   ...tokens.map((token) => `    val ${camel(token.path)}: Color,`),
-  ")",
+  ") {",
+  `    val deviceHues: List<Color> get() = listOf(${hues.map((name) => named("device", name)).join(", ")})`,
+  "}",
   "",
   "object Theme {",
   ...(["light", "dark"] as const).flatMap((scheme) => [
@@ -187,6 +209,7 @@ const kotlin = [
   ...pairs(type.tracking).map(
     ([name, value]) => `    val ${named("tracking", name)} = ${fixed(value)}.em`,
   ),
+  ...cornersOf("android").map(([name, value]) => `    val ${named("corner", name)} = ${value}.dp`),
   ...pairs(motion).map(([name, value]) => `    const val ${named("motion", name)} = ${value}`),
   ...Object.entries(curve).map(
     ([name, value]) =>

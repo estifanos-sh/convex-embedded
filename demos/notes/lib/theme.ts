@@ -1,10 +1,10 @@
 /**
- * The notes demos' one theme, estifanos.sh's palette and type. Light is the docs site's paper,
- * sheet and inks. Dark is the site's own dark surfaces (masthead, footer, code windows): broadcast
- * ink under studio sheet at the alphas those rules use (0.08 raised, 0.13 hover, 0.45 quiet, 0.7
- * caption). A signal that does not read on a scheme's page moves toward that scheme's ink: dark
- * lifts it 40% toward studio sheet, light deepens the stripe yellow 45% toward broadcast ink. The
- * editor's color marks are BlockNote's own light and dark sets.
+ * The notes demos' one theme (owner-approved 2026-12-05, `designs/1205-native/system.md`): ink on
+ * porcelain, and the one colour is a device's or person's mark. Dark inverts ink and porcelain.
+ * The editor's color marks are BlockNote's own light and dark sets.
+ *
+ * Tokens marked obsolete stay so the apps compile; a screen stops using them. State is words, not
+ * colour, so every `status` and `statusBackground` role but `rejected` is graphite.
  *
  * The Expo demo imports this file; `demos/notes/lib/theme.write.ts` writes it out for the others
  * as `demos/notes/web/src/theme.css`, `demos/notes/swift/Notes/Theme.swift` and
@@ -40,6 +40,7 @@ export interface Palette {
   };
   readonly accent: { readonly base: string; readonly pressed: string };
   readonly selection: { readonly background: string; readonly content: string };
+  /** Obsolete except `rejected`, as text: state is words. */
   readonly status: {
     readonly synced: string;
     readonly syncing: string;
@@ -48,7 +49,7 @@ export interface Palette {
     readonly peer: string;
     readonly sealed: string;
   };
-  /** The fills behind a status's own text: the pill and the banners. */
+  /** Obsolete except `rejected`: the fills behind a status's own text. */
   readonly statusBackground: {
     readonly offline: string;
     readonly rejected: string;
@@ -57,8 +58,11 @@ export interface Palette {
   };
   /** The shadow color of each elevation level; dark has none, its levels are lighter surfaces. */
   readonly shadow: { readonly e1: string; readonly e2: string; readonly e3: string };
-  /** The person colors of avatars and, later, cursors: `mark` without gray. */
+  /** The device and person marks' six hues, in the order `lib/mark.ts` indexes them. */
+  readonly device: Readonly<Record<Hue, string>>;
+  /** Obsolete: a person's mark is a `device` hue (`lib/mark.ts`). */
   readonly presence: Readonly<Record<Person, string>>;
+  /** Obsolete: the docs site's stripes. */
   readonly stripe: { readonly yellow: string; readonly red: string; readonly plum: string };
   /** A run's text color mark, by BlockNote's color names. */
   readonly mark: Readonly<Record<Color, string>>;
@@ -80,49 +84,62 @@ export type Color =
 
 export type Person = Exclude<Color, "gray">;
 
+/** The device hue names; a mark's hue is an index into this order. */
+export const hues = ["fuchsia", "ochre", "lapis", "moss", "violet", "copper"] as const;
+
+export type Hue = (typeof hues)[number];
+
 export type Scheme = "light" | "dark";
 
 export const palettes: Readonly<Record<Scheme, Palette>> = {
   light: {
     background: {
-      primary: "#f7eedb",
-      secondary: "#fffaf0",
-      tertiary: "#eadfc7",
-      inset: "#efe4cd",
-      hover: "#2117180f",
-      selected: "#f26b1d29",
-      error: "#c03f381f",
-      success: "#34785c1f",
-      scrim: "#21171866",
+      primary: "#eef0ec",
+      secondary: "#ffffff",
+      tertiary: "#f5f6f4",
+      inset: "#e4e7e2",
+      hover: "#17191a0f",
+      selected: "#17191a1a",
+      error: "#b423181f",
+      success: "#17191a0f",
+      scrim: "#17191a66",
     },
     content: {
-      primary: "#211718",
-      secondary: "#6d6258",
-      tertiary: "#938576",
-      accent: "#d8492f",
-      error: "#c03f38",
-      success: "#34785c",
+      primary: "#17191a",
+      secondary: "#666c69",
+      tertiary: "#8a908d",
+      accent: "#17191a",
+      error: "#b42318",
+      success: "#666c69",
       onAccent: "#ffffff",
-      disabled: "#21171861",
+      disabled: "#17191a61",
     },
-    line: { whisper: "#2117181a", standard: "#2117182e", emphasis: "#21171861", focus: "#f26b1d" },
-    accent: { base: "#f26b1d", pressed: "#d8492f" },
-    selection: { background: "#f26b1d", content: "#f7eedb" },
+    line: { whisper: "#17191a14", standard: "#daded9", emphasis: "#17191a61", focus: "#17191a" },
+    accent: { base: "#17191a", pressed: "#383c3e" },
+    selection: { background: "#17191a", content: "#eef0ec" },
     status: {
-      synced: "#34785c",
-      syncing: "#d8492f",
-      offline: "#946b1a",
-      rejected: "#c03f38",
-      peer: "#8d2676",
-      sealed: "#3d2a2c",
+      synced: "#666c69",
+      syncing: "#666c69",
+      offline: "#666c69",
+      rejected: "#b42318",
+      peer: "#666c69",
+      sealed: "#666c69",
     },
     statusBackground: {
-      offline: "#946b1a1f",
-      rejected: "#c03f381f",
-      peer: "#8d26761f",
-      sealed: "#3d2a2c1f",
+      offline: "#17191a0f",
+      rejected: "#b423181f",
+      peer: "#17191a0f",
+      sealed: "#17191a0f",
     },
-    shadow: { e1: "#2117181f", e2: "#21171829", e3: "#21171838" },
+    shadow: { e1: "#17191a1f", e2: "#17191a29", e3: "#17191a38" },
+    device: {
+      fuchsia: "#b5179e",
+      ochre: "#a86a12",
+      lapis: "#2b59c3",
+      moss: "#4d7c0f",
+      violet: "#6d3fd1",
+      copper: "#9c4a1a",
+    },
     presence: {
       brown: "#64473a",
       red: "#e03e3e",
@@ -159,44 +176,52 @@ export const palettes: Readonly<Record<Scheme, Palette>> = {
   },
   dark: {
     background: {
-      primary: "#211718",
-      secondary: "#332929",
-      tertiary: "#3e3534",
-      inset: "#2c2223",
-      hover: "#fffaf01a",
-      selected: "#f26b1d3d",
-      error: "#c03f383d",
-      success: "#34785c3d",
-      scrim: "#21171899",
+      primary: "#141615",
+      secondary: "#1e2120",
+      tertiary: "#191b1a",
+      inset: "#101211",
+      hover: "#eef0ec14",
+      selected: "#eef0ec1f",
+      error: "#f970661f",
+      success: "#eef0ec14",
+      scrim: "#14161599",
     },
     content: {
-      primary: "#fffaf0",
-      secondary: "#bcb6af",
-      tertiary: "#857d79",
-      accent: "#f26b1d",
-      error: "#d98a82",
-      success: "#85ac97",
-      onAccent: "#ffffff",
-      disabled: "#fffaf061",
+      primary: "#eef0ec",
+      secondary: "#9ca29f",
+      tertiary: "#7a807d",
+      accent: "#eef0ec",
+      error: "#f97066",
+      success: "#9ca29f",
+      onAccent: "#17191a",
+      disabled: "#eef0ec61",
     },
-    line: { whisper: "#fffaf01a", standard: "#fffaf033", emphasis: "#fffaf070", focus: "#f26b1d" },
-    accent: { base: "#f26b1d", pressed: "#d8492f" },
-    selection: { background: "#f26b1d", content: "#f7eedb" },
+    line: { whisper: "#eef0ec14", standard: "#2e3230", emphasis: "#eef0ec70", focus: "#eef0ec" },
+    accent: { base: "#eef0ec", pressed: "#d1d4cf" },
+    selection: { background: "#eef0ec", content: "#17191a" },
     status: {
-      synced: "#85ac97",
-      syncing: "#f26b1d",
-      offline: "#f3b01c",
-      rejected: "#d98a82",
-      peer: "#bb7ba7",
-      sealed: "#cec8c0",
+      synced: "#9ca29f",
+      syncing: "#9ca29f",
+      offline: "#9ca29f",
+      rejected: "#f97066",
+      peer: "#9ca29f",
+      sealed: "#9ca29f",
     },
     statusBackground: {
-      offline: "#f3b01c3d",
-      rejected: "#d98a823d",
-      peer: "#bb7ba73d",
-      sealed: "#cec8c03d",
+      offline: "#eef0ec14",
+      rejected: "#f970661f",
+      peer: "#eef0ec14",
+      sealed: "#eef0ec14",
     },
     shadow: { e1: "#00000000", e2: "#00000000", e3: "#00000000" },
+    device: {
+      fuchsia: "#cb5dbb",
+      ochre: "#b98841",
+      lapis: "#6486d3",
+      moss: "#71963f",
+      violet: "#9675de",
+      copper: "#b67956",
+    },
     presence: {
       brown: "#8e6552",
       red: "#ec4040",
@@ -236,15 +261,33 @@ export const palettes: Readonly<Record<Scheme, Palette>> = {
 /** Points, on the 4-point grid every demo lays out on. */
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24, xxxl: 32 } as const;
 
-/** The site's radii (0.5rem, 0.875rem, 1.25rem, pill), and its 3-point inline code chip. */
+/** The older radii; obsolete for the elements `corner` names. */
 export const radius = { inline: 3, small: 8, medium: 14, large: 20, pill: 999 } as const;
 
+/** Corner radii per platform, in points: a sheet, a group, a button (999 is full) and a field. */
+export const corner = {
+  sheet: { ios: 38, android: 28, web: 16 },
+  group: { ios: 12, web: 12 },
+  button: { ios: 14, android: 999, web: 10 },
+  field: { ios: 12, web: 10 },
+} as const;
+
 /**
- * Figtree for every word, the platform's monospace for code. The interface scale runs caption to
- * display; the editor's blocks use `text` and the three headings.
+ * The platform's own face for every word (SF Pro, Roboto, the web stack below), the platform's
+ * monospace for code. The interface scale runs caption to display; the editor's blocks use `text`
+ * and the three headings. `scale` is the iOS scale of system.md: size, line height, weight, tracking.
  */
 export const type = {
-  family: "Figtree",
+  family: "system",
+  stack: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  scale: {
+    largeTitle: { size: 34, line: 41, weight: 700, tracking: -0.4 },
+    title: { size: 22, line: 28, weight: 600, tracking: 0 },
+    pageTitle: { size: 28, line: 34, weight: 700, tracking: 0 },
+    body: { size: 17, line: 25, weight: 400, tracking: 0 },
+    subhead: { size: 15, line: 20, weight: 400, tracking: 0 },
+    footnote: { size: 13, line: 18, weight: 400, tracking: 0 },
+  },
   weight: { regular: 400, medium: 500, semibold: 600, bold: 700 },
   size: {
     caption: 12,
@@ -260,7 +303,7 @@ export const type = {
     display: 32,
   },
   leading: { tight: 1.3, body: 1.5, text: 1.6 },
-  /** Letter spacing in em: Figtree's large sizes set loose by default. */
+  /** Letter spacing in em. */
   tracking: { display: -0.02, heading: -0.01, base: 0 },
   /** The monospace of code, codes and fingerprints, by host. */
   mono: {
