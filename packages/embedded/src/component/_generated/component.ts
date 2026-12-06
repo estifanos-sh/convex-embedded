@@ -2130,6 +2130,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           entries: Array<ArrayBuffer>;
+          escrows?: Array<{ bytes: ArrayBuffer; invite: string; key: string }>;
           invite?: {
             escrow?: { bytes: ArrayBuffer; key: string };
             token: string;
@@ -2172,9 +2173,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { principal: string; token: string },
         {
+          admitted?: boolean;
           escrow?: { bytes: ArrayBuffer; key: string };
           invite: string;
           root: string;
+          row?: string;
+          table?: string;
         },
         Name
       >;
@@ -2199,9 +2203,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           token: string;
         },
         {
+          admitted?: boolean;
           escrow?: { bytes: ArrayBuffer; key: string };
           invite: string;
           root: string;
+          row?: string;
+          table?: string;
         },
         Name
       >;

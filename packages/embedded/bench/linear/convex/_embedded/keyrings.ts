@@ -9,4 +9,4 @@ export const experimental_reuseContext = true;
 
 const keyrings = new Keyrings(components.embedded);
 
-export const { append, entries, recipients, wrap, senders, find } = keyrings;
+export const { append, entries, recipients, wrap, senders, find, join, escrow } = keyrings;

@@ -33,3 +33,13 @@ export const unlock = makeFunctionReference<"mutation", { value: string }, null>
 export const remove = makeFunctionReference<"mutation", { device: string }, null>(
   "_embedded/keys:remove",
 );
+
+/**
+ * Mints an invite to the audience row `audience`: the platform's share carries the link
+ * `<url>#<text>`, and the token links the application's row to it.
+ */
+export const invite = makeFunctionReference<
+  "mutation",
+  { audience: string; url: string },
+  { token: string }
+>("_embedded/keys:invite");
