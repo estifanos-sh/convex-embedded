@@ -4,7 +4,8 @@
 //! - `endpoint peer|target|relay|gate|probe`: the stock processes, and the vendored endpoint against
 //!   them or a relay by URL (`endpoint.rs`);
 //! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`);
-//! - `link form|stream|waiting`: the link machine's tree and stream buffers at m members (`link.rs`).
+//! - `link form|stream|waiting`: the link machine's tree and stream buffers at m members (`link.rs`);
+//! - `fingers`: a room's overlay, its degree, head bytes and a withholder routed around (`fingers.rs`).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -17,6 +18,7 @@
 
 mod book;
 mod endpoint;
+mod fingers;
 mod link;
 
 use std::process::ExitCode;
@@ -29,9 +31,10 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "endpoint" => endpoint::run(rest),
         Some((measure, rest)) if measure == "book" => book::run(rest),
         Some((measure, rest)) if measure == "link" => link::run(rest),
+        Some((measure, _)) if measure == "fingers" => fingers::run(),
         _ => {
             eprintln!(
-                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link form | stream | waiting"
+                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link form | stream | waiting | fingers"
             );
             ExitCode::FAILURE
         }

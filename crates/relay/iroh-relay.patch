@@ -1,0 +1,49 @@
+--- a/src/server/http_server.rs
++++ b/src/server/http_server.rs
+@@ -1197,6 +1197,8 @@
+         // connection
+         self.clients
+             .register(client_conn_builder, self.metrics.clone());
++        self.access
++            .on_registered(request.endpoint_id(), request.connection_id());
+         Ok(())
+     }
+ }
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -350,6 +350,14 @@
+     /// Note that this is a sync method being called in an async context. Make sure that your
+     /// implementation does not block the runtime.
+     fn on_disconnect(&self, endpoint_id: EndpointId, connection_id: ConnectionId) {
++        let _ = (endpoint_id, connection_id);
++    }
++
++    /// Notifies that a connection [`Self::on_connect`] admitted is registered, so
++    /// [`Clients::disconnect`](crate::server::clients::Clients::disconnect) now reaches it.
++    ///
++    /// A revocation that arrived between the admission and this call is applied here.
++    fn on_registered(&self, endpoint_id: EndpointId, connection_id: ConnectionId) {
+         let _ = (endpoint_id, connection_id);
+     }
+ }
+@@ -368,6 +376,9 @@
+ 
+     /// See [`AccessControl::on_disconnect`].
+     fn on_disconnect(&self, endpoint_id: EndpointId, connection_id: ConnectionId);
++
++    /// See [`AccessControl::on_registered`].
++    fn on_registered(&self, endpoint_id: EndpointId, connection_id: ConnectionId);
+ }
+ 
+ impl<T: AccessControl> DynAccessControl for T {
+@@ -381,6 +392,10 @@
+     fn on_disconnect(&self, endpoint_id: EndpointId, connection_id: ConnectionId) {
+         <Self as AccessControl>::on_disconnect(self, endpoint_id, connection_id)
+     }
++
++    fn on_registered(&self, endpoint_id: EndpointId, connection_id: ConnectionId) {
++        <Self as AccessControl>::on_registered(self, endpoint_id, connection_id)
++    }
+ }
+ 
+ /// An [`AccessControl`] that admits every endpoint.

@@ -8,23 +8,39 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use value::{Domain, Hasher};
+
 pub(super) type Key = [u8; 32];
 
 type Weight = (u64, Key, Key);
 
-fn weight(a: &Key, b: &Key) -> Weight {
+/// A link's weight: `fnv(min, max)` in a principal's session, and in a room the first 8 bytes of
+/// `digest(room, min, max)` under `sync/room-weight` (docs/spec/sync/peers.yaml, Tree).
+fn weight(room: Option<&Key>, a: &Key, b: &Key) -> Weight {
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in low.iter().chain(high) {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = if let Some(room) = room {
+        let mut hasher = Hasher::new(Domain::ROOM_WEIGHT);
+        hasher.fixed(room).fixed(low).fixed(high);
+        let digest = hasher.finish();
+        let mut head = [0; 8];
+        head.copy_from_slice(&digest[..8]);
+        u64::from_be_bytes(head)
+    } else {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in low.iter().chain(high) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    };
     (hash, *low, *high)
 }
 
 /// The link set and its spanning forest, each as every member's neighbours.
 #[derive(Default)]
 pub(super) struct Forest {
+    /// The room whose finger links the set holds, none in a principal's session.
+    room: Option<Key>,
     set: BTreeMap<Key, BTreeSet<Key>>,
     tree: BTreeMap<Key, BTreeSet<Key>>,
     /// The members and links the walks visited, for the gates (docs/spec/principles.yaml, Cost).
@@ -51,6 +67,14 @@ fn part(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
 }
 
 impl Forest {
+    /// The forest of room `room`'s finger links.
+    pub(super) fn room(room: Key) -> Self {
+        Self {
+            room: Some(room),
+            ..Self::default()
+        }
+    }
+
     /// Whether the tree holds the link `a`-`b`.
     pub(super) fn spans(&self, a: &Key, b: &Key) -> bool {
         self.tree.get(a).is_some_and(|near| near.contains(b))
@@ -76,11 +100,13 @@ impl Forest {
         let heaviest = path
             .windows(2)
             .filter_map(|pair| match pair {
-                [x, y] => Some(weight(x, y)),
+                [x, y] => Some(weight(self.room.as_ref(), x, y)),
                 _ => None,
             })
             .max();
-        if let Some((_, low, high)) = heaviest.filter(|heaviest| weight(a, b) < *heaviest) {
+        if let Some((_, low, high)) =
+            heaviest.filter(|heaviest| weight(self.room.as_ref(), a, b) < *heaviest)
+        {
             part(&mut self.tree, &low, &high);
             join(&mut self.tree, a, b);
             self.version += 1;
@@ -105,7 +131,7 @@ impl Forest {
             for to in self.set.get(from).into_iter().flatten() {
                 self.visits += 1;
                 if other.contains(to) {
-                    let crossing = weight(from, to);
+                    let crossing = weight(self.room.as_ref(), from, to);
                     if lightest.is_none_or(|held| crossing < held) {
                         lightest = Some(crossing);
                     }

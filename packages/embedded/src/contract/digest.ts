@@ -183,6 +183,24 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "What a device key signs for each session frame it authors: the frame's bytes.",
   },
+  roomRing: {
+    path: "sync/room-ring",
+    hash: "sha256",
+    about:
+      "An account's place on its room's ring: the room, the account's root, its admitting entry.",
+  },
+  roomWeight: {
+    path: "sync/room-weight",
+    hash: "sha256",
+    about:
+      "A room link's weight in its spanning forest: the room and the link's two keys, least first.",
+  },
+  roomWitness: {
+    path: "sync/room-witness",
+    hash: "sha256",
+    about:
+      "An account's place in a device's witness order: the device's secret and the account's root.",
+  },
 
   sealKey: {
     path: "seal/key",

@@ -32,6 +32,13 @@ An application or a Rust host builds on `kernel`, the core, over `storage`, `rem
 `seal`, `endpoint` and `value`. A native platform drives the core through `host`, whose C ABI and JNI are feature-gated
 modules; the Node addon and the browser module are `node`.
 
+## The relay
+
+`crates/relay` is no device crate: it is the relay an operator runs for a deployment
+([Running a relay](/features/peers#running-a-relay)), a server on tokio, the Convex Rust client and
+iroh-relay 1.6.0 with one patch (`crates/relay/iroh-relay.patch`). It is its own Cargo workspace, so
+no device library links any of them, and it builds only through `node tools/build.ts relay`.
+
 ## What is never shipped
 
 `bench/` (the bench binaries, their shared library and the counting allocator) and `tools/derive`

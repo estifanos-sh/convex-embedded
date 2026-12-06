@@ -6,6 +6,7 @@ import { decodeContexts, decodeStamp } from "../schema/stamp";
 import { Computed } from "./computed";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
+import { Listed } from "./listed";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
@@ -35,7 +36,8 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
 /**
  * The server builders and transport functions of one embedded application: `replicated` for
  * functions that can execute on a device, `revisions` for the helpers over a table's retained rows,
- * and the `pull` and `push` endpoints a client replicates through.
+ * the `pull` and `push` endpoints a client replicates through, and `listed`, which a relay admits
+ * devices by.
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
@@ -47,6 +49,11 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
    * `convex/embedded.ts` as `push`.
    */
   readonly push: Push["mutation"];
+  /**
+   * Whether the deployment's directory lists a device key, which the relay you run for the
+   * deployment subscribes to for each connection; export it from `convex/embedded.ts` as `listed`.
+   */
+  readonly listed: Listed["query"];
   /** @throws `EMBEDDED_DEFINITION` when the schema is not the one the builders were generated from ({@link Drift}). */
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const written = decodeStamp(options.manifest);
@@ -65,10 +72,11 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
     super(installation, new Deployment());
     this.pull = new Pull(installation).query;
     this.push = new Push(installation).mutation;
+    this.listed = new Listed(installation).query;
     // The transport endpoints run on the deployment alone and are no application function: the
     // bundler leaves them out of the manifest, and a device's build reads this module as the
     // device entry (`device/define.ts`), which has none.
-    for (const endpoint of [this.pull, this.push])
+    for (const endpoint of [this.pull, this.push, this.listed])
       Object.assign(endpoint, { __embeddedPlacement: "transport" });
   }
 }
@@ -81,7 +89,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
- * @returns The pull and push endpoints, which the module must export under those names.
+ * @returns The pull, push and listed endpoints, which the module must export under those names.
  * @example
  * ```ts
  * const embedded = defineEmbedded({
@@ -90,7 +98,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  *   schema,
  * });
  *
- * export const { push, pull } = embedded;
+ * export const { push, pull, listed } = embedded;
  * ```
  */
 export function defineEmbedded<Schema extends EmbeddedSchema>(

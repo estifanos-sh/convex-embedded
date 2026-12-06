@@ -1,0 +1,44 @@
+[package]
+name = "relay"
+description = "The relay an operator runs for a deployment: iroh-relay 1.6.0 admitting a connection while the deployment's directory lists its key"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.102"
+license = "MIT"
+repository = "https://github.com/estifanos-sh/convex-embedded"
+publish = false
+
+[[bin]]
+name = "convex-embedded-relay"
+path = "src/main.rs"
+
+# Its own workspace: a server running tokio and the Convex Rust client, which no shipped device
+# library links, against iroh-relay patched by `tools/build.ts relay`
+# (`--config patch.crates-io.iroh-relay.path=...`, `crates/relay/iroh-relay.patch`).
+[workspace]
+
+[dependencies]
+convex = { version = "0.11", default-features = false, features = ["rustls-tls-native-roots"] }
+futures-util = { version = "0.3", default-features = false }
+iroh-base = { version = "=1.6.0", default-features = false, features = ["key", "relay"] }
+iroh-relay = { version = "=1.6.0", default-features = false, features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
+
+# The patched iroh-relay is a path dependency, whose own warnings cargo reports, so the builds pass
+# `build.warnings = "allow"` and this crate denies its own.
+[lints.rust]
+warnings = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+use_debug = "deny"
+clone_on_ref_ptr = "deny"
+redundant_clone = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

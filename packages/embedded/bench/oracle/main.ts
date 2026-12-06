@@ -52,7 +52,8 @@
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks});
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,
  * 4 and 16 rich texts of the row started ({@link Replay.heads}); `rooms <path>` the room order's
- * TypeScript port against the lines the Rust port wrote ({@link Rooms}).
+ * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
+ * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -60,6 +61,7 @@ import { type Carried, Carry, type Count, type Shape } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
+import { Admission } from "./admitted";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { Replay, type Settled, type Torn } from "./replay";
@@ -663,6 +665,15 @@ const holds = async (): Promise<boolean> => {
   return held;
 };
 
+/** `admitted`: a device's directory row through its account's `Remove`, `Add` and `Reset`, as a
+ * relay's `listed` subscription sees it ({@link Admission}). */
+const admitted = async (): Promise<boolean> => {
+  const admission = new Admission();
+  const held = await admission.check();
+  for (const line of admission.lines) process.stdout.write(`${line}\n`);
+  return held;
+};
+
 /** `removed`: the live `removed` check's last stage through the whole push path, the device's
  * write settled and not before a hosted run removes the field ({@link Replay.removed}). */
 const removed = async (): Promise<boolean> => {
@@ -1022,6 +1033,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
+  if (args[0] === "admitted") return (await admitted()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;
@@ -1343,6 +1355,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const rerun = await reruns();
   const behinds = await behind();
   const removal = await removed();
+  const admission = await admitted();
   const holding = await holds();
   const plant =
     (await planted()) &&
@@ -1384,6 +1397,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     rerun &&
     behinds &&
     removal &&
+    admission &&
     holding &&
     plant &&
     splits &&

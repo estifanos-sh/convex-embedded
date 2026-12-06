@@ -3,13 +3,11 @@ import type {
   DocumentByName,
   GenericMutationCtx,
   GenericQueryCtx,
-  HttpActionBuilder,
   MutationBuilder,
   QueryBuilder,
   TableNamesInDataModel,
 } from "convex/server";
 import {
-  httpActionGeneric,
   internalMutationGeneric,
   internalQueryGeneric,
   mutationGeneric,
@@ -28,4 +26,3 @@ export const query: QueryBuilder<DataModel, "public"> = queryGeneric;
 export const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 export const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
 export const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
-export const httpAction: HttpActionBuilder = httpActionGeneric;

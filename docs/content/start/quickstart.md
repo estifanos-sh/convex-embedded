@@ -25,9 +25,8 @@ npx convex dev --once
 This writes `.env.local` with `VITE_CONVEX_URL` and generates `convex/_generated`, which the
 Embedded bundler reads in step 9.
 
-**2. Install the component** in `convex/convex.config.ts`. Its `httpPrefix` exposes the route your
-own relays admit devices through ([Running a relay](/features/peers#running-a-relay)). The demo also
-installs Convex's static hosting, which serves its web build:
+**2. Install the component** in `convex/convex.config.ts`. The demo also installs Convex's static
+hosting, which serves its web build:
 
 <!-- sample: demos/notes/convex/convex.config.ts -->
 
@@ -37,7 +36,7 @@ import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
 
 const app = defineApp();
-app.use(embedded, { httpPrefix: "/embedded/" });
+app.use(embedded);
 app.use(staticHosting, { name: "staticHosting" });
 
 export default app;
@@ -101,11 +100,12 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { push, pull } = embedded;
+export const { push, pull, listed } = embedded;
 ```
 
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
-`convex/embedded.ts` and exports `push` and `pull` under these names. Its manifest
+`convex/embedded.ts` and exports `push` and `pull` under these names; a relay you run admits
+devices through `embedded:listed` ([Running a relay](/features/peers#running-a-relay)). Its manifest
 names every function a device may run, which a device's write or page names.
 `convex/_embedded/contract.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.

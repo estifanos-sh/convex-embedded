@@ -254,7 +254,7 @@ export class Keyrings {
       return { root: head.root, head: head.head, length: head.length };
     const superseded = new Set<string>();
     const unwrapped: Array<{ key: string; member: string }> = [];
-    const joined = new Joined(ctx);
+    const joined = new Joined(ctx, head.user);
     const outrun: Array<Id<"keyrings">> = [];
     const deferred = new Map<string, string | undefined>();
     const readded = Keyrings.#readded(entries);

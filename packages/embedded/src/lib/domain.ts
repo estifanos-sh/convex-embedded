@@ -94,6 +94,12 @@ export class Domain {
   static readonly SESSION_CHAIN = new Domain("convex-embedded/sync/session-chain");
   /** What a device key signs for each session frame it authors: the frame's bytes. */
   static readonly SESSION_FRAME = new Domain("convex-embedded/sync/session-frame");
+  /** An account's place on its room's ring: the room, the account's root, its admitting entry. */
+  static readonly ROOM_RING = new Domain("convex-embedded/sync/room-ring");
+  /** A room link's weight in its spanning forest: the room and the link's two keys, least first. */
+  static readonly ROOM_WEIGHT = new Domain("convex-embedded/sync/room-weight");
+  /** An account's place in a device's witness order: the device's secret and the account's root. */
+  static readonly ROOM_WITNESS = new Domain("convex-embedded/sync/room-witness");
   /** A sealing key's id, which commits to its secret. */
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
@@ -152,6 +158,9 @@ export class Domain {
     ["DIRECTORY", Domain.DIRECTORY],
     ["SESSION_CHAIN", Domain.SESSION_CHAIN],
     ["SESSION_FRAME", Domain.SESSION_FRAME],
+    ["ROOM_RING", Domain.ROOM_RING],
+    ["ROOM_WEIGHT", Domain.ROOM_WEIGHT],
+    ["ROOM_WITNESS", Domain.ROOM_WITNESS],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],

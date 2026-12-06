@@ -434,9 +434,6 @@ Admitted:
     - name: Convex Rust client
       what: a query subscription whose every new value arrives as an event
       url: https://docs.rs/convex/latest/convex/struct.ConvexClient.html
-    - name: Convex components, HTTP routes
-      what: a component's `http.ts` routes, exposed under the `httpPrefix` the application installs it with
-      url: https://docs.convex.dev/components/using#http-routes
 
 Tree:
   rule: >-

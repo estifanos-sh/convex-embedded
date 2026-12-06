@@ -24,6 +24,7 @@
 //! - a device the account log removed leaves every session: its links close `identity`, notes
 //!   naming it are dropped and its frames and records are taken from no one.
 
+pub mod fingers;
 mod tree;
 pub mod wire;
 

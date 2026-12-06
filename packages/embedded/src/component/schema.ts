@@ -637,8 +637,9 @@ export default defineSchema({
     .index("by_keyring_and_state", ["keyring", "state"]),
   /**
    * The members an account's log names, one row each, `joined` while the deployment attributed
-   * the `Add` that put it there ({@link Appended}); a `Remove` deletes the row. An audience's
-   * members are its entries' own, by member.
+   * the `Add` that put it there ({@link Appended}); a `Remove` keeps the row as `joined: false`,
+   * which refuses its key a directory row until an `Add` seats it again (sync/peers.yaml, Admitted). An
+   * audience's members are its entries' own, by member.
    */
   seats: defineTable({
     keyring: v.id("keyrings"),
@@ -646,7 +647,8 @@ export default defineSchema({
     joined: v.boolean(),
   })
     .index("by_keyring_and_member", ["keyring", "member"])
-    .index("by_keyring_and_joined", ["keyring", "joined"]),
+    .index("by_keyring_and_joined", ["keyring", "joined"])
+    .index("by_member_and_joined", ["member", "joined"]),
   /**
    * A generation's wrap to one member, by the member's key ({@link Retained}): the newest's and
    * those staged past it, and of every generation the wraps whose recipient its `Key` `filed`, the

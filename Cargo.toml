@@ -25,6 +25,9 @@ members = [
   "crates/value",
   "tools/derive",
 ]
+# The relay an operator runs (`crates/relay`) is its own workspace: a server on tokio, built only by
+# `node tools/build.ts relay` against its patched iroh-relay.
+exclude = ["crates/relay"]
 
 # Every crate inherits these; nothing is published to crates.io (the npm package and the mobile
 # libraries ship the built artifacts).

@@ -76,6 +76,17 @@ export const SOURCES: Source[] = [
     ],
   },
   {
+    // The relay library our relay binary (`crates/relay`) is built on, with the one hook that
+    // closes the gap between a connection's admission and its registration
+    // (docs/spec/sync/peers.yaml, Admitted); `tools/build.ts relay` patches it in.
+    name: "iroh-relay",
+    version: "1.6.0",
+    url: "https://static.crates.io/crates/iroh-relay/iroh-relay-1.6.0.crate",
+    sha256: "4fe759bdaf2395995b4ae7411c8a6cd2e80cf52da9bb346cccc743228593d0f6",
+    strip: 1,
+    patches: ["crates/relay/iroh-relay.patch"],
+  },
+  {
     // `wasm-split`, which splits the browser module into the code its sessions run and the code
     // they do not (`tools/build.ts`, `split`); a build tool, never shipped. The npm package
     // carries `wasm-opt` alone.

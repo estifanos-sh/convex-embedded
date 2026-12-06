@@ -85,6 +85,12 @@ impl Domain {
     pub const SESSION_CHAIN: Self = Self::new(b"convex-embedded/sync/session-chain\0");
     /// What a device key signs for each session frame it authors: the frame's bytes.
     pub const SESSION_FRAME: Self = Self::new(b"convex-embedded/sync/session-frame\0");
+    /// An account's place on its room's ring: the room, the account's root, its admitting entry.
+    pub const ROOM_RING: Self = Self::new(b"convex-embedded/sync/room-ring\0");
+    /// A room link's weight in its spanning forest: the room and the link's two keys, least first.
+    pub const ROOM_WEIGHT: Self = Self::new(b"convex-embedded/sync/room-weight\0");
+    /// An account's place in a device's witness order: the device's secret and the account's root.
+    pub const ROOM_WITNESS: Self = Self::new(b"convex-embedded/sync/room-witness\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -143,6 +149,9 @@ impl Domain {
         ("DIRECTORY", Self::DIRECTORY),
         ("SESSION_CHAIN", Self::SESSION_CHAIN),
         ("SESSION_FRAME", Self::SESSION_FRAME),
+        ("ROOM_RING", Self::ROOM_RING),
+        ("ROOM_WEIGHT", Self::ROOM_WEIGHT),
+        ("ROOM_WITNESS", Self::ROOM_WITNESS),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),

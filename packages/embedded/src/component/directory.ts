@@ -4,7 +4,7 @@ import { peerRefused } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { Replicas } from "./sequenced/replicas";
 import { listedValidator } from "./listed";
-import { internalQuery, mutation, query } from "./server";
+import { mutation, query } from "./server";
 import type { Admitted, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
@@ -16,7 +16,8 @@ export const experimental_reuseContext = true;
  * row that already says this writes nothing. A key's first row of a principal takes the author
  * index one past the principal's highest, which it keeps while it is listed, so no two of a
  * principal's members share one. A replica retired, a key one listed, or a replica
- * bound to another principal holds none ({@link Retired}).
+ * bound to another principal holds none ({@link Retired}), nor a key its account's log removed
+ * ({@link Admitted}).
  */
 export const write = mutation({
   get args() {
@@ -42,6 +43,13 @@ export const write = mutation({
       .first();
     if (retiredWriter !== null || retiredKey !== null)
       throw peerRefused("A retired replica, or a key one listed, holds no directory row.");
+    const seated = await ctx.db
+      .query("seats")
+      .withIndex("by_member_and_joined", (q) => q.eq("member", key))
+      .order("desc")
+      .first();
+    if (seated?.joined === false)
+      throw peerRefused("A device its account's log removed holds no directory row.");
     const admission = await Replicas.row(ctx.db, writer);
     if (admission !== null && admission.identity !== principal)
       throw peerRefused("A directory row names a replica of another principal.");
@@ -90,8 +98,11 @@ export const read = query({
     ),
 });
 
-/** {@link Admitted}: whether any principal's directory lists `key`, one read of `by_key`. */
-export const admits = internalQuery({
+/**
+ * {@link Admitted}: whether any principal's directory lists `key`, one read of `by_key`; the
+ * relay holds it as a subscription, so a key unlisted is cut off at the commit that unlists it.
+ */
+export const listed = query({
   get args() {
     return { key: v.string() };
   },

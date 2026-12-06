@@ -1625,6 +1625,29 @@ const packer = (): string => {
   return executable(destination);
 };
 
+/**
+ * The relay an operator runs for a deployment (`crates/relay`, docs/spec/sync/peers.yaml,
+ * Admitted): its own workspace, built against iroh-relay as `crates/relay/iroh-relay.patch`
+ * leaves it, into `target/relay`.
+ */
+const relay = async (): Promise<string> => {
+  const patched = await source("iroh-relay");
+  cargo("relay", [
+    "build",
+    "--release",
+    "--locked",
+    "--manifest-path",
+    join(ROOT, "crates/relay/Cargo.toml"),
+    "--target-dir",
+    join(TARGET, "relay"),
+    "--config",
+    `patch.crates-io.iroh-relay.path=${JSON.stringify(patched)}`,
+    "--config",
+    'build.warnings="allow"',
+  ]);
+  return join(TARGET, "relay/release/convex-embedded-relay");
+};
+
 const LINUX = "linux-x64-gnu";
 const LINUX_IMAGE = "convex-embedded-linux";
 
@@ -2563,8 +2586,10 @@ const USAGE = `usage: node tools/build.ts <artifact>
                          the platform package and dist/icu, comparing values and failures; --smoke: only
                          open the gate pack in the engine and run its first query and mutation)
   clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
+  relay                  the relay an operator runs for a deployment into target/relay, against
+                         its patched iroh-relay
   sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C,
-                         QuickJS-ng, binaryen's wasm-split)
+                         QuickJS-ng, iroh-relay, binaryen's wasm-split)
   all                    everything npm pack ships in the four packages, and the root README.md
                          beside the main package's`;
 
@@ -2573,7 +2598,12 @@ const flag = (name: string): boolean => rest.includes(name);
 try {
   if (artifact === "wasm" || artifact === "clippy" || artifact === "all" || artifact === "sources")
     for (const { name } of SOURCES) await source(name);
-  else if (artifact !== undefined && artifact !== "hosts" && artifact !== "version")
+  else if (
+    artifact !== undefined &&
+    artifact !== "hosts" &&
+    artifact !== "version" &&
+    artifact !== "relay"
+  )
     for (const name of ["icu4c", "quickjs-ng"]) await source(name);
   if (artifact === "sources") console.log(`target/sources`);
   else if (artifact === "wasm") {
@@ -2581,6 +2611,7 @@ try {
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "clippy") await clippyWasm();
   else if (artifact === "hosts") hosts();
+  else if (artifact === "relay") built(await relay());
   else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "pgo") built(profiled().file);
   else if (artifact === "packer") built(packer());
