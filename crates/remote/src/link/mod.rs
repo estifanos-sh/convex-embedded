@@ -788,7 +788,7 @@ impl Links {
         for near in self.forest.near(&key) {
             self.forest.remove(&key, &near);
         }
-        self.counts.tree_visits = self.forest.visits;
+        self.counts.tree_visits = self.forest.visits();
         let gone: BTreeSet<u32> = self
             .signers
             .iter()
@@ -2368,7 +2368,7 @@ impl Links {
         } else {
             self.forest.remove(&from, &to);
         }
-        self.counts.tree_visits = self.forest.visits;
+        self.counts.tree_visits = self.forest.visits();
         true
     }
 
@@ -2384,7 +2384,7 @@ impl Links {
         let moved = std::mem::replace(&mut self.walked, self.forest.version) != self.forest.version;
         let before = moved.then(|| {
             let hops = self.forest.hops(&self.key);
-            self.counts.tree_visits = self.forest.visits;
+            self.counts.tree_visits = self.forest.visits();
             std::mem::replace(&mut self.hops, hops)
         });
         let was = std::mem::take(&mut self.tree);

@@ -32,34 +32,84 @@ fn place(room: &Key, seat: &Seat) -> Key {
 }
 
 /// The room's devices in their accounts' ring order, each account's devices adjacent in key order.
+/// A membership change moves one account's devices in or out, found by a binary search on the
+/// ring's places, never a rebuild (docs/spec/sync/peers.yaml, Fingers).
 pub struct Ring {
+    room: Key,
     devices: Vec<Key>,
-    at: BTreeMap<Key, usize>,
-    accounts: usize,
+    /// Each device's account's place, beside it in `devices`.
+    places: Vec<Key>,
+    /// Each device's account's place, by device.
+    of: BTreeMap<Key, Key>,
+    /// Each account's devices, by root.
+    seats: BTreeMap<Key, Vec<Key>>,
 }
 
 impl Ring {
     #[must_use]
     pub fn new(room: &Key, seats: &[Seat]) -> Self {
-        let mut placed: Vec<(Key, &Seat)> =
-            seats.iter().map(|seat| (place(room, seat), seat)).collect();
-        placed.sort_unstable_by_key(|(place, _)| *place);
-        let mut devices = Vec::new();
-        for (_, seat) in placed {
-            let from = devices.len();
-            devices.extend_from_slice(&seat.devices);
-            devices[from..].sort_unstable();
+        let mut ring: Vec<(Key, Key)> = Vec::new();
+        let mut of = BTreeMap::new();
+        let mut accounts = BTreeMap::new();
+        for seat in seats {
+            let place = place(room, seat);
+            for device in &seat.devices {
+                ring.push((place, *device));
+                of.insert(*device, place);
+            }
+            accounts.insert(seat.root, seat.devices.clone());
         }
-        let at = devices
-            .iter()
-            .enumerate()
-            .map(|(at, key)| (*key, at))
-            .collect();
+        ring.sort_unstable();
+        let (places, devices) = ring.into_iter().unzip();
         Self {
+            room: *room,
             devices,
-            at,
-            accounts: seats.len(),
+            places,
+            of,
+            seats: accounts,
         }
+    }
+
+    /// Where `(place, device)` stands in the ring's order, or would.
+    fn index(&self, place: &Key, device: &Key) -> usize {
+        let (mut low, mut high) = (0, self.devices.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if (&self.places[middle], &self.devices[middle]) < (place, device) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// The account `seat` joined the room: its devices take their places on the ring.
+    pub fn insert(&mut self, seat: &Seat) {
+        if self.seats.contains_key(&seat.root) {
+            return;
+        }
+        let place = place(&self.room, seat);
+        for device in &seat.devices {
+            let at = self.index(&place, device);
+            self.devices.insert(at, *device);
+            self.places.insert(at, place);
+            self.of.insert(*device, place);
+        }
+        self.seats.insert(seat.root, seat.devices.clone());
+    }
+
+    /// The account `root` left the room: its devices leave the ring, and are answered.
+    pub fn remove(&mut self, root: &Key) -> Vec<Key> {
+        let devices = self.seats.remove(root).unwrap_or_default();
+        for device in &devices {
+            if let Some(place) = self.of.remove(device) {
+                let at = self.index(&place, device);
+                self.devices.remove(at);
+                self.places.remove(at);
+            }
+        }
+        devices
     }
 
     /// The members `end` links to: one at each offset ±2^i around the ring, 2^i below the
@@ -67,12 +117,13 @@ impl Ring {
     #[must_use]
     pub fn fingers(&self, end: &Key) -> BTreeSet<Key> {
         let mut fingers = BTreeSet::new();
-        let Some(&at) = self.at.get(end) else {
+        let Some(place) = self.of.get(end) else {
             return fingers;
         };
+        let at = self.index(place, end);
         let length = self.devices.len();
         let mut step = 1_usize;
-        while step < self.accounts {
+        while step < self.seats.len() {
             let ahead = step % length;
             for offset in [ahead, length - ahead] {
                 if let Some(far) = self.devices.get((at + offset) % length)
@@ -117,6 +168,52 @@ impl Overlay {
         &self.ring
     }
 
+    /// The account `seat` joined the room: its devices take their places, and each finger link
+    /// the ring moved joins or leaves Tree's forest, the rest kept.
+    pub fn admitted(&mut self, seat: &Seat) {
+        self.ring.insert(seat);
+        self.relink();
+    }
+
+    /// The account `root` left the room: its devices' links leave Tree's forest, and each finger
+    /// link the ring moved joins or leaves it.
+    pub fn removed(&mut self, root: &Key) {
+        for device in self.ring.remove(root) {
+            for far in self.forest.near(&device) {
+                self.forest.remove(&device, &far);
+            }
+        }
+        self.relink();
+    }
+
+    /// Moves the forest's links to the ring's fingers: the new links join before the old leave, so
+    /// a leaving tree link's replacement is already in the set.
+    fn relink(&mut self) {
+        let mut joining = Vec::new();
+        let mut leaving = Vec::new();
+        for end in self.ring.devices() {
+            let fingers = self.ring.fingers(end);
+            let held: BTreeSet<Key> = self.forest.near(end).into_iter().collect();
+            joining.extend(
+                fingers
+                    .difference(&held)
+                    .filter(|far| end < *far)
+                    .map(|far| (*end, *far)),
+            );
+            leaving.extend(
+                held.difference(&fingers)
+                    .filter(|far| end < *far)
+                    .map(|far| (*end, *far)),
+            );
+        }
+        for (a, b) in &joining {
+            self.forest.insert(a, b);
+        }
+        for (a, b) in &leaving {
+            self.forest.remove(a, b);
+        }
+    }
+
     /// The links `end` holds: its own fingers and those that finger it, which ±2^i makes the same.
     #[must_use]
     pub fn links(&self, end: &Key) -> Vec<Key> {
@@ -138,7 +235,7 @@ impl Overlay {
     /// The members and links Tree's walks visited.
     #[must_use]
     pub const fn visits(&self) -> u64 {
-        self.forest.visits
+        self.forest.visits()
     }
 }
 

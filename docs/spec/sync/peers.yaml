@@ -458,17 +458,19 @@ Tree:
     room the link set is the room's finger links (Fingers), each note signed under `sync/room-frame`
     and verified against the key the room's logs give its author (Room), and the tree kept as a
     dynamic minimum spanning forest under the weight `sync/room-weight`, the first 8 bytes of
-    `digest(room id, min(a, b), max(a, b))`: a note costs a polylogarithm of the room's links, and
-    the forest the notes leave is one whatever order they arrive in. Heads replace `holds` for an
-    author who left (Fingers).
+    `digest(room id, min(a, b), max(a, b))`, held as link-cut trees: a joining link costs an
+    amortized logarithm of its tree part, finding the heaviest link on the cycle it closes and
+    replacing it when lighter, and a leaving tree link walks the smaller of the two sides it
+    leaves, the sides walked in turn, for the lightest link across; the forest the notes leave is
+    one whatever order they arrive in. Heads replace `holds` for an author who left (Fingers).
   from: [Link, Fingers, principles.Cost, principles.Events]
   source:
     - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)
       what: the minimum spanning tree of a weighted graph, unique for distinct weights
       url: https://doi.org/10.2307/2033241
-    - name: Holm, de Lichtenberg and Thorup, Poly-logarithmic Deterministic Fully-dynamic Algorithms for Connectivity, Minimum Spanning Tree, 2-edge, and Biconnectivity (J. ACM, 2001)
-      what: a minimum spanning forest kept under link and cut in polylogarithmic amortized time
-      url: https://doi.org/10.1145/502090.502095
+    - name: Sleator and Tarjan, A Data Structure for Dynamic Trees (J. Comput. Syst. Sci., 1983)
+      what: link-cut trees, the heaviest edge on a tree path under link and cut in amortized logarithmic time
+      url: https://doi.org/10.1016/0022-0000(83)90006-5
 
 Released:
   rule: >-
@@ -1520,7 +1522,9 @@ Fingers:
     coalition smaller than that leaves every two honest ends joined (`lean/Embedded/Room.lean`,
     `fingers_live`, where revision 2's forest is cut by one member). A position costs an invite the
     deployment orders, so none is ground offline; fingers are dialed on Dialed's events and
-    recomputed at each membership change, in the square of the logarithm of the room's accounts.
+    recomputed at each membership change, in the square of the logarithm of the room's accounts,
+    the change placing or removing one account's devices on the ring by a binary search on its
+    places, never ordering the ring again.
     Tree runs over the finger links. Each link that is not the far end's upstream for an author
     carries that author's head, `(room author, room turn)`, 12 B, once the frame's body is durable
     here, coalesced per author with at most one unacknowledged a link, whose acknowledgement ends
