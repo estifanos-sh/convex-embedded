@@ -38,7 +38,11 @@ Rejected:
     `EMBEDDED_REJECTED` is also the deployment's answer to a bind whose sha256 or size differs from
     the reservation (files/upload.yaml, Bind): no re-post of the same reservation cures it, so the
     upload is dropped, where `EMBEDDED_INVALID_ARGUMENT` on a bind is cured by a new reservation.
-  from: [Argument, Typed]
+    It is also admission's answer to a room record a later record superseded, with `data.reason`
+    `superseded`: every write it makes is a cell a later blind write of another principal claimed
+    and stands, so its run rolls back, its counter is spent, and its device keeps it as a
+    `rejected` revision (mutations/admission.yaml, Superseded; sync/peers.yaml, Superseded).
+  from: [Argument, Typed, Settled, principles.NoLoss]
 
 Settled:
   rule: >-

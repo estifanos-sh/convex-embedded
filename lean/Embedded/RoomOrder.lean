@@ -32,6 +32,10 @@ rank over the answer: a reset ranked below the cell's source is absorbed, a sum 
   conviction); no honest author is convicted.
 * **Bound** (`honest_bounded`, `checked_depth_bounded`, `capped_window`): an honest frame never
   passes `B`, a depth past `B` needs an unchecked lie, and what such a lie still buys is stated.
+* **The window is inherent** (`cap_inherent`, `cap_inherent_model`, `clamp_splits`,
+  `grounded_reorders`): under any bound and step rule one unchecked claim reaches it; counting an
+  unheld reference against an end's history splits ends holding the same frames; naming only
+  grounded frames inverts honest writes with no liar; waiting is revision 3's stall.
 * **Whole records** (`record_whole`).
 * **No wait** (`arrival_places`, `placed_stays`): a frame places in the commit that takes it,
   whatever it names, and stays placed until a fact decides it or a proof convicts its author.
@@ -786,6 +790,92 @@ theorem capped_window :
       (view none0 [liarL, h1, h2] 0).content = .val 1 ∧
       h3.depth = 1 ∧ (view none0 [liarL, h1, h2, h3] 0).content = .val 3 := by
   decide
+
+/-! ## Why the window stays: every way out is refuted
+
+`capped_window` is not an artefact of `B` or of `+1`. A frame's rank is read from its header alone
+(`depth_frame_only`), so a reference no end holds the header of is taken at its word, and a header
+states its rank in finitely many bytes: the ranks a header may state without refuting itself are a
+finite linear order, which `0 … b` stands for, however the bound is placed (one counter, a second
+one behind it, a bound for each author). An honest frame must take a rank above the one it names
+(`named_above`), by any step rule `next`. Then one word suffices: whatever `next` and `b`, there is a
+rank the liar may claim from which an honest frame naming it is well formed and an honest frame
+naming that one is not (`cap_inherent`). The two ways out of "taken at its word" are refuted next:
+counting an unheld reference against what this end verified makes the rank an end's history, so
+two ends holding the same frames render differently (`clamp_splits`, revision 3's R1 again); and
+naming only frames whose depth this end grounded keeps honest frames below the bound but makes an
+honest frame known through the answer alone unnameable, so a later honest write ranks below it
+with no liar at all (`grounded_reorders`). The third, waiting for the named header, is revision 3's
+stall (`rev3_waits_now_places`). -/
+
+theorem cap_step (next : Nat → Nat) (up : ∀ r, r < next r) (b : Nat) :
+    ∀ n c, b - c = n → next (next c) ≤ b →
+      ∃ c', c' ≤ b ∧ next (next c') ≤ b ∧ b < next (next (next c')) := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro c hn hc
+    have h1 := up c
+    have h2 := up (next c)
+    by_cases hn' : next (next (next c)) ≤ b
+    · have h3 := up (next (next c))
+      exact ih (b - next c) (by omega) (next c) rfl hn'
+    · exact ⟨c, by omega, hc, by omega⟩
+
+/-- **The window is inherent.** For any step rule an honest frame ranks by (`next r` above `r`)
+and any bound `b` on what a header states, with room for two honest steps, there is a claim `c`
+within the bound, which a reference no end holds the header of may carry, such that an honest
+frame naming the liar's frame (rank `next (next c)`) is well formed and an honest frame naming that
+one is not: the second, written knowing the first, cannot stand above it. -/
+theorem cap_inherent (next : Nat → Nat) (up : ∀ r, r < next r) (b : Nat)
+    (h0 : next (next 0) ≤ b) :
+    ∃ c, c ≤ b ∧ next (next c) ≤ b ∧ b < next (next (next c)) :=
+  cap_step next up b (b - 0) 0 rfl h0
+
+/-- The model's own rule is one instance: `next` is `+1` and the bound `B`, the claim `B - 2`. -/
+theorem cap_inherent_model :
+    ∃ c, c ≤ B ∧ c + 1 + 1 ≤ B ∧ B < c + 1 + 1 + 1 :=
+  cap_inherent (· + 1) (fun r => Nat.lt_succ_self r) B (by unfold B; omega)
+
+/-- The way out by counting: a reference whose header this end holds carries its depth, and one it
+does not counts at most one above the greatest depth this end verified of that author. -/
+def clampDepth (verified : Nat → Nat) (held : Nat → Option Nat) (f : Frame V) : Nat :=
+  1 + maxL (f.refs.map fun r => match held r.id with
+    | some d => d
+    | none => min r.d (verified r.author + 1))
+
+def clampKey (verified : Nat → Nat) (held : Nat → Option Nat) (f : Frame V) (i : Nat) : Key :=
+  ⟨f.rem, clampDepth verified held f, f.author, f.turn, i⟩
+
+/-- `f` names author 5's frame by a header neither end holds, carrying 9; `e` is concurrent, at
+depth 3, naming a header both ends hold. End A verified author 5 through depth 5 (that header
+since decided and dropped); end B never held one of author 5's. -/
+def clampF : Frame Nat := ⟨2, 0, 110, 0, [⟨5, 3, 111, 9⟩], [(0, .reset (.val 1))]⟩
+def clampE : Frame Nat := ⟨1, 0, 112, 0, [⟨4, 0, 113, 2⟩], [(0, .reset (.val 2))]⟩
+
+/-- **Counting splits.** Both ends hold `f` and `e` and the same headers; only what each verified
+before differs. A ranks `f` above `e`, B below it, so the cell shows one write at A and the other
+at B, with every frame exchanged: the rank is an end's history again (review 3's R1). -/
+theorem clamp_splits :
+    let held : Nat → Option Nat := fun i => if i == 113 then some 2 else none
+    clampKey (V := Nat) (fun a => if a == 5 then 5 else 0) held clampE 0 <
+        clampKey (fun a => if a == 5 then 5 else 0) held clampF 0 ∧
+      clampKey (V := Nat) (fun _ => 0) held clampF 0 < clampKey (fun _ => 0) held clampE 0 := by
+  decide
+
+/-- The way out by grounding: a writer names as `top` only a frame whose depth it grounded, every
+reference below it held. `h7` is honest, at depth 7, known at this writer through the answer's
+source alone (its chain never reached it); the deepest frame it grounded is at depth 3. -/
+def h7 : Frame Nat := ⟨6, 0, 120, 0, [⟨6, 0, 121, 6⟩], [(0, .reset (.val 1))]⟩
+def g3 : Frame Nat := ⟨8, 0, 122, 0, [⟨8, 0, 123, 2⟩], [(0, .reset (.val 2))]⟩
+/-- The writer's later write, naming the deepest grounded frame. -/
+def wG : Frame Nat := ⟨7, 0, 124, 0, [⟨8, 0, 122, 3⟩], [(0, .reset (.val 3))]⟩
+
+/-- **Grounding reorders honest writes.** No liar is present: `wG`, written after its author knew
+`h7`, ranks below it, so the floor `h7`'s source sets absorbs it offline at every end. Grounding
+keeps honest frames below `B`, but buys it with the honest-honest inversion `capped_window` costs
+only beside a liar. -/
+theorem grounded_reorders : wG.depth = 4 ∧ wG.key 0 < h7.key 0 := by decide
 
 /-! ## Whole records -/
 

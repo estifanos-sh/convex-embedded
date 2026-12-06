@@ -36,3 +36,5 @@ import Embedded.Room
 import Embedded.RoomOrder
 import Embedded.RoomSwitch
 import Embedded.RoomPin
+import Embedded.RoomJoin
+import Embedded.RoomRemove

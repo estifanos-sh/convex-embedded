@@ -360,9 +360,14 @@ Peered:
 Copies:
   rule: >-
     Two copies of one store, a restore or a copied profile among them, each take a fresh writer at
-    their writing open (Fresh), so their records meet at no counter. A memory clone resumed twice
-    shares its drawn writer, one device running twice: its records meet the other's as Taken
-    states, and each rotates on its first reclaimed or taken answer.
+    their writing open (Fresh), so their records meet at no counter, and where both hold the device
+    key, which a restore brings back with a slot that migrates (sync/keys.yaml, Slot), each copy's
+    room frames go on a chain of its own writer, so no two copies meet at a turn of one room chain
+    (sync/peers.yaml, Forked); a copy whose slot did not come with it holds a new device key, a
+    device its audiences have not met. A memory clone resumed twice shares its drawn writer, one
+    device running twice: its records meet the other's as Taken states, and each rotates on its
+    first reclaimed or taken answer, while its room frames at one turn of one chain are a fork that
+    convicts the device at every end holding both (sync/peers.yaml, Checked).
   from: [Refused]
 
 Cost:

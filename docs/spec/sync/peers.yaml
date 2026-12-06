@@ -219,7 +219,8 @@ Members:
     (mutations/admission.yaml, Retired), or a replica bound to another principal, holds none. A
     device writes its row only when the directory it reads lacks its key at its endpoint's relay:
     once, and again when the relay changes, never on a reopen that changed neither, and a refusal
-    holds only for the listing it answered; `replicas:retire` deletes it. The account log's `Remove`
+    holds only for the listing it answered; `replicas:retire` deletes it, and so does the
+    transaction that appends the account log's `Remove` of the device (Admitted). The account log's `Remove`
     of a device (sync/keys.yaml, Keyring), which only the account's own devices sign, removes it from
     every session too, whatever the directory still lists: each member that reads it closes its
     links to the device `identity` and refuses its dials, holds no note naming it, so it leaves
@@ -384,24 +385,30 @@ Admitted:
   rule: >-
     A relay its operator runs for the deployment admits an endpoint only while the deployment's
     directory lists its key under some principal (Members): any principal's, so the members of a
-    room between different people pass too. The component answers it at its HTTP route `POST
-    /relay`, which an application exposes by the `httpPrefix` it installs the component under, as
-    Convex mounts a component's routes (`/embedded/` puts it at `/embedded/relay` of the
-    deployment's HTTP actions URL). The request's `X-Iroh-Endpoint-Id` header, the key as 64
-    lowercase hex, is looked up by one read of the directory's index on key, so an answer costs one
-    logarithmic read whatever the directory holds, and the answer is `200` with the body `true` when a
-    row lists the key and `200` with `false` otherwise, a request without the header included. That
-    is stock iroh-relay's `access.http` callout, so an operator sets one thing, the relay's
-    `access.http.url`, to that route, and no token reaches a device or a browser. The route takes no
-    shared secret: a key is public, read by every relay it reaches, every peer it dials and every
+    room between different people pass too. The relay is ours, built on the iroh-relay 1.6.0
+    library and configured by one URL, the deployment's: its `AccessControl::on_connect` subscribes,
+    through the Convex Rust client, to the component's public query `listed(key)`, one read of the
+    directory's index on key, so an answer costs one logarithmic read whatever the directory holds,
+    and admits the connection on its first value `true`; a later `false` closes it through the
+    server's `clients().disconnect(key, conn)`, and `on_disconnect` drops the subscription, so a key
+    unlisted is cut off in the event that delivers its commit, never at a clock, and a connection
+    admitted between the answer and its registration is closed by its own revocation handle. No
+    token reaches a device or a browser, and the component serves no HTTP route for it. The query
+    takes no secret: a key is public, read by every relay it reaches, every peer it dials and every
     host on its link (Advertised), so the answer tells only whether a key its caller already holds
     is some device's here, never its principal, index or relay; no key is found by asking, among
-    2^256; and a call costs the deployment one index read, as a call of any public function does,
-    under Convex's own limits. A secret beside it would guard nothing the answer holds and be one
-    more credential kept on two sides. A row lists its key until `replicas:retire` deletes it, so a
-    retired device is refused at its next connect, while a connection already open stays until it
-    closes; a device the account log removed (Members) is admitted while its row stands, and its
-    members refuse its links all the same: admission spends the relay and never grants a session.
+    2^256; and a subscription costs the deployment one index read each time its key's rows move,
+    under Convex's own limits. A row lists its key until `replicas:retire` deletes it or the
+    account log's `Remove` of the device does: the transaction that appends the `Remove`, or a
+    `Reset` for each device it dismisses, keeps that member's seat as `joined: false` and deletes
+    the key's directory row under that principal (sync/keys.yaml, Appended); a directory write of a
+    key whose seat is not joined is refused `EMBEDDED_PEER_REFUSED` with reason `identity`, and a
+    later `Add` that seats the key again lets its device list it again
+    (`lean/Embedded/RoomRemove.lean`, `listed_seated`, `unlisted_while_removed`, `relisted`).
+    Admission spends the relay and never grants a session: a member refuses a removed device's
+    links all the same (Members). A device closes its endpoint at every relay on the event that
+    orders its own `Remove` or answers its pull refused as a retired replica's, and an answer that
+    lists its key again opens it (sync/keys.yaml, Leave).
     A device's endpoint opens at a relay only once the book lists its own key: until then it opens
     at none and links on the local network alone, and the directory answer that lists the key
     opens it again at the deployment's first relay, as a move of that relay does. So no device
@@ -420,9 +427,12 @@ Admitted:
       principles.OnePath,
     ]
   source:
-    - name: iroh-relay 1.6.0, `access.http`
-      what: the relay POSTs the connecting endpoint's key in `X-Iroh-Endpoint-Id` and admits on `200` with the body `true`
-      url: https://github.com/n0-computer/iroh/blob/v1.6.0/iroh-relay/src/main.rs
+    - name: iroh-relay 1.6.0, `AccessControl` and `clients().disconnect`
+      what: a relay server library whose access hook admits a connection and whose clients can be disconnected by key
+      url: https://github.com/n0-computer/iroh/blob/v1.6.0/iroh-relay/src/server/http_server.rs
+    - name: Convex Rust client
+      what: a query subscription whose every new value arrives as an event
+      url: https://docs.rs/convex/latest/convex/struct.ConvexClient.html
     - name: Convex components, HTTP routes
       what: a component's `http.ts` routes, exposed under the `httpPrefix` the application installs it with
       url: https://docs.convex.dev/components/using#http-routes
@@ -746,8 +756,9 @@ Bounded:
     naming one is dropped as it arrives, and a verdict, a record to push or a note about one is
     dropped whole, as is a note whose key is not the one the directory lists for its author. A
     frame is its author's by the key the directory lists for the author's index, never by a note,
-    so a removed device's frames are exiled whatever a note says, and what a link can make an end
-    hold or walk is bounded by the directory and the bytes the link sent. Every map the engine
+    so a removed device's frames are exiled whatever a note says, its row deleted by the transaction
+    that appends its `Remove` (Admitted), and what a link can make an end hold or walk is bounded by
+    the directory and the bytes the link sent. Every map the engine
     keys by what a chunk or a frame names, an item id, a value id or a writer, hashes under a key
     each process draws, so no writer chooses keys that collide: holding and finding n chosen ids
     costs n comparisons, not n².
@@ -1081,15 +1092,22 @@ Room:
     admits its account (sync/keys.yaml, Keyring, Held), named by its audience row's id, which a
     successor root keeps (sync/keys.yaml, Succeeded): its members are the devices each member
     account's verified log names, of the accounts the verified audience log names a member by an
-    `Add` or an `Invited` less those it removed, read from the logs this end verified alone and
+    `Add` or an `Invited` less those it removed and those a membership delete this end holds
+    removed (sync/keys.yaml, Added), read from the logs this end verified alone and
     never from a directory row, so a key only entries no member device signed vouch for is never a
     room's (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`); a
     device its account's `Remove` or an account its audience's `Remove` drops leaves the room as
-    Members' removal does (`removed_dropped`), and a device a fork convicts leaves it at every end
-    holding the fork (Forked). Every account a trusted audience adds was pinned by the device that
-    added it, by its own pin, a pin through a room it shares or an invite's proof (sync/keys.yaml,
-    Trusted, Added, Invited), so whatever the directory answers, no device the deployment holds the
-    key of is a room's member (`lean/Embedded/RoomPin.lean`, `no_deployment_member`, `served_real`).
+    Members' removal does (`removed_dropped`), and a device a proof convicts leaves it at every end
+    holding the proof (Checked, Forked), its own account then removing it (sync/keys.yaml, Leave). Every
+    account a trusted audience adds was pinned by the device that added it under a pin that fits the
+    audience, its own act or an introducer the audience names, or joined by its own `Invited` under
+    an invite a member minted (sync/keys.yaml, Trusted, Added, Invited), so whatever the directory
+    answers, a room holds a device the deployment holds the key of only beside an insider's act, in
+    every copy of its log (`lean/Embedded/RoomPin.lean`, `insider_floor`, `no_deployment_member`). A
+    frame names each membership delete its author took since its previous frame, with the
+    provisional generation's wraps (sync/keys.yaml, Added), and an end crosses no frame to an
+    account a delete it holds removed, so a removed member receives nothing written after its
+    removal reached the writer (`lean/Embedded/RoomRemove.lean`, `removal_withheld`).
     Each room is its own session over the links of the device's endpoint: the one link between two
     keys carries a bidirectional stream for each session both ends hold, the principal's where they
     share one and one for each room both hold, under the one gate (Gated); an end opens or accepts a
@@ -1220,7 +1238,16 @@ Checked:
     or the order of honest writes that name each other, save at the bound: an unchecked depth just
     below 2^62 brings an honest frame naming it to the bound, which no honest frame names, so a
     later honest write can rank below it until the liar's `Remove` restarts the rank space
-    (`capped_window`).
+    (`capped_window`). No rule closes that window while a rank is read from its header alone and
+    nothing waits: whatever the bound and however a namer steps above what it names, one claim
+    reaches it (`cap_inherent`); counting a reference whose header an end lacks against what that
+    end verified makes ends holding the same frames render differently (`clamp_splits`); a writer
+    naming only frames whose depth it grounded ranks an honest write below an honest frame it knew
+    through the answer alone, with no liar (`grounded_reorders`); and waiting for the header is the
+    stall a reference no end holds never ends (`rev3_waits_now_places`). The window needs a member
+    to lie, shows only offline, loses no write and closes at the liar's ordered `Remove`; a
+    membership delete held offline withholds from the liar at once (sync/keys.yaml, Added) but
+    restarts no rank space, for a frame's removals are the ordered log's at its anchor (Ranked).
   from:
     [Ranked, Forked, Signed, Room, principles.Events, principles.Deterministic, principles.NoLoss]
   source:
@@ -1330,10 +1357,11 @@ Projected:
     name (Forked), the deployment's answer carrying the rest to whoever its queries disclose them
     to, so a member that joins receives the room's undecided frames and not their history. The
     audience decides a room's admission, its links, its keyring and its rank domain, never what a
-    member reads (fields/sealed.yaml, Audience). An end that has not heard a member's `Remove`
-    streams to it what it projects and, offline, seals to it under the generation it held, until a
-    link brings the `Remove` (Room; `lean/Embedded/Room.lean`, `stale_crosses`, `heard_withholds`;
-    sync/keys.yaml, Added).
+    member reads (fields/sealed.yaml, Audience). An end that has heard of no removal of a member
+    streams to it what it projects and, offline, seals to it under the generation it held, until it
+    holds the removal: an ordered `Remove`, or the membership delete a frame carries, which
+    withholds at once (Room; `lean/Embedded/Room.lean`, `stale_crosses`, `heard_withholds`;
+    `lean/Embedded/RoomRemove.lean`, `removal_withheld`; sync/keys.yaml, Added).
   from:
     [
       Room,
@@ -1460,6 +1488,7 @@ Superseded:
       Checked,
       Released,
       mutations/admission.Bound,
+      mutations/admission.Superseded,
       mutations/revisions.Archive,
       errors/codes.Rejected,
       principles.NoLoss,
@@ -1477,12 +1506,13 @@ Observed:
     by family and never listed, its link and that link's state, the links to no member, each
     author's route with `held`, the turn this end holds of it, `heard`, the greatest turn a head or
     `hello` named, and `via`, the link it takes the author from (Fingers), the link machine's
-    counts, and `convicted`, each room's convicted authors, each the account and device a proof
-    convicted, Checked) is read from the structures that hold each part, sent whole when it moved at
-    the end of a turn, and neither read nor sent while no reader observes it, so a host with no
-    reader pays no walk and no byte; the `shared` effect, which every host shows, is sent as it
-    moves whatever is observed.
-  from: [Members, Book, Tree, Fingers, Checked, principles.Cost, principles.Events]
+    counts, `convicted`, each room's convicted authors, each the account and device a proof
+    convicted, Checked, and `removals`, each membership removal pending at this device with the
+    count of the room's member devices whose frames show they hold it, sync/keys.yaml, Added) is
+    read from the structures that hold each part, sent whole when it moved at the end of a turn, and
+    neither read nor sent while no reader observes it, so a host with no reader pays no walk and no
+    byte; the `shared` effect, which every host shows, is sent as it moves whatever is observed.
+  from: [Members, Book, Tree, Fingers, Checked, sync/keys.Added, principles.Cost, principles.Events]
 
 Frozen:
   rule: >-

@@ -6,8 +6,8 @@ import Embedded.Peer
 
 The executable model of the room rules in `docs/spec/sync/peers.yaml` (Room, Projected, Fingers)
 that do not need a frame's rank; `RoomOrder.lean` models Ranked, Checked and Placed,
-`RoomSwitch.lean` the switch, the snapshot, Superseded and Leased, and `RoomPin.lean` the keyrings'
-pins and invites.
+`RoomSwitch.lean` the switch, the snapshot, Superseded and Leased, `RoomPin.lean` the keyrings'
+pins, `RoomJoin.lean` the invites and `RoomRemove.lean` removal.
 
 * **Catch-up** (`stream_inv`, `drained_whole`, `once_misses`): a write during a take reaches the
   far end (iroh-willow issue 33).
@@ -296,7 +296,7 @@ theorem token_unlinked (e : Nat) (K : List Term) (hk : Term.key e ∉ K) (ht : T
 
 /-- **Log reader cannot invite.** A removed member, or anyone reading the log, holds the public
 half alone: it derives no proof for any account. A removed member who kept the link holds the
-key, and is stopped by `RoomPin.remove_voids_removed` instead. -/
+key, and is stopped by `RoomJoin.remove_voids_older` instead. -/
 theorem log_reader_cannot_invite (e root a : Nat) (t : Term) (hd : Derives [.pub e] t) :
     accepts e root a t = false := by
   unfold accepts
