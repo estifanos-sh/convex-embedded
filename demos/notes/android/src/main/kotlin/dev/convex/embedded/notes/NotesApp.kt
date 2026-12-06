@@ -9,7 +9,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dev.convex.android.ConvexClientWithAuth
 import dev.convex.android.Session
 import dev.convex.android.SessionState
@@ -26,6 +29,20 @@ class NotesActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { NotesScreen(app) }
         drill(intent)
+        // Reader mode turns this phone's own card emulation off, so it is on only on a phone
+        // holding the keys, and never on one waiting to be added.
+        val reader = Reader(this) { request -> app.workspace?.approving = request }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    snapshotFlow { app.workspace?.let { !it.locked && it.keys.value != null } == true }.collect { holds ->
+                        if (holds) reader.open() else reader.close()
+                    }
+                } finally {
+                    reader.close()
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,7 +123,7 @@ class AppModel(private val context: Context) {
         result.onSuccess { name ->
             workspace?.close()
             workspace = Workspace(this, name)
-        }.onFailure { signFailure = describe(it) }
+        }.onFailure { signFailure = explain(it) }
     }
 
     suspend fun signOut() {

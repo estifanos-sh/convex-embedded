@@ -90,7 +90,7 @@ class Title(
                 committed?.invoke(since)
             } else {
                 if (failed == null) failed = Failed(from)
-                failure = describe(error)
+                failure = explain(error)
             }
             if (writes == 0) {
                 saving = false

@@ -15,19 +15,26 @@ import kotlinx.serialization.json.JsonPrimitive
 sealed interface Route {
     data object Home : Route
 
+    data class Space(val id: String) : Route
+
     data class Page(val id: String, val space: String) : Route
+
+    data class History(val id: String, val space: String) : Route
 
     data object Search : Route
 
     data object Trash : Route
 
-    data object Settings : Route
+    data object Devices : Route
 
     data object Locked : Route
 }
 
-/** A short message over the screen, with the one action it offers. */
-data class Notice(val message: String, val refused: Boolean = false, val action: String? = null, val run: (() -> Unit)? = null)
+/** A snackbar's message, with the one action it offers. */
+data class Notice(val message: String, val action: String? = null, val run: (() -> Unit)? = null)
+
+/** A write of a page the deployment refused, as Home's card tells it until it is reviewed or put off. */
+data class Refusal(val page: String, val space: String, val title: String, val revision: Revision)
 
 /**
  * One signed-in user's workspace: their spaces and each one's page tree, this device's favorites
@@ -49,6 +56,17 @@ class Workspace(val app: AppModel, val name: String) {
     /** The navigation stack; empty is Home. */
     val stack = mutableStateListOf<Route>()
     var notice by mutableStateOf<Notice?>(null)
+    var refusal by mutableStateOf<Refusal?>(null)
+
+    /** A new device's request read by the camera or NFC, waiting on the approval sheet. */
+    var approving by mutableStateOf<String?>(null)
+
+    /** The add-a-device sheet, open over Devices. */
+    var adding by mutableStateOf(false)
+
+    /** The space whose members are open, in their full-screen dialog. */
+    var sharing by mutableStateOf<String?>(null)
+    private var wasLocked: Boolean? = null
     var creating by mutableStateOf(false)
         private set
 
@@ -64,6 +82,18 @@ class Workspace(val app: AppModel, val name: String) {
 
     val locked: Boolean
         get() = keys.value?.locked == true
+
+    init {
+        keys.changed = {
+            val locked = keys.value?.locked
+            if (wasLocked == true && locked == false) notice = Notice("Added. Your private spaces are arriving.")
+            if (locked != null) wasLocked = locked
+        }
+    }
+
+    /** This device's key, as `keys.devices` names it, once that list answers. */
+    val device: String?
+        get() = devices.value?.firstOrNull { it.current }?.device
 
     fun entry(space: String): SpaceEntry? = spaces.results.firstOrNull { it.space.id == space }
 
@@ -89,6 +119,7 @@ class Workspace(val app: AppModel, val name: String) {
         }
         if (route == Route.Search && search == null) search = SearchModel(this)
         if (route == Route.Trash && trash == null) trash = TrashModel(this)
+        if (route is Route.Space) space(route.id)
         if (replace) stack.clear()
         if (stack.lastOrNull() != route) stack.add(route)
     }
@@ -189,7 +220,7 @@ class Workspace(val app: AppModel, val name: String) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            notice = Notice(explain(error), refused = true)
+            notice = Notice(explain(error))
             false
         }
 
@@ -200,7 +231,7 @@ class Workspace(val app: AppModel, val name: String) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            notice = Notice(explain(error), refused = true)
+            notice = Notice(explain(error))
             null
         }
 
@@ -217,18 +248,19 @@ class Workspace(val app: AppModel, val name: String) {
 /** What a failed call says to a person: an application refusal by its meaning, else its message and code. */
 fun explain(error: Throwable): String =
     when (appCode(error)) {
-        "LOCKED" -> "This page is locked."
-        "FORBIDDEN" -> "You don’t have permission to do that."
-        "NOT_FOUND" -> "This is no longer available."
-        "ALREADY_MEMBER" -> "They’re already a member."
-        "LAST_OWNER" -> "A space needs at least one owner."
-        "HOME" -> "A space’s home page can’t be moved to Trash."
-        "INVALID_TAG" -> "A tag is 1 to 32 characters."
-        "UNAUTHENTICATED" -> "Sign in first."
+        "LOCKED" -> "This page is locked. Unlock it from its menu to edit it."
+        "FORBIDDEN" -> "You can only read this space. Ask an owner to make you an editor."
+        "NOT_FOUND" -> "This was deleted on another device."
+        "ALREADY_MEMBER" -> "They’re already a member of this space."
+        "LAST_OWNER" -> "A space needs an owner. Make someone else an owner first."
+        "HOME" -> "A space’s own page stays with the space, so it can’t go to Trash."
+        "INVALID_TAG" -> "A tag is 1 to 32 characters. Shorten it and try again."
+        "UNAUTHENTICATED" -> "You’re signed out. Sign in again to continue."
         else -> when (codeOf(error)) {
-            EmbeddedErrorCode.PENDING -> "This needs the deployment: it runs once you’re online."
-            EmbeddedErrorCode.OFFLINE -> "You’re offline."
-            else -> describe(error)
+            EmbeddedErrorCode.PENDING -> "This needs the internet. It works once you’re back online."
+            EmbeddedErrorCode.OFFLINE -> "You’re offline. Try again once you’re back online."
+            EmbeddedErrorCode.INVALID_ARGUMENT -> "That code isn’t one Notes can use. Check it and try again."
+            else -> if (appCode(error) != null) "Notes couldn’t do that. Try again, and if it keeps happening, reopen the page." else describe(error)
         }
     }
 
@@ -342,15 +374,14 @@ class TrashModel(workspace: Workspace) {
     fun close() = spaces.forEach { it.second.close() }
 }
 
-/** Why a revision was refused, in a person's words: the handler's code, else the typed one. */
+/** Why a revision was refused, as one sentence in a person's words: never the code itself. */
 fun Revision.reason(): String {
     val code = ((data as? JsonObject)?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
     return when (code) {
-        "LOCKED" -> "the page was locked"
-        "FORBIDDEN" -> "you no longer had permission"
-        "MOVED" -> "another edit moved it first"
-        "NOT_FOUND" -> "it was deleted"
-        null -> this.code?.removePrefix("EMBEDDED_")?.lowercase()?.replace('_', ' ') ?: "the deployment refused it"
-        else -> code.lowercase().replace('_', ' ')
+        "LOCKED" -> "The page was locked before it arrived."
+        "FORBIDDEN" -> "You could only read this space by the time it arrived."
+        "MOVED" -> "Another edit moved it first."
+        "NOT_FOUND" -> "The page was deleted before it arrived."
+        else -> "The server didn’t accept it."
     }
 }

@@ -7,7 +7,6 @@ import dev.convex.android.EmbeddedErrorCode
 
 /** One opened page: its row, title, body, tags and lock, revisions and comments. */
 class PageModel(private val workspace: Workspace, val id: String, val space: String, val private: Boolean) {
-    enum class Panel { History, Comments }
 
     private val client = workspace.client
     private val scope = workspace.scope
@@ -36,10 +35,10 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
     )
     var comments: Pages<CommentRow>? by mutableStateOf(null)
         private set
-    var panel by mutableStateOf<Panel?>(null)
+    var commenting by mutableStateOf(false)
     var sharing by mutableStateOf(false)
 
-    /** The revision History shows in the canvas, read only, until it is restored or closed. */
+    /** The revision History shows, read only, until it is restored or History closes. */
     var preview by mutableStateOf<Revision?>(null)
     private var refused: Set<String>? = null
 
@@ -94,21 +93,21 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
         if (before == null) return
         val fresh = rejected.firstOrNull { it.revId !in before } ?: return
         val named = title.draft.ifEmpty { "Untitled" }
-        workspace.notice = Notice(
-            "Your edit to “$named” was refused: ${fresh.reason()}. It is kept in History.",
-            refused = true,
-            action = "View",
-        ) {
-            panel = Panel.History
-            preview = fresh
-        }
+        workspace.refusal = Refusal(id, space, named, fresh)
+        workspace.notice = Notice("Your edit to $named wasn’t saved", action = "Review") { review(fresh) }
+    }
+
+    /** History, opened at [revision]. */
+    fun review(revision: Revision) {
+        preview = revision
+        workspace.go(Route.History(id, space))
     }
 
     fun openComments() {
         if (comments == null) {
             comments = client.pages<CommentRow>(scope, "comments:list", mapOf("page" to id), 64.0) { it.id }.whole()
         }
-        panel = Panel.Comments
+        commenting = true
     }
 
     suspend fun tag(tag: String, present: Boolean) = workspace.run("pages:tag", mapOf("id" to id, "tag" to tag, "present" to present))
@@ -124,7 +123,10 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
 
     suspend fun restore(revision: Revision) {
         settle()
-        if (workspace.run("rev:restore", mapOf("id" to id, "revId" to revision.revId))) preview = null
+        if (workspace.run("rev:restore", mapOf("id" to id, "revId" to revision.revId))) {
+            preview = null
+            workspace.notice = Notice("Restored")
+        }
     }
 
     /** A comment by the signed-in user: a private space's sealed by the call. */

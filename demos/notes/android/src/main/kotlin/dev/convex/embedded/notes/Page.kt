@@ -10,8 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,26 +44,28 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldDecorator
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextField
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -75,14 +78,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -92,7 +99,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -109,13 +115,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * One page (§8.2 Page): the top bar with the breadcrumb and Share, Favorite, History and more;
- * then the column (720 at most, 32 margins, 16 on a phone) of icon, title, properties and blocks.
+ * One page: the top bar with Share, History and the menu; the column of title and blocks; and,
+ * for an editor, Material's bottom app bar for a checklist, text style and a photo, with the pen.
  * Loading until the row and every block are here; a sealed page this device cannot open says so.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PageScreen(workspace: Workspace, page: PageModel, wide: Boolean) {
+fun PageScreen(workspace: Workspace, page: PageModel) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -132,180 +137,141 @@ fun PageScreen(workspace: Workspace, page: PageModel, wide: Boolean) {
         // this demo stores images in shared spaces only.
         enabled = !page.private,
     )
-    val bottom = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val editor = workspace.entry(page.space)?.member?.role != "viewer" && !page.locked
+    val writing = editor && page.loaded
     Column(Modifier.fillMaxSize()) {
-        PageBar(workspace, page, wide)
-        page.preview?.let { Previewing(page, it) }
+        PageBar(workspace, page)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 page.forged -> Centered { SealedRow(locked = false, forged = true) }
                 page.sealed -> Centered { SealedRow(locked = workspace.locked) }
-                page.unavailable != null -> Empty(Icon.refused, "This page is unavailable", page.unavailable.orEmpty(), action = "Try again" to page::reopen)
-                page.loaded -> Editor(page, wide)
+                page.unavailable != null -> Empty("This page didn’t open", page.unavailable.orEmpty(), action = "Try again" to page::reopen)
+                page.loaded -> Editor(page, insets = !writing)
                 else -> Waiting()
             }
-            val bar = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(bottom).padding(bottom = 16.dp)
-            val focused = page.body.focused?.let(page.body::block)
-            when {
-                page.body.selected.isNotEmpty() -> SelectionBar(page.body, bar)
-                focused != null -> FormatBar(page.body, focused, images, bar)
-            }
         }
+        if (writing) PageBottomBar(page.body, images)
     }
-    if (!wide && page.panel != null) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(onDismissRequest = { page.panel = null }, sheetState = sheet, containerColor = palette.backgroundPrimary) {
-            Box(Modifier.fillMaxWidth().height(560.dp)) { Panel(workspace, page) }
-        }
-    }
-    if (page.sharing) ShareSheet(workspace, page.space) { page.sharing = false }
+    if (page.commenting) CommentsSheet(workspace, page)
+    if (page.sharing) ShareDialog(workspace, page.space) { page.sharing = false }
 }
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().padding(Theme.spaceXxl), contentAlignment = Alignment.TopCenter) {
-        Box(Modifier.widthIn(max = Theme.layoutColumn).padding(top = Theme.spaceXxl)) { content() }
+    Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp), contentAlignment = Alignment.TopStart) {
+        Box(Modifier.widthIn(max = Theme.layoutColumn)) { content() }
     }
 }
 
-/**
- * The page's top bar: wide, the breadcrumb (space › parent › page); compact, back and the
- * title. Share stays; Favorite, History and the rest fold into the menu on a phone.
- */
+/** The page's top bar: back; Share, History and the menu, where favorites, comments, the lock and Trash are. */
 @Composable
-private fun PageBar(workspace: Workspace, page: PageModel, wide: Boolean) {
+private fun PageBar(workspace: Workspace, page: PageModel) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var trashing by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
+    var iconing by remember { mutableStateOf(false) }
     val entry = workspace.entry(page.space)
     val pinned = page.id in workspace.pinned
     val editor = entry?.member?.role != "viewer"
-    Row(
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .height(if (wide) 52.dp else 56.dp).padding(horizontal = if (wide) 12.dp else 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!wide) {
-            IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back", tint = palette.contentPrimary) }
-        }
-        val crumbs = buildList {
-            entry?.let { add(workspace.name(it).ifEmpty { if (it.space.private) "Private space" else "Untitled space" }) }
-            if (entry != null) {
-                val tree = workspace.space(page.space).tree(entry)
-                val names = workspace.space(page.space).pages.results.associate { it.id to it.name }
-                for (parent in tree.path(page.id)) add(names[parent].orEmpty().ifEmpty { "Untitled" })
-            }
-            add(page.title.draft.ifEmpty { "Untitled" })
-        }
-        Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (page.private) Glyph(Icon.locked, size = Theme.iconSm, tint = palette.contentTertiary, modifier = Modifier.padding(end = 6.dp))
-            Text(
-                if (wide) crumbs.joinToString("  ›  ") else crumbs.last(),
-                style = if (wide) Type.label else Type.headline,
-                color = if (wide) palette.contentSecondary else palette.contentPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (page.saving) Glyph(Icon.syncing, size = Theme.iconSm, tint = palette.statusSyncing, modifier = Modifier.padding(horizontal = 6.dp))
-        TextButton(onClick = { page.sharing = true }) {
-            Glyph(if (page.private) Icon.locked else Icon.shared, size = Theme.iconMd, tint = palette.contentPrimary)
-            Spacer(Modifier.width(6.dp))
-            Text("Share", style = Type.label, color = palette.contentPrimary)
-        }
-        if (wide) {
-            IconButton(onClick = { scope.launch { workspace.pin(page.id) } }) {
-                Glyph(if (pinned) Icon.favorited else Icon.favorite, tint = if (pinned) palette.stripeYellow else palette.contentSecondary, description = if (pinned) "Remove from favorites" else "Add to favorites")
-            }
-            IconButton(onClick = { page.panel = if (page.panel == PageModel.Panel.History) null else PageModel.Panel.History }) {
-                Glyph(Icon.history, tint = if (page.panel == PageModel.Panel.History) palette.accentBase else palette.contentSecondary, description = "History")
-            }
-            IconButton(onClick = { if (page.panel == PageModel.Panel.Comments) page.panel = null else page.openComments() }) {
-                Glyph(Icon.comment, tint = if (page.panel == PageModel.Panel.Comments) palette.accentBase else palette.contentSecondary, description = "Comments")
-            }
-        }
+    Bar(navigation = { Back(workspace) }) {
+        IconButton(onClick = { page.sharing = true }) { Glyph(Icon.shared, description = "Members") }
+        IconButton(onClick = { workspace.go(Route.History(page.id, page.space)) }) { Glyph(Icon.history, description = "History") }
         Box {
-            IconButton(onClick = { menu = true }) { Glyph(Icon.more, tint = palette.contentSecondary, description = "More") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
-                if (!wide) {
-                    DropdownMenuItem(text = { Text(if (pinned) "Remove from favorites" else "Add to favorites") }, leadingIcon = { Glyph(if (pinned) Icon.favorited else Icon.favorite) }, onClick = {
-                        menu = false
-                        scope.launch { workspace.pin(page.id) }
-                    })
-                    DropdownMenuItem(text = { Text("History") }, leadingIcon = { Glyph(Icon.history) }, onClick = {
-                        menu = false
-                        page.panel = PageModel.Panel.History
-                    })
-                    DropdownMenuItem(text = { Text("Comments") }, leadingIcon = { Glyph(Icon.comment) }, onClick = {
-                        menu = false
-                        page.openComments()
-                    })
+            IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                val item = { label: String, run: () -> Unit ->
+                    @Composable {
+                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                            menu = false
+                            run()
+                        })
+                    }
                 }
-                DropdownMenuItem(text = { Text("Take a savepoint") }, leadingIcon = { Glyph(R.drawable.ic_bookmark) }, onClick = {
-                    menu = false
+                item(if (pinned) "Remove from favorites" else "Add to favorites") { scope.launch { workspace.pin(page.id) } }()
+                item("Comments") { page.openComments() }()
+                item("Take a savepoint") {
                     scope.launch {
                         page.savepoint()
                         workspace.notice = Notice("Savepoint taken")
                     }
-                })
+                }()
                 if (editor) {
-                    DropdownMenuItem(text = { Text(if (page.locked) "Unlock page" else "Lock page") }, leadingIcon = { Glyph(if (page.locked) R.drawable.ic_lock_open else R.drawable.ic_lock) }, onClick = {
-                        menu = false
-                        scope.launch { page.lock(!page.locked) }
-                    })
-                    if (entry?.space?.home != page.id) {
-                        DropdownMenuItem(text = { Text("Move to Trash", color = palette.contentError) }, leadingIcon = { Glyph(Icon.trash, tint = palette.contentError) }, onClick = {
-                            menu = false
-                            trashing = true
-                        })
-                    }
+                    item(if (page.row?.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { iconing = true }()
+                    item("Add a tag") { tagging = true }()
+                    item(if (page.locked) "Unlock page" else "Lock page") { scope.launch { page.lock(!page.locked) } }()
+                    if (entry?.space?.home != page.id) item("Move to Trash") { trashing = true }()
                 }
             }
         }
     }
-    HorizontalDivider(color = palette.lineWhisper)
     if (trashing) {
         AlertDialog(
             onDismissRequest = { trashing = false },
-            title = { Text("Move this page to Trash?", style = Type.title) },
-            text = { Text("“${page.title.draft.ifEmpty { "Untitled" }}” and its subpages move to Trash, where they can be restored.", style = Type.body) },
+            title = { Text("Move this page to Trash?") },
+            text = { Text("${page.title.draft.ifEmpty { "Untitled" }} and its subpages move to Trash. You can restore them for 30 days.") },
             confirmButton = {
                 TextButton(onClick = {
                     trashing = false
                     scope.launch { workspace.trashPage(page.id) }
-                }) { Text("Move to Trash", color = palette.contentError) }
+                }) { Text("Move to Trash") }
             },
             dismissButton = { TextButton(onClick = { trashing = false }) { Text("Cancel") } },
         )
     }
+    if (tagging) {
+        var tag by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { tagging = false },
+            title = { Text("Add a tag") },
+            text = { TextField(value = tag, onValueChange = { tag = it }, label = { Text("Tag") }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    tagging = false
+                    scope.launch { page.tag(tag.trim(), true) }
+                }, enabled = tag.isNotBlank()) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel") } },
+        )
+    }
+    if (iconing) IconSheet(page) { iconing = false }
 }
 
-/** The banner over a revision History previews in the canvas, read only (§8.2 History). */
+/** The page's icon: one of a short set of emoji, or none, in a modal bottom sheet. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun Previewing(page: PageModel, revision: Revision) {
+private fun IconSheet(page: PageModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    Surface(color = if (revision.origin == "rejected") palette.statusBackgroundRejected else palette.backgroundSelected) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = Theme.spaceLg, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Viewing ${TIME.format(Date(revision.createdAt.toLong()))}", style = Type.label, color = palette.contentPrimary, modifier = Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { page.restore(revision) } }) { Text("Restore") }
-                IconButton(onClick = { page.preview = null }) { Glyph(Icon.close, size = Theme.iconMd, description = "Close") }
+    val icon = page.row?.icon
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Icon", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(16.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (emoji in EMOJI) {
+                    IconButton(onClick = {
+                        close()
+                        scope.launch { page.icon(emoji) }
+                    }, modifier = Modifier.size(48.dp)) { Text(emoji, style = MaterialTheme.typography.headlineSmall) }
+                }
             }
-            val fields = revision.value as? JsonObject
-            val title = (fields?.get("sealed") ?: fields?.get("title")) as? JsonPrimitive
-            title?.takeIf { it.isString }?.let { Text("Title: “${it.content.ifEmpty { "Untitled" }}”", style = Type.footnote, color = palette.contentSecondary) }
-            if (revision.origin == "rejected") Text("Refused: ${revision.reason()}", style = Type.footnote, color = palette.statusRejected)
+            if (!icon.isNullOrEmpty()) {
+                TextButton(onClick = {
+                    close()
+                    scope.launch { page.icon(null) }
+                }, modifier = Modifier.padding(top = 8.dp)) { Text("Remove the icon") }
+            }
         }
     }
 }
 
 /**
- * The page's column: the icon, the title in display, the properties row, then each block in its
- * own field. A block lifts on a long press to move it.
+ * The page's column: its icon when it has one, the title, the one line of when it was edited and
+ * its tags, then each block in its own field. A block lifts on a long press to move it. [insets]
+ * holds the column above the keyboard when no bottom bar does.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Editor(page: PageModel, wide: Boolean) {
+private fun Editor(page: PageModel, insets: Boolean) {
     val body = page.body
     val shown = palette
     LaunchedEffect(shown) { body.styles = Styles(shown) }
@@ -315,7 +281,7 @@ private fun Editor(page: PageModel, wide: Boolean) {
     val head = 3
     val pending = body.uploads.groupBy { it.after }
     val start = head + (pending[null]?.size ?: 0)
-    val margin = if (wide) Theme.spaceXxxl else Theme.spaceLg
+    val margin = 24.dp
     val lift by remember(body, list, start) {
         derivedStateOf(structuralEqualityPolicy()) {
             val id = body.dragging ?: return@derivedStateOf null
@@ -359,22 +325,24 @@ private fun Editor(page: PageModel, wide: Boolean) {
         LazyColumn(
             state = list,
             modifier = Modifier.widthIn(max = Theme.layoutColumn + margin * 2).fillMaxSize()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+                .then(if (insets) Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)) else Modifier),
         ) {
             item(key = "head", contentType = "head") {
-                Column(Modifier.padding(horizontal = margin).padding(top = if (wide) 48.dp else Theme.spaceXxl)) {
-                    PageIconPicker(page)
-                    Spacer(Modifier.height(Theme.spaceMd))
+                Column(Modifier.padding(horizontal = margin).padding(top = 8.dp)) {
+                    page.row?.icon?.takeIf { it.isNotEmpty() }?.let {
+                        PageIcon(it, size = 48.dp)
+                        Spacer(Modifier.height(12.dp))
+                    }
                     LeadField(page)
                 }
             }
             item(key = "properties", contentType = "properties") {
-                Properties(page, Modifier.padding(horizontal = margin).padding(top = Theme.spaceMd))
+                Properties(page, Modifier.padding(horizontal = margin).padding(top = 6.dp))
             }
             item(key = "space", contentType = "space") {
                 Column(Modifier.padding(horizontal = margin)) {
-                    page.failure?.let { ErrorBanner(it, Modifier.padding(top = Theme.spaceMd)) }
-                    Spacer(Modifier.height(Theme.spaceXxl))
+                    page.failure?.let { ErrorText(it, Modifier.padding(top = 12.dp)) }
+                    Spacer(Modifier.height(16.dp))
                 }
             }
             pending[null]?.let { uploads -> items(uploads, key = { it.token }) { UploadItem(it, 0) } }
@@ -406,7 +374,7 @@ private fun Editor(page: PageModel, wide: Boolean) {
                             shadowElevation = if (moving) Theme.elevationE2Blur.toPx() else 0f
                             shape = lifted
                         }
-                        .background(if (moving) palette.backgroundPrimary else Color.Transparent, lifted)
+                        .background(if (moving) MaterialTheme.colorScheme.surface else Color.Transparent, lifted)
                         .then(if (moving) Modifier else Modifier.animateItem()),
                 )
                 pending[entry.id]?.forEach { UploadItem(it, entry.depth) }
@@ -418,62 +386,17 @@ private fun Editor(page: PageModel, wide: Boolean) {
     }
 }
 
-/** The page's icon: its emoji at 48, chosen from a short set or removed. */
-@Composable
-private fun PageIconPicker(page: PageModel) {
-    val scope = rememberCoroutineScope()
-    var open by remember { mutableStateOf(false) }
-    val icon = page.row?.icon
-    Box {
-        Box(
-            Modifier.clip(RoundedCornerShape(Theme.radiusSmall)).clickable { open = true }.padding(4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (icon.isNullOrEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(Icon.reaction, size = Theme.iconMd, tint = palette.contentTertiary)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add icon", style = Type.label, color = palette.contentTertiary)
-                }
-            } else {
-                Text(icon, style = Type.display.copy(fontSize = Type.display.fontSize * 1.5f))
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
-            Column(Modifier.padding(horizontal = 8.dp).width(232.dp)) {
-                for (row in EMOJI.chunked(6)) {
-                    Row {
-                        for (emoji in row) {
-                            Box(
-                                Modifier.size(38.dp).clip(RoundedCornerShape(Theme.radiusSmall)).clickable {
-                                    open = false
-                                    scope.launch { page.icon(emoji) }
-                                },
-                                contentAlignment = Alignment.Center,
-                            ) { Text(emoji, style = Type.title) }
-                        }
-                    }
-                }
-            }
-            if (!icon.isNullOrEmpty()) {
-                DropdownMenuItem(text = { Text("Remove icon") }, onClick = {
-                    open = false
-                    scope.launch { page.icon(null) }
-                })
-            }
-        }
-    }
-}
 
 /**
  * The title and the head, the page's first paragraph, as one field ([Body.lead]): the first line
- * in display type, the second as body text. Enter types a line break into it, as Apple Notes does.
+ * in Material's headline, the second as body text. Enter types a line break into it, as Apple
+ * Notes does.
  */
 @Composable
 private fun LeadField(page: PageModel) {
     val body = page.body
     val requester = remember { FocusRequester() }
-    val heading = Type.display.copy(color = palette.contentPrimary)
+    val heading = MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface)
     val prose = proseOf(null)
     val output = remember(heading, prose) {
         OutputTransformation {
@@ -499,10 +422,10 @@ private fun LeadField(page: PageModel) {
         inputTransformation = body.leadInput,
         outputTransformation = output,
         textStyle = prose.copy(lineHeight = TextUnit.Unspecified),
-        cursorBrush = SolidColor(palette.accentBase),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
         decorator = TextFieldDecorator { inner ->
             Box {
-                if (body.lead.text.isEmpty()) Text("Untitled", style = heading, color = palette.contentTertiary)
+                if (body.lead.text.isEmpty()) Text("Untitled", style = heading, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 inner()
             }
         },
@@ -510,185 +433,220 @@ private fun LeadField(page: PageModel) {
     )
 }
 
-/** The properties row: tags as `wash` chips, a lock badge, a private badge. */
+/**
+ * The one line under the title: when the page was last edited, and that it is sealed or locked;
+ * then its tags as Material input chips in ink. Which device made the edit is not observable, so
+ * the line names none.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Properties(page: PageModel, modifier: Modifier) {
     val scope = rememberCoroutineScope()
-    var adding by remember { mutableStateOf(false) }
-    val meta = page.meta
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (page.private) Chip(Icon.sealed, "Encrypted", palette.statusBackgroundSealed, palette.statusSealed)
-        if (page.locked) Chip(Icon.locked, "Locked", palette.statusBackgroundOffline, palette.contentSecondary)
-        for ((index, tag) in (meta?.tags ?: emptyList()).withIndex()) {
-            val wash = WASHES[index % WASHES.size](palette)
-            Chip(null, tag, wash, palette.contentPrimary) { scope.launch { page.tag(tag, false) } }
+    val tags = page.meta?.tags.orEmpty()
+    Column(modifier) {
+        val said = buildList {
+            page.row?.updatedAt?.let { add("Edited ${relative(it).replaceFirstChar { c -> c.lowercase() }}") }
+            if (page.private) add("sealed")
+            if (page.locked) add("locked")
         }
-        Surface(
-            color = Color.Transparent,
-            shape = RoundedCornerShape(Theme.radiusPill),
-            modifier = Modifier.clip(RoundedCornerShape(Theme.radiusPill)).clickable { adding = true },
-        ) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(Icon.new, size = Theme.iconSm, tint = palette.contentTertiary)
-                Spacer(Modifier.width(4.dp))
-                Text("Add tag", style = Type.caption, color = palette.contentTertiary)
-            }
+        if (said.isNotEmpty()) {
+            Text(
+                said.joinToString(", ").replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-    }
-    if (adding) {
-        var tag by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { adding = false },
-            title = { Text("Add tag", style = Type.title) },
-            text = { OutlinedTextField(value = tag, onValueChange = { tag = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = {
-                TextButton(onClick = {
-                    adding = false
-                    scope.launch { page.tag(tag.trim(), true) }
-                }, enabled = tag.isNotBlank()) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } },
-        )
-    }
-}
-
-@Composable
-private fun Chip(icon: Icon?, label: String, fill: Color, tint: Color, remove: (() -> Unit)? = null) {
-    Surface(color = fill, shape = RoundedCornerShape(Theme.radiusPill)) {
-        Row(Modifier.padding(start = 10.dp, end = if (remove != null) 4.dp else 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            icon?.let {
-                Glyph(it, size = 14.dp, tint = tint)
-                Spacer(Modifier.width(4.dp))
-            }
-            Text(label, style = Type.caption, color = tint)
-            remove?.let {
-                Box(Modifier.padding(start = 2.dp).size(18.dp).clip(RoundedCornerShape(Theme.radiusPill)).clickable(onClick = it), contentAlignment = Alignment.Center) {
-                    Glyph(Icon.close, size = 12.dp, tint = palette.contentTertiary, description = "Remove $label")
+        if (tags.isNotEmpty()) {
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (tag in tags) {
+                    InputChip(
+                        selected = false,
+                        onClick = { scope.launch { page.tag(tag, false) } },
+                        label = { Text(tag) },
+                        trailingIcon = { Glyph(Icon.close, size = 16.dp, description = "Remove $tag") },
+                    )
                 }
             }
-        }
-    }
-}
-
-/** The inspector beside a wide canvas: History or Comments. */
-@Composable
-fun Inspector(workspace: Workspace, page: PageModel, modifier: Modifier) {
-    Column(modifier.background(palette.backgroundPrimary)) { Panel(workspace, page) }
-}
-
-@Composable
-private fun Panel(workspace: Workspace, page: PageModel) {
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().height(52.dp).padding(start = Theme.spaceLg, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (page.panel == PageModel.Panel.Comments) "Comments" else "History", style = Type.headline, color = palette.contentPrimary, modifier = Modifier.weight(1f))
-            IconButton(onClick = { page.panel = null }) { Glyph(Icon.close, size = Theme.iconMd, description = "Close", tint = palette.contentSecondary) }
-        }
-        HorizontalDivider(color = palette.lineWhisper)
-        when (page.panel) {
-            PageModel.Panel.Comments -> Comments(workspace, page)
-            else -> History(page)
         }
     }
 }
 
 /**
- * The page's timeline: savepoints and refused writes, newest first. Selecting one previews it in
- * the canvas; a refused one says why.
+ * The page's history: a version at a time, the page's title as it was and what that version was;
+ * and under it, in a standard bottom sheet, the strip of versions to slide along, with Restore.
+ * A version's blocks are kept but no query reads them back, so the screen says so rather than
+ * show today's text as if it were then; which device wrote a version is not known either, so the
+ * strip draws every version in ink.
  */
 @Composable
-private fun History(page: PageModel) {
+fun HistoryScreen(workspace: Workspace, page: PageModel) {
     val scope = rememberCoroutineScope()
-    when (val state = page.revisions.state) {
-        Live.State.Loading -> Waiting()
-        is Live.State.Failed -> Box(Modifier.padding(Theme.spaceLg)) { ErrorBanner(state.message) }
-        is Live.State.Ready -> {
-            val revisions = state.value.page.filter { it.status == "retained" }.sortedByDescending { it.createdAt }
-            Column(Modifier.fillMaxSize()) {
-                if (revisions.isEmpty()) {
-                    Box(Modifier.weight(1f)) {
-                        Empty(Icon.history, "No history yet", "Savepoints you take and edits that were refused show here.", action = "Take a savepoint" to { scope.launch { page.savepoint() } })
-                    }
-                } else {
-                    LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp)) {
-                        items(revisions, key = { it.revId }) { revision ->
-                            TimelineRow(revision, selected = page.preview?.revId == revision.revId) { page.preview = revision }
+    val close = {
+        page.preview = null
+        workspace.back()
+    }
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Bar(navigation = { Close(close) }, title = "History") {
+            Box {
+                IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Take a savepoint") }, onClick = {
+                        menu = false
+                        scope.launch {
+                            page.savepoint()
+                            workspace.notice = Notice("Savepoint taken")
                         }
-                    }
-                    HorizontalDivider(color = palette.lineWhisper)
-                    TextButton(onClick = { scope.launch { page.savepoint() } }, modifier = Modifier.padding(8.dp)) {
-                        Glyph(R.drawable.ic_bookmark, size = Theme.iconMd)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Take a savepoint")
-                    }
+                    })
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TimelineRow(revision: Revision, selected: Boolean, open: () -> Unit) {
-    val refused = revision.origin == "rejected"
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Theme.radiusSmall)).background(if (selected) palette.backgroundSelected else Color.Transparent)
-            .clickable(onClick = open).padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(Modifier.padding(top = 2.dp).size(10.dp).background(if (refused) palette.statusRejected else palette.accentBase, RoundedCornerShape(Theme.radiusPill)))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(relative(revision.createdAt), style = Type.label, color = palette.contentPrimary, modifier = Modifier.weight(1f))
-                Surface(color = if (refused) palette.statusBackgroundRejected else palette.backgroundTertiary, shape = RoundedCornerShape(Theme.radiusPill)) {
+        when (val state = page.revisions.state) {
+            Live.State.Loading -> Waiting(Modifier.weight(1f))
+            is Live.State.Failed -> Empty("History didn’t load", state.message, Modifier.weight(1f), action = "Try again" to page::reopen)
+            is Live.State.Ready -> {
+                val versions = state.value.page.filter { it.status == "retained" }.sortedBy { it.createdAt }
+                if (versions.isEmpty()) {
+                    Empty(
+                        "No versions yet",
+                        "A savepoint keeps the page as it is now, and an edit the server refuses is kept here too.",
+                        Modifier.weight(1f),
+                        action = "Take a savepoint" to { scope.launch { page.savepoint() } },
+                    )
+                    return@Column
+                }
+                val shown = versions.firstOrNull { it.revId == page.preview?.revId } ?: versions.last()
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+                    Text(titled(shown) ?: page.title.draft.ifEmpty { "Untitled" }, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(12.dp))
                     Text(
-                        when (revision.origin) {
-                            "rejected" -> "Refused"
-                            "savepoint" -> "Savepoint"
-                            "delete" -> "Deleted"
-                            else -> "Earlier version"
+                        if (shown.origin == "rejected") {
+                            "This is the edit as you made it. Restoring it writes it again, now."
+                        } else {
+                            "This version keeps the page and its blocks as they were then. Restore it to bring them back; the page as it is now stays in history."
                         },
-                        style = Type.caption,
-                        color = if (refused) palette.statusRejected else palette.contentSecondary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Versions(versions, shown, select = { page.preview = it }) {
+                    scope.launch {
+                        page.restore(shown)
+                        workspace.back()
+                    }
+                }
             }
-            if (refused) Text("Refused: ${revision.reason()}", style = Type.footnote, color = palette.contentSecondary, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
 
-/** The page's comments, oldest first, and a field for a new one; a private space's sealed. */
+/** A version's title, when the version holds one. */
+private fun titled(revision: Revision): String? {
+    val fields = revision.value as? JsonObject
+    val title = (fields?.get("sealed") ?: fields?.get("title")) as? JsonPrimitive
+    return title?.takeIf { it.isString }?.content?.ifEmpty { "Untitled" }
+}
+
+/** The sheet of versions: what the one shown is, the strip to slide along, and Restore. */
 @Composable
-private fun Comments(workspace: Workspace, page: PageModel) {
+private fun Versions(versions: List<Revision>, shown: Revision, select: (Revision) -> Unit, restore: () -> Unit) {
+    val at = versions.indexOf(shown)
+    val ink = MaterialTheme.colorScheme.onSurface
+    val faint = MaterialTheme.colorScheme.outlineVariant
+    Column(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(topStart = Theme.cornerSheet, topEnd = Theme.cornerSheet))
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(top = 16.dp, bottom = 16.dp),
+    ) {
+        Box(Modifier.align(Alignment.CenterHorizontally).size(width = 32.dp, height = 4.dp).background(faint, RoundedCornerShape(2.dp)))
+        Column(Modifier.padding(horizontal = 24.dp).padding(top = 18.dp)) {
+            Text(
+                when (shown.origin) {
+                    "rejected" -> "Your edit from ${relative(shown.createdAt).replaceFirstChar { it.lowercase() }}"
+                    "savepoint" -> "Savepoint, ${TIME.format(Date(shown.createdAt.toLong()))}"
+                    "delete" -> "Before it was deleted"
+                    else -> "Version from ${TIME.format(Date(shown.createdAt.toLong()))}"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (shown.origin == "rejected") "Not saved. ${shown.reason()}" else "${counted(versions.size, "version")} of this page. Slide along the strip to see another.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Canvas(
+                Modifier.fillMaxWidth().height(32.dp)
+                    .semantics { contentDescription = "Version ${at + 1} of ${versions.size}" }
+                    .pointerInput(versions) {
+                        val pick = { x: Float ->
+                            val index = if (versions.size == 1) 0 else ((x / size.width) * (versions.size - 1) + 0.5f).toInt().coerceIn(0, versions.size - 1)
+                            select(versions[index])
+                        }
+                        detectTapGestures { pick(it.x) }
+                    }
+                    .pointerInput(versions) {
+                        detectHorizontalDragGestures { change, _ ->
+                            val index = if (versions.size == 1) 0 else ((change.position.x / size.width) * (versions.size - 1) + 0.5f).toInt().coerceIn(0, versions.size - 1)
+                            select(versions[index])
+                        }
+                    },
+            ) {
+                val step = if (versions.size == 1) 0f else size.width / (versions.size - 1)
+                for (index in versions.indices) {
+                    val x = if (versions.size == 1) size.width / 2 else step * index
+                    if (index == at) {
+                        drawRoundRect(ink, topLeft = Offset(x - 5.dp.toPx(), 0f), size = Size(10.dp.toPx(), size.height), cornerRadius = CornerRadius(5.dp.toPx()), style = Stroke(2.dp.toPx()))
+                    } else {
+                        val tall = if (versions[index].origin == "rejected") size.height * 0.75f else size.height * 0.5f
+                        drawLine(ink, Offset(x, size.height / 2 - tall / 2), Offset(x, size.height / 2 + tall / 2), strokeWidth = 2.dp.toPx())
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(relative(versions.first().createdAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (versions.size > 1) Text("Latest", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Primary("Restore this version", restore, Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 20.dp))
+    }
+}
+
+/** The page's comments in a modal bottom sheet, oldest first, and a field for a new one; a sealed space's sealed. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentsSheet(workspace: Workspace, page: PageModel) {
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     val comments = page.comments
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) {
-            when {
-                comments == null || comments.status == Pages.Status.LoadingFirstPage -> Waiting()
-                comments.results.isEmpty() -> Empty(Icon.comment, "No comments yet", "Start a conversation about this page.")
-                else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = Theme.spaceLg), verticalArrangement = Arrangement.spacedBy(Theme.spaceLg)) {
-                    item { Spacer(Modifier.height(4.dp)) }
-                    items(comments.results, key = { it.id }) { comment ->
-                        Row {
-                            Avatar(comment.name, 28.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(comment.name, style = Type.label, color = palette.contentPrimary)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(relative(comment.created), style = Type.caption, color = palette.contentTertiary)
-                                }
-                                Text(comment.text, style = Type.body, color = palette.contentPrimary)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { scope.launch { page.react(comment.id) } }) {
-                                        Text("👍 ${comment.reactions.toInt().takeIf { it > 0 } ?: ""}".trim(), style = Type.caption)
-                                    }
-                                    if (comment.author == workspace.user) {
-                                        TextButton(onClick = { scope.launch { page.removeComment(comment.id) } }) { Text("Delete", style = Type.caption, color = palette.contentTertiary) }
+    ModalBottomSheet(onDismissRequest = { page.commenting = false }) {
+        Column(Modifier.fillMaxWidth().height(520.dp)) {
+            Text("Comments", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+            Box(Modifier.weight(1f)) {
+                when {
+                    comments == null || comments.status == Pages.Status.LoadingFirstPage -> Waiting()
+                    comments.results.isEmpty() -> Empty("No comments yet", "Ask a question or leave a note about this page.")
+                    else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(comments.results, key = { it.id }) { comment ->
+                            Row {
+                                PersonMark(comment.author, comment.name, 32.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(comment.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(relative(comment.created), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(comment.text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { scope.launch { page.react(comment.id) } }) {
+                                            Text("👍 ${comment.reactions.toInt().takeIf { it > 0 } ?: ""}".trim())
+                                        }
+                                        if (comment.author == workspace.user) {
+                                            TextButton(onClick = { scope.launch { page.removeComment(comment.id) } }) { Text("Delete") }
+                                        }
                                     }
                                 }
                             }
@@ -696,63 +654,122 @@ private fun Comments(workspace: Workspace, page: PageModel) {
                     }
                 }
             }
-        }
-        HorizontalDivider(color = palette.lineWhisper)
-        Row(Modifier.fillMaxWidth().padding(8.dp).windowInsetsPadding(WindowInsets.ime), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text("Add a comment") }, modifier = Modifier.weight(1f), maxLines = 4)
-            IconButton(onClick = {
-                val text = draft
-                draft = ""
-                scope.launch { page.comment(text) }
-            }, enabled = draft.isNotBlank()) { Glyph(R.drawable.ic_send, tint = palette.accentBase, description = "Send") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).windowInsetsPadding(WindowInsets.ime), verticalAlignment = Alignment.CenterVertically) {
+                TextField(value = draft, onValueChange = { draft = it }, placeholder = { Text("Add a comment") }, modifier = Modifier.weight(1f), maxLines = 4)
+                TextButton(onClick = {
+                    val text = draft
+                    draft = ""
+                    scope.launch { page.comment(text) }
+                }, enabled = draft.isNotBlank()) { Text("Post") }
+            }
         }
     }
 }
 
 /**
- * The formatting bar above the keyboard while a block has the cursor (§8.2 Editor, compact): the
- * marks of its selection, a link, indenting, an image, turning the block into another kind.
+ * Material's bottom app bar under the page, over the keyboard while writing: a checklist, text
+ * style and a photo, with the pen, which starts a line at the end and, while a block has the
+ * cursor, puts the keyboard away. Text style turns the actions into the marks of the selection;
+ * blocks selected turn them into what a selection can do.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun FormatBar(body: Body, block: Body.Block, images: Images, modifier: Modifier) {
+private fun PageBottomBar(body: Body, images: Images) {
     val focus = LocalFocusManager.current
-    val selection = block.field.selection
+    val clipboard = LocalClipboardManager.current
+    var styling by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
-    HorizontalFloatingToolbar(
-        expanded = true,
-        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(toolbarContainerColor = palette.backgroundSecondary),
-        modifier = modifier,
-    ) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            for ((key, icon, label) in MARKS) {
-                IconToggleButton(
-                    checked = !selection.collapsed && body.marked(block, key, selection),
-                    onCheckedChange = { body.mark(block, key, true) },
-                    enabled = !selection.collapsed,
-                ) { Glyph(icon, description = label) }
+    var turning by remember { mutableStateOf(false) }
+    val block = body.focused?.let(body::block)
+    if (block == null) styling = false
+    val selecting = body.selected.isNotEmpty()
+    BottomAppBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        windowInsets = WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+        actions = {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    selecting -> {
+                        Box {
+                            IconButton(onClick = { turning = true }) { Glyph(Icon.text, description = "Turn into") }
+                            Turn(turning, close = { turning = false }) { kind -> body.turn(kind.type, kind.props) }
+                        }
+                        IconButton(onClick = { clipboard.setText(AnnotatedString(body.copy())) }) { Glyph(Icon.copy, description = "Copy") }
+                        IconButton(onClick = {
+                            clipboard.setText(AnnotatedString(body.copy()))
+                            body.remove()
+                        }) { Glyph(R.drawable.ic_content_cut, description = "Cut") }
+                        IconButton(onClick = {
+                            val after = body.entries.lastOrNull { it.id in body.selected }?.id
+                            body.selected.clear()
+                            body.paste(after, clipboard.getText()?.text)
+                        }) { Glyph(R.drawable.ic_content_paste, description = "Paste after") }
+                        IconButton(onClick = body::remove) { Glyph(Icon.trash, description = "Delete blocks") }
+                    }
+                    styling && block != null -> {
+                        val selection = block.field.selection
+                        IconButton(onClick = { styling = false }) { Glyph(Icon.back, description = "Back to the tools") }
+                        for ((key, icon, label) in MARKS) {
+                            IconToggleButton(
+                                checked = !selection.collapsed && body.marked(block, key, selection),
+                                onCheckedChange = { body.mark(block, key, true) },
+                                enabled = !selection.collapsed,
+                            ) { Glyph(icon, description = label) }
+                        }
+                        IconButton(onClick = { linking = true }, enabled = !selection.collapsed) { Glyph(Icon.link, description = "Link") }
+                        IconButton(onClick = { body.outdentLater(block.id) }) { Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent") }
+                        IconButton(onClick = { body.indent(block.id) }) { Glyph(R.drawable.ic_format_indent_increase, description = "Indent") }
+                        Box {
+                            IconButton(onClick = { turning = true }) { Glyph(Icon.text, description = "Turn into") }
+                            Turn(turning, close = { turning = false }) { kind -> body.set(block.id, kind.type, kind.props) }
+                        }
+                    }
+                    else -> {
+                        IconButton(onClick = {
+                            if (block == null) {
+                                body.append("checkListItem")
+                            } else {
+                                body.set(block.id, if (block.type == "checkListItem") "paragraph" else "checkListItem", emptyMap())
+                            }
+                        }) { Glyph(R.drawable.ic_checklist, description = "Checklist") }
+                        IconButton(onClick = {
+                            if (block == null) body.append()
+                            styling = true
+                        }) { Glyph(R.drawable.ic_text_fields, description = "Text style") }
+                        if (images.enabled) {
+                            IconButton(onClick = images.shoot) { Glyph(R.drawable.ic_photo_camera, description = "Take a photo") }
+                            IconButton(onClick = images.pick) { Glyph(Icon.image, description = "Add a photo") }
+                        }
+                    }
+                }
             }
-            IconButton(onClick = { linking = true }, enabled = !selection.collapsed) { Glyph(Icon.link, description = "Link") }
-            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = palette.lineStandard)
-            IconButton(onClick = { body.outdentLater(block.id) }) { Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent") }
-            IconButton(onClick = { body.indent(block.id) }) { Glyph(R.drawable.ic_format_indent_increase, description = "Indent") }
-            if (images.enabled) {
-                IconButton(onClick = images.pick) { Glyph(Icon.image, description = "Add image") }
-                IconButton(onClick = images.shoot) { Glyph(R.drawable.ic_photo_camera, description = "Take photo") }
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    when {
+                        selecting -> body.selected.clear()
+                        block != null -> focus.clearFocus()
+                        else -> body.append()
+                    }
+                },
+                containerColor = palette.accentBase,
+                contentColor = palette.contentOnAccent,
+                elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation(),
+            ) {
+                if (selecting || block != null) Glyph(Icon.check, description = "Done") else Glyph(R.drawable.ic_edit, description = "Write")
             }
-            IconButton(onClick = { body.slash = Body.Slash(block.id, selection.end, "") }) { Glyph(Icon.text, description = "Turn into") }
-            IconButton(onClick = { focus.clearFocus() }) { Glyph(R.drawable.ic_keyboard_hide, description = "Done") }
-        }
-    }
-    if (linking) {
+        },
+    )
+    if (linking && block != null) {
         var address by remember { mutableStateOf("https://") }
         AlertDialog(
             onDismissRequest = { linking = false },
-            title = { Text("Link", style = Type.title) },
+            title = { Text("Link") },
             text = {
-                OutlinedTextField(
+                TextField(
                     value = address,
                     onValueChange = { address = it },
+                    label = { Text("Address") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
@@ -761,46 +778,26 @@ private fun FormatBar(body: Body, block: Body.Block, images: Images, modifier: M
                 TextButton(onClick = {
                     linking = false
                     body.mark(block, "link", address.trim().ifEmpty { null })
-                }) { Text("Apply") }
+                }) { Text("Link") }
             },
             dismissButton = { TextButton(onClick = { linking = false }) { Text("Cancel") } },
         )
     }
 }
 
-/** The bar while blocks are selected: turn them into another kind, copy, cut, paste after them, delete. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** The kinds a block can turn into, as a menu. */
 @Composable
-private fun SelectionBar(body: Body, modifier: Modifier) {
-    val clipboard = LocalClipboardManager.current
-    var turning by remember { mutableStateOf(false) }
-    Box(modifier) {
-        DropdownMenu(expanded = turning, onDismissRequest = { turning = false }, shape = RoundedCornerShape(Theme.radiusSmall)) {
-            for (kind in KINDS.filter { it.type != "divider" }) {
-                DropdownMenuItem(
-                    text = { Text(kind.label) },
-                    leadingIcon = { Glyph(kind.icon, size = Theme.iconMd) },
-                    onClick = {
-                        turning = false
-                        body.turn(kind.type, kind.props)
-                    },
-                )
-            }
-        }
-        HorizontalFloatingToolbar(expanded = true, colors = FloatingToolbarDefaults.standardFloatingToolbarColors(toolbarContainerColor = palette.backgroundSecondary)) {
-            IconButton(onClick = { turning = true }) { Glyph(Icon.text, description = "Turn into") }
-            IconButton(onClick = { clipboard.setText(AnnotatedString(body.copy())) }) { Glyph(Icon.copy, description = "Copy") }
-            IconButton(onClick = {
-                clipboard.setText(AnnotatedString(body.copy()))
-                body.remove()
-            }) { Glyph(R.drawable.ic_content_cut, description = "Cut") }
-            IconButton(onClick = {
-                val after = body.entries.lastOrNull { it.id in body.selected }?.id
-                body.selected.clear()
-                body.paste(after, clipboard.getText()?.text)
-            }) { Glyph(R.drawable.ic_content_paste, description = "Paste after") }
-            IconButton(onClick = body::remove) { Glyph(Icon.trash, description = "Delete blocks") }
-            IconButton(onClick = { body.selected.clear() }) { Glyph(Icon.close, description = "Done") }
+private fun Turn(open: Boolean, close: () -> Unit, choose: (Kind) -> Unit) {
+    DropdownMenu(expanded = open, onDismissRequest = close) {
+        for (kind in KINDS.filter { it.type != "divider" }) {
+            DropdownMenuItem(
+                text = { Text(kind.label) },
+                leadingIcon = { Glyph(kind.icon, size = 20.dp) },
+                onClick = {
+                    close()
+                    choose(kind)
+                },
+            )
         }
     }
 }
@@ -858,4 +855,3 @@ private val MARKS = listOf(
 
 private val EMOJI = listOf("📄", "📝", "📌", "📚", "🗂️", "🧭", "🚀", "💡", "✅", "🎯", "🛠️", "🔒", "🌱", "🍳", "✈️", "🎨", "📈", "🧪")
 
-private val WASHES: List<(Palette) -> Color> = listOf({ it.washBlue }, { it.washGreen }, { it.washPurple }, { it.washOrange }, { it.washPink }, { it.washYellow })

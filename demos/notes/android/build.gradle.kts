@@ -48,9 +48,6 @@ android {
         compose = true
     }
 
-    // Figtree, shared with the other notes demos (`demos/notes/lib/fonts`).
-    sourceSets.getByName("main").res.directories.add("../lib/fonts/res")
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -77,4 +74,6 @@ dependencies {
     // The Google code scanner: Play services' own scan screen, so the app asks for no camera permission.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.zxing:core:3.5.3")
+    // The system's own prompt before this phone adds another: `rememberAuthenticationLauncher`.
+    implementation("androidx.biometric:biometric-compose:1.4.0")
 }

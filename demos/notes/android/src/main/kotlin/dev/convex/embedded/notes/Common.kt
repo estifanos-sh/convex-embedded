@@ -3,16 +3,14 @@ package dev.convex.embedded.notes
 import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,13 +20,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Surface
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,7 +41,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -125,25 +122,18 @@ val Icon.drawable: Int
 
 /** One meaning of the icon map, at one of the theme's icon sizes. */
 @Composable
-fun Glyph(icon: Icon, modifier: Modifier = Modifier, size: Dp = Theme.iconLg, tint: Color = LocalContentColor.current, description: String? = null) {
+fun Glyph(icon: Icon, modifier: Modifier = Modifier, size: Dp = Theme.iconXl, tint: Color = LocalContentColor.current, description: String? = null) {
     MaterialIcon(painterResource(icon.drawable), contentDescription = description, tint = tint, modifier = modifier.size(size))
 }
 
-/** A drawable glyph the map has no meaning for (close, back, menu). */
+/** A drawable glyph the map has no meaning for (the pen, the fingerprint, the menu). */
 @Composable
-fun Glyph(@DrawableRes drawable: Int, modifier: Modifier = Modifier, size: Dp = Theme.iconLg, tint: Color = LocalContentColor.current, description: String? = null) {
+fun Glyph(@DrawableRes drawable: Int, modifier: Modifier = Modifier, size: Dp = Theme.iconXl, tint: Color = LocalContentColor.current, description: String? = null) {
     MaterialIcon(painterResource(drawable), contentDescription = description, tint = tint, modifier = modifier.size(size))
 }
 
-/** Where the device's writes and links stand, the pill's one look on every platform (§8.7). */
-enum class Phase(val label: String, val icon: Icon) {
-    Connecting("Connecting", Icon.syncing),
-    Synced("Synced", Icon.synced),
-    Syncing("Syncing", Icon.syncing),
-    Offline("Offline", Icon.offline),
-    Outdated("Update to keep syncing", Icon.refused),
-    Stopped("Sync stopped", Icon.refused),
-}
+/** Where the device's writes stand, said in words: no status colour, no glyph (`system.md`, Tokens). */
+enum class Phase { Connecting, Synced, Syncing, Offline, Outdated, Stopped }
 
 fun phase(connection: Connection): Phase =
     when {
@@ -155,55 +145,43 @@ fun phase(connection: Connection): Phase =
         else -> Phase.Connecting
     }
 
-@Composable
-fun Phase.tone(): Color =
-    when (this) {
-        Phase.Connecting, Phase.Syncing -> palette.statusSyncing
-        Phase.Synced -> palette.statusSynced
-        Phase.Offline -> palette.statusOffline
-        Phase.Outdated, Phase.Stopped -> palette.statusRejected
-    }
-
 /** The links the peer session holds, 0 while closed. */
 fun links(session: SessionState): Int = (session as? SessionState.Open)?.links ?: 0
 
-/**
- * Where the writes stand in one short line: the phase, the devices linked, and offline or stopped
- * what waits to send. The code sync stopped by is never in it: [Stopped] says it on a tap.
- */
-fun spoken(connection: Connection, session: SessionState): String {
-    val shown = phase(connection)
-    val linked = links(session)
-    return buildList {
-        add(shown.label)
-        if (linked > 0) add("Linked to $linked device${if (linked == 1) "" else "s"}")
-        if (shown == Phase.Offline || shown == Phase.Stopped) add(if (connection.unsent > 0) "${connection.unsent} to send" else "Saved on this device")
-    }.joinToString(" · ")
-}
+/** [count] [noun]s, as a person writes it: "1 edit", "3 edits". */
+fun counted(count: Int, noun: String): String = "$count $noun${if (count == 1) "" else "s"}"
 
 /**
- * Why sync stopped, as Material's alert dialog says it: the failure's message, its code selectable
- * in monospace, and what the device keeps meanwhile.
+ * The one line that says where this phone's writes stand, or null when there is nothing to say:
+ * online and up to date, the screens stay quiet. What sync stopped by is [Stopped]'s, on a tap.
  */
+fun standing(connection: Connection, session: SessionState): String? {
+    val linked = links(session)
+    val saved = if (connection.unsent > 0) "${counted(connection.unsent, "edit")} wait on this phone." else "Your edits are saved on this phone."
+    val nearby = if (linked > 0) " ${if (linked == 1) "One of your devices is" else "$linked of your devices are"} connected directly." else ""
+    return when (phase(connection)) {
+        Phase.Outdated -> "This version of Notes can no longer sync. Update the app to keep syncing."
+        Phase.Stopped -> "Sync stopped. $saved"
+        Phase.Offline -> "No internet here. $saved$nearby"
+        Phase.Synced, Phase.Syncing, Phase.Connecting -> nearby.trim().ifEmpty { null }
+    }
+}
+
+/** Why sync stopped, in Material's alert dialog: what the device said, and what it keeps meanwhile. */
 @Composable
 fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
-        icon = { Glyph(Icon.refused, tint = palette.statusRejected) },
-        title = { Text(Phase.Stopped.label, style = Type.title) },
+        title = { Text("Sync stopped") },
         text = {
             Column {
-                Text(failure.msg, style = Type.body, color = palette.contentPrimary)
-                Spacer(Modifier.height(Theme.spaceMd))
-                SelectionContainer {
-                    Text(failure.code.code, style = Type.mono, color = palette.statusRejected)
-                }
-                Spacer(Modifier.height(Theme.spaceMd))
+                Text(failure.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    (if (unsent > 0) "$unsent edit${if (unsent == 1) " is" else "s are"} saved on this device. " else "") +
-                        "Edits continue here; sync resumes when the network returns or the app reopens.",
-                    style = Type.footnote,
-                    color = palette.contentSecondary,
+                    (if (unsent > 0) "${counted(unsent, "edit")} ${if (unsent == 1) "is" else "are"} saved on this phone. " else "") +
+                        "You can keep writing. Sync starts again when the network returns or Notes reopens.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
@@ -211,203 +189,163 @@ fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -
     )
 }
 
-/**
- * The status as one glyph in its phase's tone beside the account, and a `status.peer` dot while
- * the session links any device (§8.7: Offline, Syncing, Linked). Its words are the account menu's.
- */
+/** A region with nothing in it yet: what it holds, and the one action that fills it. */
 @Composable
-fun StatusGlyph(connection: Connection, session: SessionState, modifier: Modifier = Modifier) {
-    val linked = links(session)
-    Row(modifier.semantics(mergeDescendants = true) { contentDescription = spoken(connection, session) }, verticalAlignment = Alignment.CenterVertically) {
-        Crossfade(phase(connection), animationSpec = tween(Theme.motionQuick), label = "status") { phase ->
-            Glyph(phase.icon, size = Theme.iconSm, tint = phase.tone())
-        }
-        if (linked > 0) {
-            Spacer(Modifier.width(4.dp))
-            Box(Modifier.size(6.dp).background(palette.statusPeer, CircleShape))
+fun Empty(title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(4.dp))
+        Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        action?.let { (label, run) ->
+            Spacer(Modifier.height(20.dp))
+            Primary(label, run, compact = true)
         }
     }
 }
 
-/** The status glyph as a badge on the avatar, ringed in the search bar's fill. */
-@Composable
-fun StatusBadge(connection: Connection, modifier: Modifier = Modifier) {
-    Box(modifier.size(18.dp).background(palette.backgroundInset, CircleShape), contentAlignment = Alignment.Center) {
-        Crossfade(phase(connection), animationSpec = tween(Theme.motionQuick), label = "badge") { phase ->
-            Glyph(phase.icon, size = 12.dp, tint = phase.tone())
-        }
-    }
-}
-
-/** A region with nothing to show (§8.7 Empty): its icon at 32, a headline, a line, at most one primary button. */
-@Composable
-fun Empty(icon: Icon, title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) {
-    Box(modifier.fillMaxSize().padding(Theme.spaceXxl), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 340.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Glyph(icon, size = 32.dp, tint = palette.contentTertiary)
-            Spacer(Modifier.height(Theme.spaceMd))
-            Text(title, style = Type.headline, color = palette.contentPrimary, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(Theme.spaceXs))
-            Text(line, style = Type.body, color = palette.contentSecondary, textAlign = TextAlign.Center)
-            action?.let { (label, run) ->
-                Spacer(Modifier.height(Theme.spaceLg))
-                Primary(label, run)
-            }
-        }
-    }
-}
-
-/** A region waiting on its query (§8.7 Loading): one small native indicator, never a skeleton. */
+/** A region waiting on its query: one small native indicator, never a skeleton. */
 @Composable
 fun Waiting(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = palette.contentTertiary)
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** The screen's one primary action, in the accent. */
+/** The screen's one primary action: an ink pill, 56 tall in a sheet or form, 40 on a card. */
 @Composable
-fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon: Icon? = null, enabled: Boolean = true) {
+fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon: Int? = null, enabled: Boolean = true, compact: Boolean = false) {
     Button(
         onClick = run,
         enabled = enabled,
-        shape = RoundedCornerShape(Theme.radiusSmall),
         colors = ButtonDefaults.buttonColors(containerColor = palette.accentBase, contentColor = palette.contentOnAccent),
-        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = if (compact) 20.dp else 24.dp),
+        modifier = modifier.height(if (compact) 40.dp else 56.dp),
     ) {
         icon?.let {
-            Glyph(it, size = Theme.iconMd)
-            Spacer(Modifier.width(Theme.spaceSm))
+            Glyph(it, size = 22.dp)
+            Spacer(Modifier.width(10.dp))
         }
-        Text(label, style = Type.label)
+        Text(label, style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium)
     }
 }
 
-/** An inline banner on `background.error` with the typed message (§8.7 Error). */
+/** The way out beside a [Primary]: Material's outlined pill. */
 @Composable
-fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
-    Surface(color = palette.backgroundError, shape = RoundedCornerShape(Theme.radiusSmall), modifier = modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = Theme.spaceMd, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Icon.refused, size = Theme.iconMd, tint = palette.contentError)
-            Spacer(Modifier.width(Theme.spaceSm))
-            Text(message, style = Type.footnote, color = palette.contentError)
-        }
+fun Secondary(label: String, run: () -> Unit, modifier: Modifier = Modifier) {
+    OutlinedButton(onClick = run, modifier = modifier.height(56.dp)) {
+        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
-/**
- * Sealed content this device cannot read (§8.7): an inset row with the lock glyph and why, never
- * a stand-in text; forged content the same in `status.rejected`.
- */
+/** A failure under what it is about: what happened and how to fix it, in the error colour. */
+@Composable
+fun ErrorText(message: String, modifier: Modifier = Modifier) {
+    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = modifier)
+}
+
+/** Sealed content this device cannot open: why, in words, never a stand-in text. */
 @Composable
 fun SealedRow(locked: Boolean, forged: Boolean = false, modifier: Modifier = Modifier) {
-    val tone = if (forged) palette.statusRejected else palette.contentSecondary
-    Surface(color = palette.backgroundInset, shape = RoundedCornerShape(Theme.radiusSmall), modifier = modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = Theme.spaceMd, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(if (forged) Icon.refused else Icon.locked, size = Theme.iconMd, tint = if (forged) tone else palette.statusSealed)
-            Spacer(Modifier.width(Theme.spaceSm))
-            Text(
-                when {
-                    forged -> "This content could not be verified"
-                    locked -> "Encrypted. Unlock this device to read it"
-                    else -> "Waiting for the key"
-                },
-                style = Type.footnote,
-                color = tone,
-            )
-        }
-    }
+    Text(
+        when {
+            forged -> "This page couldn’t be checked, so it isn’t shown. Whoever wrote it should write it again."
+            locked -> "This page is sealed. Add this phone from one you already use to open it."
+            else -> "This page is sealed, and its key hasn’t reached this phone yet. It opens when it arrives."
+        },
+        style = MaterialTheme.typography.bodyLarge,
+        color = if (forged) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
 }
 
-/** A sidebar section's header: `caption` medium in `content.tertiary`, sentence case. */
+/** A list's subheader in Material's style: sentence case, medium weight, graphite. */
 @Composable
-fun Section(label: String, modifier: Modifier = Modifier, trailing: @Composable (() -> Unit)? = null) {
-    Row(modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = Theme.spaceLg, bottom = Theme.spaceXs), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = Type.caption, color = palette.contentTertiary, modifier = Modifier.weight(1f))
-        trailing?.invoke()
-    }
-}
-
-/** A person's avatar: their initial on their presence color. */
-@Composable
-fun Avatar(name: String, size: Dp, modifier: Modifier = Modifier) {
-    val colors = with(palette) { listOf(presenceBrown, presenceRed, presenceOrange, presenceYellow, presenceGreen, presenceBlue, presencePurple, presencePink) }
-    val tone = colors[Math.floorMod(name.lowercase().hashCode(), colors.size)]
-    Box(modifier.size(size).background(tone, CircleShape), contentAlignment = Alignment.Center) {
-        Text(name.trim().take(1).uppercase(), style = Type.caption.copy(fontSize = Type.caption.fontSize * (size.value / 24f)), color = Color.White)
-    }
+fun Subheader(label: String, modifier: Modifier = Modifier) {
+    Text(
+        label,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
+    )
 }
 
 /**
- * A code drawn as a soft QR: round dots in ink, finder patterns as rounded squares in the accent,
- * on `background.secondary` with a quiet zone (the tap-approval design’s §2.2). The text is carried
- * as it is, which `keys.unlock` reads back (docs/spec/sync/keys.yaml, Texts).
+ * A code as a QR in ink on paper, its finder patterns rounded; with [mark], that device's mark in
+ * the middle, which the error correction of level H reads through. The text is carried as it is,
+ * which `keys.unlock` reads back (`docs/spec/sync/keys.yaml`, Texts).
  */
 @Composable
-fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 224.dp) {
-    val matrix = remember(text) {
-        runCatching { Encoder.encode(text, ErrorCorrectionLevel.M, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")).matrix }.getOrNull()
+fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: String? = null) {
+    val level = if (mark != null) ErrorCorrectionLevel.H else ErrorCorrectionLevel.M
+    val matrix = remember(text, level) {
+        runCatching { Encoder.encode(text, level, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")).matrix }.getOrNull()
     }
     val ink = palette.contentPrimary
-    val accent = palette.accentBase
-    Surface(color = palette.backgroundSecondary, shape = RoundedCornerShape(Theme.radiusMedium), modifier = modifier.size(size)) {
-        if (matrix == null) return@Surface
-        Canvas(Modifier.padding(14.dp).aspectRatio(1f).semantics { contentDescription = "Code" }) {
+    val paper = palette.backgroundSecondary
+    Box(modifier.size(size).background(paper, RoundedCornerShape(16.dp)).padding(12.dp), contentAlignment = Alignment.Center) {
+        if (matrix == null) return@Box
+        Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Code to scan" }) {
             val count = matrix.width
             val cell = this.size.width / count
+            val hole = if (mark != null) count * 0.30f else 0f
             fun finder(x: Int, y: Int) = (x < 7 && y < 7) || (x >= count - 7 && y < 7) || (x < 7 && y >= count - 7)
+            fun cleared(x: Int, y: Int): Boolean {
+                val dx = x + 0.5f - count / 2f
+                val dy = y + 0.5f - count / 2f
+                return hole > 0 && dx * dx + dy * dy < (hole / 2) * (hole / 2)
+            }
             for (y in 0 until count) for (x in 0 until count) {
-                if (matrix.get(x, y).toInt() != 1 || finder(x, y)) continue
-                drawCircle(ink, radius = cell * 0.42f, center = Offset((x + 0.5f) * cell, (y + 0.5f) * cell))
+                if (matrix.get(x, y).toInt() != 1 || finder(x, y) || cleared(x, y)) continue
+                drawRoundRect(ink, topLeft = Offset(x * cell + cell * 0.06f, y * cell + cell * 0.06f), size = Size(cell * 0.88f, cell * 0.88f), cornerRadius = CornerRadius(cell * 0.2f))
             }
             for ((fx, fy) in listOf(0 to 0, count - 7 to 0, 0 to count - 7)) {
-                val stroke = cell
                 drawRoundRect(
-                    accent,
-                    topLeft = Offset(fx * cell + stroke / 2, fy * cell + stroke / 2),
-                    size = Size(7 * cell - stroke, 7 * cell - stroke),
-                    cornerRadius = CornerRadius(cell * 2f),
-                    style = Stroke(stroke),
+                    ink,
+                    topLeft = Offset(fx * cell + cell / 2, fy * cell + cell / 2),
+                    size = Size(6 * cell, 6 * cell),
+                    cornerRadius = CornerRadius(cell * 1.6f),
+                    style = Stroke(cell),
                 )
-                drawRoundRect(
-                    accent,
-                    topLeft = Offset((fx + 2) * cell, (fy + 2) * cell),
-                    size = Size(3 * cell, 3 * cell),
-                    cornerRadius = CornerRadius(cell),
-                )
+                drawRoundRect(ink, topLeft = Offset((fx + 2) * cell, (fy + 2) * cell), size = Size(3 * cell, 3 * cell), cornerRadius = CornerRadius(cell * 0.8f))
             }
+        }
+        if (mark != null) {
+            Box(Modifier.size(size * 0.24f).background(paper, CircleShape).padding(6.dp)) { DeviceMark(mark, size * 0.24f - 12.dp) }
         }
     }
 }
 
-/** [text] cut into groups of [size], joined by [separator]: a code in four groups, a fingerprint in fives. */
+/** A link or recovery code in its four groups (7, 7, 6, 6), as `lib/devices.ts` writes it. */
+fun codeGroups(code: String): String {
+    val bare = code.filter { !it.isWhitespace() && it != '-' }.uppercase()
+    if (bare.length != 26) return code
+    return listOf(bare.substring(0, 7), bare.substring(7, 14), bare.substring(14, 20), bare.substring(20)).joinToString("-")
+}
+
+/** [text] cut into groups of [size], joined by [separator]: a fingerprint in fives. */
 fun grouped(text: String, size: Int, separator: String): String = text.filter { !it.isWhitespace() && it != '-' }.chunked(size).joinToString(separator)
 
 /**
  * Reads a code with the Google code scanner: no camera permission, the scan runs in Play
- * services' own screen. One scanner for every code (the tap-approval design’s §2.1): the text goes
- * to `keys.unlock`, which decides what it is.
+ * services' own screen. One scanner for every code: what the text is, the caller decides.
  */
 fun scan(context: Context, read: (String) -> Unit, failed: (String) -> Unit) {
     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
     val scanner = GmsBarcodeScanning.getClient(context, options)
     scanner.startScan()
         .addOnSuccessListener { barcode -> barcode.rawValue?.let(read) }
-        .addOnFailureListener { failed(it.message ?: "The scanner is unavailable.") }
+        .addOnFailureListener { failed("The camera couldn’t start. Try again, or type the code instead.") }
 }
 
-/** When [at] was, as a person says it: "just now", "5 min. ago", "Yesterday". */
+/** When [at] was, as a person says it: "Just now", "5 minutes ago", "Yesterday". */
 fun relative(at: Double): String =
-    DateUtils.getRelativeTimeSpanString(at.toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+    DateUtils.getRelativeTimeSpanString(at.toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 
-/** A page's icon: its emoji, else the page glyph. */
+/** A page's icon, when it has one: its emoji at [size]. */
 @Composable
-fun PageIcon(icon: String?, size: Dp = Theme.iconMd, tint: Color = palette.contentSecondary) {
-    if (icon.isNullOrEmpty()) {
-        Glyph(Icon.page, size = size, tint = tint)
-    } else {
-        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-            Text(icon, style = Type.label.copy(fontSize = Theme.sizeLabel * (size.value / 18f)))
-        }
+fun PageIcon(icon: String?, size: Dp = 24.dp) {
+    if (icon.isNullOrEmpty()) return
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Text(icon, style = MaterialTheme.typography.titleMedium.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize * (size.value / 24f)))
     }
 }

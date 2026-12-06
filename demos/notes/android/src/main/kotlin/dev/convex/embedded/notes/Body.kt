@@ -786,18 +786,23 @@ class Body(
         }
     }
 
-    /** Adds a paragraph at the end of the body, where a tap below the last block writes. */
-    fun append() {
+    /**
+     * Adds a block of [type] at the end of the body, where a tap below the last block or the pen
+     * writes; an empty paragraph already last takes the cursor, turned into [type].
+     */
+    fun append(type: String = "paragraph") {
         if (!whole) return
         val last = entries.lastOrNull { it.parent == null }
         val tail = last?.let { blocks[it.id] }
         if (tail != null && tail.text && tail.type == "paragraph" && tail.field.text.isEmpty()) {
+            if (type != "paragraph") set(tail.id, type, emptyMap())
             focus = Focus(tail.id, TextRange(0))
             return
         }
+        val props = defaults(type)
         scope.launch {
-            val created = intent<String>("blocks:insert", inserted(null, last?.id, "paragraph", PARAGRAPH, "")) ?: return@launch
-            if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain("paragraph", Content("", emptyList()), PARAGRAPH), false)) }
+            val created = intent<String>("blocks:insert", inserted(null, last?.id, type, props, "")) ?: return@launch
+            if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain(type, Content("", emptyList()), props), false)) }
             focus = Focus(created, TextRange(0))
         }
     }
@@ -931,7 +936,7 @@ class Body(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    failure = describe(error)
+                    failure = explain(error)
                     return@launch
                 }
                 committed?.invoke(started)
@@ -1169,7 +1174,7 @@ class Body(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    refused = describe(error)
+                    refused = explain(error)
                     made.completeExceptionally(error)
                     if (line === fresh) line = null
                     answer()
@@ -1236,7 +1241,7 @@ class Body(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                refused = describe(error)
+                refused = explain(error)
                 null
             } finally {
                 running--

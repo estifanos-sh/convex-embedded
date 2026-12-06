@@ -65,7 +65,7 @@ val JsonElement.shown: String
 fun describe(error: Throwable): String =
     when (error) {
         is ClientException -> describe(error.toError())
-        is ServerError -> error.code?.let { "${error.message} ($it)" } ?: handlerMessage(error.message.orEmpty())
+        is ServerError -> handlerMessage(error.message.orEmpty())
         is ConvexError -> {
             val decoded = runCatching { Json.parseToJsonElement(error.data) }.getOrNull()
             val code = (decoded as? JsonObject)?.get("code")
@@ -155,9 +155,9 @@ class Live<Value>(
         job?.cancel()
         job = scope.launch {
             results()
-                .catch { settle(State.Failed(describe(it), codeOf(it))) }
+                .catch { settle(State.Failed(explain(it), codeOf(it))) }
                 .collect { result ->
-                    settle(result.fold({ State.Ready(it) }, { State.Failed(describe(it), codeOf(it)) }))
+                    settle(result.fold({ State.Ready(it) }, { State.Failed(explain(it), codeOf(it)) }))
                 }
         }
     }

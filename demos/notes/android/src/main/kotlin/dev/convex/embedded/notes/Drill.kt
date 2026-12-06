@@ -88,7 +88,7 @@ object Drill {
             }
             "share" -> page(workspace)?.sharing = true
             "history" -> page(workspace)?.let { page ->
-                page.panel = PageModel.Panel.History
+                workspace.go(Route.History(page.id, page.space))
                 until { page.revisions.value != null }
                 page.preview = page.revisions.value?.page?.filter { it.status == "retained" }?.maxByOrNull { if (it.origin == "rejected") Double.MAX_VALUE else it.createdAt }
             }
@@ -99,7 +99,14 @@ object Drill {
                 workspace.search?.type(rest)
             }
             "trash" -> workspace.go(Route.Trash, replace = true)
-            "settings" -> workspace.go(Route.Settings, replace = true)
+            "devices" -> workspace.go(Route.Devices, replace = true)
+            "space" -> {
+                until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
+                workspace.spaces.results.firstOrNull { workspace.name(it) == rest }?.let { workspace.go(Route.Space(it.space.id)) }
+            }
+            "approve" -> workspace.approving = rest
+            "add" -> workspace.adding = true
+            "members" -> (workspace.route as? Route.Space)?.let { workspace.sharing = it.id }
             "locked" -> workspace.go(Route.Locked, replace = true)
             "type" -> type(workspace)
             "write" -> write(workspace, rest)
@@ -119,7 +126,11 @@ object Drill {
     }
 
     private fun page(workspace: Workspace): PageModel? =
-        (workspace.route as? Route.Page)?.let { workspace.page(it.id, it.space) }
+        when (val route = workspace.route) {
+            is Route.Page -> workspace.page(route.id, route.space)
+            is Route.History -> workspace.page(route.id, route.space)
+            else -> null
+        }
 
     /** Opens the first page titled [title] across the spaces, once its space's pages are read. */
     private suspend fun open(workspace: Workspace, title: String) {

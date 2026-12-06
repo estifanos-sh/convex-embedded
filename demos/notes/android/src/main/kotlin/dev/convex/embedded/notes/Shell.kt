@@ -6,33 +6,40 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -41,7 +48,11 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,18 +62,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-/** The app: sign-in until a name is given, then the workspace shell. */
+/** The app: sign-in until a name is given, then the workspace. */
 @Composable
 fun NotesScreen(app: AppModel) {
     NotesTheme(dark = app.dark ?: isSystemInDarkTheme()) {
-        Surface(color = palette.backgroundPrimary, modifier = Modifier.fillMaxSize()) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
             val workspace = app.workspace
             when {
                 workspace != null -> Shell(workspace)
@@ -74,13 +85,15 @@ fun NotesScreen(app: AppModel) {
 }
 
 /**
- * The workspace's shell (§8.2): wide, the sidebar, the canvas on `background.secondary` and the
- * inspector beside it; compact, a list-detail stack whose root is the sidebar's content. Notices
- * (a refused write, a moved page) show as one Snackbar.
+ * The workspace: a stack of screens over Home, and Material's navigation drawer beside them. Wide,
+ * Home stays as a list pane and the screen on top of the stack opens beside it. A notice shows as
+ * one snackbar; a request a camera or NFC read opens the approval sheet over whatever is showing.
  */
 @Composable
 fun Shell(workspace: Workspace) {
+    val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
     LaunchedEffect(workspace.notice) {
         val notice = workspace.notice ?: return@LaunchedEffect
         val result = snackbar.showSnackbar(notice.message, actionLabel = notice.action, duration = if (notice.action != null) SnackbarDuration.Long else SnackbarDuration.Short)
@@ -88,209 +101,253 @@ fun Shell(workspace: Workspace) {
         if (workspace.notice == notice) workspace.notice = null
     }
     BackHandler(enabled = workspace.stack.isNotEmpty()) { workspace.back() }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp
-        if (wide) {
-            Row(Modifier.fillMaxSize().background(palette.backgroundPrimary)) {
-                Sidebar(workspace, Modifier.width(Theme.layoutSidebar).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing))
-                VerticalDivider(color = palette.lineWhisper)
-                Box(Modifier.weight(1f).fillMaxHeight().background(palette.backgroundSecondary)) {
-                    Canvas(workspace, wide = true)
+    val menu = {
+        scope.launch { drawer.open() }
+        Unit
+    }
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
+    ModalNavigationDrawer(drawerState = drawer, drawerContent = { Drawer(workspace) { scope.launch { drawer.close() } } }) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxWidth >= 840.dp) {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(400.dp).fillMaxHeight()) { HomeScreen(workspace, menu) }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        val route = workspace.route
+                        if (route != Route.Home) Screen(workspace, route, menu)
+                    }
                 }
-                val route = workspace.route
-                val page = (route as? Route.Page)?.let { workspace.page(it.id, it.space) }
-                if (page?.panel != null) {
-                    VerticalDivider(color = palette.lineWhisper)
-                    Inspector(workspace, page, Modifier.width(Theme.layoutInspector).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing))
-                }
+            } else {
+                AnimatedContent(
+                    workspace.route,
+                    transitionSpec = { fadeIn(tween(Theme.motionStandard)) togetherWith fadeOut(tween(Theme.motionQuick)) },
+                    label = "route",
+                ) { route -> Screen(workspace, route, menu) }
             }
-        } else {
-            AnimatedContent(
-                workspace.route,
-                transitionSpec = { fadeIn(tween(Theme.motionStandard)) togetherWith fadeOut(tween(Theme.motionQuick)) },
-                label = "route",
-            ) { route ->
-                if (route == Route.Home) {
-                    Sidebar(workspace, Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), compact = true)
-                } else {
-                    Canvas(workspace, wide = false)
-                }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(bottom = 88.dp)) { data ->
+                Snackbar(data, actionColor = MaterialTheme.colorScheme.inverseOnSurface)
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(bottom = 72.dp)) { data ->
-            val refused = workspace.notice?.refused == true
-            Snackbar(
-                data,
-                shape = RoundedCornerShape(Theme.radiusSmall),
-                containerColor = palette.contentPrimary,
-                contentColor = palette.backgroundPrimary,
-                actionColor = if (refused) palette.statusBackgroundRejected else palette.backgroundSelected,
-            )
-        }
     }
-}
-
-/** The main pane: the screen at the top of the stack. */
-@Composable
-private fun Canvas(workspace: Workspace, wide: Boolean) {
-    when (val route = workspace.route) {
-        Route.Home -> if (workspace.locked) LockedScreen(workspace, wide) else Home(workspace)
-        is Route.Page -> PageScreen(workspace, workspace.page(route.id, route.space), wide)
-        Route.Search -> SearchScreen(workspace, wide)
-        Route.Trash -> TrashScreen(workspace, wide)
-        Route.Settings -> SettingsScreen(workspace, wide)
-        Route.Locked -> LockedScreen(workspace, wide)
-    }
+    workspace.approving?.let { request -> ApproveSheet(workspace, request) { workspace.approving = null } }
 }
 
 @Composable
-private fun Home(workspace: Workspace) {
+private fun Screen(workspace: Workspace, route: Route, menu: () -> Unit) {
+    when (route) {
+        Route.Home -> HomeScreen(workspace, menu)
+        is Route.Space -> SpaceScreen(workspace, route.id)
+        is Route.Page -> PageScreen(workspace, workspace.page(route.id, route.space))
+        is Route.History -> HistoryScreen(workspace, workspace.page(route.id, route.space))
+        Route.Search -> SearchScreen(workspace)
+        Route.Trash -> TrashScreen(workspace)
+        Route.Devices -> DevicesScreen(workspace)
+        Route.Locked -> LockedScreen(workspace)
+    }
+}
+
+/** Material's navigation drawer: who is signed in and where their edits stand, then the app's places. */
+@Composable
+private fun Drawer(workspace: Workspace, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val first = workspace.spaces.results.firstOrNull()
-    Empty(
-        Icon.page,
-        "No page open",
-        "Pick a page in the sidebar, or start a new one.",
-        action = first?.let { entry -> "New page" to { scope.launch { workspace.createPage(entry.space.id, null, replace = true) } } },
-    )
+    val app = workspace.app
+    var why by remember { mutableStateOf(false) }
+    val failure = app.connection.failure
+    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 16.dp)) {
+            Text(workspace.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                standing(app.connection, app.session) ?: "Up to date",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (failure != null) {
+                TextButton(onClick = { why = true }, modifier = Modifier.padding(top = 4.dp)) { Text("Why sync stopped") }
+            }
+        }
+        val place = { route: Route ->
+            close()
+            workspace.go(route, replace = route == Route.Home)
+        }
+        NavigationDrawerItem(label = { Text("Notes") }, selected = workspace.route == Route.Home, onClick = { place(Route.Home) }, modifier = Modifier.padding(horizontal = 12.dp))
+        NavigationDrawerItem(label = { Text("Devices") }, selected = workspace.route == Route.Devices, onClick = { place(Route.Devices) }, modifier = Modifier.padding(horizontal = 12.dp))
+        NavigationDrawerItem(label = { Text("Trash") }, selected = workspace.route == Route.Trash, onClick = { place(Route.Trash) }, modifier = Modifier.padding(horizontal = 12.dp))
+        HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        NavigationDrawerItem(
+            label = { Text("Sign out") },
+            selected = false,
+            onClick = {
+                close()
+                scope.launch { app.signOut() }
+            },
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+    }
+    if (why && failure != null) Stopped(failure, app.connection.unsent) { why = false }
 }
 
 /**
- * Sign-in by name (`demos/notes/lib/signin.ts`): a name, not an account. A second
- * device signing in under a name already used is locked until one of that name's devices adds it.
+ * Sign-in by name (`demos/notes/lib/signin.ts`): a name, not an account. A second device signing
+ * in under a name already used is added by one of that name's devices.
  */
 @Composable
 fun SignInScreen(app: AppModel) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim()) } }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(Theme.spaceXxl), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 380.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Glyph(Icon.page, size = 48.dp, tint = palette.accentBase)
-            Spacer(Modifier.height(Theme.spaceLg))
-            Text("Notes", style = Type.display, color = palette.contentPrimary)
-            Spacer(Modifier.height(Theme.spaceSm))
-            Text(
-                "Your pages, on every device, online or not.",
-                style = Type.body,
-                color = palette.contentSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(Theme.spaceXxxl))
-            OutlinedTextField(
+    Column(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Column(Modifier.widthIn(max = 480.dp)) {
+            Text("Notes", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(12.dp))
+            Text("Your pages on every device, online or not.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(36.dp))
+            TextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Your name") },
                 singleLine = true,
+                isError = app.signFailure != null,
+                supportingText = app.signFailure?.let { failure -> { Text(failure) } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(Theme.spaceLg))
-            Primary("Continue", { submit() }, Modifier.fillMaxWidth().height(Theme.layoutTouchAndroid), enabled = name.isNotBlank() && !app.signing)
-            app.signFailure?.let {
-                Spacer(Modifier.height(Theme.spaceMd))
-                ErrorBanner(it)
-            }
-            Spacer(Modifier.height(Theme.spaceLg))
+            Spacer(Modifier.height(24.dp))
+            Primary("Continue", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && !app.signing)
+            Spacer(Modifier.height(16.dp))
             Text(
-                "Use the same name on another device to add it to your account.",
-                style = Type.footnote,
-                color = palette.contentTertiary,
-                textAlign = TextAlign.Center,
+                "Signing in with the same name on another device lets you add it.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
 
 /**
- * A locked device (§8.2, the tap-approval design’s §2.2): this device's request as a code the other
- * device scans, and the two ways to read the account's link code here instead. Shared spaces stay
- * usable behind it; only private content waits.
+ * This phone, signed in and not yet added (`docs/spec/sync/keys.yaml`, Approved): its request as a
+ * code with its mark in the middle, which a phone that already has the notes reads by camera or by
+ * NFC, held back to back. The same mark shows on that phone's sheet; matching them is the check.
+ * Shared spaces work meanwhile; a recovery code or the link code adds it here instead.
  */
 @Composable
-fun LockedScreen(workspace: Workspace, wide: Boolean) {
-    val context = LocalContext.current
+fun LockedScreen(workspace: Workspace) {
     val scope = rememberCoroutineScope()
     var typing by remember { mutableStateOf(false) }
     val request = workspace.keys.value?.request
-    Column(Modifier.fillMaxSize()) {
-        if (!wide) Bar(workspace, title = "")
-        Box(Modifier.fillMaxSize().padding(Theme.spaceXxl), contentAlignment = Alignment.Center) {
-            Column(Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Glyph(Icon.sealed, size = 48.dp, tint = palette.statusSealed)
-                Spacer(Modifier.height(Theme.spaceLg))
-                Text("This device is locked", style = Type.title, color = palette.contentPrimary)
-                Spacer(Modifier.height(Theme.spaceSm))
-                Text(
-                    "Your shared spaces work as usual. To read private spaces, add this device from one you already use.",
-                    style = Type.body,
-                    color = palette.contentSecondary,
-                    textAlign = TextAlign.Center,
-                )
-                if (request != null) {
-                    Spacer(Modifier.height(Theme.spaceXxl))
-                    Qr(request)
-                    Spacer(Modifier.height(Theme.spaceMd))
-                    Text("Add this device from your other phone", style = Type.label, color = palette.contentSecondary)
-                }
-                Spacer(Modifier.height(Theme.spaceXxl))
-                Row(horizontalArrangement = Arrangement.spacedBy(Theme.spaceMd)) {
-                    Primary("Scan code", {
-                        scan(context, { text -> scope.launch { workspace.unlock(text) } }) { workspace.notice = Notice(it) }
-                    }, icon = Icon.scanCode)
-                    OutlinedButton(onClick = { typing = true }, shape = RoundedCornerShape(Theme.radiusSmall)) {
-                        Text("Type code", style = Type.label, color = palette.contentPrimary)
-                    }
-                }
-                Spacer(Modifier.height(Theme.spaceXxl))
-                Text("Lost every device? Use your recovery code.", style = Type.footnote, color = palette.contentTertiary)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+        Bar(navigation = { Back(workspace) })
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+            Text("Add this phone", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Hold its back against a phone that already has your notes, or scan this code with it.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(40.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (request != null) Qr(request, size = 264.dp, mark = request) else Box(Modifier.height(264.dp)) { Waiting() }
             }
+            Spacer(Modifier.height(28.dp))
+            Text(
+                "The other phone shows this same mark. If they match, it’s this phone.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            )
+        }
+        TextButton(onClick = { typing = true }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 24.dp)) {
+            Text("Use a recovery code", style = MaterialTheme.typography.labelLarge)
         }
     }
-    if (typing) CodeDialog(title = "Type code", hint = "The code from your other device, or your recovery code", close = { typing = false }) { text ->
-        scope.launch { if (workspace.unlock(text)) typing = false }
+    if (typing) {
+        CodeDialog(
+            title = "Use a recovery code",
+            hint = "Type your recovery code, or the code another of your devices shows under Add a device.",
+            action = "Add",
+            close = { typing = false },
+        ) { text -> scope.launch { if (workspace.unlock(text)) typing = false } }
     }
 }
 
 /** A dialog that reads one code typed by hand. */
 @Composable
-fun CodeDialog(title: String, hint: String, close: () -> Unit, submit: (String) -> Unit) {
+fun CodeDialog(title: String, hint: String, action: String, close: () -> Unit, submit: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = close,
-        title = { Text(title, style = Type.title) },
+        title = { Text(title) },
         text = {
             Column {
-                Text(hint, style = Type.body, color = palette.contentSecondary)
-                Spacer(Modifier.height(Theme.spaceMd))
-                OutlinedTextField(
+                Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(16.dp))
+                TextField(
                     value = text,
                     onValueChange = { text = it },
+                    label = { Text("Code") },
                     singleLine = true,
-                    textStyle = Type.mono,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submit(text) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { submit(text) }, enabled = text.isNotBlank()) { Text("Unlock") } },
+        confirmButton = { TextButton(onClick = { submit(text) }, enabled = text.isNotBlank()) { Text(action) } },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
 }
 
-/** A compact screen's top bar: back, a title, and its actions. */
+/** Material's small top app bar: a navigation icon, an optional centred title, and actions, on the screen's own paper. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Bar(workspace: Workspace, title: String, actions: @Composable () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).height(56.dp).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.material3.IconButton(onClick = workspace::back) {
-            Glyph(Icon.back, description = "Back", tint = palette.contentPrimary)
+fun Bar(navigation: @Composable () -> Unit, title: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    TopAppBar(
+        title = {
+            if (title != null) {
+                Box(Modifier.fillMaxWidth().padding(end = 48.dp), contentAlignment = Alignment.Center) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        navigationIcon = navigation,
+        actions = actions,
+        windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface, scrolledContainerColor = MaterialTheme.colorScheme.surface),
+    )
+}
+
+/** The bar's back arrow. */
+@Composable
+fun Back(workspace: Workspace) {
+    IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back") }
+}
+
+/** The bar's close, for a screen Material opens as a full-screen dialog. */
+@Composable
+fun Close(close: () -> Unit) {
+    IconButton(onClick = close) { Glyph(Icon.close, description = "Close") }
+}
+
+/** A screen's large title, Material's headline large, with the one line under it that needs saying. */
+@Composable
+fun LargeTitle(text: String, line: String? = null, lead: @Composable (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) {
+        Text(text, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
+        if (line != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                lead?.let {
+                    it()
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Text(title, style = Type.headline, color = palette.contentPrimary, maxLines = 1, modifier = Modifier.weight(1f).padding(start = 4.dp))
-        actions()
     }
 }

@@ -354,20 +354,15 @@ fun BlockItem(
                     }
                     "callout" -> Surface(content.padding(vertical = 4.dp), color = palette.backgroundTertiary, shape = RoundedCornerShape(Theme.radiusSmall)) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.stripeYellow, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
+                            Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
                             field(Modifier.weight(1f))
                         }
                     }
                     "quote" -> {
-                        val stripes = listOf(palette.stripeYellow, palette.stripeRed, palette.stripePlum)
+                        val rule = palette.contentPrimary
                         field(
                             content
-                                .drawBehind {
-                                    val third = size.height / 3
-                                    stripes.forEachIndexed { at, stripe ->
-                                        drawRect(stripe, Offset(0f, third * at), Size(4.dp.toPx(), third))
-                                    }
-                                }
+                                .drawBehind { drawRect(rule, Offset.Zero, Size(3.dp.toPx(), size.height)) }
                                 .padding(start = 14.dp, top = 5.dp, bottom = 5.dp),
                         )
                     }
