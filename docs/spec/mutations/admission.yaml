@@ -17,21 +17,24 @@ Superseded:
     A room record is admitted as any record: its run on the deployment decides it, and the fold is
     unchanged. Admission adds one check, by one indexed read of the component's `superseded` rows
     for the record's digest: where a later record of another principal, already admitted, claimed
-    cells of this one it overwrote blindly (sync/peers.yaml, Superseded) and those claims stand,
-    and every write this record's run makes is a claimed cell of an existing row, with no insert,
+    cells of this one it overwrote blindly (sync/peers.yaml, Superseded) and those claims stand, and
+    every write this record's run makes is a claimed cell of an existing row, with no insert,
     delete, schedule, file or order-free op, and its digest is the one its claim's signed header
-    names, its run rolls back and it is answered `EMBEDDED_REJECTED` with `data.reason`
-    `superseded` (errors/codes.yaml, Rejected), its counter spent and its receipt written as a
-    `rejected` record's, so its device keeps it as a `rejected` revision
-    (mutations/revisions.yaml, Archive); a record with any other write commits whole, the claimed
-    cells among them, as Convex's later commit does. The refused state is the one the claimant's
-    run reaches with this record committed first, for the claimant read none of the cells it
-    overwrote (`lean/Embedded/RoomSwitch.lean`, `superseded_power`, `superseded_agrees`,
-    `mixed_commits_whole`), and a record whose value the claimant's run read is never refused
-    (`ticket_not_refused`). A record whose digest differs from its claim's header is admitted as
-    any record and its claimant's header is a proof (sync/peers.yaml, Checked). Admission reads no
-    room rank: the deployment decides from two facts it observed itself, the claim it verified and
-    this record's own run.
+    names, its run rolls back and it is answered `EMBEDDED_REJECTED` with `data.reason` `superseded`
+    (errors/codes.yaml, Rejected), its counter spent and its receipt written as a `rejected`
+    record's, so its device keeps it as a `rejected` revision (mutations/revisions.yaml, Archive); a
+    record with any other write commits whole, the claimed cells among them, as Convex's later
+    commit does. The refused state is the one the claimant's run reaches with this record committed
+    first, for the claimant read none of the cells it overwrote (`lean/Embedded/RoomSwitch.lean`,
+    `superseded_power`, `superseded_agrees`, `mixed_commits_whole`), and a record whose value the
+    claimant's run read is never refused (`ticket_not_refused`). A record whose digest differs from
+    its claim's header is admitted as any record and its claimant's header is a proof
+    (sync/peers.yaml, Checked). Admission reads no room rank: the deployment decides from two facts
+    it observed itself, the claim it verified and this record's own run. A room record a row's move
+    overtook, whose write carries an envelope sealed to a keyring other than the one the row's
+    audience roots at its admission, is refused likewise, `EMBEDDED_REJECTED` with `data.reason`
+    `moved`, whole, kept as a `rejected` revision, so no envelope of the old audience stays on a row
+    of the new one (fields/sealed.yaml, Audience; sync/peers.yaml, Departed).
   from:
     [
       Verdict,

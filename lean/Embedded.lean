@@ -38,3 +38,4 @@ import Embedded.RoomSwitch
 import Embedded.RoomPin
 import Embedded.RoomJoin
 import Embedded.RoomRemove
+import Embedded.Lineage

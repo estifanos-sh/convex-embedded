@@ -4,7 +4,7 @@ import Embedded.RoomOrder
 # Online and offline: the switch, re-placement, one snapshot, superseded, leases
 
 The executable model of `docs/spec/sync/peers.yaml` Released, Waited, Ranked, Superseded and
-Projected as revision 4 states them.
+Projected as revision 5 states them.
 
 * **The switch** (`reconnect_holds`, `switch_lands`, `switch_once`): reaching the deployment or a
   stale answer moves no row; the row's fresh answer moves it once, to the answer under own writes.
@@ -18,7 +18,10 @@ Projected as revision 4 states them.
   content and each author's decided-through land from one snapshot, or a sum is hidden or counted
   twice.
 * **Superseded** (`superseded_power`, `superseded_whole`, `superseded_no_move`, `superseded_kept`).
-* **Leases** (`lease_exact`, `entering_withheld`, `touched_splits`, `take_splits`).
+* **Leases** (`lease_edit_exact`, `lease_insert_exact`, `touched_splits`, `take_splits`).
+* **The render is the order's view** (`render_view`): kept in rank order, a row's shown foreign
+  cells render what `RoomOrder.view` folds.
+* **The anchor wait** (`anchor_no_wait`, `entry_releases`).
 -/
 
 set_option linter.unusedSectionVars false
@@ -41,7 +44,8 @@ structure End where
   /-- Records the landed answers decided: committed or refused (by decided-through and the signed
   facts). Only answers and facts grow it. -/
   dec : Nat → Bool
-  /-- Every foreign cell of a held room record, in the order placed; never dropped by history. -/
+  /-- Every foreign cell of a held room record, kept in rank order (`render_view`); never dropped
+  by history. -/
   held : List FCell
   own : List (Nat × Nat)
   /-- Foreign records an own record waits on (peers.yaml, Waited). -/
@@ -508,6 +512,194 @@ def front : Row := (5, fun _ => 0)
 
 theorem take_splits : ids ((front :: held2).take 2) ≠ ids (held2.take 2 ++ [front]) := by
   decide
+
+/-! ## The render is the order's RoomOrder.view
+
+`End.render` shows a row's last shown foreign cell; `RoomOrder.view` folds the RoomOrder.placed writes sorted
+by rank over the answer. They are one value where the end keeps a cell's shown foreign writes in
+rank order, those at or below the answer's floor absorbed (peers.yaml, Ranked): a sorted fold of
+resets ends on its greatest write above the floor, or on the answer where none is above it. -/
+
+/-- The floor admits a write ranked above it. -/
+def aboveF (o : Option RoomOrder.Key) (k : RoomOrder.Key) : Bool :=
+  match o with
+  | some f => decide (f < k)
+  | none => true
+
+/-- A reset's value, as `End` holds a foreign cell's. -/
+def wval (w : RoomOrder.W Nat) : Nat :=
+  match w.act with
+  | .reset (.val v) => v
+  | _ => 0
+
+theorem fold_sorted_last : ∀ (l : List (RoomOrder.W Nat)) (s : RoomOrder.Cell Nat), RoomOrder.Sorted l →
+    (∀ w ∈ l, ∃ v, w.act = .reset (.val v)) →
+    l.foldl RoomOrder.step s = match l.getLast? with
+      | none => s
+      | some w => if aboveF s.floor w.k then { content := .val (wval w), floor := some w.k } else s
+  | [], _, _, _ => rfl
+  | x :: xs, s, hs, hr => by
+    simp only [RoomOrder.Sorted, List.pairwise_cons] at hs
+    obtain ⟨v, hv⟩ := hr x (by simp)
+    have hstep : RoomOrder.step s x = if aboveF s.floor x.k then
+        { content := .val (wval x), floor := some x.k } else s := by
+      unfold RoomOrder.step aboveF wval
+      rw [hv]
+      cases s.floor <;> simp
+    simp only [List.foldl_cons]
+    cases xs with
+    | nil => simp [hstep]
+    | cons y ys =>
+      have ih := fold_sorted_last (y :: ys) (RoomOrder.step s x) hs.2 (fun w hw => hr w (by simp [hw]))
+      rw [ih]
+      have hlast : (y :: ys).getLast? = some ((y :: ys).getLast (by simp)) :=
+        List.getLast?_eq_some_getLast (by simp)
+      have hxl : x.k < ((y :: ys).getLast (by simp)).k := hs.1 _ (List.getLast_mem _)
+      rw [hlast, List.getLast?_cons_cons, hlast]
+      simp only
+      rw [hstep]
+      by_cases hx : aboveF s.floor x.k = true
+      · have hl : aboveF s.floor ((y :: ys).getLast (by simp)).k = true := by
+          unfold aboveF at hx ⊢
+          cases hf : s.floor with
+          | none => rfl
+          | some f =>
+            rw [hf] at hx
+            simp only [decide_eq_true_eq] at hx ⊢
+            exact RoomOrder.Key.lt_trans hx hxl
+        have h2 : aboveF (some x.k) ((y :: ys).getLast (by simp)).k = true := by
+          simp [aboveF, hxl]
+        simp only [hx, ite_true, h2, hl]
+      · simp only [Bool.not_eq_true] at hx
+        simp [hx]
+
+theorem getLast_filter {α : Type} {l : List α} {p : α → Bool} {w : α} (hl : l.getLast? = some w)
+    (hp : p w = true) : (l.filter p).getLast? = some w := by
+  obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.1 hl
+  simp [List.filter_append, hp]
+
+theorem filter_below {l : List (RoomOrder.W Nat)} {s : Option RoomOrder.Key} {w : RoomOrder.W Nat} (hs : RoomOrder.Sorted l)
+    (hl : l.getLast? = some w) (hn : aboveF s w.k = false) :
+    l.filter (fun x => aboveF s x.k) = [] := by
+  obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.1 hl
+  rw [List.filter_eq_nil_iff]
+  intro x hx hxa
+  unfold aboveF at hn hxa
+  cases s with
+  | none => cases hn
+  | some f =>
+    simp only [decide_eq_true_eq, decide_eq_false_iff_not] at hn hxa
+    rcases List.mem_append.1 hx with hx | hx
+    · have hxw : x.k < w.k := (List.pairwise_append.1 hs).2.2 x hx w (by simp)
+      have : w.k ≠ f := fun e => RoomOrder.Key.lt_irrefl f (RoomOrder.Key.lt_trans hxa (e ▸ hxw))
+      rcases RoomOrder.Key.lt_total w.k f this with h | h
+      · exact RoomOrder.Key.lt_irrefl _ (RoomOrder.Key.lt_trans (RoomOrder.Key.lt_trans hxa hxw) h)
+      · exact hn h
+    · simp at hx; subst hx; exact hn hxa
+
+/-- **The render is the RoomOrder.view.** Where an end shows a row's foreign cells as the RoomOrder.placed resets above
+the answer's floor in rank order, with no own write on the row, `End.render` is the content
+`RoomOrder.view` folds: the switch model renders the order's offline value, not the last frame to
+arrive (review 4: `offline_history_free` then needs the same held set, in any arrival order, for
+`agree` gives it one rank order). -/
+theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (c : Nat) (e : End)
+    (hr : ∀ w ∈ RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c)), ∃ v, w.act = .reset (.val v))
+    (hb : (k.cell c).content = .val (e.base c))
+    (hs : (e.shown.filter (·.row == c)).map (·.val) =
+      ((RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))).filter (fun w => aboveF (k.cell c).floor w.k)).map wval)
+    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup) :
+    (RoomOrder.view k S c).content = .val (e.render c) := by
+  have hsort := RoomOrder.sorted_wsort _ (RoomOrder.placed_distinct (k := k) hn c)
+  unfold RoomOrder.view
+  rw [fold_sorted_last _ _ hsort hr]
+  unfold End.render
+  rw [ho]
+  simp only [List.getLast?_nil]
+  have hm := congrArg List.getLast? hs
+  rw [List.getLast?_map, List.getLast?_map] at hm
+  cases hw : (RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))).getLast? with
+  | none =>
+    have : (RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))) = [] := List.getLast?_eq_none_iff.1 hw
+    rw [this] at hm
+    simp only [List.filter_nil, List.getLast?_nil, Option.map_none] at hm
+    have : (e.shown.filter (·.row == c)).getLast? = none := by
+      cases h : (e.shown.filter (·.row == c)).getLast? with
+      | none => rfl
+      | some _ => rw [h] at hm; cases hm
+    simp [this, hb]
+  | some w =>
+    by_cases ha : aboveF (k.cell c).floor w.k = true
+    · rw [getLast_filter hw ha] at hm
+      cases h : (e.shown.filter (·.row == c)).getLast? with
+      | none => rw [h] at hm; cases hm
+      | some x =>
+        rw [h] at hm
+        simp only [Option.map_some, Option.some.injEq] at hm
+        simp [ha, hm]
+    · simp only [Bool.not_eq_true] at ha
+      rw [filter_below hsort hw ha] at hm
+      simp only [List.getLast?_nil, Option.map_none] at hm
+      have : (e.shown.filter (·.row == c)).getLast? = none := by
+        cases h : (e.shown.filter (·.row == c)).getLast? with
+        | none => rfl
+        | some _ => rw [h] at hm; cases hm
+      simp [this, ha, hb]
+
+/-! ## The anchor wait (review 4, N12)
+
+A frame states its anchor, the audience log's length its author held; an end places it only once its
+own log reaches that length, for the frame's removal count is read there (peers.yaml, Room). A
+relayer streams the log's entries before the first frame anchored past what the far end's `hello`
+showed held (named before namer), so on an honest link no frame waits, and on any link the entry
+that brings the log to a frame's anchor places it: the wait ends on that event, never a clock. -/
+
+structure AEnd where
+  log : Nat
+  waiting : List (Nat × Nat)
+  placed : List Nat
+
+inductive AEv where
+  /-- An audience log entry lands. -/
+  | entry
+  /-- A frame arrives with its id and anchor. -/
+  | frame (id anchor : Nat)
+
+def AEnd.step (e : AEnd) : AEv → AEnd
+  | .entry =>
+    { log := e.log + 1, waiting := e.waiting.filter (fun p => decide (e.log + 1 < p.2)),
+      placed := e.placed ++ (e.waiting.filter (fun p => decide (p.2 ≤ e.log + 1))).map (·.1) }
+  | .frame i a =>
+    if a ≤ e.log then { e with placed := e.placed ++ [i] } else { e with waiting := e.waiting ++ [(i, a)] }
+
+def AEnd.run (e : AEnd) (es : List AEv) : AEnd := es.foldl AEnd.step e
+
+/-- A link that streams each frame after the entries its anchor needs, from log length `l`. -/
+def Streamed : Nat → List AEv → Prop
+  | _, [] => True
+  | l, .entry :: es => Streamed (l + 1) es
+  | l, .frame _ a :: es => a ≤ l ∧ Streamed l es
+
+/-- **Anchor no wait.** On a link that streams the log before the frames anchored past it, no frame
+ever waits: each places in the commit that takes it. -/
+theorem anchor_no_wait : ∀ (es : List AEv) (e : AEnd), e.waiting = [] → Streamed e.log es →
+    (e.run es).waiting = []
+  | [], _, hw, _ => hw
+  | .entry :: es, e, hw, hs => by
+    apply anchor_no_wait es
+    · simp [AEnd.step, hw]
+    · exact hs
+  | .frame i a :: es, e, hw, ⟨ha, hs⟩ => by
+    apply anchor_no_wait es
+    · simp [AEnd.step, ha, hw]
+    · simp only [AEnd.step, ha, ite_true]; exact hs
+
+/-- **Entry releases.** The entry that brings the log to a waiting frame's anchor places it, in that
+event: every frame still waiting after it is anchored past the log. -/
+theorem entry_releases (e : AEnd) :
+    ∀ p ∈ (e.step .entry).waiting, (e.step .entry).log < p.2 := by
+  intro p hp
+  simp only [AEnd.step, List.mem_filter, decide_eq_true_eq] at hp
+  exact hp.2
 
 end RoomSwitch
 end Embedded

@@ -128,7 +128,7 @@ Frozen:
     entries gave its signer the pin it adds under (sync/keys.yaml, Trusted), `Invite` gaining
     `recipient`, the escrow's X25519 half (sync/keys.yaml, Invited), `Key`'s `prev` becoming a list
     that also holds the provisional generations a removal drew (sync/keys.yaml, Added), and a sender
-    record's generation id naming a merged generation as well as an ordered one (sync/keys.yaml,
+    record's generation id naming a provisional generation as well as an ordered one (sync/keys.yaml,
     Sender), no store holding an entry or record of the earlier shapes; it is frozen again from
     there.
   from: [principles.NoCompat, principles.NoLoss]
@@ -143,20 +143,25 @@ Audience:
     pins (sync/keys.yaml, Trusted). `e.audience` names a table's audience and seals nothing: an
     audience whose tables seal no field holds no `Key` (sync/keys.yaml, Generation). A table
     declaring either form discloses a row's plain fields to a member's device as the application's
-    queries disclose them, in the deployment's answer or in a room frame's body under that
-    answer's lease, never more, every member holding the frame's header and the keyed tags of what
-    it writes (sync/peers.yaml, Projected), so a field a member must not read while a query it holds
-    returns its row is sealed or kept in a table that names no audience; an invite's token is such
-    a field, linking the row that holds it to its invite (sync/keys.yaml, Invited). An audience
-    decides four things alone: who is admitted (sync/keys.yaml, Added, Invited), which devices link
-    as its room (sync/peers.yaml, Room), the keyring its sealed fields seal under, and the domain a
-    room write ranks in (sync/peers.yaml, Ranked); what a member's device reads is what the
-    application's queries return, a room frame's body crossing to it only where a lease of its
-    answer covers it (sync/peers.yaml, Projected; fields/disclosure.yaml, Capability). A write that
-    moves a row to another audience seals each of its sealed fields again, on the mover's device,
-    to the destination's newest generation, and the component swaps those envelopes in after the
-    handler's replay, so no envelope sealed to the old audience's generation stays on a row of the
-    new one, and the old room learns only that the row left (sync/peers.yaml, Departed).
+    queries disclose them, in the deployment's answer or in a room frame's body under that answer's
+    lease, never more, every member holding the frame's header and the keyed tags of what it writes
+    (sync/peers.yaml, Projected), so a field a member must not read while a query it holds returns
+    its row is sealed or kept in a table that names no audience; an invite's token is such a field,
+    linking the row that holds it to its invite (sync/keys.yaml, Invited). An audience decides four
+    things alone: who is admitted (sync/keys.yaml, Added, Invited), which devices link as its room
+    (sync/peers.yaml, Room), the keyring its sealed fields seal under, and the domain a room write
+    ranks in (sync/peers.yaml, Ranked); what a member's device reads is what the application's
+    queries return, a room frame's body crossing to it only where a lease of its answer covers it
+    (sync/peers.yaml, Projected; fields/disclosure.yaml, Capability). A write that moves a row to
+    another audience seals each of its sealed fields again, on the mover's device, to the
+    destination's newest generation, and the component swaps those envelopes in after the handler's
+    replay, so no envelope sealed to the old audience's generation stays on a row of the new one,
+    and the old room learns only that the row left (sync/peers.yaml, Departed): admission refuses a
+    record whose write carries an envelope sealed to a keyring other than the one the row's audience
+    roots at its admission `EMBEDDED_REJECTED` with `data.reason` `moved`, its author keeping it as
+    a `rejected` revision (mutations/admission.yaml, Superseded), and a device whose account is no
+    member of the destination refuses a move of a row with a sealed field
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing.
   from: [principles.Authorization, principles.Typed]
 
 Unindexed:
