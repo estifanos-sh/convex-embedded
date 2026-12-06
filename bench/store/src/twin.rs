@@ -11,7 +11,7 @@
 //! each seed's field landing over several feed pages with local writes between them alone,
 //! `twin/paged.rs`, which every history also runs; `twin paged growth [writes] [backlog]`: a
 //! write's fold work while that backlog waits unrendered, at it and ten times it; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin pending [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/pending.rs`, which every history also runs; `twin row [from] [count]`: each seed's row of two fields landing through separate feed pages, one state after each, `twin/row.rs`, which every history also runs). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin pending [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/pending.rs`, which every history also runs; `twin row [from] [count]`: each seed's row of two fields landing through separate feed pages, one state after each, `twin/row.rs`, which every history also runs; `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under main's end). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -67,6 +67,7 @@ mod pending;
 mod raw;
 mod read;
 mod removed;
+mod rooms;
 mod row;
 mod sealed;
 mod settled;
@@ -225,7 +226,10 @@ impl Classes {
             .iter()
             .filter(|row| {
                 row.get("side").and_then(Json::as_str) == Some("device")
-                    && row.get("class").is_some()
+                    && row
+                        .get("class")
+                        .and_then(Json::as_str)
+                        .is_some_and(|class| !class.starts_with("rooms "))
             })
             .map(|row| {
                 Some((
@@ -2747,6 +2751,13 @@ fn report(history: &History, model: &mut Model, began: Instant) -> Option<()> {
 pub fn run(args: &[String]) -> ExitCode {
     let began = Instant::now();
     bench_trace::phased();
+    if args.first().map(String::as_str) == Some("rooms") {
+        return if rooms::command(args.get(1..).unwrap_or_default()) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("drain") {
         let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let seed = u32::try_from(number(3, 7)).unwrap_or(7);
@@ -3361,7 +3372,17 @@ pub fn run(args: &[String]) -> ExitCode {
             false
         }
     };
-    if unlisted == 0 && stale == 0 && grown && named && refiled && renamed && unraw && repointed {
+    let roomed = rooms::seeded(from, runs);
+    if unlisted == 0
+        && stale == 0
+        && grown
+        && named
+        && refiled
+        && renamed
+        && unraw
+        && repointed
+        && roomed
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
