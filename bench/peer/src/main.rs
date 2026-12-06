@@ -1,7 +1,8 @@
 //! `bench-peer <measure>`: the stock iroh and `iroh-relay` processes the `nearby` check runs the
 //! vendored endpoint against, driven by `packages/embedded/bench/run.ts`. Never shipped.
 //!
-//! - `endpoint peer|target|relay`: the stock processes (`endpoint.rs`);
+//! - `endpoint peer|target|relay|gate|probe`: the stock processes, and the vendored endpoint against
+//!   them or a relay by URL (`endpoint.rs`);
 //! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`);
 //! - `link form|stream|waiting`: the link machine's tree and stream buffers at m members (`link.rs`).
 #![expect(
@@ -30,7 +31,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "link" => link::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-peer endpoint peer | target | relay | book lay | members | link form | stream | waiting"
+                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link form | stream | waiting"
             );
             ExitCode::FAILURE
         }

@@ -1,4 +1,4 @@
-//! iroh's TLS, vendored from iroh 1.4.1 `src/tls.rs` and `src/tls/{resolver,verifier,name}.rs`
+//! iroh's TLS, vendored from iroh 1.6.0 `src/tls.rs` and `src/tls/{resolver,verifier,name}.rs`
 //! (MIT OR Apache-2.0): TLS 1.3 with raw public keys (RFC 7250), mutual, Ed25519 only, SNI off,
 //! no time or issuer check. The expected key travels as the synthetic server name
 //! `<base32 dnssec of the key>.iroh.invalid`, never on the wire. Signing and verifying are ring's,
@@ -23,15 +23,15 @@ use rustls::{
 
 use super::Key;
 
-/// iroh 1.4.1 `tls.rs`, `DEFAULT_MAX_TLS_TICKETS`.
+/// iroh 1.6.0 `tls.rs`, `DEFAULT_MAX_TLS_TICKETS`.
 const TICKETS: usize = 256;
 
 /// The QUIC address discovery protocol iroh's relays answer on their QUIC port
-/// (iroh-relay 1.4.1 `quic.rs`, `ALPN_QUIC_ADDR_DISC`).
+/// (iroh-relay 1.6.0 `quic.rs`, `ALPN_QUIC_ADDR_DISC`).
 #[cfg(feature = "stream")]
 pub(crate) const QAD: &[u8] = b"/iroh-qad/0";
 
-/// The synthetic server name a dial to `key` verifies against (iroh 1.4.1 `tls/name.rs`).
+/// The synthetic server name a dial to `key` verifies against (iroh 1.6.0 `tls/name.rs`).
 pub(crate) fn name(key: &Key) -> String {
     let mut name = key.label();
     name.push_str(".iroh.invalid");
@@ -261,7 +261,7 @@ impl ClientCertVerifier for ClientCheck {
 }
 
 /// The endpoint's TLS configurations, built once. rustls resumes a session only when the verifier
-/// and resolver are the same `Arc`s it was issued under (iroh 1.4.1 `tls.rs`), so every dial
+/// and resolver are the same `Arc`s it was issued under (iroh 1.6.0 `tls.rs`), so every dial
 /// shares one client configuration.
 pub(crate) struct Tls {
     pub(crate) signer: Arc<Signer>,

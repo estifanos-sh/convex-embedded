@@ -3,7 +3,7 @@ title: endpoint
 description: The iroh-compatible peer endpoint, sans-I/O, which the native loop and the browser's module both run.
 ---
 
-`crates/endpoint` is iroh 1.4.1's endpoint, vendored and timer-free, compatible with stock iroh
+`crates/endpoint` is iroh 1.6.0's endpoint, vendored and timer-free, compatible with stock iroh
 networks: n0's relays or a self-hosted `iroh-relay`. `Endpoint` is a step function over
 `noq-proto`, sans-I/O QUIC with multipath, n0's NAT traversal and address discovery, under iroh's
 TLS (raw Ed25519 public keys, `tls.rs`); a link is one connection and one bidirectional stream, a
@@ -13,9 +13,9 @@ direct addresses, the relay), never through pkarr or DNS.
 
 ## The relay's two carriers
 
-`relay.rs` speaks the relay's protocol (`iroh-relay-v2`: the challenge signed under the endpoint's
-key, then datagram, ping and pong frames) over one of two carriers, chosen when the socket opens
-(`Carrier`):
+`relay.rs` speaks the relay's protocol (`iroh-relay-v3` alone: the challenge signed under the
+endpoint's key together with the relay URL it dialed, then datagram, ping and pong frames) over one
+of two carriers, chosen when the socket opens (`Carrier`):
 
 - **A byte stream** (the `stream` feature, `Carrier::Stream`): the native loop's TCP socket, over
   which the endpoint itself writes the WebSocket upgrade and its frames, with TLS through rustls
@@ -25,8 +25,8 @@ key, then datagram, ping and pong frames) over one of two carriers, chosen when 
   and TLS; one binary message is one relay frame (`relay_message` in, `relay_out` owes the
   messages and where each ends). The browser's module (`crates/node`, `web/endpoint.rs`) uses it,
   relayed only: no UDP, no address discovery. When the worker opens its socket, at which URL
-  (`relay_socket`: the relay's `/relay`, its token as the `token` query parameter, since a page
-  cannot send an `Authorization` header), and when it lets it go is `socket.rs`'s `Socket`, the
+  (`relay_socket`: `relay` under the relay URL's path, its token as the `token` query parameter,
+  since a page cannot send an `Authorization` header), and when it lets it go is `socket.rs`'s `Socket`, the
   socket's states (down, waiting out the reconnect, dialing, open) each ended by an event.
 
 Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by

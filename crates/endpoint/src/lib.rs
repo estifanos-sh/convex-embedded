@@ -1,5 +1,5 @@
 //! An iroh-wire-compatible endpoint with no IO, no clock and no thread (`iroh-vendor.md`): noq-proto,
-//! iroh 1.4.1's QUIC with multipath and n0's NAT traversal, under iroh's TLS and transport
+//! iroh 1.6.0's QUIC with multipath and n0's NAT traversal, under iroh's TLS and transport
 //! settings, with the relay as one more QUIC path behind a mapped address. The owner of its
 //! sockets (the native loop's `host::endpoint::Net`, or the browser worker) feeds it datagrams,
 //! relay bytes and the time, performs the transmits it hands back, and waits for its one deadline:
@@ -32,7 +32,7 @@ mod tls;
 mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
@@ -54,15 +54,15 @@ use peer::{Connected, Effect, Side, State};
 use relay::{Received, Relay};
 use tls::Tls;
 
-/// iroh 1.4.1 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
+/// iroh 1.6.0 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
 const PATHS: u32 = 8;
 const CANDIDATES: u8 = 32;
 
-/// The relay's QUIC address discovery port (iroh-relay 1.4.1 `defaults.rs`).
+/// The relay's QUIC address discovery port (iroh-relay 1.6.0 `defaults.rs`).
 #[cfg(feature = "stream")]
 const QAD_PORT: u16 = 7842;
 
-/// iroh-relay 1.4.1 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
+/// iroh-relay 1.6.0 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
 const QAD_CLOSE: u32 = 1;
 const QAD_REASON: &[u8] = b"finished";
 
@@ -125,9 +125,14 @@ pub struct Url {
     pub host: String,
     pub port: u16,
     pub secure: bool,
+    /// The path the relay is served under, which ends in `/`: its WebSocket is `relay` beneath it
+    /// (iroh-relay 1.6.0 `RelayUrl`, `RELAY_RELATIVE_PATH`).
+    pub path: String,
 }
 
 impl Url {
+    /// A relay's `http`, `https`, `ws` or `wss` URL; `None` for any other, or a host that is
+    /// empty, not ASCII, or ends in more than one dot.
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let (secure, rest) = match text.split_once("://")? {
@@ -135,19 +140,51 @@ impl Url {
             ("http" | "ws", rest) => (false, rest),
             _ => return None,
         };
-        let authority = rest.split('/').next()?;
+        let (authority, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
         let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !host.ends_with(']') || host.starts_with('[') => {
-                (host, port.parse().ok()?)
-            }
+            Some((host, port)) if !authority.ends_with(']') => (host, port.parse().ok()?),
             _ => (authority, if secure { 443 } else { 80 }),
         };
         let host = host.trim_start_matches('[').trim_end_matches(']');
-        (!host.is_empty()).then(|| Self {
+        let bare = host.strip_suffix('.').unwrap_or(host);
+        if bare.is_empty() || bare.ends_with('.') || !host.is_ascii() {
+            return None;
+        }
+        let mut path = String::from("/");
+        path.push_str(rest.split(['?', '#']).next()?.trim_start_matches('/'));
+        if !path.ends_with('/') {
+            path.push('/');
+        }
+        Some(Self {
             host: host.to_owned(),
             port,
             secure,
+            path,
         })
+    }
+
+    /// The URL a relay's handshake signs (iroh-relay 1.6.0 `RelayUrl::signature_canonical`):
+    /// `http` or `https`, the host in lowercase without its trailing dot, the port only where it
+    /// is not the scheme's, and the path; so every spelling of one relay signs alike.
+    fn canonical(&self) -> String {
+        let bare = self.host.strip_suffix('.').unwrap_or(&self.host);
+        let host = if let Ok(ip) = bare.parse::<Ipv6Addr>() {
+            format!("[{ip}]")
+        } else if let Ok(ip) = bare.parse::<Ipv4Addr>() {
+            ip.to_string()
+        } else {
+            bare.to_ascii_lowercase()
+        };
+        let (scheme, default) = if self.secure {
+            ("https", 443)
+        } else {
+            ("http", 80)
+        };
+        if self.port == default {
+            format!("{scheme}://{host}{}", self.path)
+        } else {
+            format!("{scheme}://{host}:{}{}", self.port, self.path)
+        }
     }
 
     fn authority(&self) -> String {
@@ -253,7 +290,7 @@ pub enum Carrier {
     /// QUIC port at that address where it sees this endpoint from.
     #[cfg(feature = "stream")]
     Stream(SocketAddr),
-    /// A WebSocket the host opened at the relay's `/relay` under the subprotocol `iroh-relay-v2`,
+    /// A WebSocket the host opened at the relay's `relay` under the subprotocol `iroh-relay-v3`,
     /// which did the upgrade and TLS itself: one binary message a relay frame.
     Socket,
 }
@@ -472,7 +509,7 @@ pub struct Endpoint {
     pub counts: Counts,
 }
 
-/// `fd15:70a:510b:1::/64`, iroh's relay-mapped subnet (iroh 1.4.1 `mapped_addrs.rs`), port 12345:
+/// `fd15:70a:510b:1::/64`, iroh's relay-mapped subnet (iroh 1.6.0 `mapped_addrs.rs`), port 12345:
 /// local names noq-proto addresses a relayed peer by, never on the wire.
 fn relay_mapped(index: u32) -> SocketAddr {
     let [a, b, c, d] = index.to_be_bytes();
@@ -560,7 +597,7 @@ fn connected(
     (connected, Some(proven))
 }
 
-/// iroh 1.4.1's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
+/// iroh 1.6.0's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
 /// deadlines are the endpoint's only clocks.
 fn transport() -> TransportConfig {
     let mut config = TransportConfig::default();
@@ -570,13 +607,16 @@ fn transport() -> TransportConfig {
     config
 }
 
-/// The address discovery client's transport (iroh-relay 1.4.1 `quic.rs`), without its keep-alive:
-/// the connection lives until its first observation.
+/// The address discovery client's transport (iroh-relay 1.6.0 `quic.rs`), without its keep-alive:
+/// the connection lives until its first observation, and takes no stream and no datagram.
 #[cfg(feature = "stream")]
 fn qad_transport() -> TransportConfig {
     let mut config = TransportConfig::default();
     config.initial_rtt(std::time::Duration::from_millis(111));
     config.receive_observed_address_reports(true);
+    config.max_concurrent_uni_streams(VarInt::from_u32(0));
+    config.max_concurrent_bidi_streams(VarInt::from_u32(0));
+    config.datagram_receive_buffer_size(None);
     config
 }
 
@@ -610,7 +650,7 @@ impl Endpoint {
         let mut server = ServerConfig::with_crypto(Arc::clone(&tls.server) as Arc<_>);
         server.transport_config(Arc::clone(&transport));
         let mut endpoint = EndpointConfig::default();
-        // iroh 1.4.1 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
+        // iroh 1.6.0 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
         endpoint.grease_quic_bit(false);
         let [full, _] = offers;
         Some(Self {
@@ -666,17 +706,18 @@ impl Endpoint {
         usize::try_from(self.quic.config().get_max_udp_payload_size()).unwrap_or(usize::MAX)
     }
 
-    /// The relay's WebSocket a host opens itself ([`Carrier::Socket`]): its `/relay`, and the
-    /// relay's token as the `token` query parameter, which iroh-relay 1.4.1 reads where a browser
-    /// cannot send an `Authorization` header (`ClientRequest::auth_token`, and its own Wasm client's
-    /// `ClientBuilder::auth_token`).
+    /// The relay's WebSocket a host opens itself ([`Carrier::Socket`]): `relay` under its URL's
+    /// path, and the relay's token as the `token` query parameter, which iroh-relay 1.6.0 reads
+    /// where a browser cannot send an `Authorization` header (`ClientRequest::auth_token`, and its
+    /// own Wasm client's `ClientBuilder::auth_token`).
     #[must_use]
     pub fn relay_socket(&self) -> Option<String> {
         let (url, token) = self.relay_url.as_ref()?;
         let mut text = String::with_capacity(32);
         text.push_str(if url.secure { "wss://" } else { "ws://" });
         text.push_str(&url.authority());
-        text.push_str("/relay");
+        text.push_str(&url.path);
+        text.push_str("relay");
         if let Some(token) = token {
             text.push_str("?token=");
             for &byte in token.as_bytes() {
@@ -1061,7 +1102,10 @@ impl Endpoint {
                 self.relay_addr = Some(addr);
             }
             Carrier::Socket => {
-                self.relay = Some(Relay::socket(Arc::clone(&self.tls.signer)));
+                let Some((url, _)) = self.relay_url.as_ref() else {
+                    return Err(Down::Address);
+                };
+                self.relay = Some(Relay::socket(Arc::clone(&self.tls.signer), url));
                 #[cfg(feature = "stream")]
                 {
                     self.relay_addr = None;

@@ -1,9 +1,10 @@
-//! iroh-relay's client protocol, sans-IO (iroh-relay 1.4.1 `protos/{common,relay,handshake}.rs`,
+//! iroh-relay's client protocol, sans-IO (iroh-relay 1.6.0 `protos/{common,relay,handshake}.rs`,
 //! `http.rs`; MIT OR Apache-2.0), byte-compatible with a stock `iroh-relay` server: an HTTP/1.1
-//! upgrade to a WebSocket at `/relay` naming `iroh-relay-v2`, the challenge handshake, then one
-//! binary WebSocket message a relay frame, a QUIC varint frame type and its body. Over `https`
-//! the bytes pass through rustls first. A host that opens the WebSocket itself (a browser
-//! worker's) hands over and takes whole messages, and the upgrade and TLS are its.
+//! upgrade to a WebSocket at `relay` under the relay URL's path naming `iroh-relay-v3`, the
+//! challenge handshake bound to that URL, then one binary WebSocket message a relay frame, a QUIC
+//! varint frame type and its body. Over `https` the bytes pass through rustls first. A host that
+//! opens the WebSocket itself (a browser worker's) hands over and takes whole messages, and the
+//! upgrade and TLS are its.
 //!
 //! No clock: the relay pings and this answers. A dead relay is its socket's close or error
 //! (`docs/spec/principles.yaml`, Events), never a ping of ours left unanswered.
@@ -15,11 +16,11 @@ use std::sync::Arc;
 
 use bytes::{Buf as _, BytesMut};
 
+#[cfg(feature = "stream")]
+use super::PROTOCOL;
 use super::owed::Owed;
 use super::tls::Signer;
-use super::{Down, Key};
-#[cfg(feature = "stream")]
-use super::{PROTOCOL, Url};
+use super::{Down, Key, Url};
 
 const CHALLENGE: u8 = 0;
 const CLIENT_AUTH: u8 = 1;
@@ -31,11 +32,12 @@ const FROM_RELAY_BATCH: u8 = 7;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
-/// iroh-relay 1.4.1 `protos/handshake.rs`: the domain the challenge is signed under.
-const SIGNED: &str = "iroh-relay handshake v1 challenge signature";
+/// iroh-relay 1.6.0 `protos/handshake.rs`, `DOMAIN_SEP_CHALLENGE_V3`: the domain the challenge and
+/// the dialed relay's URL are signed under.
+const SIGNED: &str = "iroh-relay handshake v3 challenge signature";
 
 /// The largest WebSocket message a stock client takes from a relay: a frame type and at most
-/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.4.1 `protos/relay.rs`, 64 KiB).
+/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.6.0 `protos/relay.rs`, 64 KiB).
 const LARGEST: usize = 1 + 64 * 1024;
 
 /// That message on the wire: a relay's frames are unmasked, so its header is at most two bytes
@@ -88,6 +90,8 @@ enum Carried {
 pub(crate) struct Relay {
     state: State,
     signer: Arc<Signer>,
+    /// The relay's URL as its handshake signs it ([`Url::canonical`]).
+    bound: String,
     carried: Carried,
     /// Bytes for the relay's socket, written by its owner and drained by it.
     out: Owed,
@@ -121,6 +125,7 @@ impl Relay {
         let mut relay = Self {
             state: State::Upgrading,
             signer,
+            bound: url.canonical(),
             carried: Carried::Stream {
                 tls,
                 plain: Vec::new(),
@@ -132,7 +137,8 @@ impl Relay {
             served: false,
         };
         let mut request = format!(
-            "GET /relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: {PROTOCOL}\r\n",
+            "GET {}relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: {PROTOCOL}\r\n",
+            url.path,
             url.authority(),
             base64(&nonce),
         );
@@ -147,12 +153,13 @@ impl Relay {
         Ok(relay)
     }
 
-    /// The relay over the host's WebSocket, already upgraded under `iroh-relay-v2`: the relay's
-    /// challenge is its first frame.
-    pub(crate) fn socket(signer: Arc<Signer>) -> Self {
+    /// The relay at `url` over the host's WebSocket, already upgraded under `iroh-relay-v3`: the
+    /// relay's challenge is its first frame.
+    pub(crate) fn socket(signer: Arc<Signer>, url: &Url) -> Self {
         Self {
             state: State::Challenged,
             signer,
+            bound: url.canonical(),
             carried: Carried::Socket,
             out: Owed::default(),
             ends: Vec::new(),
@@ -348,6 +355,10 @@ impl Relay {
                     };
                 };
                 let head = std::str::from_utf8(&inbound[..end]).map_err(|_| Down::Upgrade)?;
+                // iroh-relay 1.6.0 answers 426 to a client offering none of its versions.
+                if head.starts_with("HTTP/1.1 426") {
+                    return Err(Down::Version);
+                }
                 if !head.starts_with("HTTP/1.1 101") {
                     return Err(Down::Upgrade);
                 }
@@ -397,6 +408,7 @@ impl Relay {
             message.advance(at);
             match opcode {
                 0x2 => self.frame(message, received)?,
+                0x0 | 0x1 => return Err(Down::Framing),
                 0x8 => return Err(Down::Closed),
                 0x9 => self.message(0xa, &message, &[]),
                 _ => {}
@@ -416,8 +428,11 @@ impl Relay {
         match (kind, &self.state) {
             (CHALLENGE, State::Challenged) => {
                 let challenge = frame.get(..16).ok_or(Down::Framing)?;
-                let signed = blake3::derive_key(SIGNED, challenge);
-                let signature = self.signer.sign(&signed);
+                let signed = blake3::Hasher::new_derive_key(SIGNED)
+                    .update(challenge)
+                    .update(self.bound.as_bytes())
+                    .finalize();
+                let signature = self.signer.sign(signed.as_bytes());
                 let mut body = [0u8; 98];
                 body[0] = CLIENT_AUTH;
                 body[1..33].copy_from_slice(&self.signer.key().0);

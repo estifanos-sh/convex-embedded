@@ -354,16 +354,22 @@ Dialed:
     frames each one message of a WebSocket its worker opens, by the same endpoint. A relay that admits
     by token takes it as an `Authorization: Bearer` header from a native host and as the `token` query
     parameter of the WebSocket's URL from a browser, which cannot set that header: both forms stock
-    iroh-relay reads, so a relay built on it, n0's hosted ones among them, admits either host.
+    iroh-relay reads, so a relay built on it, n0's hosted ones among them, admits either host. Both
+    hosts speak the relay's protocol v3 alone, whose handshake signs the relay URL the device dialed,
+    so a relay that does not offer it (one older than iroh-relay 1.6.0, or one not told its own URLs)
+    refuses the socket and the relay is down for `version`.
   from: [Book, Link, principles.OnePath]
   checked: [nearby, shared]
   source:
     - name: RFC 7250, Raw Public Keys in TLS
       what: the peer's key itself is what the handshake authenticates, so an address carries no trust
       url: https://www.rfc-editor.org/rfc/rfc7250
-    - name: iroh-relay 1.4.1, ClientRequest::auth_token and ClientBuilder::auth_token
+    - name: iroh-relay 1.6.0, ClientRequest::auth_token and ClientBuilder::auth_token
       what: a relay's token as a Bearer header, or as the `token` query parameter a Wasm client sends
-      url: https://docs.rs/iroh-relay/1.4.1/iroh_relay/server/struct.ClientRequest.html#method.auth_token
+      url: https://docs.rs/iroh-relay/1.6.0/iroh_relay/server/struct.ClientRequest.html#method.auth_token
+    - name: iroh-relay 1.6.0, relay protocol v3
+      what: the relay's challenge signed with the relay URL the client dialed, so no relay can replay it to another
+      url: https://github.com/n0-computer/iroh/commit/d8673c65d4a6abe35d4e441662851adc057b6345
 
 Tree:
   rule: >-

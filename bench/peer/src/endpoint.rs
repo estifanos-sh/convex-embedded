@@ -1,11 +1,20 @@
-//! `endpoint`: the stock iroh 1.4.1 peers, dialed endpoint and `iroh-relay` the `nearby` check
-//! runs the vendored endpoint against, each a process of its own (`stock.rs`):
+//! `endpoint`: the vendored endpoint against stock iroh and `iroh-relay` (`stock.rs`, the releases
+//! the root `Cargo.toml` pins), and against a relay named by URL (`probe.rs`):
 //!
-//! - `peer`, `target`, `relay`: the stock processes the check spawns.
+//! - `peer`, `target`, `relay`: the stock processes the `nearby` check spawns;
+//! - `gate`: on the stock relays, two endpoints of ours on the native loop's sockets link through
+//!   each and echo a frame, and one dials a stock endpoint through it; the token relay admits ours
+//!   with its token and refuses it without, and a relay offering no protocol v3 refuses ours for
+//!   `version`. One row a relay, `pass` or `FAIL`;
+//! - `probe <url>`: two endpoints of ours link through the relay at `url` and echo a frame, the
+//!   one run that reaches past this machine (n0's public relays: `https://euc1-1.relay.n0.iroh.link`).
 
+mod probe;
 mod stock;
 
 use std::process::ExitCode;
+
+use probe::Relay;
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.split_first() {
@@ -21,9 +30,109 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             stock::relays();
             ExitCode::SUCCESS
         }
+        Some((what, _)) if what == "gate" => gate(),
+        Some((what, [url])) if what == "probe" => {
+            let relay = Relay {
+                url,
+                root: None,
+                token: None,
+            };
+            report(&format!("probe {url}"), probe::linked(&relay, None))
+        }
         _ => {
-            eprintln!("usage: bench endpoint peer | target | relay");
+            eprintln!("usage: bench endpoint peer | target | relay | gate | probe <url>");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn report(row: &str, outcome: Result<String, String>) -> ExitCode {
+    match outcome {
+        Ok(line) => {
+            println!("gate endpoint {row}: pass ({line})");
+            ExitCode::SUCCESS
+        }
+        Err(line) => {
+            println!("gate endpoint {row}: FAIL ({line})");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn expect(down: &str, why: &str) -> Result<String, String> {
+    if down == why {
+        Ok(format!("down: {down}"))
+    } else {
+        Err(format!("down: {down}, not {why}"))
+    }
+}
+
+fn gate() -> ExitCode {
+    let (ready, stock) = std::sync::mpsc::channel();
+    let (end, ended) = tokio::sync::oneshot::channel();
+    let served = std::thread::spawn(move || stock::serve(ready, ended));
+    let Ok(stock) = stock.recv() else {
+        eprintln!("gate endpoint: the stock side ended before it served");
+        return ExitCode::FAILURE;
+    };
+    let rows = [
+        report(
+            "plain relay",
+            probe::linked(
+                &Relay {
+                    url: &stock.http,
+                    root: None,
+                    token: None,
+                },
+                Some(stock.plain),
+            ),
+        ),
+        report(
+            "tls relay",
+            probe::linked(
+                &Relay {
+                    url: &stock.https,
+                    root: Some(&stock.certificate),
+                    token: None,
+                },
+                Some(stock.secure),
+            ),
+        ),
+        report(
+            "token relay",
+            probe::linked(
+                &Relay {
+                    url: &stock.admits,
+                    root: None,
+                    token: Some(stock::TOKEN),
+                },
+                None,
+            ),
+        ),
+        report(
+            "token relay without it",
+            probe::refused(&Relay {
+                url: &stock.admits,
+                root: None,
+                token: None,
+            })
+            .and_then(|down| expect(&down, "denied")),
+        ),
+        report(
+            "relay offering no v3",
+            probe::refused(&Relay {
+                url: &stock.older,
+                root: None,
+                token: None,
+            })
+            .and_then(|down| expect(&down, "version")),
+        ),
+    ];
+    end.send(()).ok();
+    served.join().ok();
+    if rows.iter().all(|row| *row == ExitCode::SUCCESS) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

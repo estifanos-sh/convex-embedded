@@ -1,6 +1,8 @@
-//! The stock side of the endpoint gate, each run as its own process so the measured one holds only
-//! the vendored endpoint: stock iroh 1.4.1 peers that dial it, a stock iroh endpoint it dials, and
-//! stock `iroh-relay` 1.4.1 servers, one plain and one with TLS and QUIC address discovery.
+//! The stock side of the endpoint gate: stock iroh peers that dial the vendored endpoint, stock
+//! iroh endpoints it dials, and stock `iroh-relay` servers, one plain, one with TLS and QUIC
+//! address discovery, and one admitting by token (the iroh and `iroh-relay` releases the root
+//! `Cargo.toml` pins). The `nearby` check runs each as its own process, so the measured one holds
+//! only the vendored endpoint; the `gate` runs them on a thread beside it.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -159,6 +161,37 @@ pub(crate) fn peers(args: &[String]) {
     });
 }
 
+/// Echoes every frame of every stream `endpoint` accepts, each a two-byte length and its bytes.
+fn echo(endpoint: &Endpoint) {
+    let accepting = endpoint.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            tokio::spawn(async move {
+                let Ok(connection) = incoming.await else {
+                    return;
+                };
+                while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                    tokio::spawn(async move {
+                        let mut wire = Vec::new();
+                        let mut frame = vec![0u8; 65_535];
+                        loop {
+                            let mut len = [0u8; 2];
+                            if recv.read_exact(&mut len).await.is_err() {
+                                return;
+                            }
+                            let len = usize::from(u16::from_be_bytes(len));
+                            if recv.read_exact(&mut frame[..len]).await.is_err() {
+                                return;
+                            }
+                            put(&mut send, &frame[..len], &mut wire).await;
+                        }
+                    });
+                }
+            });
+        }
+    });
+}
+
 /// `bench-peer endpoint target <relay> [root]`: one stock endpoint the vendored endpoint dials,
 /// reachable on 127.0.0.1 and through `relay`, echoing every frame of every stream it accepts.
 /// Prints `ready <key> <port>`; ends on `end`.
@@ -176,33 +209,7 @@ pub(crate) fn target(args: &[String]) {
             hex(endpoint.id().as_bytes()),
             endpoint.bound_sockets()[0].port()
         );
-        let accepting = endpoint.clone();
-        tokio::spawn(async move {
-            while let Some(incoming) = accepting.accept().await {
-                tokio::spawn(async move {
-                    let Ok(connection) = incoming.await else {
-                        return;
-                    };
-                    while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                        tokio::spawn(async move {
-                            let mut wire = Vec::new();
-                            let mut frame = vec![0u8; 65_535];
-                            loop {
-                                let mut len = [0u8; 2];
-                                if recv.read_exact(&mut len).await.is_err() {
-                                    return;
-                                }
-                                let len = usize::from(u16::from_be_bytes(len));
-                                if recv.read_exact(&mut frame[..len]).await.is_err() {
-                                    return;
-                                }
-                                put(&mut send, &frame[..len], &mut wire).await;
-                            }
-                        });
-                    }
-                });
-            }
-        });
+        echo(&endpoint);
         line().await;
         endpoint.close().await;
     });
@@ -230,49 +237,153 @@ impl iroh_relay::server::AccessControl for Gated {
     }
 }
 
-/// `bench-peer endpoint relay`: three stock relays on 127.0.0.1, one over plain HTTP, one over TLS
-/// with a self-signed certificate and QUIC address discovery on port 7842, and one over plain HTTP
-/// that admits only [`TOKEN`]. Prints `ready <http url> <https url> <certificate> <gated url>`;
-/// ends on `end`.
-pub(crate) fn relays() {
-    use iroh_relay::server::{
-        CertConfig, QuicConfig, RelayConfig, Server, ServerConfig, TlsConfig,
-    };
-    runtime().block_on(async move {
+/// Stock relays on 127.0.0.1, each told the URL its clients dial so it offers the relay protocol
+/// v3: one over plain HTTP, one over TLS with a self-signed certificate and QUIC address discovery
+/// on port 7842, and one over plain HTTP that admits only [`TOKEN`]; and one over plain HTTP told
+/// no URL, which offers v2 at most.
+struct Relays {
+    plain: iroh_relay::server::Server,
+    secure: iroh_relay::server::Server,
+    gated: iroh_relay::server::Server,
+    unbound: iroh_relay::server::Server,
+    http: String,
+    https: String,
+    certificate: Vec<u8>,
+    admits: String,
+    older: String,
+}
+
+/// A listener on 127.0.0.1 at a port the system picks, and the URL a client dials it at.
+fn listener(scheme: &str, host: &str) -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let port = listener.local_addr().expect("listener address").port();
+    (listener, format!("{scheme}://{host}:{port}"))
+}
+
+fn urls(url: &str) -> iroh_relay::server::RelayUrls {
+    iroh_relay::server::RelayUrls::new([RelayUrl::from_str(url).expect("url")]).expect("relay urls")
+}
+
+impl Relays {
+    async fn spawn() -> Self {
+        use iroh_relay::server::{
+            CertConfig, QuicConfig, RelayConfig, Server, ServerConfig, TlsConfig,
+        };
+        let (bound, http) = listener("http", "127.0.0.1");
+        let mut relay = RelayConfig::from_http_listener(bound).expect("plain relay");
+        relay.relay_urls = Some(urls(&http));
         let mut config = ServerConfig::default();
-        config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+        config.relay = Some(relay);
         let plain = Server::spawn(config).await.expect("plain relay");
-        let mut gated = RelayConfig::new(([127, 0, 0, 1], 0));
-        gated.access = std::sync::Arc::new(Gated);
+        let (bound, admits) = listener("http", "127.0.0.1");
+        let mut relay = RelayConfig::from_http_listener(bound).expect("gated relay");
+        relay.relay_urls = Some(urls(&admits));
+        relay.access = std::sync::Arc::new(Gated);
         let mut config = ServerConfig::default();
-        config.relay = Some(gated);
+        config.relay = Some(relay);
         let gated = Server::spawn(config).await.expect("gated relay");
         let (certs, server_config) =
             iroh_relay::server::testing::self_signed_tls_certs_and_config();
+        let (bound, https) = listener("https", "localhost");
         let mut relay = RelayConfig::new(([127, 0, 0, 1], 0));
-        relay.tls = Some(TlsConfig::new(
-            ([127, 0, 0, 1], 0),
-            CertConfig::Manual {
-                server_config: server_config.clone(),
-            },
-        ));
+        relay.tls = Some(
+            TlsConfig::from_https_listener(
+                bound,
+                CertConfig::Manual {
+                    server_config: server_config.clone(),
+                },
+            )
+            .expect("secure relay"),
+        );
+        relay.relay_urls = Some(urls(&https));
         let mut quic = QuicConfig::new(([127, 0, 0, 1], QAD));
         quic.server_config = Some(server_config);
         let mut config = ServerConfig::default();
         config.relay = Some(relay);
         config.quic = Some(quic);
         let secure = Server::spawn(config).await.expect("secure relay");
-        let https = secure.https_addr().expect("https");
+        let (bound, older) = listener("http", "127.0.0.1");
+        let mut config = ServerConfig::default();
+        config.relay = Some(RelayConfig::from_http_listener(bound).expect("unbound relay"));
+        let unbound = Server::spawn(config).await.expect("unbound relay");
+        Self {
+            plain,
+            secure,
+            gated,
+            unbound,
+            http,
+            https,
+            certificate: certs[0].as_ref().to_vec(),
+            admits,
+            older,
+        }
+    }
+
+    async fn shutdown(self) {
+        self.plain.shutdown().await.ok();
+        self.secure.shutdown().await.ok();
+        self.gated.shutdown().await.ok();
+        self.unbound.shutdown().await.ok();
+    }
+}
+
+/// `bench-peer endpoint relay`: the stock [`Relays`]. Prints `ready <http url> <https url>
+/// <certificate> <gated url>`; ends on `end`.
+pub(crate) fn relays() {
+    runtime().block_on(async move {
+        let relays = Relays::spawn().await;
         println!(
-            "ready http://{} https://localhost:{} {} http://{}",
-            plain.http_addr().expect("http"),
-            https.port(),
-            hex(certs[0].as_ref()),
-            gated.http_addr().expect("gated http"),
+            "ready {} {} {} {}",
+            relays.http,
+            relays.https,
+            hex(&relays.certificate),
+            relays.admits,
         );
         line().await;
-        plain.shutdown().await.ok();
-        secure.shutdown().await.ok();
-        gated.shutdown().await.ok();
+        relays.shutdown().await;
+    });
+}
+
+/// What the stock side of the gate serves: the relays' URLs, the TLS relay's certificate, and the
+/// keys of a stock endpoint on the plain relay and one on the TLS relay.
+pub(crate) struct Stock {
+    pub(crate) http: String,
+    pub(crate) https: String,
+    pub(crate) certificate: Vec<u8>,
+    pub(crate) admits: String,
+    pub(crate) older: String,
+    pub(crate) plain: [u8; 32],
+    pub(crate) secure: [u8; 32],
+}
+
+/// The stock side of the gate on a thread of its own: the [`Relays`] and an echoing stock endpoint
+/// on each of the plain and TLS relays, reachable through it alone, until `end` sends.
+pub(crate) fn serve(
+    ready: std::sync::mpsc::Sender<Stock>,
+    end: tokio::sync::oneshot::Receiver<()>,
+) {
+    runtime().block_on(async move {
+        let relays = Relays::spawn().await;
+        let plain = bind(Some(&relays.http), None, false).await;
+        let secure = bind(Some(&relays.https), Some(&relays.certificate), false).await;
+        plain.online().await;
+        secure.online().await;
+        echo(&plain);
+        echo(&secure);
+        ready
+            .send(Stock {
+                http: relays.http.clone(),
+                https: relays.https.clone(),
+                certificate: relays.certificate.clone(),
+                admits: relays.admits.clone(),
+                older: relays.older.clone(),
+                plain: *plain.id().as_bytes(),
+                secure: *secure.id().as_bytes(),
+            })
+            .ok();
+        end.await.ok();
+        plain.close().await;
+        secure.close().await;
+        relays.shutdown().await;
     });
 }
