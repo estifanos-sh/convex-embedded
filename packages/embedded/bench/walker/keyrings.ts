@@ -32,6 +32,7 @@ type Call = {
   wraps?: Wrapped[];
   stage?: { key: string; device: string; entries: ArrayBuffer[] };
   invite?: { token: string; escrow?: { key: string; bytes: ArrayBuffer } };
+  escrows?: Array<{ invite: string; key: string; bytes: ArrayBuffer }>;
 };
 
 interface Account {
@@ -250,6 +251,48 @@ export class KeyringAppends {
       true,
     );
     const invite = audience.tip;
+    const escrowedKey = audience.key;
+    const rekey = await audience.chain(audience.rekey());
+    const rekeyed = {
+      ...audience.wrap("account", alice.ring.root, alice.public),
+      filed: true as const,
+    };
+    this.#expect(
+      "stale escrow: a Key removing nobody escrows the live invite at its generation",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: rekey,
+        wraps: [rekeyed],
+        stage: {
+          key: Hex.encode(audience.key ?? ZERO),
+          device: Hex.encode(alice.signer.key),
+          entries: [],
+        },
+        escrows: [
+          {
+            invite: Hex.encode(invite),
+            key: Hex.encode(audience.key ?? ZERO),
+            bytes: random(80).slice().buffer,
+          },
+        ],
+      }),
+      true,
+    );
+    this.#expect(
+      "an escrow beside no Key",
+      await this.#append(alice.user, {
+        root: audience.root,
+        entries: [],
+        escrows: [
+          {
+            invite: Hex.encode(invite),
+            key: Hex.encode(escrowedKey ?? ZERO),
+            bytes: random(80).slice().buffer,
+          },
+        ],
+      }),
+      false,
+    );
     const filing = async (each: Account, proof: ArrayBuffer) =>
       await this.#call(join, {
         principal: each.user,
@@ -278,17 +321,27 @@ export class KeyringAppends {
       await filing(carol, await invitation.prove(invite, root(carol))),
       false,
     );
+    const early = await this.#call(escrow, { principal: bob.user, token });
+    const unescrowed: unknown = early.value;
     this.#expect(
-      "escrow asked before the application's join",
-      await this.#call(escrow, { principal: bob.user, token }),
-      false,
+      "escrow asked before the application's join: the audience, no escrow",
+      {
+        ...early,
+        admitted:
+          early.admitted &&
+          typeof unescrowed === "object" &&
+          unescrowed !== null &&
+          Reflect.get(unescrowed, "row") === row &&
+          Reflect.get(unescrowed, "escrow") === undefined,
+      },
+      true,
     );
     const completion = async (proof: ArrayBuffer, on: Uint8Array = invite): Promise<Outcome> => {
       const ring = new Ring();
       ring.signer = bob.signer;
       ring.anchor = anchored(bob);
       ring.root = audience.root;
-      ring.tip = invite;
+      ring.tip = audience.tip;
       ring.length = audience.length;
       ring.key = audience.key;
       return await this.#append(bob.user, {
@@ -328,7 +381,9 @@ export class KeyringAppends {
           answered.admitted &&
           typeof held === "object" &&
           held !== null &&
-          Reflect.get(held, "invite") === Hex.encode(invite),
+          Reflect.get(held, "invite") === Hex.encode(invite) &&
+          Reflect.get(Object(Reflect.get(held, "escrow")), "key") ===
+            Hex.encode(audience.key ?? ZERO),
       },
       true,
     );

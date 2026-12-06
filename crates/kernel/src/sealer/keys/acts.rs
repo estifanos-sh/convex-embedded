@@ -6,10 +6,11 @@
 
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
-use seal::{Code, Device, Entropy, Fingerprint, Holder, Key, Log, Recipient, Request};
+use seal::{Code, Device, Entropy, Fingerprint, Holder, Invitation, Key, Log, Recipient, Request};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
+use super::invites::{Entering, Minted};
 use super::{Keys, Proposed, encoded, fixed, kind_byte, wrap_of};
 
 /// What `keys.state` answers once the keys know it.
@@ -96,11 +97,25 @@ pub(super) enum Act {
         appended: Option<u64>,
         left: Option<Result<(), String>>,
     },
+    /// docs/spec/sync/keys.yaml, Invited: an invite of the audience row `name` minted, its link
+    /// `url` carries, answered by its token once the log orders it.
+    Invite {
+        name: (String, String),
+        url: String,
+        minted: Option<Minted>,
+    },
+    /// docs/spec/sync/keys.yaml, Invited: the join of the invite `token`, filed with the keyring.
+    Enter {
+        token: String,
+        started: Option<Box<Entering>>,
+    },
 }
 
 /// How a run of `unlock` or `remove` ends.
 pub(crate) enum Moved {
     Done,
+    /// The invite act ended, answering its token (docs/spec/sync/keys.yaml, Invited).
+    Token(String),
     /// The act waits on an answer the deployment or the host still owes, which runs the call again.
     Waits,
     Refused(&'static str, String),
@@ -163,7 +178,7 @@ impl Keys {
     }
 
     /// Whether this device holds its account's newest generation and its verified log names it.
-    fn unlocked(&self) -> bool {
+    pub(super) fn unlocked(&self) -> bool {
         let device = self.device.key();
         self.account.as_ref().is_some_and(|account| {
             account.opened.is_some()
@@ -220,7 +235,11 @@ impl Keys {
         Some(Status {
             unlocked: false,
             link: None,
-            recovery: None,
+            recovery: self
+                .slotted
+                .as_ref()
+                .filter(|(held, _)| *held == root)
+                .map(|(_, code)| code.text()),
             fingerprint: Fingerprint::new(&root).text(),
             unverified: Vec::new(),
             request: Request::new(&self.device, &root)
@@ -229,24 +248,28 @@ impl Keys {
         })
     }
 
-    /// The users a verified membership is owed to whose account root this account's log pins
-    /// none of (docs/spec/sync/keys.yaml, Trusted).
+    /// docs/spec/sync/keys.yaml, Added: the users of this device's pending adds, owed to an
+    /// audience whose log it holds with no pin of their root that fits it.
     fn unverified(&self) -> Vec<String> {
-        let own = self
-            .account
-            .as_ref()
-            .and_then(|account| self.holdings.accounts.get(&account.root));
         let mut users: Vec<String> = self
             .owed
             .values()
-            .filter(|owed| owed.verified && !owed.removed && owed.user != self.user)
+            .filter(|owed| !owed.removed && owed.user != self.user)
             .filter(|owed| {
-                self.pins
-                    .get(&owed.user)
-                    .is_none_or(|root| !own.is_some_and(|log| log.pinned(root)))
+                let Some(audience) = self.audiences.get(&(owed.table.clone(), owed.row.clone()))
+                else {
+                    return false;
+                };
+                let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
+                    return false;
+                };
+                self.pins.get(&owed.user).is_some_and(|root| {
+                    log.rooted(named, root).is_err() && self.fitting(log, named, root).is_none()
+                })
             })
             .map(|owed| owed.user.clone())
             .collect();
+        users.sort();
         users.dedup();
         users
     }
@@ -328,11 +351,11 @@ impl Keys {
     pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
         let before = self.appended;
         let moved = self.unlocking(entropy, text, online);
-        self.moved(before, moved)
+        self.restated_by(before, moved)
     }
 
     /// A call restates what it reads when it signed an append or ended, never when it waits on.
-    fn moved(&mut self, before: u64, moved: Moved) -> Moved {
+    pub(super) fn restated_by(&mut self, before: u64, moved: Moved) -> Moved {
         if self.appended != before || !matches!(moved, Moved::Waits) {
             self.restate();
         }
@@ -355,7 +378,7 @@ impl Keys {
     pub(crate) fn leave(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
         let before = self.appended;
         let moved = self.leaving_by(entropy, device, online);
-        self.moved(before, moved)
+        self.restated_by(before, moved)
     }
 
     fn leaving_by(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
@@ -417,6 +440,9 @@ impl Keys {
         }
         if let Some(request) = Request::decode(text) {
             return self.approving(request);
+        }
+        if let Some((inviter, invitation)) = Invitation::decode(text) {
+            return self.entering(inviter, invitation);
         }
         let Some(code) = Code::decode(text) else {
             return Err(unknown());
@@ -699,6 +725,8 @@ impl Keys {
                     Err(_) => unknown(),
                 }
             }
+            Act::Enter { token, started } => self.enter(token, started),
+            Act::Invite { .. } => Moved::Waits,
             Act::Leave { appended, left } => {
                 if let Some(left) = left.take() {
                     return match left {

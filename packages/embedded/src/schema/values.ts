@@ -17,6 +17,7 @@ import { mapOf, type Shape } from "./shape";
 import { convexValidator } from "./table";
 import {
   Annotated,
+  audienceMeta,
   fieldMeta,
   readersMeta,
   sealedMeta,
@@ -26,7 +27,7 @@ import {
 } from "./meta";
 import type { SealedValidator } from "./sealed";
 import { Sealing } from "./sealing";
-import type { File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 export type { Opened, Sealed, SealedValidator } from "./sealed";
 
@@ -213,6 +214,7 @@ function annotated(validator: GenericValidator): string | undefined {
   if (fieldMeta.decode(validator) !== undefined) return "a collaborative kind";
   if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
   if (readersMeta.decode(validator) !== undefined) return "e.readers";
+  if (audienceMeta.decode(validator) !== undefined) return "e.audience";
   switch (validator.kind) {
     case "object":
       return Object.values(validator.fields)
@@ -292,16 +294,39 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
  * sealed fields. A member's device turns its own run's insert of a row into the audience keyring's
  * `Add`, and a deletion into its `Remove`; a row the deployment writes by itself grants no key.
  *
+ * Every audience is verified: a member's device adds only a user whose account root it pins
+ * under a pin that fits the audience, by its own act or through a member of it; any other user is a
+ * pending add, listed in `keys.state.unverified`, which an invite's share admits.
+ *
  * @param audience The membership table's field holding the audience row's id.
- * @param options `verified`: a member's key is used only once a member checked its fingerprint.
  */
-function readers(audience: string, options?: { verified?: boolean }): VString {
+function readers(audience: string): VString {
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.readers names no audience field");
-  return marked(v.string(), readersMeta, {
-    audience,
-    verified: options?.verified === true,
-    sealer: false,
-  });
+  return marked(v.string(), readersMeta, { audience, verified: false, sealer: false });
+}
+
+/**
+ * A table's audience, sealing nothing: the required id of a row of a table an {@link e.readers}
+ * membership table names. Its row decides who is admitted to this table's rows on a member's
+ * device, which devices link as its room, and the domain its writes rank in ({@link Audience}).
+ * An audience whose tables seal no field holds no key.
+ *
+ * @param validator A required `v.id` of the audience table.
+ * @example
+ * ```ts
+ * export default defineEmbeddedSchema({
+ *   teams: replicatedTable({ name: v.string() }),
+ *   members: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+ *   tasks: replicatedTable({ team: e.audience(v.id("teams")), title: v.string() }),
+ * });
+ * ```
+ */
+function audience<TableName extends string>(
+  validator: VId<GenericId<TableName>, "required">,
+): VId<GenericId<TableName>, "required"> {
+  if (!convexValidator(validator) || validator.kind !== "id")
+    throw new EmbeddedDefinitionError("e.audience takes a v.id of the audience table");
+  return marked(validator, audienceMeta, { table: validator.tableName });
 }
 
 /**
@@ -340,6 +365,7 @@ function sealers(audience: string): VString {
  * ```
  */
 export const e = Object.freeze({
+  audience,
   count,
   list,
   object,

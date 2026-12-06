@@ -20,10 +20,12 @@ pub struct KeyringRead {
     pub args: ::value::Object,
 }
 
-/// One append the core signed, by the number it answers under.
+/// One append the core signed, by the number it answers under: a `_embedded/keyrings` mutation,
+/// `append` or the `join` an invite's link files (docs/spec/sync/keys.yaml, Invited).
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyringAppend {
     pub id: u64,
+    pub path: &'static str,
     pub args: ::value::Object,
 }
 
@@ -81,8 +83,6 @@ impl KeyringRefusal {
         }
     }
 }
-
-const APPEND: &str = "_embedded/keyrings:append";
 
 struct Held {
     read: KeyringRead,
@@ -188,7 +188,7 @@ impl Keyrings {
         for append in self.appends.drain(..) {
             session.mutation(
                 Waiter::Keyring { id: append.id },
-                RemoteFunction::parse(APPEND)?,
+                RemoteFunction::parse(append.path)?,
                 append.args,
             )?;
         }

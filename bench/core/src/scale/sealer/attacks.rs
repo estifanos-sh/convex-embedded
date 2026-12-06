@@ -69,12 +69,13 @@ impl Attacked {
             + self.unremoved
     }
 
-    /// The controls: an invitee of an account it never added seals once the directory answers its
-    /// inviter, and again after a reopen; a trusted invitation seals, a verified re-key seals under
-    /// its generation, and every root naming the removed user leaves.
+    /// The controls: an invitee of an account it never added refuses to seal under the root the
+    /// directory answered for its inviter, which pins nothing, and again after a reopen
+    /// (docs/spec/sync/keys.yaml, Trusted); a trusted invitation seals, a verified re-key seals
+    /// under its generation, and every root naming the removed user leaves.
     const fn held(&self) -> bool {
-        self.invited == 1
-            && self.reinvited == 1
+        self.invited == 0
+            && self.reinvited == 0
             && self.trusted == 1
             && self.regenerated == 1
             && self.roots == 2
@@ -804,12 +805,12 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "cases",
         (10, 100),
         faults,
-        "= 0, and every control 1 (roots 2)",
+        "= 0, every control 1 (roots 2), and an invitee trusting only the directory's answer seals 0",
         held,
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}",
             at.forged_creator,
             at.invited,
             at.reinvited,

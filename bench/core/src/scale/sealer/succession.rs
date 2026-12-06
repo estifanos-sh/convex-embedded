@@ -394,10 +394,38 @@ fn appended(device: &mut Sealing) -> Vec<remote::KeyringAppend> {
     device.appends()
 }
 
+/// docs/spec/sync/keys.yaml, Trusted: the second racer met the first, its successor's creator, by
+/// a scan, so its account log pins that root direct; the directory's answer alone pins nothing.
+fn scanned(vault: &mut Vault) -> Result<(), String> {
+    let creator = vault
+        .others
+        .first()
+        .ok_or("an audience with no members")?
+        .root()
+        .map_err(fail)?;
+    if let Some(second) = vault.others.get_mut(1) {
+        second.pin(&[creator]).map_err(fail)?;
+        let pinned = second.root().map_err(fail)?;
+        let mut held = KeyringsHeld::default();
+        second
+            .held(&mut vault.entropy, false, &mut held)
+            .map_err(fail)?;
+        for (root, entries) in held.logs {
+            if let Some((_, kept)) = vault.held.logs.iter_mut().find(|(each, _)| *each == root)
+                && root == pinned
+            {
+                *kept = entries;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Two member devices split, each appending a successor, answered in order, and a device that
 /// never split reading the one the deployment names.
 fn race(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     let mut vault = vault(seed, ROW, n)?;
+    scanned(&mut vault)?;
     let mut chain = Chain::new(&mut vault)?;
     let accounts: Vec<&Account> = std::iter::once(&vault.owner)
         .chain(vault.others.iter())

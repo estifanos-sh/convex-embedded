@@ -5,7 +5,7 @@ import type { GenericValidator, ObjectType, Validator, VObject } from "convex/va
 
 import { versionValidator } from "../component/chunked/version";
 import { EmbeddedDefinitionError } from "../lib/error";
-import { Annotated, fieldMeta, readersMeta, sealedMeta } from "./meta";
+import { Annotated, audienceMeta, fieldMeta, readersMeta, sealedMeta } from "./meta";
 
 /** Placement assigned to a table materialized by an embedded client. */
 export type EmbeddedTablePlacement = "replicated" | "local";
@@ -133,13 +133,10 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
     if (hasNestedEmbeddedAnnotation(validator)) {
       throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
     }
-    const sealing = sealedMeta.decode(validator) !== undefined;
-    if (
-      (sealing || readersMeta.decode(validator) !== undefined) &&
-      (union || placement === "local")
-    ) {
+    const named = audienceMark(validator);
+    if (named !== undefined && (union || placement === "local")) {
       throw new EmbeddedDefinitionError(
-        `${helper} field ${field} cannot be ${sealing ? "e.sealed" : "e.readers"}: only a top-level field of a replicatedTable object is`,
+        `${helper} field ${field} cannot be ${named}: only a top-level field of a replicatedTable object is`,
       );
     }
     if (nestedMark(validator, false)) {
@@ -176,11 +173,21 @@ function documentFields(
   throw new EmbeddedDefinitionError(`${helper} must declare an object or a union of objects`);
 }
 
+/** The `e.sealed`, `e.readers` or `e.audience` mark a field carries at its top level. */
+function audienceMark(validator: GenericValidator): string | undefined {
+  if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
+  if (readersMeta.decode(validator) !== undefined) return "e.readers";
+  if (audienceMeta.decode(validator) !== undefined) return "e.audience";
+  return undefined;
+}
+
 /** Whether an `e.sealed` or `e.readers` mark sits below the top level of a field. */
 function nestedMark(validator: GenericValidator, below: boolean): boolean {
   if (
     below &&
-    (sealedMeta.decode(validator) !== undefined || readersMeta.decode(validator) !== undefined)
+    (sealedMeta.decode(validator) !== undefined ||
+      readersMeta.decode(validator) !== undefined ||
+      audienceMeta.decode(validator) !== undefined)
   )
     return true;
   switch (validator.kind) {

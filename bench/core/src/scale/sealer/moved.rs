@@ -21,16 +21,23 @@ struct Moved {
     removes: u64,
     keys: u64,
     adds: u64,
+    /// Whether `keys.state.unverified` listed the added user when the device appended no more.
+    unverified: bool,
 }
 
 /// The entries a device appended at open for a queued push that wrote `member0`'s membership row
-/// as `wrote` says, each append answered as the deployment orders it until it appends no more.
-fn opened(seed: Digest, dir: &Path, wrote: Wrote<'_>) -> Result<Moved, String> {
+/// as `wrote` says, each append answered as the deployment orders it until it appends no more;
+/// with `pinned`, the owner's account log `Pin`s `member2` first, a direct pin of it, and without
+/// it `member2` is a pending add (docs/spec/sync/keys.yaml, Trusted, Added).
+fn opened(seed: Digest, dir: &Path, wrote: Wrote<'_>, pinned: bool) -> Result<Moved, String> {
     let mut entropy = Entropy::new(seed);
-    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let gone = Account::new(&mut entropy, "member0").map_err(fail)?;
     let other = Account::new(&mut entropy, "member1").map_err(fail)?;
     let joined = Account::new(&mut entropy, "member2").map_err(fail)?;
+    if pinned {
+        owner.pin(&[joined.root().map_err(fail)?]).map_err(fail)?;
+    }
     let vault = super::super::store::numbered_id(210, 0);
     let row = super::super::store::numbered_id(211, 0);
     let mut held = KeyringsHeld::default();
@@ -61,6 +68,7 @@ fn opened(seed: Digest, dir: &Path, wrote: Wrote<'_>) -> Result<Moved, String> {
         device.advance(&store)?;
         let appends = device.appends();
         if appends.is_empty() {
+            counted.unverified = device.unverified().iter().any(|user| user == "member2");
             return Ok(counted);
         }
         let mut answers = Vec::with_capacity(appends.len());
@@ -166,11 +174,15 @@ fn holds(deployment: &Deployment, member: &Digest) -> Result<Vec<u32>, String> {
 /// from the queue.
 fn twice(seed: Digest, dir: &Path) -> Result<Twice, String> {
     let mut entropy = Entropy::new(seed);
-    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let gone = Account::new(&mut entropy, "member0").map_err(fail)?;
     let other = Account::new(&mut entropy, "member1").map_err(fail)?;
     let moved = Account::new(&mut entropy, "member2").map_err(fail)?;
     let last = Account::new(&mut entropy, "member3").map_err(fail)?;
+    // docs/spec/sync/keys.yaml, Trusted: the users the moves add are pinned direct, as a scan pins.
+    owner
+        .pin(&[moved.root().map_err(fail)?, last.root().map_err(fail)?])
+        .map_err(fail)?;
     let vault = super::super::store::numbered_id(213, 0);
     let row = super::super::store::numbered_id(214, 0);
     let mut held = KeyringsHeld::default();
@@ -238,10 +250,11 @@ struct Returned {
 /// before keeping.
 fn returns(seed: Digest, dir: &Path, k: usize) -> Result<Returned, String> {
     let mut entropy = Entropy::new(seed);
-    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let first = Account::new(&mut entropy, "member0").map_err(fail)?;
     let other = Account::new(&mut entropy, "member1").map_err(fail)?;
     let second = Account::new(&mut entropy, "member2").map_err(fail)?;
+    owner.pin(&[second.root().map_err(fail)?]).map_err(fail)?;
     let vault = super::super::store::numbered_id(215, 0);
     let row = super::super::store::numbered_id(216, 0);
     let mut held = KeyringsHeld::default();
@@ -312,10 +325,12 @@ fn returns(seed: Digest, dir: &Path, k: usize) -> Result<Returned, String> {
 /// The queued memberships' gates and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
-    let moved = opened([17; 32], &dir, Wrote::Patched("member2"))?;
-    let same = opened([18; 32], &dir, Wrote::Patched("member0"))?;
+    let moved = opened([17; 32], &dir, Wrote::Patched("member2"), true)?;
+    let same = opened([18; 32], &dir, Wrote::Patched("member0"), true)?;
     let inserted = super::super::store::numbered_id(212, 0);
-    let added = opened([19; 32], &dir, Wrote::Inserted(&inserted, "member2"))?;
+    let added = opened([19; 32], &dir, Wrote::Inserted(&inserted, "member2"), true)?;
+    let unpinned = super::super::store::numbered_id(217, 0);
+    let pending = opened([27; 32], &dir, Wrote::Inserted(&unpinned, "member2"), false)?;
     let twice = twice([20; 32], &dir)?;
     let returned = [3, 4, 10, 100].map(|k| (k, returns([26; 32], &dir, k)));
     let kept = same.removes + same.keys + same.adds;
@@ -330,6 +345,16 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         (entries, kept),
         "= 3 (remove, key, add), and 0 for a patch naming the same user",
         patched,
+    ));
+    let unverified = pending.adds == 0 && pending.unverified;
+    lines.push(super::super::gate(
+        "sealer: a queued membership insert of a user no pin names",
+        "added",
+        "entries",
+        (1, 1),
+        (pending.adds, u64::from(pending.unverified)),
+        "= 0 adds, the user listed in keys.state.unverified",
+        unverified,
     ));
     lines.push(super::super::gate(
         "sealer: a queued membership insert owed at open",
@@ -388,5 +413,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         twice.exposed,
         twice.added
     ));
-    Ok(patched && insert && crossed && back)
+    Ok(patched && insert && unverified && crossed && back)
 }

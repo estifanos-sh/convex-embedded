@@ -120,6 +120,13 @@ export interface Readers {
 
 export const readersMeta = new Annotated<Readers>("convex-embedded:readers");
 
+/** An `e.audience` field: the table its id names, whose row is this table's audience. */
+export interface Audienced {
+  readonly table: string;
+}
+
+export const audienceMeta = new Annotated<Audienced>("convex-embedded:audience");
+
 /** Each argument a replicated mutation declares sealed, by name (docs/spec/fields/sealed.yaml, Call). */
 export function sealedArguments(fields: PropertyValidators): Record<string, Sealing> {
   const sealed: Record<string, Sealing> = {};

@@ -1062,6 +1062,7 @@ impl Log {
         if at == 0 {
             self.first(wrapping, held, (by, anchor))?;
         }
+        self.unheld(held);
         let removed = std::mem::take(&mut self.removing);
         for account in &removed {
             self.unwrap_from(at, account);
@@ -1076,6 +1077,20 @@ impl Log {
             link: prev.cloned(),
         });
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored: an `Invite` signed by a device its account's log no
+    /// longer holds is void from the re-key on, so a stolen device's backdated invite admits no
+    /// one past it.
+    fn unheld(&mut self, held: &dyn Held) {
+        for invite in self.invites.values_mut() {
+            if held
+                .account(&invite.by)
+                .is_some_and(|log| log.root == invite.by && !log.device(&invite.signer))
+            {
+                invite.live = false;
+            }
+        }
     }
 
     /// The first `Key`, signed by `signer` at `anchor`, admits every entry before it: each
@@ -1364,6 +1379,22 @@ impl Log {
     #[must_use]
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
         self.invites.get(invite).map(|held| (held.at, held.live))
+    }
+
+    /// The member account whose device signed the invite entry `invite`: the root a joiner's link
+    /// pin names (docs/spec/sync/keys.yaml, Trusted).
+    #[must_use]
+    pub fn inviter(&self, invite: &Digest) -> Option<&Digest> {
+        self.invites.get(invite).map(|held| &held.by)
+    }
+
+    /// Each live invite, by its entry's digest, with its escrow's recipient: what every `Key` of
+    /// the audience wraps its generation to (docs/spec/sync/keys.yaml, Invited).
+    pub fn escrows(&self) -> impl Iterator<Item = (&Digest, &[u8; 32])> + '_ {
+        self.invites
+            .iter()
+            .filter(|(_, held)| held.live)
+            .map(|(digest, held)| (digest, &held.recipient))
     }
 
     /// docs/spec/sync/keys.yaml, Trusted: the basis a via pin of `account` taken from this

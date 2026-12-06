@@ -29,6 +29,7 @@ use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
 mod delayed;
+mod invites;
 mod linked;
 mod moved;
 mod readded;
@@ -168,6 +169,25 @@ impl Account {
             key,
             public,
         })
+    }
+
+    /// Its device's `Pin` of each of `roots`: a direct pin of each, its own act
+    /// (docs/spec/sync/keys.yaml, Trusted).
+    fn pin(&mut self, roots: &[Digest]) -> Result<(), SealError> {
+        for root in roots {
+            let prev = self
+                .log
+                .last()
+                .ok_or(SealError::Malformed("an account with no root"))?
+                .digest()?;
+            self.log.push(Entry::signed(
+                &self.device,
+                prev,
+                None,
+                Op::Pin { root: *root },
+            )?);
+        }
+        Ok(())
     }
 
     fn recipient(device: &Device) -> Recipient {

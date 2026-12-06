@@ -461,7 +461,10 @@ Invited:
     spent by another answers its holder at once (`forwarded_refused`). The application's join
     mutation inserting its caller's membership row under that caller's kept join marks the join
     `admitted` in its transaction, and the component answers the escrow to that caller alone, and
-    only once its join is admitted (`escrow_gated`). The joiner completes its own join: holding the
+    only once its join is admitted (`escrow_gated`); before then it answers a caller naming the
+    token, while the invite is open or holds that caller's join, the keyring's root, the `Invite`'s
+    digest and the audience row alone, so the joiner reads and admits the log before it files, and
+    a spent or voided invite, or one holding another account's join, refused. The joiner completes its own join: holding the
     escrow, it opens the newest generation with the seed and appends, once, `Invited{member,
     recipient, invite, proof}` signed by its own device and anchored in its own account's log, with,
     in a keyed audience, one wrap of the newest generation to its account's newest generation,

@@ -1,6 +1,6 @@
 //! The port's `keys` operation, which the generated module `_embedded/keys` alone calls: its
 //! queries read the device's keys, and its mutations start or continue the one act they wait on
-//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave). The codes it reads and returns never leave
+//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave, Invited). The codes it reads and returns never leave
 //! the device: no step reaches the deployment but the keyring appends the act signs.
 
 use value::{Hex, Object, Value};
@@ -42,6 +42,15 @@ impl Session<'_, '_> {
                 let moved = self.env.sealer.remove(self.env.sealing, device);
                 self.moved(moved)
             }
+            "invite" => {
+                let audience = text(argument, "audience").unwrap_or("");
+                let url = text(argument, "url").unwrap_or("");
+                let moved = self
+                    .env
+                    .sealer
+                    .invite(self.env.sealing, self.env.store, audience, url);
+                self.moved(moved)
+            }
             _ => Err(fault("EMBEDDED_INVARIANT", "no keys step")),
         }
     }
@@ -57,6 +66,11 @@ impl Session<'_, '_> {
     fn moved(&mut self, moved: Moved) -> Result<Value, Fault> {
         match moved {
             Moved::Done => Ok(Value::Null),
+            Moved::Token(token) => {
+                let mut out = Object::new();
+                out.insert("token", Value::String(token));
+                Ok(Value::Object(out))
+            }
             Moved::Waits => {
                 self.state.keyed = true;
                 Err(typed(storage::StorageError::Pending(

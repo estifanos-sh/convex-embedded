@@ -5,6 +5,7 @@
 //! key once a value names it.
 
 mod acts;
+mod invites;
 mod tips;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,9 @@ use storage::{
 use value::{Digest, Hex, Limits, Object, Reader, RowId, Value, Writer};
 
 pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
+pub use invites::Share;
 
+const APPEND: &str = "_embedded/keyrings:append";
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";
@@ -738,6 +741,18 @@ pub(crate) struct Keys {
     pub(crate) counted: Counted,
     /// The membership tables whose rows add sealers, not readers (docs/spec/sync/keys.yaml, Sealer).
     pub(crate) sealers: BTreeSet<String>,
+    /// docs/spec/sync/keys.yaml, Trusted: the inviter root each invite text this device unlocked
+    /// pinned, by the one audience it counts in.
+    links: BTreeMap<(String, String), Digest>,
+    /// docs/spec/sync/keys.yaml, Invited: each join this device filed, by its invite's token, and
+    /// the token each unanswered filing carries, by the append.
+    entering: BTreeMap<String, invites::Entering>,
+    filing: BTreeMap<u64, String>,
+    /// The links minted invites owe the host's share.
+    shares: Vec<String>,
+    /// docs/spec/sync/keys.yaml, Anchored: the keyless audiences a removal of a device of this
+    /// account owes an `Anchor{}`.
+    anchors: BTreeSet<(String, String)>,
 }
 
 /// The work an open and each value cost, which `bench-store scale seal` reads.
@@ -997,6 +1012,11 @@ impl Keys {
             moves: 0,
             counted: Counted::default(),
             sealers: BTreeSet::new(),
+            links: BTreeMap::new(),
+            entering: BTreeMap::new(),
+            filing: BTreeMap::new(),
+            shares: Vec::new(),
+            anchors: BTreeSet::new(),
         }
     }
 
@@ -1554,6 +1574,10 @@ impl Keys {
         moved
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one log's verification and the admissions its verified entries carry"
+    )]
     fn verify_ring(&mut self, name: &(String, String), successor: bool) {
         let Some(audience) = self.audiences.get_mut(name).and_then(|audience| {
             if successor {
@@ -1635,17 +1659,24 @@ impl Keys {
             let verified = usize::try_from(from).unwrap_or(usize::MAX)
                 ..usize::try_from(length).unwrap_or(usize::MAX);
             for entry in audience.ring.entries.get(verified).into_iter().flatten() {
-                if let Op::Root { member, .. } | Op::Add { member, .. } = &entry.body.op
-                    && member.kind == Kind::Account
-                    && let Some((by, _)) = log.admitted(&member.key)
-                {
-                    self.admitted.insert(member.key);
+                // docs/spec/sync/keys.yaml, Invited: an ordered `Invited` reads as its account's add.
+                let member = match &entry.body.op {
+                    Op::Root { member, .. } | Op::Add { member, .. }
+                        if member.kind == Kind::Account =>
+                    {
+                        member.key
+                    }
+                    Op::Invited { member, .. } => *member,
+                    _ => continue,
+                };
+                if let Some((by, _)) = log.admitted(&member) {
+                    self.admitted.insert(member);
                     if Some(*by) == own {
-                        self.vouched.insert(member.key);
+                        self.vouched.insert(member);
                     }
                     // docs/spec/sync/keys.yaml, Trusted: an invitation of this account by a user it
                     // pins no root for asks the directory for that user, whose first answer pins it.
-                    if Some(member.key) == own
+                    if Some(member) == own
                         && Some(*by) != own
                         && let Some(Name::Account { user }) =
                             self.rings.get(by).and_then(Ring::name)
@@ -2229,6 +2260,7 @@ impl Keys {
     /// kept pending whether or not the log has read its `Add` yet.
     pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str, member: &str) {
         self.unrow(table, row, user, member);
+        self.pruning.insert((table.to_owned(), row.to_owned()));
         let at = self
             .audiences
             .get(&(table.to_owned(), row.to_owned()))
@@ -2390,7 +2422,10 @@ impl Keys {
                 if !pending(&name, log, &accounts, at) && removed_since(log, &accounts, at) {
                     return self.undelete(key);
                 }
-                if added_since(&name, log, &accounts, at) {
+                // docs/spec/sync/keys.yaml, Added: a delete the deployment delivered is committed,
+                // so every device holding it owes the user's `Remove` while the log names it a
+                // member, and the first to append serves every holder.
+                if pending(&name, log, &accounts, at) {
                     self.unadded.insert(key.clone());
                 }
                 Some(at)
@@ -2427,7 +2462,7 @@ impl Keys {
         let Some((by, _)) = log.admitted(account) else {
             return false;
         };
-        if by == account {
+        if by == account || self.link_pins(name, by) {
             return true;
         }
         let joined = self.owed.values().any(|owed| {
@@ -2436,18 +2471,62 @@ impl Keys {
                 && owed.table == name.0
                 && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
         });
-        let pinned = matches!(
-            self.rings.get(by).and_then(Ring::name),
-            Some(Name::Account { user }) if *user != self.user && self.pins.get(user) == Some(by)
-        );
+        // docs/spec/sync/keys.yaml, Trusted: the directory's answer names where to read a user's
+        // log and pins nothing, so a root first seen there trusts no audience.
+        let named = audience_name(name);
         !joined
-            && (pinned
-                || self.vouched.contains(by)
+            && (self.direct(by)
                 || self
-                    .holdings
-                    .accounts
-                    .get(account)
-                    .is_some_and(|own| own.pinned(by)))
+                    .via(by)
+                    .any(|basis| basis.iter().all(|each| log.rooted(&named, each).is_ok())))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted: whether this device pins `root` direct: its own account,
+    /// a root its own log `Pin`s, or one its own account admitted to an audience it verified.
+    fn direct(&self, root: &Digest) -> bool {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return false;
+        };
+        *root == own
+            || self.vouched.contains(root)
+            || self
+                .holdings
+                .accounts
+                .get(&own)
+                .is_some_and(|log| log.pinned(root))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted: the bases of the via pins this device holds of `root`:
+    /// each from an `Add` or `Invited` of it, in an audience this account is a member of, signed
+    /// by a device of a root it pins direct, its basis that `Add`'s `via` with the signer's
+    /// account and without this one.
+    fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
+        let own = self.account.as_ref().map(|account| account.root);
+        self.audiences.values().filter_map(move |audience| {
+            let own = own?;
+            let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
+            if log.rooted(named, &own).is_err() || log.rooted(named, root).is_err() {
+                return None;
+            }
+            let (by, _) = log.admitted(root)?;
+            if by == root || !self.direct(by) {
+                return None;
+            }
+            let basis = log.basis(root)?;
+            Some(basis.iter().copied().filter(|each| *each != own).collect())
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the `via` an `Add` of `root` to the audience `log` names,
+    /// none for a direct pin, else the smallest basis of a via pin of it that fits there, every
+    /// account of it a current member; `None` while no pin fits, a pending add.
+    fn fitting(&self, log: &Log, named: &Name, root: &Digest) -> Option<Vec<Digest>> {
+        if self.direct(root) {
+            return Some(Vec::new());
+        }
+        self.via(root)
+            .filter(|basis| basis.iter().all(|each| log.rooted(named, each).is_ok()))
+            .min_by_key(Vec::len)
     }
 
     /// This device's sender key of the generation `at`: its own record held, else a fresh key
@@ -2911,9 +2990,14 @@ impl Keys {
     }
 
     fn sent(&mut self, args: Object) -> u64 {
+        self.sent_to(APPEND, args)
+    }
+
+    fn sent_to(&mut self, path: &'static str, args: Object) -> u64 {
         self.appended += 1;
         self.appends.push(remote::KeyringAppend {
             id: self.appended,
+            path,
             args,
         });
         self.appended
@@ -3440,6 +3524,10 @@ impl Keys {
 
     /// Settles what each owed membership can now append: an audience with no keyring rooted with
     /// its first members, a member added with a wrap of the newest generation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over every owed membership, each the root, removal, pending or add it owes"
+    )]
     fn add(&mut self, store: &EmbeddedStore, entropy: &mut Entropy) -> bool {
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
             return false;
@@ -3474,7 +3562,7 @@ impl Keys {
             }
             // docs/spec/sync/keys.yaml, Sealer: a sealer is added only once this account pinned it.
             let sealer = self.sealers.contains(&each.members);
-            let Some(member) = self.member(&each.user, each.verified || sealer) else {
+            let Some(member) = self.member(&each.user, sealer) else {
                 continue;
             };
             let resolve = |table: &str, row: &str| super::hosted(store, table, row);
@@ -3489,7 +3577,11 @@ impl Keys {
                 (Found::Unrooted, _)
                     if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
                 {
-                    rooting.entry(name).or_default().push((member, each));
+                    // docs/spec/sync/keys.yaml, Added: a fresh audience's first members are
+                    // pinned direct, for no log yet names an introducer.
+                    if sealer || self.direct(&member.0) {
+                        rooting.entry(name).or_default().push((member, each));
+                    }
                 }
                 (_, Some(log)) => {
                     if !audience.ring.settled(log.length())
@@ -3533,8 +3625,20 @@ impl Keys {
                         continue;
                     };
                     let id = *id;
+                    // docs/spec/sync/keys.yaml, Added: a user no fitting pin names is a pending
+                    // add, looked at again as the log or this device's pins move.
+                    let via = if sealer {
+                        Some(Vec::new())
+                    } else {
+                        named
+                            .as_ref()
+                            .and_then(|named| self.fitting(log, named, &member.0))
+                    };
+                    let Some(via) = via else {
+                        continue;
+                    };
                     moved |= self
-                        .join(entropy, &name, (member, sealer), &id, Some(each))
+                        .join(entropy, &name, (member, sealer), (&id, via), Some(each))
                         .unwrap_or(false);
                 }
                 _ => {}
@@ -3595,7 +3699,7 @@ impl Keys {
         entropy: &mut Entropy,
         name: &(String, String),
         (member, sealer): ((Digest, [u8; 32]), bool),
-        id: &[u8; KEY_ID],
+        (id, via): (&[u8; KEY_ID], Vec<Digest>),
         owed: Option<Owed>,
     ) -> Result<bool, seal::SealError> {
         let Some(audience) = self.audiences.get(name) else {
@@ -3650,7 +3754,7 @@ impl Keys {
                     key: member.0,
                 },
                 recipient: Some(member.1),
-                via: Vec::new(),
+                via,
             }],
         )?;
         let stored: Vec<KeyringEntry> = bytes
@@ -3928,6 +4032,15 @@ impl Keys {
             .map(|member| Op::Remove { member })
             .collect();
         let leaving = ops.len();
+        // docs/spec/sync/keys.yaml, Invited: a `Key` that removes nobody voids no invite and
+        // wraps its generation to each live one's recipient, so an escrow never falls behind.
+        let escrowed: Vec<(Digest, [u8; 32])> = if leaving == 0 {
+            log.escrows()
+                .map(|(invite, recipient)| (*invite, *recipient))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for member in readd.iter().chain(&unremoved) {
             let (_, public) = self
                 .holdings
@@ -4008,7 +4121,13 @@ impl Keys {
             .iter()
             .filter(|(member, _)| rides.contains(member))
             .count();
+        let escrows = self.escrows(entropy, &root, &escrowed, &staging.key)?;
         let (appended, pages) = self.paged(Some(&root), &id, bytes, leaving, (wraps, tail));
+        if !escrows.is_empty()
+            && let Some(append) = self.appends.iter_mut().find(|each| each.id == appended)
+        {
+            append.args.insert("escrows", Value::Array(escrows));
+        }
         self.proposals.insert(appended, root);
         for (page, members) in pages {
             self.pages.insert(page, root);
@@ -4265,6 +4384,7 @@ impl Keys {
                 staging: None,
             });
         }
+        self.owe_anchors(&root);
         Ok(true)
     }
 
@@ -4709,6 +4829,7 @@ impl Keys {
             }
         }
         self.act_reads(&mut reads);
+        self.invite_reads(&mut reads);
         reads
     }
 
@@ -5060,6 +5181,7 @@ impl Keys {
             "link" | "rescue" => {
                 fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, &Value::Null))
             }
+            "escrow" => self.unescrowed(rest, refusal),
             _ => false,
         }
     }
@@ -5148,6 +5270,7 @@ impl Keys {
                 moved
             }
             "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
+            "escrow" => self.escrowed(rest, value),
             "recipients" => {
                 let mut parts = rest.split(':');
                 match (
@@ -5197,6 +5320,9 @@ impl Keys {
                 number(value.get("length"))?,
             ))
         });
+        if let Some(moved) = self.filed(id, result) {
+            return moved;
+        }
         if let Some(sent) = self.unsent.remove(&id) {
             if result.is_ok() {
                 self.unkept.sent.push(sent);
@@ -5669,6 +5795,8 @@ impl Keys {
         moved |= self.rekey_stale(entropy);
         moved |= self.rekey_behind(entropy);
         moved |= self.unadd(entropy);
+        moved |= self.complete(entropy);
+        moved |= self.reanchor();
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
@@ -5849,15 +5977,6 @@ fn removed_since(log: &Log, accounts: &[Digest], at: u64) -> bool {
     accounts
         .iter()
         .any(|root| log.removed(root).is_some_and(|removed| removed >= at))
-}
-
-/// Whether one of `accounts` is a member of the audience `name`'s `log` that its `Add` at or after
-/// the place `at` admitted.
-fn added_since(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> bool {
-    pending(name, log, accounts, at)
-        && accounts
-            .iter()
-            .any(|root| log.admitted(root).is_some_and(|(_, added)| added >= at))
 }
 
 /// Whether a push of this device deleted the row `id` of `table` that the deployment holds: the
@@ -6180,7 +6299,13 @@ impl Bench {
             .map(|(id, _)| *id)
             .ok_or("an audience held")?;
         self.keys
-            .join(&mut self.entropy, &name, (member, false), &id, None)
+            .join(
+                &mut self.entropy,
+                &name,
+                (member, false),
+                (&id, Vec::new()),
+                None,
+            )
             .map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -6213,7 +6338,13 @@ impl Bench {
             .map(|(id, _)| *id)
             .ok_or("an audience held")?;
         self.keys
-            .join(&mut self.entropy, &name, (member, true), &id, None)
+            .join(
+                &mut self.entropy,
+                &name,
+                (member, true),
+                (&id, Vec::new()),
+                None,
+            )
             .map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -6540,9 +6671,95 @@ impl Bench {
 
     fn ended(moved: Moved) -> Result<bool, String> {
         match moved {
-            Moved::Done => Ok(true),
+            Moved::Done | Moved::Token(_) => Ok(true),
             Moved::Waits => Ok(false),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
+        }
+    }
+
+    /// `keys.invite` of the audience row `audience` whose link `url` carries: its token once the
+    /// log ordered the `Invite`, none while it waits.
+    ///
+    /// # Errors
+    /// The refusal's code and message.
+    pub fn invite(&mut self, audience: (&str, &str), url: &str) -> Result<Option<String>, String> {
+        let name = Some((audience.0.to_owned(), audience.1.to_owned()));
+        match self.keys.invite(&mut self.entropy, name, url, true) {
+            Moved::Token(token) => Ok(Some(token)),
+            Moved::Done | Moved::Waits => Ok(None),
+            Moved::Refused(code, message) => Err(format!("{code}: {message}")),
+        }
+    }
+
+    /// Hands each link a minted invite owes to `host`, the share a host implements.
+    pub fn present(&mut self, host: &mut dyn Share) {
+        self.keys.present(host);
+    }
+
+    /// The directory's answer for `user`: the account roots it names.
+    pub fn directory(&mut self, user: &str, roots: &[[u8; 32]]) {
+        self.keys
+            .users
+            .insert(user.to_owned(), Some(roots.to_vec()));
+        self.keys.named.insert(user.to_owned());
+        self.keys.pin();
+    }
+
+    /// The joins this device filed completed and the removals and anchors it owes appended, as a
+    /// turn does: whether any was signed.
+    pub fn settle_owed(&mut self) -> bool {
+        self.keys.prune();
+        let unadded = self.keys.unadd(&mut self.entropy);
+        let completed = self.keys.complete(&mut self.entropy);
+        unadded | completed | self.keys.reanchor()
+    }
+
+    /// The `via` an `Add` of the account `root` to the audience row `audience` would name, none
+    /// while no pin of it fits there (docs/spec/sync/keys.yaml, Trusted, Added).
+    #[must_use]
+    pub fn fits(&self, audience: (&str, &str), root: &Digest) -> Option<Vec<Digest>> {
+        let held = self
+            .keys
+            .audiences
+            .get(&(audience.0.to_owned(), audience.1.to_owned()))?;
+        let (log, named) = (held.ring.log.as_ref()?, held.ring.name()?);
+        self.keys.fitting(log, named, root)
+    }
+
+    /// Whether this device trusts the audience row `audience`: seals to it.
+    #[must_use]
+    pub fn trusts(&self, audience: (&str, &str)) -> bool {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let (Some(held), Some(own)) = (
+            self.keys.audiences.get(&name),
+            self.keys.account.as_ref().map(|account| account.root),
+        ) else {
+            return false;
+        };
+        held.ring.log.as_ref().is_some_and(|log| {
+            self.keys
+                .trusted(&name, log, &own, &|_, row| Some(row.to_owned()))
+        })
+    }
+
+    /// A fresh generation of the audience row `audience` removing nobody, as a member account's
+    /// newer generation owes one: its `Key` escrows every live invite.
+    ///
+    /// # Errors
+    /// A generation the keys could not sign.
+    pub fn rekey(&mut self, audience: (&str, &str)) -> Result<bool, String> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        self.keys
+            .rekey(&mut self.entropy, &name, &[], Vec::new())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The users `keys.state` lists as pending adds.
+    #[must_use]
+    pub fn unverified(&self) -> Vec<String> {
+        match self.keys.status(true) {
+            Read::Held(status) => status.unverified,
+            Read::Loading | Read::Pending | Read::Refused(_) => Vec::new(),
         }
     }
 

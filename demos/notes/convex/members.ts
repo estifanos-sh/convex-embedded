@@ -21,9 +21,8 @@ export const list = replicated.query({
 
 /**
  * Invites `name` into `space` as `role`, which only an owner may. In a private space the invite
- * is also the keyring's `Add` of the user: the inviter's device seals to them only once their
- * fingerprint was checked (`e.readers(..., { verified: true })`, docs/spec/sync/keys.yaml,
- * Trusted).
+ * is also the keyring's `Add` of the user: the inviter's device adds them only under a pin that
+ * fits the space, its own act or a member's add (docs/spec/sync/keys.yaml, Trusted).
  */
 export const create = replicated.mutation({
   args: { space: v.id("spaces"), name: v.string(), role: roleValidator },

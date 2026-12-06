@@ -258,6 +258,7 @@ impl Core {
             Some(sealer::Wanted::Leave) => self.slot.leave(&mut self.outbox),
             None => {}
         }
+        self.outbox.sealer.present(&mut sealer::Unshared);
         if !self.outbox.sealer.restated() {
             return rooting;
         }

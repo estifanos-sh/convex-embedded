@@ -19,8 +19,17 @@ use value::{Limits, Reader, RowId, Tag, Validator, Value};
 pub(crate) use files::{Opening, Unread};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
+pub use keys::Share;
 use keys::{Keys, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Status, Wanted};
+
+/// The share a host presents nothing through: an invite's link goes nowhere until the host's own
+/// share sheet takes it (docs/spec/sync/keys.yaml, Invited).
+pub(crate) struct Unshared;
+
+impl Share for Unshared {
+    fn share(&mut self, _: &str) {}
+}
 
 /// The table key a read of `_embedded/keys` is tracked under, which a move of what it reads
 /// changes (docs/spec/sync/keys.yaml, Unlocked).
@@ -1174,6 +1183,41 @@ impl Sealer {
     pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str) -> Moved {
         let online = self.online;
         self.moving(|keys| keys.unlock(entropy, text, online))
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: the invite act on the audience row `audience`, whose
+    /// link `url` carries.
+    pub(crate) fn invite(
+        &mut self,
+        entropy: &mut Entropy,
+        store: &EmbeddedStore,
+        audience: &str,
+        url: &str,
+    ) -> Moved {
+        let name = self.audience_of(store, audience);
+        let online = self.online;
+        self.moving(|keys| keys.invite(entropy, name, url, online))
+    }
+
+    /// The audience table and hosted row the id `id` names: a row of a table a membership table
+    /// names as its audience.
+    fn audience_of(&self, store: &EmbeddedStore, id: &str) -> Option<(String, String)> {
+        let mut tables = self.readers.values().map(|readers| readers.table.as_str());
+        let table = match RowId::decode(id)? {
+            RowId::Minted { table, .. } => tables.find(|each| *each == table)?.to_owned(),
+            RowId::Hosted { number, .. } => tables
+                .find(|each| store.id().hosted().number(each).ok().flatten() == Some(number))?
+                .to_owned(),
+        };
+        let row = hosted(store, &table, id)?;
+        Some((table, row))
+    }
+
+    /// Hands each link a minted invite owes to `host`'s share.
+    pub(crate) fn present(&mut self, host: &mut dyn Share) {
+        if let Some(keys) = self.keys.as_mut() {
+            keys.present(host);
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed.

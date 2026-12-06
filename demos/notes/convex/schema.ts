@@ -49,7 +49,7 @@ const schema = defineEmbeddedSchema({
   // the user's `members` row; a shared space has none, so inviting into one needs no keys.
   readers: replicatedTable({
     space: v.id("spaces"),
-    user: e.readers("space", { verified: true }),
+    user: e.readers("space"),
   }).index("by_space_and_user", ["space", "user"]),
   pages: replicatedTable({
     space: v.id("spaces"),

@@ -516,5 +516,6 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         sealed,
         opened,
     ));
+    pass &= super::invites::run(lines)?;
     Ok(pass)
 }

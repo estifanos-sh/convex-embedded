@@ -38,6 +38,7 @@ import {
   Annotated,
   encodeValidator,
   fieldMeta,
+  audienceMeta,
   readersMeta,
   sealedMeta,
   type EmbeddedMergeValidator,
@@ -426,6 +427,14 @@ function ensureAudiences(tables: GenericSchema): void {
   for (const [name, table] of Object.entries(tables)) {
     const fields = tryObjectFields(table) ?? {};
     for (const [field, validator] of Object.entries(fields)) {
+      const audienced = audienceMeta.decode(validator);
+      if (
+        audienced !== undefined &&
+        (!audiences.has(audienced.table) || idOf(fields, field) !== audienced.table)
+      )
+        throw new EmbeddedDefinitionError(
+          `e.audience field ${name}.${field} names table ${audienced.table}, which no e.readers membership table names its audience`,
+        );
       const sealing = sealedMeta.decode(validator);
       if (sealing === undefined) continue;
       const audience = idOf(fields, sealing.audience);

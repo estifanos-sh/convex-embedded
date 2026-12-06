@@ -75,6 +75,12 @@ export const inviteValidator = () =>
     token: v.string(),
     escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
   });
+/**
+ * A `Key`'s escrow of one live invite ({@link Invited}): the invite's digest and the fresh
+ * generation wrapped to its recipient, so an escrow never falls behind.
+ */
+export const escrowValidator = () =>
+  v.object({ invite: v.string(), key: v.string(), bytes: v.bytes() });
 /** What a device appends in one call. */
 export const appendedValidator = () =>
   v.object({
@@ -84,15 +90,23 @@ export const appendedValidator = () =>
     senders: v.array(senderValidator()),
     stage: v.optional(stageValidator()),
     invite: v.optional(inviteValidator()),
+    escrows: v.optional(v.array(escrowValidator())),
   });
 /** A join's filing ({@link Invited}): the invite's token, the joining account and its proof. */
 export const joinValidator = () =>
   v.object({ token: v.string(), account: v.string(), proof: v.bytes() });
-/** The invite a join or an escrow read names: its keyring's root and its `Invite`'s digest. */
+/**
+ * The invite a join or an escrow read names: its keyring's root, the audience row it roots, its
+ * `Invite`'s digest, and, to the caller whose join the application's join admitted, `admitted`
+ * and the escrow.
+ */
 export const joinedValidator = () =>
   v.object({
     root: v.string(),
     invite: v.string(),
+    table: v.optional(v.string()),
+    row: v.optional(v.string()),
+    admitted: v.optional(v.boolean()),
     escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
   });
 export const appendValidator = () =>
@@ -373,6 +387,11 @@ export class Keyrings {
     }
     if (run !== undefined && keyed !== run.key)
       throw refused(`a staged run of ${head.root} its call's entries do not key`);
+    if (call.escrows !== undefined && call.escrows.length > 0) {
+      if (!audience || keyed === undefined)
+        throw refused(`escrows beside no \`Key\` of audience ${head.root}`);
+      for (const escrow of call.escrows) await this.#escrow(ctx, head, keyed, escrow);
+    }
     if (keyed !== undefined && call.stage !== undefined && call.stage.key !== keyed)
       throw refused(
         `a staging of ${call.stage.key} beside the \`Key\` of ${keyed} in ${head.root}`,
@@ -470,22 +489,29 @@ export class Keyrings {
   }
 
   /**
-   * {@link Invited}: the escrow of the invite `token` names, answered to the caller whose join it
-   * holds, and only once the application's join admitted it (`escrow_gated`).
+   * {@link Invited}: the invite `token` names, answered to a caller naming its token while it is
+   * open or holds that caller's join: its keyring and audience row, so the joiner reads the log
+   * before it files; and the escrow to the caller whose join it holds only once the application's
+   * join admitted it (`escrow_gated`). A spent, voided, or another's join answers refused.
    */
   async escrow(
     principal: string,
     token: string,
   ): Promise<Infer<ReturnType<typeof joinedValidator>>> {
     const invite = await this.#token(token);
-    if (invite.user !== principal || (invite.state !== "admitted" && invite.state !== "joined"))
-      throw refused(`invite ${token} holds no admitted join of the caller`);
+    const own = invite.user === principal;
+    if (invite.state === "void" || (invite.state !== "open" && !own))
+      throw refused(`invite ${token} is spent, voided or holds another account's join`);
     const head = await this.ctx.db.get("keyrings", invite.keyring);
     if (head === null) throw refused(`no keyring of invite ${token}`);
+    const admitted = own && (invite.state === "admitted" || invite.state === "joined");
     return {
       root: head.root,
       invite: invite.invite,
-      ...(invite.escrow === undefined ? {} : { escrow: invite.escrow }),
+      ...(head.table === undefined ? {} : { table: head.table }),
+      ...(head.row === undefined ? {} : { row: head.row }),
+      ...(admitted ? { admitted } : {}),
+      ...(admitted && invite.escrow !== undefined ? { escrow: invite.escrow } : {}),
     };
   }
 
@@ -565,6 +591,32 @@ export class Keyrings {
       token: registered.token,
       ...(escrow === undefined ? {} : { escrow }),
       state: "open",
+    });
+  }
+
+  /**
+   * {@link Invited}: a `Key`'s escrow of a live invite of this keyring, the generation it keys
+   * wrapped to the invite's recipient; an invite spent or voided keeps none.
+   */
+  async #escrow(
+    ctx: MutationCtx,
+    head: Head,
+    keyed: string,
+    escrow: Infer<ReturnType<typeof escrowValidator>>,
+  ): Promise<void> {
+    if (escrow.key !== keyed)
+      throw refused(`an escrow of ${head.root} other than the generation its call keys`);
+    Keyrings.#decoded(escrow.bytes, readWrap, "an escrow");
+    const invite = await ctx.db
+      .query("invites")
+      .withIndex("by_keyring_and_invite", (q) =>
+        q.eq("keyring", head._id).eq("invite", escrow.invite),
+      )
+      .unique();
+    if (invite === null) throw refused(`an escrow of no invite ${escrow.invite} of ${head.root}`);
+    if (invite.state === "void" || invite.state === "joined") return;
+    await ctx.db.patch("invites", invite._id, {
+      escrow: { key: escrow.key, bytes: escrow.bytes },
     });
   }
 

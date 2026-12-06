@@ -203,7 +203,7 @@ const remove = useMutation(keys.remove);
   the account exists but has not admitted this device. An unlocked device shows `link`, the code
   that adds another device, and `recovery`, the code that starts the account over. The device that
   minted the recovery code shows it until it is typed back. `fingerprint` names the account.
-  `unverified` lists the users whose fingerprints this account has not checked.
+  `unverified` lists the users this device owes an add to under no pin that fits their audience.
 - **`keys.devices`** lists the account's devices: `{ device, name, current }`, `device` its key
   in hex and `name` the label the device gave itself.
 - **`keys.unlock({ value })`** takes any of these texts, and the text decides what it does:
@@ -213,6 +213,8 @@ const remove = useMutation(keys.remove);
   - The shown recovery code, typed back, confirms it has been written down, and `recovery` becomes
     `null`.
   - Another user's fingerprint, read from their device, pins their account.
+  - An invite's text, read from its link's fragment, files this account's join of the audience it
+    names; the call resolves once the deployment keeps the join.
 
   Anything else is refused `EMBEDDED_INVALID_ARGUMENT`, and the message never quotes the value.
   The call resolves once its act ends, the deployment having ordered it; offline it is refused
@@ -220,6 +222,9 @@ const remove = useMutation(keys.remove);
 
 - **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
   slots. The device is then locked under a fresh key.
+- **`keys.invite({ audience, url })`** mints an invite to the audience row `audience` and answers
+  `{ token }` once the deployment orders it. The platform's share carries the link `<url>#<text>`;
+  `url` is the application's absolute URL that takes a join, with no fragment of its own.
 
 A code is 26 letters and digits in four groups (`H2K9QWX-...`). A fingerprint is 40 digits in eight
 groups of five. A QR code carries the same text. Neither a code nor a fingerprint ever reaches
@@ -228,13 +233,18 @@ the deployment.
 **Never log `keys.state`.** It holds the link and recovery codes, and either one opens the account
 on a new device.
 
-**Trusting other users.** A device adds a user to an audience under the account keys the
-deployment's directory first answers for that user, and keeps them: trust on first use. A
-directory that lied at that first answer is caught only by comparing fingerprints. Typing another
-user's fingerprint into `keys.unlock` pins their account, and `keys.state.unverified` lists the
-users this account has added without one. Declare the membership field
-`e.readers(audienceField, { verified: true })` to use a member's keys only once a fingerprint was
-checked.
+**Trusting other users.** Every audience is verified. A device adds a user only under an account
+root it pins under a pin that fits the audience: its own act (its own account, a fingerprint typed
+into `keys.unlock`, or the `Invited` of an invite its account minted), or through a member of the
+audience that added the user. Any other user is a pending add, listed in `keys.state.unverified`,
+until such a pin appears; the application offers an invite for it. `keys.invite({ audience, url })`
+mints an invite to an audience row and answers `{ token }`, which the application keeps in a sealed
+field or a table naming no audience; the link `<url>#<text>` goes to the platform's share, its text
+in the fragment no server receives. The joiner's `keys.unlock` of that text pins the inviter for
+that audience alone and files the join; once the application's own join mutation inserts the
+joiner's membership row, the joiner's device completes the join itself.
+
+An `e.audience(v.id(table))` field names a table's audience without sealing anything.
 
 ## What the deployment still learns
 

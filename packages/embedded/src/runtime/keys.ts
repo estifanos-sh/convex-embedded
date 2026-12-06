@@ -1,6 +1,12 @@
 import { v } from "convex/values";
 
-import type { Approved, Leave, Unlock, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Approved,
+  Invited,
+  Leave,
+  Unlock,
+  Unlocked,
+} from "../../../../docs/spec/sync/keys.yaml";
 import { Op, type Port } from "./context/port";
 
 /** The module id the device's keys are read and moved under, beside `_embedded/keyrings`. */
@@ -20,7 +26,7 @@ const devices = v.array(v.object({ device: v.string(), name: v.string(), current
 /**
  * `_embedded/keys`: the device's own keys as device-only functions the core answers through the
  * port's `keys` operation, which no other module reaches. {@link Unlocked}, {@link Unlock},
- * {@link Approved}, {@link Leave}.
+ * {@link Approved}, {@link Leave}, {@link Invited}.
  */
 export class Keys {
   constructor(private readonly port: Port) {}
@@ -62,6 +68,15 @@ export class Keys {
         returns: v.null(),
         handler: (_: unknown, { device }: { device: string }) =>
           port.sync(Op.keys, { step: "remove", device }),
+      },
+      invite: {
+        kind: "mutation",
+        visibility: "public",
+        placement: "local",
+        args: { audience: v.string(), url: v.string() },
+        returns: v.object({ token: v.string() }),
+        handler: (_: unknown, { audience, url }: { audience: string; url: string }) =>
+          port.sync(Op.keys, { step: "invite", audience, url }),
       },
     };
   }
