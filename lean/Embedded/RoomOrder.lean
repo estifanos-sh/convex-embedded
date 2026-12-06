@@ -1,35 +1,42 @@
-import Embedded.Room
+import Embedded.Register
 
 /-!
-# A room's order offline: Depth′, conviction and whole records
+# A room's order: carried depth, a checked rank, the answer's source and decided-through
 
-The executable model of `docs/spec/sync/peers.yaml` Depth and Forked as revision 3 states them
-(the O10 verdict's Depth′ with O12's conviction). A room frame names its author's previous room
-frame and its frontier, each by `(room author, room turn, digest)`; it states no depth. Its depth
-is derived at every end from the frames it holds: one past the greatest depth of the frames it
-names that the end holds undecided, a frame the end's answer decides counting none. An end takes a
-frame once each frame it names is held or decided, and waits otherwise. Two frames of one author
-at one turn are a fork, which convicts the author: none of its undecided frames places.
+The executable model of `docs/spec/sync/peers.yaml` Ranked, Checked and Placed as revision 4
+states them (`arch/core-verdict.md` §3: repair's core, causal's rank check, a bounded rank).
 
-* **Depth′** (`depth_same`, `depth_bounded`, `named_above`, `named_above_any`): the depth is a function of
-  the answer and the set of frames held, so two ends holding the same agree on every rank; no
-  depth passes the number of frames held, so no member pins another's rank toward any bound; and a
-  frame stands above every undecided frame it names, its author's own previous one among them,
-  at every end.
-* **Members agree** (`fork_agree`, `arrival_agree`, `exchange_agree`, `filter_agree`): two ends
-  holding the same answer and the same frames, an equivocator's both branches among them, render
-  the same value whatever the arrival order, over any answer (`Room.members_agree`).
-* **Conviction** (`detects`, `received_detects`, `convicted_sticky`, `honest_unconvicted`,
-  `convicted_unplaced`, `convicted_excluded`, `placed_unique`, `hello_detects`, `hello_quiet`,
-  `frontier_detects`, `frontier_waits`, `dependent_held`, `head_kept`, `fork_heals`,
-  `today_splits`, `unexchanged_split`).
-* **Liveness** (`admit_takes`, `relay_live`): a reference is a wait, never a refusal, and an end
-  takes every frame an honest relayer streams after what it names, whatever fork it holds.
-* **Whole records** (`record_whole`): the offline view of every field is that field in one serial
-  run of whole records in rank order, plain fields and held ops alike, so no row tears.
+A room frame is one record's room part. Its header names at most two frames (its author's
+previous room frame and the deepest frame its author knew), each by `(author, turn, digest,
+depth)`; its depth is one past the greatest depth it carries, a function of the frame alone. Its
+rank is `(removals, depth, author, turn, op)`, `removals` the audience log's `Remove`s at its
+anchor; a reference to a frame of an earlier removal count carries depth 0, so a `Remove`
+restarts the rank space. Wherever an end holds a named header, the carried depth must be that
+header's: a mismatch, two frames at one turn, a reference to the author's own frame other than its
+previous, or a depth past `B` is a proof that convicts the author. Nothing waits on a reference.
 
-A frame's `id` stands for the 32-byte digest of its signed bytes: collision resistance is the
-assumption that two frames an end holds with one id are one frame (`Inj`).
+The deployment's answer brings, per cell, the content and the key of the record whose write it
+is (its source), and per room author the turn through which its frames are decided. Offline, a
+cell folds the frames this end places (undecided by the answer, unproven, unremoved) sorted by
+rank over the answer: a reset ranked below the cell's source is absorbed, a sum always adds.
+
+* **Agreement** (`agree`, `agree_hold`): two ends holding one answer and one set of frames render
+  one value on every cell, in any arrival order, with any fork among them; the decided set is the
+  answer's, so no end's history enters. No arrival-order hypothesis.
+* **The residual** (`answers_split`): ends holding different answers split where one answer holds
+  a commit order the other never saw, under every render rule.
+* **Rank** (`depth_frame_only`, `named_above`, `knew_above`, `removal_restarts`).
+* **Check** (`lie_convicts`, `malformed_convicts`, `suffix_stays`, `honest_unconvicted`): a carried
+  depth that differs from a held header's, a fork, or a malformed header convicts its author, whose
+  frames from the proof's turn on leave and whose frames below every proof stay (fork-suffix
+  conviction); no honest author is convicted.
+* **Bound** (`honest_bounded`, `checked_depth_bounded`, `capped_window`): an honest frame never
+  passes `B`, a depth past `B` needs an unchecked lie, and what such a lie still buys is stated.
+* **Whole records** (`record_whole`).
+* **No wait** (`arrival_places`, `placed_stays`): a frame places in the commit that takes it,
+  whatever it names, and stays placed until a fact decides it or a proof convicts its author.
+* **Moves** (`epoch_agree`, `departed_unrendered`, `moved_own_wins`).
+* **The probes** of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, re-run.
 -/
 
 set_option linter.unusedSectionVars false
@@ -37,29 +44,186 @@ set_option linter.unusedSectionVars false
 namespace Embedded
 namespace RoomOrder
 
-open Room
-
 variable {V : Type}
 
-/-- A room frame as an end holds it once its signature verified: its room author, its room turn,
-its id, the frames it names (its previous room frame and its frontier, each `(author, turn, id)`),
-the ids its rows wait on to place (a field-log row's frontier, fields/merge.yaml, Ready), and its
-one write to the modelled cell. -/
-structure Frame (V : Type) where
+/-! ## The rank -/
+
+/-- A write's rank: removals at the anchor, depth, room author, room turn, op index. -/
+structure Key where
+  rem : Nat
+  dep : Nat
   author : Nat
-  seq : Nat
-  id : Nat
-  heads : List (Nat × Nat × Nat)
-  deps : List Nat
-  act : Act V
-  src : Nat
+  turn : Nat
+  op : Nat
 deriving DecidableEq, Repr
 
-/-- The deployment's answer as an end last landed it: the cell's committed ops, and the frames it
-decides, through an author's decided-through marker or the switch (`RoomSwitch`). -/
-structure Base (V : Type) where
-  effs : List (Eff V)
-  dec : Nat → Bool
+namespace Key
+
+def lt (a b : Key) : Prop :=
+  a.rem < b.rem ∨ (a.rem = b.rem ∧ (a.dep < b.dep ∨ (a.dep = b.dep ∧ (a.author < b.author ∨
+    (a.author = b.author ∧ (a.turn < b.turn ∨ (a.turn = b.turn ∧ a.op < b.op)))))))
+
+instance : LT Key := ⟨lt⟩
+
+instance (a b : Key) : Decidable (a < b) := by
+  show Decidable (lt a b); unfold lt; infer_instance
+
+theorem lt_irrefl (a : Key) : ¬ a < a := by
+  show ¬ lt a a; unfold lt; omega
+
+theorem lt_trans {a b c : Key} : a < b → b < c → a < c := by
+  show lt a b → lt b c → lt a c; unfold lt; omega
+
+theorem lt_asymm {a b : Key} (h : a < b) : ¬ b < a := fun h' => lt_irrefl a (lt_trans h h')
+
+theorem lt_total (a b : Key) (h : a ≠ b) : a < b ∨ b < a := by
+  cases a; cases b
+  show lt _ _ ∨ lt _ _
+  simp only [ne_eq, Key.mk.injEq] at h
+  simp only [lt]; omega
+
+end Key
+
+/-- One write as it reaches one cell: its rank and what it does there. -/
+structure W (V : Type) where
+  k : Key
+  act : Act V
+deriving DecidableEq, Repr
+
+/-- A cell as an end renders it: its content and its floor, the key of the reset that stands. -/
+structure Cell (V : Type) where
+  content : Content V := .none
+  floor : Option Key := none
+deriving DecidableEq, Repr
+
+/-- A reset applies only above the floor and becomes it; a sum always adds. -/
+def step (s : Cell V) (w : W V) : Cell V :=
+  match w.act with
+  | .reset c =>
+    match s.floor with
+    | some f => if f < w.k then { content := c, floor := some w.k } else s
+    | none => { content := c, floor := some w.k }
+  | .sum d => { s with content := s.content.add d }
+
+/-! ## Sorting by rank -/
+
+def ins (w : W V) : List (W V) → List (W V)
+  | [] => [w]
+  | x :: xs => if w.k < x.k then w :: x :: xs else x :: ins w xs
+
+def wsort : List (W V) → List (W V)
+  | [] => []
+  | w :: ws => ins w (wsort ws)
+
+def Sorted (l : List (W V)) : Prop := l.Pairwise (fun a b => a.k < b.k)
+
+theorem mem_ins {w y : W V} : ∀ {m : List (W V)}, y ∈ ins w m ↔ y = w ∨ y ∈ m
+  | [] => by simp [ins]
+  | x :: xs => by
+    simp only [ins]
+    split
+    · simp
+    · simp only [List.mem_cons, mem_ins]
+      constructor
+      · rintro (h | h | h) <;> simp [h]
+      · rintro (h | h | h) <;> simp [h]
+
+theorem perm_ins (w : W V) : ∀ (m : List (W V)), (ins w m).Perm (w :: m)
+  | [] => List.Perm.refl _
+  | x :: xs => by
+    simp only [ins]
+    split
+    · exact List.Perm.refl _
+    · exact ((perm_ins w xs).cons x).trans (List.Perm.swap w x xs)
+
+theorem perm_wsort : ∀ (l : List (W V)), (wsort l).Perm l
+  | [] => List.Perm.refl _
+  | w :: ws => (perm_ins w _).trans ((perm_wsort ws).cons w)
+
+theorem sorted_ins (w : W V) : ∀ {m : List (W V)}, Sorted m → (∀ y ∈ m, y.k ≠ w.k) →
+    Sorted (ins w m)
+  | [], _, _ => by simp [ins, Sorted]
+  | x :: xs, hs, hd => by
+    simp only [Sorted, List.pairwise_cons] at hs
+    simp only [ins]
+    split
+    · rename_i hwx
+      simp only [Sorted, List.pairwise_cons, List.mem_cons]
+      refine ⟨?_, hs.1, hs.2⟩
+      intro y hy
+      rcases hy with rfl | hy
+      · exact hwx
+      · exact Key.lt_trans hwx (hs.1 y hy)
+    · rename_i hwx
+      have hxw : x.k < w.k := by
+        rcases Key.lt_total w.k x.k (fun e => hd x (by simp) e.symm) with h | h
+        · exact absurd h hwx
+        · exact h
+      simp only [Sorted, List.pairwise_cons]
+      refine ⟨?_, sorted_ins w hs.2 (fun y hy => hd y (by simp [hy]))⟩
+      intro y hy
+      rcases mem_ins.1 hy with rfl | hy
+      · exact hxw
+      · exact hs.1 y hy
+
+/-- Distinct keys: no two writes of a list share a rank. -/
+def Distinct (l : List (W V)) : Prop := l.Pairwise (fun a b => a.k ≠ b.k)
+
+theorem sorted_wsort : ∀ (l : List (W V)), Distinct l → Sorted (wsort l)
+  | [], _ => by simp [wsort, Sorted]
+  | w :: ws, hd => by
+    simp only [Distinct, List.pairwise_cons] at hd
+    exact sorted_ins w (sorted_wsort ws hd.2)
+      (fun y hy => fun e => hd.1 y ((perm_wsort ws).subset hy) e.symm)
+
+theorem eq_of_perm_sorted : ∀ {l1 l2 : List (W V)}, l1.Perm l2 → Sorted l1 → Sorted l2 → l1 = l2
+  | [], _, h, _, _ => h.nil_eq
+  | _ :: _, [], h, _, _ => absurd h.length_eq (by simp)
+  | a :: l1, b :: l2, h, h1, h2 => by
+    simp only [Sorted, List.pairwise_cons] at h1 h2
+    have hab : a = b := Classical.byContradiction fun hne => by
+      have hb : b ∈ a :: l1 := h.symm.subset (by simp)
+      have ha : a ∈ b :: l2 := h.subset (by simp)
+      rcases List.mem_cons.1 hb with hb | hb
+      · exact hne hb.symm
+      rcases List.mem_cons.1 ha with ha | ha
+      · exact hne ha
+      exact Key.lt_asymm (h1.1 b hb) (h2.1 a ha)
+    subst hab
+    rw [eq_of_perm_sorted ((List.perm_cons a).1 h) h1.2 h2.2]
+
+/-- Two lists holding the same writes with distinct ranks sort to one list. -/
+theorem wsort_perm {l1 l2 : List (W V)} (hp : l1.Perm l2) (hd : Distinct l1) :
+    wsort l1 = wsort l2 := by
+  have hd2 : Distinct l2 := hp.pairwise hd (fun h => Ne.symm h)
+  exact eq_of_perm_sorted (((perm_wsort l1).trans hp).trans (perm_wsort l2).symm)
+    (sorted_wsort l1 hd) (sorted_wsort l2 hd2)
+
+/-! ## Frames -/
+
+/-- The bound: an honest end never names a frame at or past it, so honest depth never passes it,
+and a header past it is a proof against its author. -/
+def B : Nat := 2 ^ 62
+
+/-- A reference: the named frame's room author, turn, digest, and the depth the naming frame
+carries for it (0 for a frame of an earlier removal count). -/
+structure Ref where
+  author : Nat
+  turn : Nat
+  id : Nat
+  d : Nat
+deriving DecidableEq, Repr
+
+/-- A room frame as an end holds it once its signature verified: room author, room turn, digest,
+removals at its anchor, its references, and its writes in op order, each a cell and an act. -/
+structure Frame (V : Type) where
+  author : Nat
+  turn : Nat
+  id : Nat
+  rem : Nat
+  refs : List Ref
+  writes : List (Nat × Act V)
+deriving DecidableEq, Repr
 
 def maxL (l : List Nat) : Nat := l.foldl max 0
 
@@ -84,32 +248,98 @@ theorem maxL_le_acc : ∀ (l : List Nat) (a n : Nat), a ≤ n → (∀ x ∈ l, 
 theorem maxL_le {l : List Nat} {n : Nat} (h : ∀ x ∈ l, x ≤ n) : maxL l ≤ n :=
   maxL_le_acc l 0 n (Nat.zero_le _) h
 
-/-- The frame an end holds under an id. -/
-def look (S : List (Frame V)) (i : Nat) : Option (Frame V) := S.find? (fun g => g.id == i)
+theorem maxL_mem_acc : ∀ (l : List Nat) (a : Nat), l.foldl max a = a ∨ l.foldl max a ∈ l
+  | [], _ => Or.inl rfl
+  | x :: xs, a => by
+    simp only [List.foldl]
+    rcases maxL_mem_acc xs (max a x) with h | h
+    · rw [h]
+      rcases Nat.le_total a x with hax | hax
+      · exact Or.inr (by rw [Nat.max_eq_right hax]; simp)
+      · exact Or.inl (Nat.max_eq_left hax)
+    · exact Or.inr (List.mem_cons_of_mem _ h)
 
-/-- Depth′ with `n` steps of naming: a frame the answer decides, or none the end holds, is none;
-a held undecided frame is one past the greatest of the frames it names. -/
-def dep (dec : Nat → Bool) (S : List (Frame V)) : Nat → Nat → Nat
-  | 0, _ => 0
-  | n + 1, i => if dec i then 0 else
-    match look S i with
-    | none => 0
-    | some f => 1 + maxL (f.heads.map fun e => dep dec S n e.2.2)
+theorem maxL_mem (l : List Nat) : maxL l = 0 ∨ maxL l ∈ l := maxL_mem_acc l 0
 
-/-- A frame's depth at an end: as many steps of naming as frames held. -/
-def depth (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) : Nat := dep dec S S.length f.id
+/-- One past the greatest depth the frame carries: a function of the frame alone. -/
+def Frame.depth (f : Frame V) : Nat := 1 + maxL (f.refs.map Ref.d)
 
-/-- The room rank `(depth′, room author, room turn)`. -/
-def Frame.rankIn (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) : Rank :=
-  ⟨depth dec S f, f.author, f.seq⟩
+/-- The rank of the frame's `i`-th write. -/
+def Frame.key (f : Frame V) (i : Nat) : Key := ⟨f.rem, f.depth, f.author, f.turn, i⟩
 
-def Frame.opIn (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) : Room.Op V :=
-  ⟨f.author, Frame.rankIn dec S f, f.act, f.src⟩
+/-- **Depth, frame only.** A frame's depth and rank read its own signed header and nothing else:
+no answer, no decided set, no other frame held. -/
+theorem depth_frame_only (f : Frame V) (i : Nat) :
+    f.depth = 1 + maxL (f.refs.map Ref.d) ∧ f.key i = ⟨f.rem, f.depth, f.author, f.turn, i⟩ :=
+  ⟨rfl, rfl⟩
+
+/-- What a naming frame `f` must carry for `g`: its depth in one removal count, 0 across a
+`Remove` (the rank space restarts). -/
+def carry (f g : Frame V) : Nat := if g.rem = f.rem then g.depth else 0
+
+/-- A reference is true of a header when it names its author, turn and digest and carries what
+`carry` says. -/
+def Ref.true (r : Ref) (f g : Frame V) : Prop :=
+  r.author = g.author ∧ r.turn = g.turn ∧ r.id = g.id ∧ r.d = carry f g
+
+instance (r : Ref) (f g : Frame V) : Decidable (r.true f g) := by unfold Ref.true; infer_instance
+
+/-- The writes a frame makes at a cell, each at its rank. -/
+def ix {α : Type} : List α → Nat → List (Nat × α)
+  | [], _ => []
+  | a :: l, n => (n, a) :: ix l (n + 1)
+
+def Frame.at (c : Nat) (f : Frame V) : List (W V) :=
+  (ix f.writes 0).filterMap fun p => if p.2.1 = c then some ⟨f.key p.1, p.2.2⟩ else none
+
+/-! ## The check: proofs that convict -/
+
+variable [DecidableEq V]
+
+/-- Self-contained: past the bound, more than two references, or a reference to its author's
+own frame other than its previous. -/
+def Frame.malformed (f : Frame V) : Bool :=
+  decide (B < f.depth) || decide (2 < f.refs.length) ||
+    f.refs.any (fun r => r.author == f.author && r.turn + 1 != f.turn)
+
+/-- A proof against `f`'s author at `f`'s turn: `f` is malformed, another frame of its author holds
+its turn (a fork), or it names a held header by digest and carries what that header refutes. -/
+def proof (S : List (Frame V)) (f : Frame V) : Bool :=
+  f.malformed || S.any (fun g => g.author == f.author && g.turn == f.turn && g != f) ||
+    f.refs.any fun r => S.any fun g => r.id == g.id && !decide (r.true f g)
+
+/-- Fork-suffix conviction: author `a`'s frames from turn `t` on leave when a proof stands at or
+below `t`; those below every proof are one copy at every end and stay. -/
+def cut (S : List (Frame V)) (a t : Nat) : Bool :=
+  S.any fun f => f.author == a && decide (f.turn ≤ t) && proof S f
+
+def convicted (S : List (Frame V)) (a : Nat) : Bool := S.any fun f => f.author == a && proof S f
+
+/-! ## The answer and the offline view -/
+
+/-- What an end holds besides frames: the deployment's answer (each cell's content and source
+key, each room author's decided-through turn) and the signed facts it was told (authors' `rejected`
+verdicts by digest, the logs' removed authors). -/
+structure Known (V : Type) where
+  cell : Nat → Cell V
+  thru : Nat → Nat
+  rejected : Nat → Bool
+  removed : Nat → Bool
+
+def Known.decides (k : Known V) (f : Frame V) : Bool :=
+  decide (f.turn < k.thru f.author) || k.rejected f.id || k.removed f.author
+
+/-- The frames an end places: undecided, unproven, unremoved. Nothing waits on a reference. -/
+def placed (k : Known V) (S : List (Frame V)) : List (Frame V) :=
+  S.filter fun f => !k.decides f && !cut S f.author f.turn
+
+def writesAt (c : Nat) (P : List (Frame V)) : List (W V) := P.flatMap (Frame.at c)
+
+/-- The offline view of a cell: placed writes sorted by rank, folded over the answer. -/
+def view (k : Known V) (S : List (Frame V)) (c : Nat) : Cell V :=
+  (wsort (writesAt c (placed k S))).foldl step (k.cell c)
 
 def Same (S T : List (Frame V)) : Prop := ∀ f, f ∈ S ↔ f ∈ T
-
-/-- Collision resistance: two frames held with one id are one frame. -/
-def Inj (S : List (Frame V)) : Prop := ∀ f ∈ S, ∀ g ∈ S, f.id = g.id → f = g
 
 theorem any_same {S T : List (Frame V)} (h : Same S T) (p : Frame V → Bool) :
     S.any p = T.any p := by
@@ -117,688 +347,48 @@ theorem any_same {S T : List (Frame V)} (h : Same S T) (p : Frame V → Bool) :
   simp only [List.any_eq_true]
   exact ⟨fun ⟨x, hx, hp⟩ => ⟨x, (h x).1 hx, hp⟩, fun ⟨x, hx, hp⟩ => ⟨x, (h x).2 hx, hp⟩⟩
 
-theorem look_some {S : List (Frame V)} {i : Nat} {f : Frame V} (h : look S i = some f) :
-    f ∈ S ∧ f.id = i := by
-  have := List.find?_some h
-  exact ⟨List.mem_of_find?_eq_some h, by simpa using this⟩
+theorem proof_same {S T : List (Frame V)} (h : Same S T) (f : Frame V) : proof S f = proof T f := by
+  unfold proof
+  simp only [any_same h]
 
-theorem look_of_mem {S : List (Frame V)} (hj : Inj S) {f : Frame V} (hf : f ∈ S) :
-    look S f.id = some f := by
-  cases hl : look S f.id with
-  | none =>
-    have := List.find?_eq_none.mp hl f hf
-    simp at this
-  | some g =>
-    obtain ⟨hg, hid⟩ := look_some hl
-    rw [hj g hg f hf hid]
-
-theorem look_same {S T : List (Frame V)} (hs : Inj S) (ht : Inj T) (h : Same S T) (i : Nat) :
-    look S i = look T i := by
-  cases hl : look S i with
-  | none =>
-    cases hl' : look T i with
-    | none => rfl
-    | some g =>
-      obtain ⟨hg, rfl⟩ := look_some hl'
-      rw [look_of_mem hs ((h g).2 hg)] at hl
-      cases hl
-  | some f =>
-    obtain ⟨hf, rfl⟩ := look_some hl
-    exact (look_of_mem ht ((h f).1 hf)).symm
-
-theorem dep_same {S T : List (Frame V)} (hs : Inj S) (ht : Inj T) (h : Same S T)
-    (dec : Nat → Bool) : ∀ n i, dep dec S n i = dep dec T n i
-  | 0, _ => rfl
-  | n + 1, i => by
-    simp only [dep, look_same hs ht h i]
-    cases look T i with
-    | none => rfl
-    | some f => simp only [dep_same hs ht h dec n]
-
-/-- **Depth same.** Two ends holding the same frames and the same answer derive every frame's
-depth alike, whatever order they took the frames in: no rank is any end's own word. -/
-theorem depth_same {S T : List (Frame V)} (hs : Inj S) (ht : Inj T) (hn : S.Nodup) (hm : T.Nodup)
-    (h : Same S T) (dec : Nat → Bool) (f : Frame V) : depth dec S f = depth dec T f := by
-  have hp : S.Perm T := (List.perm_ext_iff_of_nodup hn hm).2 h
-  unfold depth
-  rw [hp.length_eq, dep_same hs ht h]
-
-theorem dep_le (dec : Nat → Bool) (S : List (Frame V)) : ∀ n i, dep dec S n i ≤ n
-  | 0, _ => Nat.le_refl _
-  | n + 1, i => by
-    simp only [dep]
-    split
-    · exact Nat.zero_le _
-    · split
-      · exact Nat.zero_le _
-      · rename_i f _
-        have : maxL (f.heads.map fun e => dep dec S n e.2.2) ≤ n := maxL_le (fun x hx => by
-          obtain ⟨e, _, rfl⟩ := List.mem_map.mp hx
-          exact dep_le dec S n _)
-        omega
-
-/-- **Depth bounded.** No depth an end derives passes the number of frames it holds: a member
-that wants another's rank at a bound must send that many signed frames first, and a frame stating
-anything states nothing an end reads. -/
-theorem depth_bounded (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) :
-    depth dec S f ≤ S.length := dep_le dec S _ _
-
-/-! ## Taking a frame: a reference is a wait -/
-
-/-- An end holds what a frame names: the frame itself, or a reference it knows met (`known`): a
-frame its answer decides, or one whose signed header, without its body, a take sent because this
-end's vector shows it decided. A header meets a reference and places nothing; it decides nothing,
-so a body that arrives after it places as any does, and a relayer that sends a header for a frame
-this end needs undecided withholds that body and no more. -/
-def holds (known : Nat → Bool) (S : List (Frame V)) (e : Nat × Nat × Nat) : Bool :=
-  known e.2.2 || S.any fun g => g.author == e.1 && g.seq == e.2.1 && g.id == e.2.2
-
-/-- An end keeps a frame once, by its id. -/
-def recv (S : List (Frame V)) (f : Frame V) : List (Frame V) :=
-  if S.any (fun g => g.id == f.id) then S else S ++ [f]
-
-/-- An end takes a frame once it holds every frame the frame names, and waits otherwise: no
-reference refuses it (peers.yaml, Depth). -/
-def admit (known : Nat → Bool) (S : List (Frame V)) (f : Frame V) : List (Frame V) :=
-  if f.heads.all (holds known S) then recv S f else S
-
-/-- Taken in order: each frame held names only frames decided, held before it, or not held at all
-(met by a header alone). Frames name each other by digest, so the frames an end holds always have
-such an order, whatever order they arrived in (`named_above_any`). -/
-def Taken (dec : Nat → Bool) (S : List (Frame V)) : Prop :=
-  ∀ k (hk : k < S.length), ∀ e ∈ S[k].heads,
-    dec e.2.2 = true ∨ (∃ j, ∃ hj : j < k, S[j].id = e.2.2) ∨ look S e.2.2 = none
-
-/-- Ids held are distinct. -/
-def Ids (S : List (Frame V)) : Prop :=
-  ∀ j k (hj : j < S.length) (hk : k < S.length), S[j].id = S[k].id → j = k
-
-theorem dep_dec (dec : Nat → Bool) (S : List (Frame V)) (i : Nat) (h : dec i = true) :
-    ∀ n, dep dec S n i = 0
-  | 0 => rfl
-  | n + 1 => by simp [dep, h]
-
-theorem dep_none (dec : Nat → Bool) (S : List (Frame V)) (i : Nat) (h : look S i = none) :
-    ∀ n, dep dec S n i = 0
-  | 0 => rfl
-  | n + 1 => by simp only [dep, h]; split <;> rfl
-
-theorem look_at (S : List (Frame V)) (hi : Ids S) (k : Nat) (hk : k < S.length) :
-    look S S[k].id = some S[k] :=
-  List.find?_eq_some_iff_getElem.mpr
-    ⟨by simp, k, hk, rfl, fun j hj => by
-      cases he : (S[j].id == S[k].id) with
-      | false => rfl
-      | true =>
-        have := hi j k (by omega) hk (by simpa using he)
-        omega⟩
-
-theorem stable (dec : Nat → Bool) (S : List (Frame V)) (ht : Taken dec S) (hi : Ids S) :
-    ∀ k (hk : k < S.length) n, k + 1 ≤ n → dep dec S n S[k].id = dep dec S (k + 1) S[k].id := by
-  intro k
-  induction k using Nat.strongRecOn with
-  | ind k ih =>
-    intro hk n hn
-    obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
-    simp only [dep, look_at S hi k hk]
-    split
-    · rfl
-    · congr 2
-      apply List.map_congr_left
-      intro e he
-      rcases ht k hk e he with hd | ⟨j, hj, hje⟩ | hn
-      · rw [dep_dec dec S _ hd, dep_dec dec S _ hd]
-      · rw [← hje]
-        have h1 := ih j hj (by omega) m (by omega)
-        have h2 := ih j hj (by omega) k (by omega)
-        rw [h1, h2]
-      · rw [dep_none dec S _ hn, dep_none dec S _ hn]
-
-/-- **Named above.** At every end, a frame stands above every undecided frame it names: a write
-made after placing another member's outranks it, at every end and in every arrival order
-(`Room.members_agree`), the end having derived both depths from the frames themselves. -/
-theorem named_above (dec : Nat → Bool) (S : List (Frame V)) (ht : Taken dec S) (hi : Ids S)
-    (k : Nat) (hk : k < S.length) (j : Nat) (hj : j < k) (e : Nat × Nat × Nat)
-    (he : e ∈ S[k].heads) (hje : S[j].id = e.2.2) (hdk : dec S[k].id = false) :
-    depth dec S S[j] < depth dec S S[k] := by
-  unfold depth
-  rw [stable dec S ht hi k hk _ (by omega), stable dec S ht hi j (by omega) _ (by omega)]
-  have hk' : dep dec S (k + 1) S[k].id =
-      1 + maxL (S[k].heads.map fun e => dep dec S k e.2.2) := by
-    simp only [dep, look_at S hi k hk, hdk]; rfl
-  rw [hk']
-  have hm : dep dec S k e.2.2 ∈ S[k].heads.map fun e => dep dec S k e.2.2 :=
-    List.mem_map.mpr ⟨e, he, rfl⟩
-  have := le_maxL hm
-  rw [← hje, stable dec S ht hi j (by omega) k (by omega)] at this
-  omega
-
-theorem ids_of {S : List (Frame V)} (hn : S.Nodup) (hj : Inj S) : Ids S := by
-  intro j k hj' hk he
-  have := hj S[j] (List.getElem_mem _) S[k] (List.getElem_mem _) he
-  exact (List.Nodup.getElem_inj hn).mp this
-
-/-- **Named above, any arrival.** An end holding frames in any order stands a frame above every
-undecided frame it names that it holds: the frames have a causal order, digests making a cycle a
-collision, and the depth is the same in every order (`depth_same`). -/
-theorem named_above_any (dec : Nat → Bool) (S T : List (Frame V)) (hs : S.Nodup) (hjs : Inj S)
-    (ht : T.Nodup) (hjt : Inj T) (h : Same S T) (hT : Taken dec T)
-    (f g : Frame V) (hf : f ∈ S) (hg : g ∈ S) (e : Nat × Nat × Nat) (he : e ∈ f.heads)
-    (hge : g.id = e.2.2) (hdf : dec f.id = false) :
-    depth dec S g < depth dec S f := by
-  rw [depth_same hjs hjt hs ht h, depth_same hjs hjt hs ht h]
-  have hi := ids_of ht hjt
-  obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.1 ((h f).1 hf)
-  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 ((h g).1 hg)
-  rcases hT k hk e he with hd | ⟨j', hj', hje⟩ | hn
-  · have h0 : depth dec T T[j] = 0 := by
-      unfold depth; rw [hge]; exact dep_dec dec T _ hd _
-    have h1 : 1 ≤ depth dec T T[k] := by
-      unfold depth
-      obtain ⟨m, hm⟩ : ∃ m, T.length = m + 1 := ⟨T.length - 1, by omega⟩
-      rw [hm]
-      simp only [dep, look_at T hi k hk, hdf]
-      simp
-    omega
-  · have : j' = j := hi j' j (by omega) hj (by rw [hje, hge])
-    subst this
-    exact named_above dec T hT hi k hk j' hj' e he hje hdf
-  · rw [← hge, look_of_mem hjt (List.getElem_mem _)] at hn
-    cases hn
-
-/-! ## Conviction: a filter in front of the rank fold -/
-
-variable [DecidableEq V]
-
-/-- An author is convicted in a set of frames holding two different frames of it at one turn. -/
-def convicted (S : List (Frame V)) (a : Nat) : Bool :=
-  S.any fun f => S.any fun g => f.author == a && g.author == a && f.seq == g.seq && f != g
-
-theorem convicted_iff (S : List (Frame V)) (a : Nat) :
-    convicted S a = true ↔
-      ∃ f ∈ S, ∃ g ∈ S, f.author = a ∧ g.author = a ∧ f.seq = g.seq ∧ f ≠ g := by
-  simp [convicted, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, and_assoc]
-
-/-- A frame places when its author is not convicted and every frame its rows wait on places,
-within `n` steps of waiting. -/
-def okF (S : List (Frame V)) : Nat → Frame V → Bool
-  | 0, _ => false
-  | n + 1, f => !convicted S f.author && f.deps.all (fun d => S.any (fun g => g.id == d && okF S n g))
-
-/-- The frames an end places of those it holds: undecided by its answer, of an author it has not
-convicted, and with every row they wait on placed. -/
-def placed (dec : Nat → Bool) (S : List (Frame V)) : List (Frame V) :=
-  S.filter fun f => !dec f.id && okF S S.length f
-
-/-- The room cell as an end renders it offline: the frames it places, ranked by Depth′, folded in
-the order it holds them over the answer with its floor read as none (`Room.roomBase`). -/
-def view (R : Nat) (B : Base V) (S : List (Frame V)) : Slot V :=
-  fold (((placed B.dec S).map (Frame.opIn B.dec S)).map (Op.inRoom R)) (roomBase (fold B.effs {}))
+theorem cut_same {S T : List (Frame V)} (h : Same S T) (a t : Nat) : cut S a t = cut T a t := by
+  unfold cut
+  simp only [proof_same h, any_same h]
 
 theorem convicted_same {S T : List (Frame V)} (h : Same S T) (a : Nat) :
     convicted S a = convicted T a := by
   unfold convicted
-  rw [any_same h]
-  congr 1
-  funext f
-  rw [any_same h]
+  simp only [proof_same h, any_same h]
 
-theorem okF_same {S T : List (Frame V)} (h : Same S T) (n : Nat) : okF S n = okF T n := by
-  induction n with
-  | zero => funext f; rfl
-  | succ n ih =>
-    funext f
-    simp only [okF, convicted_same h, ih, any_same h]
+theorem cut_of {S : List (Frame V)} {f : Frame V} (hf : f ∈ S) (hp : proof S f = true) {t : Nat}
+    (ht : f.turn ≤ t) : cut S f.author t = true :=
+  List.any_eq_true.2 ⟨f, hf, by simp [hp, ht]⟩
+
+theorem convicted_of {S : List (Frame V)} {f : Frame V} (hf : f ∈ S) (hp : proof S f = true) :
+    convicted S f.author = true :=
+  List.any_eq_true.2 ⟨f, hf, by simp [hp]⟩
+
+theorem fork_proof {S : List (Frame V)} {f g : Frame V} (hg : g ∈ S) (ha : g.author = f.author)
+    (ht : g.turn = f.turn) (hne : g ≠ f) : proof S f = true := by
+  have : S.any (fun g => g.author == f.author && g.turn == f.turn && g != f) = true :=
+    List.any_eq_true.2 ⟨g, hg, by simp [ha, ht, hne]⟩
+  simp [proof, this]
+
+theorem placed_ok {k : Known V} {S : List (Frame V)} {f : Frame V} (hf : f ∈ placed k S) :
+    f ∈ S ∧ k.decides f = false ∧ cut S f.author f.turn = false := by
+  have h := List.mem_filter.1 hf
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1, h.2.1, h.2.2⟩
 
 theorem placed_perm {S T : List (Frame V)} (hs : S.Nodup) (ht : T.Nodup) (h : Same S T)
-    (dec : Nat → Bool) : (placed dec S).Perm (placed dec T) := by
+    (k : Known V) : (placed k S).Perm (placed k T) := by
   have hp : S.Perm T := (List.perm_ext_iff_of_nodup hs ht).2 h
   unfold placed
-  rw [hp.length_eq, okF_same h]
+  have : (fun f : Frame V => !k.decides f && !cut S f.author f.turn) =
+      (fun f => !k.decides f && !cut T f.author f.turn) := by
+    funext f; rw [cut_same h]
+  rw [this]
   exact hp.filter _
-
-theorem mem_of_placed {dec : Nat → Bool} {S : List (Frame V)} {f : Frame V}
-    (hf : f ∈ placed dec S) : f ∈ S :=
-  (List.mem_filter.1 hf).1
-
-theorem placed_ok {dec : Nat → Bool} {S : List (Frame V)} {f : Frame V} (hf : f ∈ placed dec S) :
-    convicted S f.author = false := by
-  have hk := (List.mem_filter.1 hf).2
-  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hk
-  have hk := hk.2
-  cases hn : S.length with
-  | zero => rw [hn] at hk; simp [okF] at hk
-  | succ n =>
-    rw [hn] at hk
-    simp only [okF, Bool.and_eq_true, Bool.not_eq_true'] at hk
-    exact hk.1
-
-/-- Two frames an end places never tie: a tie is one author at one turn, which convicts it. -/
-theorem placed_ranks {dec : Nat → Bool} {S : List (Frame V)} (hs : S.Nodup) :
-    (((placed dec S).map (Frame.opIn dec S)).map Op.peff).Pairwise (fun a b => a.r ≠ b.r) := by
-  rw [List.map_map, List.pairwise_map]
-  have hn : (placed dec S).Nodup := List.Pairwise.filter _ hs
-  apply hn.imp_of_mem
-  intro f g hf hg hne heq
-  simp only [Function.comp, Frame.opIn, Op.peff, Frame.rankIn, Rank.mk.injEq] at heq
-  have hc : convicted S f.author = true :=
-    (convicted_iff _ _).2 ⟨f, mem_of_placed hf, g, mem_of_placed hg, rfl, heq.2.1.symm, heq.2.2, hne⟩
-  rw [placed_ok hf] at hc
-  cases hc
-
-theorem rbs_iff : ∀ (l : List (PEff V)), RBS l ↔ l.Pairwise (fun x e => ¬ (e.r < x.r ∧ x.clash e))
-  | [] => by simp [RBS]
-  | x :: xs => by simp [RBS, List.pairwise_cons, rbs_iff xs]
-
-theorem rbs_placed {dec : Nat → Bool} {S : List (Frame V)}
-    (h : RBS ((S.map (Frame.opIn dec S)).map Op.peff)) :
-    RBS (((placed dec S).map (Frame.opIn dec S)).map Op.peff) := by
-  rw [rbs_iff] at h ⊢
-  exact h.sublist ((List.filter_sublist.map _).map _)
-
-/-- **Fork agree.** Two offline ends holding the same answer and the same frames, an
-equivocator's both branches among them, render the same value whatever order each holds them in,
-over any answer: conviction filters both alike, and Depth′ ranks both alike (`RBS` is the causal
-placement `admit` gives). -/
-theorem fork_agree (R : Nat) (B : Base V) (S T : List (Frame V)) (hs : S.Nodup) (ht : T.Nodup)
-    (hjs : Inj S) (hjt : Inj T) (h : Same S T)
-    (rS : RBS ((S.map (Frame.opIn B.dec S)).map Op.peff))
-    (rT : RBS ((T.map (Frame.opIn B.dec T)).map Op.peff)) :
-    view R B S = view R B T := by
-  have hop : ∀ f, Frame.opIn B.dec S f = Frame.opIn B.dec T f := by
-    intro f
-    simp [Frame.opIn, Frame.rankIn, depth_same hjs hjt hs ht h B.dec f]
-  have hmap : (placed B.dec T).map (Frame.opIn B.dec T) = (placed B.dec T).map (Frame.opIn B.dec S) :=
-    List.map_congr_left (fun f _ => (hop f).symm)
-  unfold view
-  rw [hmap]
-  apply members_agree R B.effs
-  · exact (placed_perm hs ht h B.dec).map _
-  · rw [← hmap]; exact placed_ranks ht
-  · exact rbs_placed rS
-  · rw [← hmap]; exact rbs_placed rT
-
-/-! ## Arrival: an end keeps a frame once -/
-
-def recvF (h : List (Frame V)) (f : Frame V) : List (Frame V) := if f ∈ h then h else h ++ [f]
-
-/-- What an end holds after frames arrive in the order `fs`, each verified and kept once. -/
-def hold (fs : List (Frame V)) : List (Frame V) := fs.foldl recvF []
-
-theorem foldl_spec : ∀ (fs : List (Frame V)) (h : List (Frame V)), h.Nodup →
-    (fs.foldl recvF h).Nodup ∧ ∀ x, x ∈ fs.foldl recvF h ↔ x ∈ h ∨ x ∈ fs
-  | [], h, hn => ⟨hn, fun x => by simp⟩
-  | f :: fs, h, hn => by
-    have hr : (recvF h f).Nodup ∧ ∀ x, x ∈ recvF h f ↔ x ∈ h ∨ x = f := by
-      unfold recvF
-      split
-      · rename_i hf
-        exact ⟨hn, fun x => ⟨Or.inl, fun hx => hx.elim id (fun e => e ▸ hf)⟩⟩
-      · rename_i hf
-        refine ⟨?_, fun x => by simp⟩
-        rw [List.nodup_append]
-        exact ⟨hn, by simp, fun a ha b hb => by
-          simp only [List.mem_singleton] at hb; subst hb; exact fun he => hf (he ▸ ha)⟩
-    obtain ⟨hn'', hm'⟩ := foldl_spec fs (recvF h f) hr.1
-    refine ⟨hn'', fun x => ?_⟩
-    simp only [List.foldl_cons, hm', hr.2, List.mem_cons]
-    constructor
-    · rintro ((hx | hx) | hx)
-      · exact Or.inl hx
-      · exact Or.inr (Or.inl hx)
-      · exact Or.inr (Or.inr hx)
-    · rintro (hx | hx | hx)
-      · exact Or.inl (Or.inl hx)
-      · exact Or.inl (Or.inr hx)
-      · exact Or.inr hx
-
-theorem hold_nodup (fs : List (Frame V)) : (hold fs).Nodup := (foldl_spec fs [] List.nodup_nil).1
-
-theorem mem_hold (fs : List (Frame V)) (x : Frame V) : x ∈ hold fs ↔ x ∈ fs := by
-  have := (foldl_spec fs [] List.nodup_nil).2 x
-  simpa [hold] using this
-
-theorem inj_hold {fs : List (Frame V)} (h : Inj fs) : Inj (hold fs) :=
-  fun f hf g hg => h f ((mem_hold fs f).1 hf) g ((mem_hold fs g).1 hg)
-
-/-- **Arrival agree.** Two ends that received the same frames, in any orders and any number of
-times each, render the same value. -/
-theorem arrival_agree (R : Nat) (B : Base V) (A C : List (Frame V)) (h : ∀ f, f ∈ A ↔ f ∈ C)
-    (hjA : Inj A) (hjC : Inj C)
-    (rA : RBS (((hold A).map (Frame.opIn B.dec (hold A))).map Op.peff))
-    (rC : RBS (((hold C).map (Frame.opIn B.dec (hold C))).map Op.peff)) :
-    view R B (hold A) = view R B (hold C) :=
-  fork_agree R B _ _ (hold_nodup A) (hold_nodup C) (inj_hold hjA) (inj_hold hjC)
-    (fun f => by rw [mem_hold, mem_hold]; exact h f) rA rC
-
-/-- **Exchange agree.** One end received `A` and then another end's `C`; the other received `C`
-and then `A`. Once they have exchanged, they render the same value, whatever the equivocator sent
-each. -/
-theorem exchange_agree (R : Nat) (B : Base V) (A C : List (Frame V)) (hj : Inj (A ++ C))
-    (rAC : RBS (((hold (A ++ C)).map (Frame.opIn B.dec (hold (A ++ C)))).map Op.peff))
-    (rCA : RBS (((hold (C ++ A)).map (Frame.opIn B.dec (hold (C ++ A)))).map Op.peff)) :
-    view R B (hold (A ++ C)) = view R B (hold (C ++ A)) :=
-  arrival_agree R B _ _ (fun f => by simp only [List.mem_append]; exact Or.comm) hj
-    (fun f hf g hg => hj f (by simp only [List.mem_append] at hf ⊢; exact hf.symm)
-      g (by simp only [List.mem_append] at hg ⊢; exact hg.symm)) rAC rCA
-
-/-- **Filter agree.** Whatever an end's placement rule renders from the frames it places, so
-long as it renders a set alike in every order, two ends holding the same frames render alike once
-conviction filters them. -/
-theorem filter_agree {α : Type} (render : List (Frame V) → α)
-    (hr : ∀ A C : List (Frame V), A.Perm C → render A = render C)
-    (dec : Nat → Bool) (S T : List (Frame V)) (hs : S.Nodup) (ht : T.Nodup) (h : Same S T) :
-    render (placed dec S) = render (placed dec T) :=
-  hr _ _ (placed_perm hs ht h dec)
-
-/-! ## Detection, and no false conviction -/
-
-/-- **Detects.** An end holding two different frames of one author at one turn convicts it. -/
-theorem detects {S : List (Frame V)} {x y : Frame V} (hx : x ∈ S) (hy : y ∈ S)
-    (ha : x.author = y.author) (hq : x.seq = y.seq) (hne : x ≠ y) : convicted S x.author = true :=
-  (convicted_iff _ _).2 ⟨x, hx, y, hy, rfl, ha.symm, hq, hne⟩
-
-/-- **Received detects.** An end that receives both branches, in any order and with anything
-between, convicts their author. -/
-theorem received_detects (fs : List (Frame V)) {x y : Frame V} (hx : x ∈ fs) (hy : y ∈ fs)
-    (ha : x.author = y.author) (hq : x.seq = y.seq) (hne : x ≠ y) :
-    convicted (hold fs) x.author = true :=
-  detects ((mem_hold fs x).2 hx) ((mem_hold fs y).2 hy) ha hq hne
-
-/-- **Convicted sticky.** A conviction never lapses as an end takes more frames. -/
-theorem convicted_sticky {S T : List (Frame V)} (hsub : ∀ f ∈ S, f ∈ T) (a : Nat)
-    (h : convicted S a = true) : convicted T a = true := by
-  obtain ⟨f, hf, g, hg, r⟩ := (convicted_iff _ _).1 h
-  exact (convicted_iff _ _).2 ⟨f, hsub f hf, g, hsub g hg, r⟩
-
-/-- An author is honest in what was signed when it signed one frame at each turn. -/
-def Honest (sent : List (Frame V)) (a : Nat) : Prop :=
-  ∀ f ∈ sent, ∀ g ∈ sent, f.author = a → g.author = a → f.seq = g.seq → f = g
-
-/-- **Honest unconvicted.** An end holds only frames their authors signed (`Room.forge_needs_key`),
-so an honest author is convicted nowhere, whatever the other members send. A store's cut takes
-back no room frame sent, since one is sent only once its commit is durable, so a power cut makes
-no fork. -/
-theorem honest_unconvicted (sent S : List (Frame V)) (a : Nat) (hsub : ∀ f ∈ S, f ∈ sent)
-    (hon : Honest sent a) : convicted S a = false := by
-  cases hc : convicted S a with
-  | false => rfl
-  | true =>
-    obtain ⟨f, hf, g, hg, hfa, hga, hq, hne⟩ := (convicted_iff _ _).1 hc
-    exact absurd (hon f (hsub f hf) g (hsub g hg) hfa hga hq) hne
-
-/-- **Convicted unplaced.** No frame of a convicted author places: neither branch, nor anything
-before or after the fork that is still undecided. -/
-theorem convicted_unplaced {dec : Nat → Bool} {S : List (Frame V)} {f : Frame V}
-    (hc : convicted S f.author = true) : f ∉ placed dec S := fun hf => by
-  rw [placed_ok hf] at hc; cases hc
-
-/-- A room's members as an end reads them: the devices its verified logs name, less every device
-a fork it holds convicts. -/
-def members (logs : List Nat) (S : List (Frame V)) : List Nat := logs.filter (fun d => !convicted S d)
-
-/-- **Convicted excluded.** A convicted device is no member at an end holding its fork, with no
-deployment and no log entry, and two ends holding the same frames read the same members. -/
-theorem convicted_excluded (logs : List Nat) (S T : List (Frame V)) (d : Nat)
-    (hc : convicted S d = true) (h : Same S T) :
-    d ∉ members logs S ∧ members logs S = members logs T := by
-  refine ⟨fun hd => ?_, ?_⟩
-  · have := (List.mem_filter.1 hd).2
-    rw [hc] at this; cases this
-  · unfold members
-    congr 1
-    funext x
-    rw [convicted_same h]
-
-/-- Under any placement rule the frames placed hold one frame an author and turn at most. -/
-theorem placed_unique {dec : Nat → Bool} {S : List (Frame V)} {f g : Frame V}
-    (hf : f ∈ placed dec S) (hg : g ∈ placed dec S)
-    (ha : f.author = g.author) (hq : f.seq = g.seq) : f = g := by
-  by_cases hne : f = g
-  · exact hne
-  · have hc := detects (mem_of_placed hf) (mem_of_placed hg) ha hq hne
-    rw [placed_ok hf] at hc
-    cases hc
-
-/-! ## Hello: one chain compared at the shorter turn finds the fork -/
-
-/-- The chain of a branch (an author's bodies in turn order) through turn `t`: a 32-byte digest,
-collision resistant, modelled as the prefix it digests. -/
-def chain (b : List Nat) (t : Nat) : List Nat := b.take (t + 1)
-
-/-- The header an author signs at turn `t`: the turn, the chain before it and the body. -/
-def hdr (b : List Nat) (t : Nat) : Nat × List Nat × Option Nat := (t, b.take t, b[t]?)
-
-theorem take_min_prefix (a b : List Nat)
-    (h : a.take (min a.length b.length) = b.take (min a.length b.length)) :
-    a <+: b ∨ b <+: a := by
-  by_cases hl : a.length ≤ b.length
-  · left
-    rw [Nat.min_eq_left hl, List.take_length] at h
-    rw [List.prefix_iff_eq_take]
-    exact h
-  · right
-    rw [Nat.min_eq_right (by omega), List.take_length] at h
-    rw [List.prefix_iff_eq_take]
-    exact h.symm
-
-/-- **Hello detects.** Two ends whose branches of an author are not one a prefix of the other
-compare the author's chain at the shorter end's turn and find it differs, and the two headers
-signed at that turn differ: one message carries the proof. -/
-theorem hello_detects (a b : List Nat) (ha : a ≠ []) (hb : b ≠ [])
-    (hn : ¬ (a <+: b ∨ b <+: a)) :
-    chain a (min a.length b.length - 1) ≠ chain b (min a.length b.length - 1) ∧
-      hdr a (min a.length b.length - 1) ≠ hdr b (min a.length b.length - 1) := by
-  have hpa : 0 < a.length := List.length_pos_iff.2 ha
-  have hpb : 0 < b.length := List.length_pos_iff.2 hb
-  have hm : min a.length b.length - 1 + 1 = min a.length b.length := by omega
-  refine ⟨fun hc => hn (take_min_prefix a b ?_), fun hh => hn (take_min_prefix a b ?_)⟩
-  · unfold chain at hc; rw [hm] at hc; exact hc
-  · simp only [hdr, Prod.mk.injEq] at hh
-    rw [← hm, List.take_add_one, List.take_add_one, hh.2.1, hh.2.2]
-
-/-- **Hello quiet.** Ends whose branches are one a prefix of the other compare equal chains: an
-end behind is never taken for a fork. -/
-theorem hello_quiet (a b : List Nat) (hp : a <+: b ∨ b <+: a) (t : Nat)
-    (ht : t + 1 ≤ min a.length b.length) : chain a t = chain b t := by
-  unfold chain
-  rcases hp with ⟨c, rfl⟩ | ⟨c, rfl⟩
-  · rw [List.take_append_of_le_length (by omega)]
-  · rw [List.take_append_of_le_length (by omega)]
-
-/-! ## Frontier: a frame commits to the branch its author placed -/
-
-/-- **Frontier detects.** An end holding `x` that takes a frame whose frontier names another
-undecided frame of `x`'s author at `x`'s turn holds both branches, so it convicts: a relayer, the
-equivocator itself among them, cannot carry a frame between two ends without the branch the
-frame's author placed. -/
-theorem frontier_detects {dec : Nat → Bool} {S : List (Frame V)} {x f : Frame V} (hx : x ∈ S)
-    (c : Nat) (hc : x.id ≠ c) (hdc : dec c = false) (hh : (x.author, x.seq, c) ∈ f.heads)
-    (ht : f.heads.all (holds dec S) = true) : convicted S x.author = true := by
-  have hg := List.all_eq_true.1 ht _ hh
-  simp only [holds, hdc, Bool.false_or, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hg
-  obtain ⟨g, hg, ⟨hga, hgs⟩, hgi⟩ := hg
-  exact detects hx hg hga.symm hgs.symm (fun he => hc (he ▸ hgi))
-
-/-- **Frontier waits.** A frame naming a frame the end neither holds nor finds decided is not
-taken: an equivocator that withholds its other branch withholds the frame that names it too. -/
-theorem frontier_waits (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) (e : Nat × Nat × Nat)
-    (he : e ∈ f.heads) (hl : holds dec S e = false) : admit dec S f = S := by
-  unfold admit
-  have : f.heads.all (holds dec S) = false := by
-    rw [Bool.eq_false_iff]
-    intro ha
-    rw [List.all_eq_true.1 ha e he] at hl
-    cases hl
-  simp [this]
-
-/-! ## Liveness: a reference is a wait, never a refusal -/
-
-theorem holds_mono {dec : Nat → Bool} {A B : List (Frame V)} (hs : ∀ g ∈ A, g ∈ B)
-    (e : Nat × Nat × Nat) (h : holds dec A e = true) : holds dec B e = true := by
-  simp only [holds, Bool.or_eq_true, List.any_eq_true] at h ⊢
-  rcases h with h | ⟨g, hg, hp⟩
-  · exact Or.inl h
-  · exact Or.inr ⟨g, hs g hg, hp⟩
-
-/-- A frame keeps its place once, by its id; with ids collision resistant, a frame whose id an
-end holds is that frame. -/
-theorem recv_mem (S : List (Frame V)) (f : Frame V) (hj : ∀ g ∈ S, g.id = f.id → g = f) :
-    f ∈ recv S f ∧ ∀ g ∈ S, g ∈ recv S f := by
-  unfold recv
-  split
-  · rename_i hany
-    obtain ⟨g, hg, hid⟩ := List.any_eq_true.1 hany
-    have := hj g hg (by simpa using hid)
-    subst this
-    exact ⟨hg, fun _ h => h⟩
-  · exact ⟨by simp, fun g hg => by simp [hg]⟩
-
-/-- **Admit takes.** A frame whose references the end holds is taken, whatever else the end
-holds: the other branch of a fork it names, or a fork of its own author, refuses nothing. -/
-theorem admit_takes (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V)
-    (h : f.heads.all (holds dec S) = true) (hj : ∀ g ∈ S, g.id = f.id → g = f) :
-    f ∈ admit dec S f ∧ ∀ g ∈ S, g ∈ admit dec S f := by
-  unfold admit
-  simp only [h, ite_true]
-  exact recv_mem S f hj
-
-/-- A stream an honest relayer sends: each frame after every frame it names that the far end may
-lack, a decided one as its signed header (`S` is what the far end held as the stream began). -/
-def Ordered (dec : Nat → Bool) (S : List (Frame V)) : List (Frame V) → Prop
-  | [] => True
-  | f :: fs => f.heads.all (holds dec S) = true ∧ Ordered dec (f :: S) fs
-
-theorem ordered_mono {dec : Nat → Bool} : ∀ (fs : List (Frame V)) (A B : List (Frame V)),
-    (∀ g ∈ A, g ∈ B) → Ordered dec A fs → Ordered dec B fs
-  | [], _, _, _, _ => trivial
-  | f :: fs, A, B, hs, ⟨hf, ho⟩ => by
-    refine ⟨List.all_eq_true.2 fun e he => holds_mono hs e (List.all_eq_true.1 hf e he), ?_⟩
-    exact ordered_mono fs (f :: A) (f :: B)
-      (fun g hg => by
-        rcases List.mem_cons.1 hg with rfl | hg
-        · exact List.mem_cons_self
-        · exact List.mem_cons_of_mem _ (hs g hg)) ho
-
-/-- **Relay live.** An end that receives an honest relayer's ordered stream takes every frame of
-it, whatever it held before, the other branch of any fork among them: so a frame an honest author
-sends is taken at every end a path of honest relayers reaches, each relaying it after what it
-names (peers.yaml, Depth, Forked). -/
-theorem relay_live (dec : Nat → Bool) : ∀ (fs : List (Frame V)) (S : List (Frame V)),
-    Ordered dec S fs → Inj (S ++ fs) →
-    (∀ g ∈ S, g ∈ fs.foldl (admit dec) S) ∧ ∀ f ∈ fs, f ∈ fs.foldl (admit dec) S
-  | [], S, _, _ => ⟨fun g hg => hg, fun f hf => by simp at hf⟩
-  | f :: fs, S, ⟨hf, ho⟩, hj => by
-    have hjf : ∀ g ∈ S, g.id = f.id → g = f := fun g hg he =>
-      hj g (List.mem_append_left _ hg) f (by simp) he
-    obtain ⟨hin, hkeep⟩ := admit_takes dec S f hf hjf
-    have ho' : Ordered dec (admit dec S f) fs :=
-      ordered_mono fs (f :: S) (admit dec S f)
-        (fun g hg => by
-          rcases List.mem_cons.1 hg with rfl | hg
-          · exact hin
-          · exact hkeep g hg) ho
-    have hsub : ∀ g ∈ admit dec S f, g ∈ S ∨ g = f := by
-      intro g hg
-      unfold admit recv at hg
-      by_cases h1 : f.heads.all (holds dec S) = true
-      · simp only [h1, ite_true] at hg
-        by_cases h2 : (S.any fun g => g.id == f.id) = true
-        · simp only [h2, ite_true] at hg; exact Or.inl hg
-        · simp only [h2] at hg
-          simp only [Bool.false_eq_true, ite_false, List.mem_append, List.mem_singleton] at hg
-          exact hg
-      · simp only [h1, Bool.false_eq_true, ite_false] at hg; exact Or.inl hg
-    have hj' : Inj (admit dec S f ++ fs) := by
-      intro x hx y hy
-      apply hj
-      · rcases List.mem_append.1 hx with hx | hx
-        · rcases hsub x hx with hx | rfl
-          · exact List.mem_append_left _ hx
-          · simp
-        · simp [hx]
-      · rcases List.mem_append.1 hy with hy | hy
-        · rcases hsub y hy with hy | rfl
-          · exact List.mem_append_left _ hy
-          · simp
-        · simp [hy]
-    obtain ⟨hk, ht⟩ := relay_live dec fs (admit dec S f) ho' hj'
-    refine ⟨fun g hg => hk g (hkeep g hg), fun g hg => ?_⟩
-    rcases List.mem_cons.1 hg with rfl | hg
-    · exact hk g hin
-    · exact ht g hg
-
-/-! ## Today, the cure, and the limits -/
-
-/-- Revision 2's rule: an end takes the first frame it sees at an author's turn and drops a
-second. -/
-def recvFirst (h : List (Frame V)) (f : Frame V) : List (Frame V) :=
-  if h.any (fun g => g.author == f.author && g.seq == f.seq) then h else h ++ [f]
-
-def viewToday (R : Nat) (B : Base V) (fs : List (Frame V)) : Slot V :=
-  let S := fs.foldl recvFirst []
-  fold ((S.map (Frame.opIn B.dec S)).map (Op.inRoom R)) (roomBase (fold B.effs {}))
-
-def b0 : Base Nat := ⟨[], fun _ => false⟩
-
-/-- The equivocator `9` signs `x` and `x'` at its turn 0; an honest member `1` writes `w`. -/
-def x : Frame Nat := ⟨9, 0, 100, [], [], .reset (.val 1), 1⟩
-def x' : Frame Nat := ⟨9, 0, 101, [], [], .reset (.val 2), 2⟩
-def w : Frame Nat := ⟨1, 0, 200, [], [], .reset (.val 3), 3⟩
-
-/-- **Today splits.** Two ends that each received both branches, in two orders, render different
-values under revision 2's first-taken rule. -/
-theorem today_splits : viewToday 7 b0 [x, w, x'] ≠ viewToday 7 b0 [x', w, x] := by decide
-
-/-- **Fork heals.** Under conviction the same two ends render one value, the honest member's, and
-neither branch. -/
-theorem fork_heals :
-    view 7 b0 (hold [x, w, x']) = view 7 b0 (hold [x', w, x]) ∧
-      (view 7 b0 (hold [x', w, x])).content = .val 3 := by
-  decide
-
-/-- **Unexchanged split.** Two ends that each hold one branch and never exchanged a frame that
-names the other render different values: no rule run at an end can decide from what never
-reached it. -/
-theorem unexchanged_split : view 7 b0 (hold [x, w]) ≠ view 7 b0 (hold [x', w]) := by decide
-
-/-- A frame of the honest member `2` whose rows wait on `x`'s (a field-log row naming `x`'s). -/
-def d : Frame Nat := ⟨2, 0, 300, [(9, 0, 100)], [100], .reset (.val 4), 4⟩
-
-/-- A frame of member `2` that names `x` in its frontier alone, its rows waiting on nothing. -/
-def k : Frame Nat := ⟨2, 0, 301, [(9, 0, 100)], [], .reset (.val 5), 5⟩
-
-/-- **Dependent held.** A frame whose rows wait on a convicted author's is held out, at every end
-alike, until the deployment answers it; before the conviction it places. -/
-theorem dependent_held : d ∈ placed b0.dec (hold [x, d]) ∧ d ∉ placed b0.dec (hold [x, d, x']) := by
-  decide
-
-/-- **Head kept.** A frame that names a convicted author's frame in its frontier only still
-places, above it by Depth′, and the conviction moves no honest rank. -/
-theorem head_kept : k ∈ placed b0.dec (hold [x, k, x']) ∧
-    (view 7 b0 (hold [x, k, x'])).content = .val 5 ∧
-    depth b0.dec (hold [x, k, x']) x < depth b0.dec (hold [x, k, x']) k := by
-  decide
-
-/-- A frame that names a frame the answer decides counts it as none: Bob's write over Ana's
-decided one ranks at depth 1, needing nothing of her history. -/
-theorem decided_none :
-    depth (fun i => i == 100) (hold [k]) k = 1 ∧ admit (fun i => i == 100) [] k = [k] := by
-  decide
-
-/-! ## Whole records -/
-
-/-- A record as a room places it offline: its rank key (its frame's `(depth′, room author, room
-turn)` under any injective lexicographic encoding) and its writes in op order, each a field and an
-act: plain fields and held ops alike (peers.yaml, Placed, as revision 3 amends it). -/
-structure Rec (V : Type) where
-  key : Nat
-  ops : List (Nat × Act V)
-  src : Nat
-
-def ix {α : Type} : List α → Nat → List (Nat × α)
-  | [], _ => []
-  | a :: l, n => (n, a) :: ix l (n + 1)
 
 theorem ix_ge {α : Type} : ∀ (l : List α) (n : Nat), ∀ p ∈ ix l n, n ≤ p.1
   | [], _, p, h => by simp [ix] at h
@@ -808,54 +398,668 @@ theorem ix_ge {α : Type} : ∀ (l : List α) (n : Nat), ∀ p ∈ ix l n, n ≤
     · exact Nat.le_refl _
     · exact Nat.le_of_succ_le (ix_ge l (n + 1) p h)
 
-theorem ix_sorted {α : Type} : ∀ (l : List α) (n : Nat), (ix l n).Pairwise (fun p q => p.1 < q.1)
+theorem ix_nodup {α : Type} : ∀ (l : List α) (n : Nat), (ix l n).Pairwise (fun p q => p.1 ≠ q.1)
   | [], _ => List.Pairwise.nil
   | a :: l, n => by
     simp only [ix, List.pairwise_cons]
-    exact ⟨fun p hp => ix_ge l (n + 1) p hp, ix_sorted l (n + 1)⟩
+    exact ⟨fun p hp => by have := ix_ge l (n + 1) p hp; omega, ix_nodup l (n + 1)⟩
 
-/-- A record's ops at one field, ranked `(key, op index)`. -/
-def Rec.at (c : Nat) (r : Rec V) : List (PEff V) :=
-  (ix r.ops 0).filterMap fun p => if p.2.1 = c then some ⟨⟨r.key, 0, p.1⟩, p.2.2, r.src⟩ else none
+theorem mem_at {c : Nat} {f : Frame V} {w : W V} (h : w ∈ f.at c) :
+    ∃ i, w.k = f.key i ∧ ∃ a, (i, (c, a)) ∈ ix f.writes 0 ∧ w.act = a := by
+  simp only [Frame.at, List.mem_filterMap] at h
+  obtain ⟨p, hp, he⟩ := h
+  split at he
+  · cases he
+    rename_i hc
+    exact ⟨p.1, rfl, p.2.2, by rw [← hc]; exact hp, rfl⟩
+  · cases he
 
-theorem at_key {c : Nat} {r : Rec V} {e : PEff V} (h : e ∈ r.at c) : e.r.L = r.key := by
-  simp only [Rec.at, List.mem_filterMap] at h
-  obtain ⟨p, _, hp⟩ := h
-  split at hp
-  · cases hp; rfl
-  · cases hp
-
-theorem at_sorted (c : Nat) (r : Rec V) : (r.at c).Pairwise (fun a b => a.r < b.r) := by
-  unfold Rec.at
+theorem at_distinct (c : Nat) (f : Frame V) : Distinct (f.at c) := by
+  unfold Frame.at Distinct
   rw [List.pairwise_filterMap]
-  apply (ix_sorted r.ops 0).imp
+  apply (ix_nodup f.writes 0).imp
   intro p q hpq a ha b hb
   split at ha
   · split at hb
     · simp only [Option.some.injEq] at ha hb
       subst ha hb
-      exact Or.inr ⟨rfl, Or.inr ⟨rfl, hpq⟩⟩
+      simp [Frame.key, hpq]
     · cases hb
   · cases ha
 
-/-- **Record whole.** Records whose keys rise in a list `recs` (the rank order Depth′ gives,
-`placed_ranks` making it total), placed at a field in any arrival order that keeps a reset after
-every sum below it, render that field as the serial run of the whole records in rank order does:
-every field of a row is one serial run's, so a record shows in every field it wrote or in none
-(review S4: no `{review, ana}`). -/
-theorem record_whole (R : Nat) (s : Slot V) (recs : List (Rec V))
-    (hk : recs.Pairwise (fun a b => a.key < b.key)) (c : Nat) (A : List (PEff V))
-    (hp : A.Perm (recs.flatMap (Rec.at c))) (hA : RBS A) :
-    fold (effs (roomTag R) A) (roomBase s) =
-      fold (effs (roomTag R) (recs.flatMap (Rec.at c))) (roomBase s) := by
-  have hs : (recs.flatMap (Rec.at c)).Pairwise (fun a b => a.r < b.r) := by
-    rw [List.pairwise_flatMap]
-    refine ⟨fun r _ => at_sorted c r, hk.imp fun {a b} hab x hx y hy => ?_⟩
-    exact Or.inl (by rw [at_key hx, at_key hy]; exact hab)
-  have hd : A.Pairwise (fun a b => a.r ≠ b.r) :=
-    hp.symm.pairwise (hs.imp fun h => Rank.lt_irrefl _ ∘ fun e => e ▸ h) (fun h => Ne.symm h)
-  rw [rank_order (roomTag R) _ (roomBase_mine _ _) A hA]
-  rw [eq_of_perm_sorted ((perm_rsort A).trans hp) (strict_rsort A hd) hs]
+/-- Two placed frames' writes never tie: a tie is one author at one turn, which convicts it. -/
+theorem placed_distinct {k : Known V} {S : List (Frame V)} (hs : S.Nodup) (c : Nat) :
+    Distinct (writesAt c (placed k S)) := by
+  unfold writesAt Distinct
+  rw [List.pairwise_flatMap]
+  have hn : (placed k S).Nodup := List.Pairwise.filter _ hs
+  refine ⟨fun f _ => at_distinct c f, ?_⟩
+  apply hn.imp_of_mem
+  intro f g hf hg hne x hx y hy heq
+  obtain ⟨i, hxi, -⟩ := mem_at hx
+  obtain ⟨j, hyj, -⟩ := mem_at hy
+  rw [hxi, hyj] at heq
+  simp only [Frame.key, Key.mk.injEq] at heq
+  have hc := cut_of (placed_ok hf).1
+    (fork_proof (placed_ok hg).1 heq.2.2.1.symm heq.2.2.2.1.symm (Ne.symm hne)) (Nat.le_refl _)
+  have := (placed_ok hf).2.2
+  rw [hc] at this
+  cases this
+
+/-- **Agree.** Two ends holding one answer and one set of frames, an equivocator's branches among
+them, render one value on every cell, whatever order the frames arrived in. The decided set is the
+answer's and the signed facts', so neither end's landing or arrival history enters, and the fold is
+sorted, so no arrival-order hypothesis is needed, sums and resets alike. -/
+theorem agree (k : Known V) (S T : List (Frame V)) (hs : S.Nodup) (ht : T.Nodup)
+    (h : Same S T) (c : Nat) : view k S c = view k T c := by
+  unfold view writesAt
+  rw [wsort_perm ((placed_perm hs ht h k).flatMap_right (Frame.at c)) (placed_distinct hs c)]
+
+/-- What an end holds after frames arrive in a given order, each held once. -/
+def hold (fs : List (Frame V)) : List (Frame V) :=
+  fs.foldl (fun h f => if f ∈ h then h else h ++ [f]) []
+
+theorem hold_spec : ∀ (fs : List (Frame V)) (h : List (Frame V)), h.Nodup →
+    (fs.foldl (fun h f => if f ∈ h then h else h ++ [f]) h).Nodup ∧
+      ∀ x, x ∈ fs.foldl (fun h f => if f ∈ h then h else h ++ [f]) h ↔ x ∈ h ∨ x ∈ fs
+  | [], h, hn => ⟨hn, fun x => by simp⟩
+  | f :: fs, h, hn => by
+    simp only [List.foldl_cons]
+    by_cases hf : f ∈ h
+    · simp only [hf, ite_true]
+      obtain ⟨h1, h2⟩ := hold_spec fs h hn
+      refine ⟨h1, fun x => ?_⟩
+      rw [h2]
+      constructor
+      · rintro (hx | hx)
+        · exact Or.inl hx
+        · exact Or.inr (List.mem_cons_of_mem _ hx)
+      · rintro (hx | hx)
+        · exact Or.inl hx
+        · rcases List.mem_cons.1 hx with rfl | hx
+          · exact Or.inl hf
+          · exact Or.inr hx
+    · simp only [hf, ite_false]
+      have hn' : (h ++ [f]).Nodup :=
+        List.nodup_append.2 ⟨hn, by simp, fun a ha b hb => by
+          simp only [List.mem_singleton] at hb; subst hb; exact fun e => hf (e ▸ ha)⟩
+      obtain ⟨h1, h2⟩ := hold_spec fs (h ++ [f]) hn'
+      refine ⟨h1, fun x => ?_⟩
+      rw [h2]
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
+      constructor
+      · rintro ((hx | hx) | hx)
+        · exact Or.inl hx
+        · exact Or.inr (Or.inl hx)
+        · exact Or.inr (Or.inr hx)
+      · rintro (hx | hx | hx)
+        · exact Or.inl (Or.inl hx)
+        · exact Or.inl (Or.inr hx)
+        · exact Or.inr hx
+
+/-- **Agree, any arrival.** Two ends that received the same frames, in any two orders and with
+any repeats, render one value on every cell. -/
+theorem agree_hold (k : Known V) (A C : List (Frame V)) (h : ∀ f, f ∈ A ↔ f ∈ C) (c : Nat) :
+    view k (hold A) c = view k (hold C) c := by
+  obtain ⟨hA, mA⟩ := hold_spec A [] List.nodup_nil
+  obtain ⟨hC, mC⟩ := hold_spec C [] List.nodup_nil
+  apply agree k _ _ hA hC
+  intro f
+  rw [mA, mC]
+  simp [h f]
+
+/-! ## The residual: different answers -/
+
+/-- **Holds the answer.** An end whose answer decides every frame it holds renders the answer. -/
+theorem holds_answer (k : Known V) (S : List (Frame V)) (h : ∀ f ∈ S, k.decides f = true)
+    (c : Nat) : view k S c = k.cell c := by
+  have : placed k S = [] := by
+    unfold placed
+    rw [List.filter_eq_nil_iff]
+    intro f hf
+    simp [h f hf]
+  simp [view, this, writesAt, wsort]
+
+/-- No answer: nothing decided, nothing landed. -/
+def none0 : Known Nat := ⟨fun _ => {}, fun _ => 0, fun _ => false, fun _ => false⟩
+
+def c9 : Frame Nat := ⟨9, 0, 40, 0, [], [(0, .reset (.val 1))]⟩
+def c2 : Frame Nat := ⟨7, 0, 50, 0, [], [(0, .reset (.val 2))]⟩
+
+/-- World 1: the deployment committed `c9`, then `c2`; both authors decided through turn 0. -/
+def w1 : Known Nat :=
+  ⟨fun _ => ⟨.val 2, some (c2.key 0)⟩, fun a => if a == 9 || a == 7 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+/-- World 2: the deployment committed `c2`, then `c9`. -/
+def w2 : Known Nat :=
+  ⟨fun _ => ⟨.val 1, some (c9.key 0)⟩, fun a => if a == 9 || a == 7 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+
+/-- **Answers split.** A holds the answer, B none; both hold `c9` and `c2`, concurrent. A renders
+the answer (`holds_answer`), which differs between the two commit orders. B's input is the same in
+both worlds, so whatever rule B renders by, it differs from A in one of them: under design A,
+agreement across different answers is impossible, not a defect of the rank. -/
+theorem answers_split (renderB : List (Frame Nat) → Content Nat) :
+    (view w1 [c9, c2] 0).content ≠ renderB [c9, c2] ∨
+      (view w2 [c9, c2] 0).content ≠ renderB [c9, c2] := by
+  have h1 : (view w1 [c9, c2] 0).content = .val 2 := by
+    rw [holds_answer w1 _ (by decide)]; rfl
+  have h2 : (view w2 [c9, c2] 0).content = .val 1 := by
+    rw [holds_answer w2 _ (by decide)]; rfl
+  rw [h1, h2]
+  by_cases hb : renderB [c9, c2] = .val 2
+  · right; rw [hb]; decide
+  · left; exact fun e => hb e.symm
+
+/-! ## Rank: what a reference buys -/
+
+theorem key_lt_of_prefix {f g : Frame V} (i j : Nat)
+    (h : g.rem < f.rem ∨ (g.rem = f.rem ∧ g.depth < f.depth)) : g.key i < f.key j := by
+  show Key.lt _ _
+  simp only [Key.lt, Frame.key]
+  omega
+
+theorem named_deeper (f g : Frame V) (r : Ref) (hr : r ∈ f.refs) (ht : r.true f g)
+    (he : g.rem = f.rem) : g.depth < f.depth := by
+  have h1 : r.d ≤ maxL (f.refs.map Ref.d) := le_maxL (List.mem_map.mpr ⟨r, hr, rfl⟩)
+  have h2 := ht.2.2.2
+  simp only [carry, he, ite_true] at h2
+  have hf : f.depth = 1 + maxL (f.refs.map Ref.d) := rfl
+  omega
+
+/-- **Named above.** A frame stands above every frame it truly names, at every end and in every
+arrival order: in one removal count by depth, across a `Remove` by the count. A frame's anchor is
+past the anchor of every frame its author placed (peers.yaml, Room), so `g.rem ≤ f.rem`. -/
+theorem named_above (f g : Frame V) (r : Ref) (hr : r ∈ f.refs) (ht : r.true f g)
+    (hrem : g.rem ≤ f.rem) (i j : Nat) : g.key i < f.key j := by
+  apply key_lt_of_prefix
+  by_cases he : g.rem = f.rem
+  · exact Or.inr ⟨he, named_deeper f g r hr ht he⟩
+  · left; omega
+
+/-- **Knew above.** An honest author names, as its top, the deepest frame of its removal count it
+knew (placed, its own, or an answer's source): its write outranks every frame it knew, so a write
+made after another's never ranks below it. -/
+theorem knew_above (f top : Frame V) (knew : List (Frame V)) (r : Ref) (hr : r ∈ f.refs)
+    (ht : r.true f top) (htop : top.rem = f.rem)
+    (hdeep : ∀ g ∈ knew, g.rem < f.rem ∨ (g.rem = f.rem ∧ g.depth ≤ top.depth)) :
+    ∀ g ∈ knew, ∀ i j, g.key i < f.key j := by
+  intro g hg i j
+  have hd := named_deeper f top r hr ht htop
+  apply key_lt_of_prefix
+  rcases hdeep g hg with h | ⟨h1, h2⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨h1, by omega⟩
+
+/-- **Removal restarts.** A frame anchored after a `Remove` outranks every frame anchored before it,
+whatever depth those reached, and one naming only frames before it carries 0 for each and starts
+at depth 1: an inflated depth ends at the liar's removal. -/
+theorem removal_restarts (f g : Frame V) (h : g.rem < f.rem) (i j : Nat) :
+    g.key i < f.key j ∧
+      ((∀ r ∈ f.refs, ∃ g' : Frame V, r.true f g' ∧ g'.rem < f.rem) → f.depth = 1) := by
+  refine ⟨key_lt_of_prefix i j (Or.inl h), fun hall => ?_⟩
+  have : maxL (f.refs.map Ref.d) = 0 := by
+    apply Nat.le_antisymm _ (Nat.zero_le _)
+    apply maxL_le
+    intro x hx
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.1 hx
+    obtain ⟨g', ht, hlt⟩ := hall r hr
+    have := ht.2.2.2
+    simp only [carry, show g'.rem ≠ f.rem by omega, ite_false] at this
+    omega
+  simp [Frame.depth, this]
+
+/-! ## The check -/
+
+theorem proof_cuts (k : Known V) (S : List (Frame V)) (f : Frame V) (hf : f ∈ S)
+    (hp : proof S f = true) :
+    convicted S f.author = true ∧ ∀ h ∈ S, h.author = f.author → f.turn ≤ h.turn → h ∉ placed k S := by
+  refine ⟨convicted_of hf hp, fun h _ ha ht hpl => ?_⟩
+  have := (placed_ok hpl).2.2
+  rw [ha, cut_of hf hp ht] at this
+  cases this
+
+/-- **Lie convicts.** An end holding a frame and a header it names by digest, where the reference
+is not true of the header, convicts the frame's author, and its frames from that turn on leave, at
+this end and at every end the two headers reach: a proof needing no one's word. -/
+theorem lie_convicts (k : Known V) (S : List (Frame V)) (f g : Frame V) (r : Ref) (hf : f ∈ S)
+    (hg : g ∈ S) (hr : r ∈ f.refs) (hid : r.id = g.id) (hn : ¬ r.true f g) :
+    convicted S f.author = true ∧ ∀ h ∈ S, h.author = f.author → f.turn ≤ h.turn → h ∉ placed k S := by
+  apply proof_cuts k S f hf
+  have : f.refs.any (fun r => S.any fun g => r.id == g.id && !decide (r.true f g)) = true :=
+    List.any_eq_true.2 ⟨r, hr, List.any_eq_true.2 ⟨g, hg, by simp [hid, hn]⟩⟩
+  simp [proof, this]
+
+/-- **Malformed convicts.** A header past the bound, with more than two references, or naming its
+author's own frame other than its previous, is a proof by itself. -/
+theorem malformed_convicts (k : Known V) (S : List (Frame V)) (f : Frame V) (hf : f ∈ S)
+    (hm : f.malformed = true) :
+    convicted S f.author = true ∧ ∀ h ∈ S, h.author = f.author → f.turn ≤ h.turn → h ∉ placed k S :=
+  proof_cuts k S f hf (by simp [proof, hm])
+
+/-- An honest author: one frame a turn, every reference true of the frame it names, by digest,
+and no malformed header. -/
+def Honest (sent : List (Frame V)) (a : Nat) : Prop :=
+  (∀ f ∈ sent, ∀ g ∈ sent, f.author = a → g.author = a → f.turn = g.turn → f = g) ∧
+  (∀ f ∈ sent, f.author = a → ∀ r ∈ f.refs, ∃ g ∈ sent, r.true f g) ∧
+  (∀ f ∈ sent, f.author = a → f.malformed = false)
+
+/-- Collision resistance: two frames held with one digest are one frame. -/
+def Inj (S : List (Frame V)) : Prop := ∀ f ∈ S, ∀ g ∈ S, f.id = g.id → f = g
+
+/-- **Honest unconvicted.** An end holds only frames their authors signed, so an honest author is
+convicted nowhere, whatever the other members send: no fork, no lie a held header refutes, no
+malformed header. Frames are sent only once durable and every writing open draws a fresh writer
+(L07), so a cut or a restore makes no fork. -/
+theorem honest_unconvicted (sent S : List (Frame V)) (a : Nat) (hsub : ∀ f ∈ S, f ∈ sent)
+    (hi : Inj sent) (hon : Honest sent a) : convicted S a = false := by
+  obtain ⟨h1, h2, h3⟩ := hon
+  rw [Bool.eq_false_iff]
+  intro hc
+  obtain ⟨f, hf, hp⟩ := List.any_eq_true.1 hc
+  simp only [Bool.and_eq_true, beq_iff_eq] at hp
+  obtain ⟨hfa, hp⟩ := hp
+  simp only [proof, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne,
+    Bool.not_eq_true', decide_eq_false_iff_not] at hp
+  rcases hp with (hm | ⟨g, hg, ⟨hga, hgt⟩, hne⟩) | ⟨r, hr, g, hg, hid, hn⟩
+  · rw [h3 f (hsub f hf) hfa] at hm; cases hm
+  · exact hne (h1 g (hsub g hg) f (hsub f hf) (hga.trans hfa) hfa hgt)
+  · obtain ⟨g0, hg0, ht⟩ := h2 f (hsub f hf) hfa r hr
+    have : g0 = g := hi g0 hg0 g (hsub g hg) (ht.2.2.1.symm.trans hid)
+    exact hn (this ▸ ht)
+
+/-- **Suffix stays** (L05). A fork at turn 1 of author 4 convicts it; its turn-0 frame, one copy at
+every end, stays placed, and both turn-1 branches leave, once, never swapped. -/
+def s0 : Frame Nat := ⟨4, 0, 81, 0, [], [(0, .reset (.val 1))]⟩
+def s1a : Frame Nat := ⟨4, 1, 82, 0, [⟨4, 0, 81, 1⟩], [(1, .reset (.val 2))]⟩
+def s1b : Frame Nat := ⟨4, 1, 83, 0, [⟨4, 0, 81, 1⟩], [(1, .reset (.val 3))]⟩
+
+theorem suffix_stays :
+    convicted [s0, s1a, s1b] 4 = true ∧ placed none0 [s0, s1a, s1b] = [s0] ∧
+      placed none0 [s1b, s0, s1a] = [s0] := by
+  decide
+
+/-! ## The bound -/
+
+/-- **Honest bounded.** A frame whose references each carry a depth below `B` (an honest end names
+no frame at or past it) is not past the bound: honest depth never passes `B`, and the u64 never
+fills. -/
+theorem honest_bounded (f : Frame V) (h : ∀ r ∈ f.refs, r.d < B) : ¬ B < f.depth := by
+  have : maxL (f.refs.map Ref.d) ≤ B - 1 := maxL_le (fun x hx => by
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.1 hx
+    have := h r hr; omega)
+  unfold Frame.depth
+  have : 0 < B := by unfold B; exact Nat.two_pow_pos 62
+  omega
+
+theorem count_lt {α : Type} : ∀ (l : List α) (p q : α → Bool), (∀ x ∈ l, p x = true → q x = true) →
+    (∃ x ∈ l, q x = true ∧ p x = false) → (l.filter p).length < (l.filter q).length
+  | [], _, _, _, ⟨_, hx, _⟩ => by simp at hx
+  | y :: ys, p, q, hpq, ⟨x, hx, hqx, hpx⟩ => by
+    have hle : (ys.filter p).length ≤ (ys.filter q).length := by
+      have : ∀ (l : List α), (∀ x ∈ l, p x = true → q x = true) →
+          (l.filter p).length ≤ (l.filter q).length := by
+        intro l
+        induction l with
+        | nil => simp
+        | cons z zs ih =>
+          intro h
+          have ih' := ih (fun x hx => h x (List.mem_cons_of_mem _ hx))
+          simp only [List.filter_cons]
+          cases hp : p z <;> cases hq : q z <;> simp only [ite_true, ite_false, List.length_cons,
+            Bool.false_eq_true]
+          · exact ih'
+          · omega
+          · rw [h z (by simp) hp] at hq; cases hq
+          · omega
+      exact this ys (fun x hx => hpq x (List.mem_cons_of_mem _ hx))
+    simp only [List.filter_cons]
+    rcases List.mem_cons.1 hx with rfl | hx
+    · simp only [hqx, hpx, ite_true, Bool.false_eq_true, ite_false, List.length_cons]
+      omega
+    · have ih := count_lt ys p q (fun x hx => hpq x (List.mem_cons_of_mem _ hx)) ⟨x, hx, hqx, hpx⟩
+      cases hp : p y <;> cases hq : q y <;> simp only [ite_true, ite_false, List.length_cons,
+        Bool.false_eq_true]
+      · exact ih
+      · omega
+      · rw [hpq y (by simp) hp] at hq; cases hq
+      · omega
+
+/-- Checked: every reference of every frame held is true of a frame held. -/
+def Checked (S : List (Frame V)) : Prop := ∀ f ∈ S, ∀ r ∈ f.refs, ∃ g ∈ S, r.true f g
+
+theorem depth_counted (S : List (Frame V)) (hc : Checked S) :
+    ∀ n, ∀ f ∈ S, f.depth = n → n ≤ (S.filter (fun h => decide (h.depth ≤ n))).length := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro f hf hn
+    rcases maxL_mem (f.refs.map Ref.d) with hm | hm
+    · have : n = 1 := by rw [← hn]; simp [Frame.depth, hm]
+      subst this
+      have : f ∈ S.filter (fun h => decide (h.depth ≤ 1)) := List.mem_filter.2 ⟨hf, by simp [hn]⟩
+      exact List.length_pos_of_mem this
+    · obtain ⟨r, hr, hrd⟩ := List.mem_map.1 hm
+      obtain ⟨g, hg, ht⟩ := hc f hf r hr
+      have hd := ht.2.2.2
+      have hdep : f.depth = 1 + r.d := by simp [Frame.depth, hrd]
+      by_cases he : g.rem = f.rem
+      · simp only [carry, he, ite_true] at hd
+        have hgn : g.depth < n := by omega
+        have ihg := ih g.depth hgn g hg rfl
+        have hlt := count_lt S (fun h => decide (h.depth ≤ g.depth)) (fun h => decide (h.depth ≤ n))
+          (fun x _ hx => by simp only [decide_eq_true_eq] at hx ⊢; omega)
+          ⟨f, hf, by simp [hn], by simp only [decide_eq_false_iff_not]; omega⟩
+        omega
+      · simp only [carry, he, ite_false] at hd
+        have : n = 1 := by omega
+        subst this
+        have : f ∈ S.filter (fun h => decide (h.depth ≤ 1)) := List.mem_filter.2 ⟨hf, by simp [hn]⟩
+        exact List.length_pos_of_mem this
+
+/-- **Checked depth bounded.** Where every reference of every frame an end holds is checked
+against a held header, no depth passes the number of frames held: a depth is a chain of real,
+signed frames, one a level. So a depth past `B` needs `B` signed frames or a reference no end
+holds the header of (`capped_window`). -/
+theorem checked_depth_bounded (S : List (Frame V)) (hc : Checked S) (f : Frame V) (hf : f ∈ S) :
+    f.depth ≤ S.length :=
+  Nat.le_trans (depth_counted S hc f.depth f hf rfl) (List.length_filter_le _ _)
+
+/-- A frame `f` whose reference to `g` is unchecked: no end holds a header it is true of. -/
+def liarL : Frame Nat := ⟨3, 0, 70, 0, [⟨5, 0, 999, B - 2⟩], [(1, .reset (.val 7))]⟩
+/-- Honest `h1` named the liar's frame, the deepest it knew below `B`: depth `B`. -/
+def h1 : Frame Nat := ⟨1, 0, 71, 0, [⟨3, 0, 70, B - 1⟩], [(0, .reset (.val 1))]⟩
+/-- Honest `h2` knew `h1`, but `h1`'s depth is `B`, which no honest end names. -/
+def h2 : Frame Nat := ⟨0, 0, 72, 0, [⟨3, 0, 70, B - 1⟩], [(0, .reset (.val 2))]⟩
+/-- After the liar's removal, `h3` (anchored past the `Remove`) names `h1` across it, carrying 0. -/
+def h3 : Frame Nat := ⟨0, 1, 73, 1, [⟨0, 0, 72, 0⟩, ⟨1, 0, 71, 0⟩], [(0, .reset (.val 3))]⟩
+
+/-- **Capped window.** The stated residual of the bound. A reference no end holds the header of is
+its author's word: a liar can carry a depth just below `B`, and an honest frame that names it
+reaches `B`, which no honest frame names. So `h2`, written after its author knew `h1`, ranks below
+`h1` until the liar is removed; no end is convicted, nothing is lost, and online the commit order
+rules. The removal restarts the rank space: `h3` outranks both at depth 1. A depth past `B` itself
+is a proof (`malformed_convicts`). -/
+theorem capped_window :
+    h1.depth = B ∧ h1.malformed = false ∧ h2.key 0 < h1.key 0 ∧
+      convicted [liarL, h1, h2] 3 = false ∧
+      (view none0 [liarL, h1, h2] 0).content = .val 1 ∧
+      h3.depth = 1 ∧ (view none0 [liarL, h1, h2, h3] 0).content = .val 3 := by
+  decide
+
+/-! ## Whole records -/
+
+/-- `f` writes a reset at cell `c`. -/
+def Resets (c : Nat) (f : Frame V) : Prop := ∃ w ∈ f.at c, ∃ v, w.act = .reset v
+
+/-- The floor stands at or above `b`. -/
+def Above (o : Option Key) (b : Key) : Prop := ∃ f, o = some f ∧ ¬ f < b
+
+theorem step_above {s : Cell V} {b : Key} (w : W V) (h : Above s.floor b) :
+    Above (step s w).floor b := by
+  obtain ⟨f, hf, hb⟩ := h
+  unfold step
+  cases w.act with
+  | reset c =>
+    simp only [hf]
+    split
+    · rename_i hlt
+      exact ⟨w.k, rfl, fun h => hb (Key.lt_trans hlt h)⟩
+    · exact ⟨f, hf, hb⟩
+  | sum d => exact ⟨f, hf, hb⟩
+
+theorem step_reset_above (s : Cell V) (w : W V) (v : Content V) (hw : w.act = .reset v) :
+    Above (step s w).floor w.k := by
+  unfold step
+  rw [hw]
+  cases hs : s.floor with
+  | none => exact ⟨w.k, rfl, Key.lt_irrefl _⟩
+  | some f =>
+    simp only
+    split
+    · exact ⟨w.k, rfl, Key.lt_irrefl _⟩
+    · rename_i h; exact ⟨f, hs, h⟩
+
+theorem fold_above : ∀ (l : List (W V)) (s : Cell V) (w : W V) (v : Content V), w ∈ l →
+    w.act = .reset v → Above (l.foldl step s).floor w.k
+  | [], _, _, _, h, _ => by simp at h
+  | x :: xs, s, w, v, h, hw => by
+    simp only [List.foldl_cons]
+    rcases List.mem_cons.1 h with rfl | h
+    · have : ∀ (l : List (W V)) (t : Cell V), Above t.floor w.k → Above (l.foldl step t).floor w.k := by
+        intro l
+        induction l with
+        | nil => intro t ht; exact ht
+        | cons y ys ih => intro t ht; exact ih _ (step_above y ht)
+      exact this xs _ (step_reset_above s w v hw)
+    · exact fold_above xs _ w v h hw
+
+theorem placed_turns {k : Known V} {S : List (Frame V)} {x y : Frame V} (hx : x ∈ placed k S)
+    (hy : y ∈ placed k S) (hne : x ≠ y) : ¬ (x.author = y.author ∧ x.turn = y.turn) := by
+  intro ⟨ha, ht⟩
+  have hc := cut_of (placed_ok hx).1
+    (fork_proof (placed_ok hy).1 ha.symm ht.symm (Ne.symm hne)) (Nat.le_refl _)
+  have := (placed_ok hx).2.2
+  rw [hc] at this
+  cases this
+
+/-- **Record whole.** Two placed records that both reset cells `s` and `t` never split them, one
+shown on each: the floor is the greatest reset among the answer's source and the placed writes, so
+each cell shows the serial run of whole records in rank order, the source as one more ranked write
+(review 3, S4; review 3's R10 places a record's parts together by its id). -/
+theorem record_whole (k : Known V) (S : List (Frame V)) (s t : Nat) (x y : Frame V)
+    (hx : x ∈ placed k S) (hy : y ∈ placed k S) (yxs : Resets s y) (xt : Resets t x)
+    (i j : Nat) (hsx : (view k S s).floor = some (x.key i))
+    (hty : (view k S t).floor = some (y.key j)) : x = y := by
+  apply Classical.byContradiction
+  intro hne
+  have hpre := placed_turns hx hy hne
+  obtain ⟨wy, hwy, vy, hay⟩ := yxs
+  obtain ⟨wx, hwx, vx, hax⟩ := xt
+  have memw : ∀ (c : Nat) (f : Frame V) (w : W V), f ∈ placed k S → w ∈ f.at c →
+      w ∈ wsort (writesAt c (placed k S)) := fun c f w hf hw =>
+    (perm_wsort _).symm.subset (List.mem_flatMap.2 ⟨f, hf, hw⟩)
+  obtain ⟨fs, hfs, hns⟩ := fold_above _ (k.cell s) wy vy (memw s y wy hy hwy) hay
+  obtain ⟨ft, hft, hnt⟩ := fold_above _ (k.cell t) wx vx (memw t x wx hx hwx) hax
+  unfold view at hsx hty
+  rw [hsx] at hfs
+  rw [hty] at hft
+  cases hfs; cases hft
+  obtain ⟨iy, hiy, -⟩ := mem_at hwy
+  obtain ⟨ix', hix, -⟩ := mem_at hwx
+  rw [hiy] at hns
+  rw [hix] at hnt
+  change ¬ Key.lt _ _ at hns
+  change ¬ Key.lt _ _ at hnt
+  simp only [Key.lt, Frame.key] at hns hnt
+  omega
+
+/-! ## Nothing waits on a reference -/
+
+/-- Revision 3's take: a frame waits until each frame it names is held or decided. -/
+def take3 (dec : Nat → Bool) (S : List (Frame V)) (f : Frame V) : List (Frame V) :=
+  if f.refs.all (fun r => dec r.id || S.any (·.id == r.id)) then S ++ [f] else S
+
+/-- **Arrival places.** A frame that arrives places in the commit that takes it exactly when the
+answer and the signed facts leave it undecided and no proof convicts its author: what it names,
+held or not, decided or not, a removed author's or a convicted one's, never enters. Revision 3's
+take left the same frame waiting for the whole offline session (review 3, R2, R4). -/
+theorem arrival_places (k : Known V) (S : List (Frame V)) (f : Frame V) :
+    f ∈ placed k (S ++ [f]) ↔ k.decides f = false ∧ cut (S ++ [f]) f.author f.turn = false := by
+  constructor
+  · intro h
+    exact ⟨(placed_ok h).2.1, (placed_ok h).2.2⟩
+  · intro ⟨hd, hc⟩
+    exact List.mem_filter.2 ⟨by simp, by simp [hd, hc]⟩
+
+/-- `e1`, of author 2, names a frame of author 9 no end holds and no answer decides. -/
+def e1 : Frame Nat := ⟨2, 0, 30, 0, [⟨9, 0, 31, 1⟩], [(0, .reset (.val 3))]⟩
+
+theorem rev3_waits_now_places :
+    take3 (fun _ => false) [] e1 = [] ∧ e1 ∈ placed none0 ([] ++ [e1]) := by
+  decide
+
+/-- **Placed stays.** A placed frame stays placed through every later arrival that carries no
+proof against its author, and through every fact that does not decide it. -/
+theorem placed_stays (k k' : Known V) (S extra : List (Frame V)) (f : Frame V)
+    (hf : f ∈ placed k S) (hd : k'.decides f = false)
+    (hc : cut (S ++ extra) f.author f.turn = false) : f ∈ placed k' (S ++ extra) :=
+  List.mem_filter.2 ⟨List.mem_append_left _ (placed_ok hf).1, by simp [hd, hc]⟩
+
+/-! ## Moves: departure, arrival, epoch -/
+
+/-- A cell of a row with an undecided move is spelled with its epoch, `(cell, epoch)`: the
+arrival's frame opens epoch `e`, and ends render `(c, e)` alone. -/
+def cellIn (c e : Nat) : Nat := (c + e) * (c + e + 1) / 2 + e
+
+/-- **Departed unrendered.** Writes of a departed epoch, relayed and pushed, never move the
+current epoch's render: a cell's view reads that cell's writes alone. -/
+theorem departed_unrendered (k : Known V) (S : List (Frame V)) (c : Nat)
+    (gone : List (Frame V)) (hg : ∀ f ∈ gone, f.at c = [])
+    (hc : ∀ a t, cut (S ++ gone) a t = cut S a t) :
+    view k (S ++ gone) c = view k S c := by
+  unfold view writesAt placed
+  rw [List.filter_append, List.flatMap_append]
+  have : (List.filter (fun f => !k.decides f && !cut (S ++ gone) f.author f.turn) gone).flatMap
+      (Frame.at c) = [] := by
+    rw [List.flatMap_eq_nil_iff]
+    intro f hf
+    exact hg f (List.mem_filter.1 hf).1
+  rw [this, List.append_nil]
+  simp only [hc]
+
+/-- **Epoch agree.** Ends holding one arrival base and one set of the epoch's writes render one
+value, in any arrival order: an epoch is one room's rank space, so `agree` holds in it. -/
+theorem epoch_agree (k : Known V) (A C : List (Frame V)) (h : ∀ f, f ∈ A ↔ f ∈ C) (c e : Nat) :
+    view k (hold A) (cellIn c e) = view k (hold C) (cellIn c e) :=
+  agree_hold k A C h _
+
+/-- **Moved own wins.** The mover's later edit names its arrival frame, so it stands above the
+arrival's reset of the cell at every end: its earlier edits are inside the arrival's whole state,
+and its later ones rank above it (review 2, F4). -/
+theorem moved_own_wins (k : Known V) (S : List (Frame V)) (arr ed : Frame V) (r : Ref)
+    (hr : r ∈ ed.refs) (ht : r.true ed arr) (hrem : arr.rem ≤ ed.rem) (ce : Nat)
+    (hed : ed ∈ placed k S) (hre : Resets ce ed) (i : Nat) :
+    (view k S ce).floor ≠ some (arr.key i) := by
+  intro hv
+  obtain ⟨w, hw, v, ha⟩ := hre
+  have hm : w ∈ wsort (writesAt ce (placed k S)) :=
+    (perm_wsort _).symm.subset (List.mem_flatMap.2 ⟨ed, hed, hw⟩)
+  obtain ⟨fl, hfl, hn⟩ := fold_above _ (k.cell ce) w v hm ha
+  unfold view at hv
+  rw [hv] at hfl
+  cases hfl
+  obtain ⟨j, hj, -⟩ := mem_at hw
+  rw [hj] at hn
+  exact hn (named_above ed arr r hr ht hrem i j)
+
+/-! ## The probes, re-run
+
+Every counterexample of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, restated in
+this model. `RoomSwitch` re-runs the ones about the switch. -/
+
+/-- review 3, R1: `c1` committed; A's answer carries it at its source rank, B's nothing. `d1`
+named `c1`; `e1'` is concurrent and ranks above `d1` by author but not by depth. -/
+def c1 : Frame Nat := ⟨1, 0, 10, 0, [], [(0, .reset (.val 1))]⟩
+def d1 : Frame Nat := ⟨5, 0, 20, 0, [⟨1, 0, 10, 1⟩], [(0, .reset (.val 2))]⟩
+def e1' : Frame Nat := ⟨7, 0, 30, 0, [], [(0, .reset (.val 3))]⟩
+def ansA : Known Nat :=
+  ⟨fun _ => ⟨.val 1, some (c1.key 0)⟩, fun a => if a == 1 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+
+/-- **R1 heals** (`review3-probe.lean`: A rendered `e1`, B `d1`). -/
+theorem r1_heals :
+    (view ansA [c1, d1, e1'] 0).content = .val 2 ∧ (view none0 [e1', d1, c1] 0).content = .val 2 := by
+  decide
+
+/-- `core-verdict-probe` A1, `answer_only_splits`: A received the online commit `c9'` only through
+the answer, B holds its frame; concurrent `e7` ranks below it. Both render `c9'`'s value, for the
+answer carries its source rank. -/
+def c9' : Frame Nat := ⟨9, 0, 40, 0, [], [(0, .reset (.val 1))]⟩
+def e7 : Frame Nat := ⟨7, 0, 31, 0, [], [(0, .reset (.val 3))]⟩
+def ans9 : Known Nat :=
+  ⟨fun _ => ⟨.val 1, some (c9'.key 0)⟩, fun a => if a == 9 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+
+theorem answer_only_agrees :
+    (view ans9 [e7] 0).content = .val 1 ∧ (view none0 [c9', e7] 0).content = .val 1 := by
+  decide
+
+/-- A3, `unchecked_inflates`: author 4's `inflated` carries a depth for its own previous frame
+`priv` that `priv`'s header refutes. Any end holding both convicts author 4, so neither places and
+`c9'` renders; there is no private chain a room member cannot check, since every frame a room frame
+names is a room frame its relayer streams first (peers.yaml, Streamed). -/
+def priv : Frame Nat := ⟨4, 0, 61, 0, [], []⟩
+def inflated : Frame Nat := ⟨4, 1, 62, 0, [⟨4, 0, 61, 1000000⟩], [(0, .reset (.val 9))]⟩
+
+theorem inflated_convicted :
+    convicted [c9', e7, priv, inflated] 4 = true ∧
+      (view none0 [c9', e7, priv, inflated] 0).content = .val 1 := by
+  decide
+
+/-- repair P1, `fabricated_depth_wins`: the liar names its own turn 9 from its turn 0, which no
+honest frame does: malformed, a proof by itself, so `d1` renders. -/
+def liar : Frame Nat := ⟨2, 0, 70, 0, [⟨2, 9, 999, 1000000⟩], [(0, .reset (.val 8))]⟩
+
+theorem fabricated_refused :
+    liar.malformed = true ∧ (view none0 [c1, d1, liar] 0).content = .val 2 := by
+  decide
+
+/-- repair P2, `cap_reached`: a carried depth of `2^63 - 2` puts the frame past `B`, a proof, so
+no honest frame names it and no honest successor is malformed. -/
+def capped : Frame Nat := ⟨2, 0, 71, 0, [⟨3, 0, 999, 2 ^ 63 - 2⟩], [(0, .reset (.val 8))]⟩
+
+theorem cap_refused :
+    capped.malformed = true ∧ (view none0 [c1, d1, capped] 0).content = .val 2 := by
+  decide
+
+/-- repair, `sum_under_floor_blocked`: an undecided increment ranked below the answer's source
+adds, since under design A it commits after everything the answer holds. -/
+def s1 : Frame Nat := ⟨7, 0, 80, 0, [], [(0, .sum 5)]⟩
+def ansCount : Known Nat :=
+  ⟨fun _ => ⟨.count 1, some (c9'.key 0)⟩, fun a => if a == 9 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+
+theorem sum_adds : (view ansCount [s1] 0).content = .count 6 := by decide
+
+/-- minimal M1, `saturated_reverts`: Ana's "review" stands at a stamp's cap (`2^53 - 1`, here a
+depth); Ben places it and writes "done" naming it. The depth is unbounded below `B`, so "done"
+stands one above, at every end. -/
+def anaR : Frame Nat := ⟨9, 0, 90, 0, [⟨3, 0, 998, 2 ^ 53 - 2⟩], [(0, .reset (.val 1))]⟩
+def benD : Frame Nat := ⟨2, 0, 91, 0, [⟨9, 0, 90, 2 ^ 53 - 1⟩], [(0, .reset (.val 2))]⟩
+
+theorem saturated_closed :
+    (view none0 [anaR, benD] 0).content = .val 2 ∧ (view none0 [benD, anaR] 0).content = .val 2 := by
+  decide
+
+/-- minimal M2, `decided_sinks`: A's answer shows `c2`'s value at `c2`'s rank; A holds `e3`, below
+it, undecided. A renders `c2`, as B, which holds both undecided, does. -/
+def e3 : Frame Nat := ⟨3, 0, 33, 0, [], [(0, .reset (.val 3))]⟩
+def ans2 : Known Nat :=
+  ⟨fun _ => ⟨.val 2, some (c2.key 0)⟩, fun a => if a == 7 then 1 else 0,
+    fun _ => false, fun _ => false⟩
+
+theorem decided_holds :
+    (view ans2 [e3] 0).content = .val 2 ∧ (view none0 [c2, e3] 0).content = .val 2 := by
+  decide
+
+/-- minimal M3, `verdicts_dont_heal_order`, and causal A2, `causal_answers_split`, are both
+`answers_split`: different commit orders behind two answers, which no render rule of design A
+removes. -/
+theorem order_split_inherent (renderB : List (Frame Nat) → Content Nat) :
+    (view w1 [c9, c2] 0).content ≠ renderB [c9, c2] ∨
+      (view w2 [c9, c2] 0).content ≠ renderB [c9, c2] :=
+  answers_split renderB
+
+/-- repair, `header_decides_splits` and `dropped_splits`: a decided set from an end's history (a
+header taken, a record dropped at its switch) split two ends holding one answer. Here the decided
+set is the answer's and the signed facts' alone, so the two ends are one input: `a1` places at
+both. -/
+def a1 : Frame Nat := ⟨2, 0, 60, 0, [], [(0, .reset (.val 4))]⟩
+
+theorem history_free :
+    (view none0 [a1] 0).content = .val 4 ∧ view none0 (hold [a1, a1]) 0 = view none0 [a1] 0 := by
+  decide
 
 end RoomOrder
 end Embedded

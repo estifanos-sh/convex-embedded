@@ -85,7 +85,10 @@ Withheld:
     runs the call (mutations/online.yaml, Deployment) and its answer carries nothing of the row,
     which arrives by a page if a query returns it; offline, `EMBEDDED_PENDING`. A mutation's
     indexed read over withheld rows names none of them: it runs on the device with them missing,
-    and only the deployment's replay of it corrects what it decided from that read.
+    and only the deployment's replay of it corrects what it decided from that read. A row whose
+    departure from a room an end holds undecided (sync/peers.yaml, Departed) is withheld so at that
+    room's ends: their lists skip it, and a read of it loads online and is refused
+    `EMBEDDED_PENDING` offline.
   from:
     [
       Forwarded,

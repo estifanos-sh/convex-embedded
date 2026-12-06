@@ -4,19 +4,11 @@ import Embedded.Peer
 /-!
 # A room: a session between people, rooted in a space's keyring
 
-The executable model of the room rules in `docs/spec/sync/peers.yaml` (Room, Depth, Projected,
-Sparse, Released) that do not need a frame's references; `RoomOrder.lean` models Depth′, Forked and
-the switch, and `RoomPin.lean` the keyrings' pins and invites. Online the deployment's copy rules
-and the deployment folds as it does today, each principal's floor its own
-(`fields/conflicts.yaml, Framed`, unchanged); offline the room's members agree among themselves.
+The executable model of the room rules in `docs/spec/sync/peers.yaml` (Room, Projected, Fingers)
+that do not need a frame's rank; `RoomOrder.lean` models Ranked, Checked and Placed,
+`RoomSwitch.lean` the switch, the snapshot, Superseded and Leased, and `RoomPin.lean` the keyrings'
+pins and invites.
 
-* **Order offline over any answer** (`today_diverges`, `floor_diverges`, `members_agree`,
-  `order_free_stable`, `escape_last_commit`). Two principals' framed resets under per-principal
-  floors stand in arrival order. Room ops fold over the answer's content with its floor read as
-  none, so every offline member holding the same answer renders one value whatever the arrival
-  order, for every answer the deployment can send; folded over the answer as it stands, a
-  principal's floor in it splits them (review 2, F3). Counts move at no reconnect, and a wait that
-  ends without admission lets the earlier write commit last and win, as Convex's order has it.
 * **Catch-up** (`stream_inv`, `drained_whole`, `once_misses`): a write during a take reaches the
   far end (iroh-willow issue 33).
 * **Admission** against an attacker writing log entries (`injected_refused`, `foreign_from_logs`,
@@ -24,11 +16,11 @@ and the deployment folds as it does today, each principal's floor its own
 * **Invites against a Dolev–Yao party** (`key_secret`, `forge_needs_key`,
   `deployment_cannot_invite`, `token_unlinked`, `log_reader_cannot_invite`).
 * **Disclosure** (`crossing_allowed`, `projected_closed`, `stranger_nothing`, `stale_crosses`,
-  `heard_withholds`): what crosses is the room's projection by the row's room as the deployment
-  answered it or its author's own write set it; an end that has not heard a `Remove` still
-  crosses.
-* **Sparse** (`sparse_forest`, `dense_quadratic`): dialing only an unreached member keeps a
-  room's links a forest.
+  `heard_withholds`): the frames that reach a member's end are the room's projection by the row's
+  room as the deployment answered it or its author's own write set it, and a body among them
+  crosses only by lease (`RoomSwitch.lean`, `lease_edit_exact`); an end that has not heard a
+  `Remove` still crosses.
+* **Fingers** (`fingers_live`): a room's links stay joined around a withholding coalition.
 * **No loss** (`retracted`, `forged_verdict_ignored`, `own_verdict_ignored`, `kept_grows`,
   `own_kept`).
 
@@ -39,169 +31,6 @@ namespace Embedded
 namespace Room
 
 variable {V : Type}
-
-/-! ## Order offline: the rank domain of a room row is the room -/
-
-/-- A framed op as one frame carries it to one name: its author's principal, its rank, its act
-and its record. -/
-structure Op (V : Type) where
-  author : Nat
-  r : Rank
-  act : Act V
-  src : Nat
-deriving DecidableEq, Repr
-
-/-- The tag a principal's own floor is held under. -/
-def ownTag (p : Nat) : Nat := 2 * p
-
-/-- The tag a room's floor is held under: no principal's. -/
-def roomTag (R : Nat) : Nat := 2 * R + 1
-
-theorem tags_apart (p R : Nat) : ownTag p ≠ roomTag R := by
-  unfold ownTag roomTag; omega
-
-/-- Today: the floor is the author's principal's. -/
-def Op.today (o : Op V) : Eff V := ⟨.framed (ownTag o.author) o.r, o.act, o.src⟩
-
-/-- In room `R`: the floor is the room's, whoever wrote. -/
-def Op.inRoom (R : Nat) (o : Op V) : Eff V := ⟨.framed (roomTag R) o.r, o.act, o.src⟩
-
-def Op.peff (o : Op V) : PEff V := ⟨o.r, o.act, o.src⟩
-
-theorem map_inRoom (R : Nat) (l : List (Op V)) :
-    l.map (Op.inRoom R) = effs (roomTag R) (l.map Op.peff) := by
-  simp [effs, List.map_map, Function.comp_def, Op.inRoom, Op.peff, PEff.eff]
-
-def a1 : Op Nat := ⟨0, ⟨2, 0, 0⟩, .reset (.val 1), 1⟩
-def b1 : Op Nat := ⟨1, ⟨1, 0, 0⟩, .reset (.val 2), 2⟩
-
-/-- Today, two principals' framed resets at one name stand in arrival order: each principal's
-floor ignores the other's rank, so two members of a room would render different values. -/
-theorem today_diverges : fold ([a1, b1].map Op.today) {} ≠ fold ([b1, a1].map Op.today) {} := by
-  decide
-
-/-- In a room both orders render the greater rank. -/
-theorem room_agrees :
-    fold ([a1, b1].map (Op.inRoom 7)) {} = fold ([b1, a1].map (Op.inRoom 7)) {} ∧
-    (fold ([b1, a1].map (Op.inRoom 7)) {}).content = .val 1 := by
-  decide
-
-/-- The slot a room row's ops fold over: the deployment's answer, its content as it landed and
-the floor it carries read as none in the room's domain (peers.yaml, Depth). The deployment folds
-each principal's floor its own, so an answer can carry a principal's floor, which no room op
-compares its rank with. -/
-def roomBase (s : Slot V) : Slot V := { s with floor := none }
-
-theorem roomBase_mine (P : Nat) (s : Slot V) : Mine P (roomBase s) := by
-  intro q f hf; simp [roomBase] at hf
-
-/-- An answer carrying a principal's floor, the case review 2's F3 found. -/
-def hF3 : List (Eff Nat) := [⟨.framed (ownTag 5) ⟨1, 0, 0⟩, .reset (.val 0), 0⟩]
-
-/-- **Floor diverges.** Folded over the answer as it stands, a principal's floor in it blocks no
-room op and takes no room rank, so two members holding that answer place the same room frames in
-two orders and render different values. -/
-theorem floor_diverges :
-    fold (hF3 ++ [a1, b1].map (Op.inRoom 7)) {} ≠ fold (hF3 ++ [b1, a1].map (Op.inRoom 7)) {} := by
-  decide
-
-/-- **Members agree.** Two offline members holding the same deployment answer, whatever it holds
-(plain writes, any principal's framed writes, their floors), place the room's frames they hold in
-two arrival orders `A` and `T` over it: with distinct ranks (`RoomOrder.placed_ranks`) and no reset
-arriving after a sum that outranks it (`RBS`, the causal placement of `RoomOrder.admit`), they
-render the same value. -/
-theorem members_agree (R : Nat) (H : List (Eff V)) (A T : List (Op V)) (hp : List.Perm A T)
-    (hd : (T.map Op.peff).Pairwise (fun a b => a.r ≠ b.r))
-    (hA : RBS (A.map Op.peff)) (hT : RBS (T.map Op.peff)) :
-    fold (A.map (Op.inRoom R)) (roomBase (fold H {})) =
-      fold (T.map (Op.inRoom R)) (roomBase (fold H {})) := by
-  rw [map_inRoom, map_inRoom]
-  exact arrival_free (roomTag R) _ (roomBase_mine _ _) _ _ (hp.map _)
-    ((hp.map Op.peff).symm.pairwise hd (fun h => Ne.symm h)) hA hT
-
-/-- The answer of `floor_diverges`, with its floor read as none: the two orders agree. -/
-theorem floor_read_none :
-    fold ([a1, b1].map (Op.inRoom 7)) (roomBase (fold hF3 {})) =
-      fold ([b1, a1].map (Op.inRoom 7)) (roomBase (fold hF3 {})) := by
-  decide
-
-/-! ### Order-free ops never move at the switch -/
-
-def Op.amt (o : Op V) : Int :=
-  match o.act with
-  | .sum d => d
-  | .reset _ => 0
-
-def Op.Sum (o : Op V) : Prop := ∃ d, o.act = .sum d
-
-theorem addAll_perm {ds es : List Int} (hp : List.Perm ds es) (c : Content V) :
-    c.addAll ds = c.addAll es := by
-  induction hp generalizing c with
-  | nil => rfl
-  | cons x _ ih => exact ih (c.add x)
-  | swap x y l => simp only [Content.addAll, List.foldl_cons, Content.add_comm]
-  | trans _ _ ih1 ih2 => exact (ih1 c).trans (ih2 c)
-
-theorem sums_fold_none : ∀ (l : List (Eff V)) (s : Slot V), s.floor = none →
-    (∀ e ∈ l, ∃ d, e.act = .sum d) →
-    (fold l s).floor = none ∧ (fold l s).content =
-      s.content.addAll (l.map fun e => match e.act with | .sum d => d | .reset _ => 0)
-  | [], s, hs, _ => ⟨hs, rfl⟩
-  | e :: l, s, hs, hl => by
-    obtain ⟨d, hd⟩ := hl e (by simp)
-    have hb : blocks s.floor e.who = false := by rw [hs]; rfl
-    have hst : step s e = { s with content := s.content.add d, src := none } := by
-      simp [step, hb, hd]
-    rw [fold_cons, hst]
-    obtain ⟨h1, h2⟩ := sums_fold_none l { s with content := s.content.add d, src := none } hs
-      (fun x hx => hl x (List.mem_cons_of_mem _ hx))
-    refine ⟨h1, ?_⟩
-    rw [h2]
-    simp [hd, Content.addAll]
-
-/-- **Order free stable.** Counts with no reset in play fold alike in every order, whoever ranks
-them: the room's offline view of a count, its members' sums placed in any arrival order over the
-answer, is the count the deployment's commit order gives over the same answer, so the switch
-moves no count. -/
-theorem order_free_stable (R : Nat) (s : Slot V) (hs : s.floor = none) (A T : List (Op V))
-    (hp : List.Perm A T) (hA : ∀ o ∈ A, o.Sum) :
-    (fold (A.map (Op.inRoom R)) (roomBase s)).content = (fold (T.map Op.today) s).content := by
-  have hT : ∀ o ∈ T, o.Sum := fun o ho => hA o (hp.mem_iff.mpr ho)
-  have h1 := sums_fold_none (A.map (Op.inRoom R)) (roomBase s) rfl (by
-    intro e he; obtain ⟨o, ho, rfl⟩ := List.mem_map.mp he; exact hA o ho)
-  have h2 := sums_fold_none (T.map Op.today) s hs (by
-    intro e he; obtain ⟨o, ho, rfl⟩ := List.mem_map.mp he; exact hT o ho)
-  rw [h1.2, h2.2]
-  simp only [roomBase, List.map_map]
-  apply addAll_perm
-  have : (fun e : Eff V => match e.act with | .sum d => d | .reset _ => 0) ∘ Op.inRoom R =
-      (fun e : Eff V => match e.act with | .sum d => d | .reset _ => 0) ∘ Op.today := by
-    funext o; rfl
-  rw [this]
-  exact hp.map _
-
-/-! ### A wait that ends without admission: the later commit wins -/
-
-/-- **Escape last commit.** Ben places Ana's reset `a` and writes `b` over it, outranking it in
-the room, so every offline member renders `b` in either arrival order. If Ben's wait on `a` ends by
-the switch rather than by `a`'s admission, Ben commits first and Ana last, and the deployment ends
-on `a`, as Convex's commit order has it; had the wait ended by admission, it ends on `b`, the
-room's value (peers.yaml, Waited). -/
-theorem escape_last_commit (R : Nat) (s : Slot V) (hs : s.floor = none) (a b : Op V)
-    (va vb : Content V) (ha : a.act = .reset va) (hb : b.act = .reset vb)
-    (hab : a.author ≠ b.author) (hr : a.r < b.r) :
-    (fold ([a, b].map (Op.inRoom R)) (roomBase s)).content = vb ∧
-    (fold ([b, a].map (Op.inRoom R)) (roomBase s)).content = vb ∧
-    (fold ([b, a].map Op.today) s).content = va ∧
-    (fold ([a, b].map Op.today) s).content = vb := by
-  have hna : ¬ b.r < a.r := Rank.lt_asymm hr
-  have hne : ownTag a.author ≠ ownTag b.author := by unfold ownTag; omega
-  have hne' : ownTag b.author ≠ ownTag a.author := fun h => hne h.symm
-  rcases a with ⟨aa, ar, aact, asrc⟩
-  rcases b with ⟨ba, br, bact, bsrc⟩
-  simp only at ha hb hr hna hne hne'
-  subst ha hb
-  simp [fold, step, blocks, Who.moves, Op.inRoom, Op.today, roomBase, hs, hr, hna, hne, hne']
 
 /-! ## Catch-up: a write during a take reaches the far end -/
 
@@ -543,23 +372,34 @@ theorem heard_withholds (devs : List Nat) (k : Nat) (f : List Write) (rooms : Li
     crosses rooms (fun _ => heardKeys devs true k) k f = [] :=
   stranger_nothing rooms _ k f (fun _ _ => by simp [heardKeys])
 
-/-! ## Sparse: a room's links are a forest -/
+/-! ## Witnessed fingers: a room's links survive a withholder -/
 
-/-- An end dials a pair only while no open link path joins it (peers.yaml, Sparse). -/
-def dial (es : List (Nat × Nat)) (e : Nat × Nat) : List (Nat × Nat) :=
-  if Peer.Tree.connected es e.1 e.2 then es else e :: es
+/-- Account `i` of `n` on the room ring links to `i ± 2^k` for `2^k < n`. -/
+def fingers (n i : Nat) : List Nat :=
+  (List.range n).filter fun j => j != i && (List.range n).any fun k =>
+    2 ^ k < n && ((i + 2 ^ k) % n == j || (j + 2 ^ k) % n == i)
 
-def pairs4 : List (Nat × Nat) := [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+/-- The ends reached from `s` in `fuel` rounds, never through `cut`. -/
+def reach (adj : Nat → List Nat) (cut : List Nat) : Nat → List Nat → List Nat
+  | 0, r => r
+  | f + 1, r => reach adj cut f (r ++ (r.flatMap adj).filter fun j => !cut.contains j && !r.contains j)
 
-/-- **Sparse forest.** However four members' dials interleave, the room holds at most three
-links, a forest's, where dialing every reachable member holds six (`dense_quadratic`). -/
-theorem sparse_forest :
-    ∀ a ∈ pairs4, ∀ b ∈ pairs4, ∀ c ∈ pairs4, ∀ d ∈ pairs4,
-      ([a, b, c, d].foldl dial []).length ≤ 3 := by
-  decide +kernel
+/-- Every end outside `cut` reaches every other. -/
+def joined (n : Nat) (adj : Nat → List Nat) (cut : List Nat) : Bool :=
+  (List.range n).all fun a => cut.contains a ||
+    (List.range n).all fun b => cut.contains b || (reach adj cut n [a]).contains b
 
-/-- Dialing every reachable member holds every pair: `n (n - 1) / 2` links. -/
-theorem dense_quadratic : (pairs4.foldl (fun es e => e :: es) []).length = 6 := by decide
+def tree8 (i : Nat) : List Nat :=
+  [(2 * i + 1), (2 * i + 2), (i - 1) / 2].filter fun j => j < 8 && j != i
+
+/-- **Fingers live.** On eight accounts, fingers at `±1, ±2, ±4` keep every pair of honest ends
+joined whichever two members withhold, at five links an end; the forest it replaces (revision 2's
+Sparse) is cut by one. With Witnessed's steps on each session event, any coalition is routed around
+within as many events as accounts. -/
+theorem fingers_live :
+    ((List.range 8).all fun a => (List.range 8).all fun b => joined 8 (fingers 8) [a, b]) = true ∧
+      (fingers 8 0).length = 5 ∧ joined 8 tree8 [1] = false := by
+  decide
 
 /-! ## No loss: a foreign cell refused goes, its author keeps it -/
 

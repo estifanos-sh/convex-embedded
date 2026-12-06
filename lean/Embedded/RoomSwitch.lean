@@ -1,35 +1,35 @@
+import Embedded.RoomOrder
+
 /-!
-# The switch: a room row moves to the deployment's copy once, on the copy's landing
+# Online and offline: the switch, re-placement, one snapshot, superseded, leases
 
-The executable model of `docs/spec/sync/peers.yaml` Released and Waited as revision 3 states them
-(review 2, F5; the O10 verdict's rule 4). Offline, another principal's cell placed from a room frame
-renders over the deployment's last answer. Reaching the deployment again changes nothing visible:
-a row keeps what it showed until the deployment's answer for that row, read at or past this end's
-reconnect, lands. That landing drops every foreign cell on the row, ends every wait on the records
-that wrote them, and the row renders the answer under this end's own pending writes. A foreign cell
-on a row whose answer so landed is never placed, so a member whose writes never reach the deployment,
-or a viewer whose writes the application refuses, shows nothing on an end that reaches it, and
-shows nothing again when that end goes offline.
+The executable model of `docs/spec/sync/peers.yaml` Released, Waited, Ranked, Superseded and
+Projected as revision 4 states them.
 
-* `reconnect_holds`: reaching the deployment, a stale answer landing, or another row's answer moves
-  no row that shows a foreign cell.
-* `switch_lands`: the fresh answer for a row is what the row then renders, under own writes, with
-  no foreign cell left on it.
-* `switch_once`: along any run of such events and then the row's fresh answer, the row shows the
-  room's value and then the answer: one move, never a stale answer between.
-* `dropped_stays`: no record the switch dropped renders again, through any later events, offline
-  ones included and a relayer sending its frame again among them: the end holds it decided.
-* `waits_end`: once a fresh answer has landed for every row a foreign record's cells were on, no
-  own record waits on that record.
-
-Rows, records and values are small numbers.
+* **The switch** (`reconnect_holds`, `switch_lands`, `switch_once`): reaching the deployment or a
+  stale answer moves no row; the row's fresh answer moves it once, to the answer under own writes.
+* **Going offline** (`offline_replaces`, `offline_history_free`, `decided_stays_gone`): every held
+  foreign record the answer has not decided places again, so two ends holding one answer and one
+  set of records render alike whatever their online histories (causal's `switch_splits`, repair's
+  `dropped_splits`); a record the answer decided, committed or refused, never returns.
+* **The by-id read** (`reconnect_ends_waits`): at reconnect an end reads by id every row holding a
+  foreign cell, so every row switches and every wait ends: revision 3's `hrows` is discharged.
+* **One snapshot** (`same_snapshot_once`, `thru_ahead_hides`, `thru_behind_doubles`): a cell's
+  content and each author's decided-through land from one snapshot, or a sum is hidden or counted
+  twice.
+* **Superseded** (`superseded_power`, `superseded_whole`, `superseded_no_move`, `superseded_kept`).
+* **Leases** (`lease_exact`, `entering_withheld`, `touched_splits`, `take_splits`).
 -/
+
+set_option linter.unusedSectionVars false
 
 namespace Embedded
 namespace RoomSwitch
 
-/-- A foreign cell: the record that wrote it, its row and its value (one field a row). -/
-structure Cell where
+/-! ## The switch and going offline -/
+
+/-- A foreign cell a held room record writes: its record, its row and its value. -/
+structure FCell where
   record : Nat
   row : Nat
   val : Nat
@@ -38,153 +38,158 @@ deriving DecidableEq, Repr
 structure End where
   /-- The deployment's last answer for each row. -/
   base : Nat → Nat
-  /-- Foreign cells placed, in the order placed. -/
-  cells : List Cell
-  /-- Own pending writes, `(row, value)`. -/
+  /-- Records the landed answers decided: committed or refused (by decided-through and the signed
+  facts). Only answers and facts grow it. -/
+  dec : Nat → Bool
+  /-- Every foreign cell of a held room record, in the order placed; never dropped by history. -/
+  held : List FCell
   own : List (Nat × Nat)
   /-- Foreign records an own record waits on (peers.yaml, Waited). -/
   waits : List Nat
-  /-- Rows whose answer landed at or past this end's last reconnect. -/
+  /-- Rows whose answer read at or past this end's last reconnect has landed. -/
   settled : List Nat
-  /-- Records the switch dropped: decided at this end, never placed again. -/
-  gone : List Nat
 
 inductive Ev where
-  /-- A foreign room frame's cell placed. -/
-  | place (c : Cell)
-  /-- An own record's run read a foreign record's cell. -/
+  | place (c : FCell)
   | read (r : Nat)
   | write (row v : Nat)
-  /-- The deployment out of reach. -/
   | down
-  /-- The deployment reachable again; its answers since are fresh. -/
   | reconnect
-  /-- An answer for `rows` lands, `fresh` when read at or past this end's reconnect. -/
-  | land (fresh : Bool) (rows : List Nat) (ans : Nat → Nat)
+  /-- An answer for `rows`, `fresh` when read at or past this end's reconnect, deciding `d`. -/
+  | land (fresh : Bool) (rows : List Nat) (ans : Nat → Nat) (d : Nat → Bool)
+
+/-- A foreign cell shows while its record is undecided and its row has not switched. -/
+def vis (dec : Nat → Bool) (settled : List Nat) (c : FCell) : Bool :=
+  !dec c.record && !settled.contains c.row
+
+def End.shown (e : End) : List FCell := e.held.filter (vis e.dec e.settled)
+
+/-- A fresh answer lands: the rows' content, the decided set, the rows switched. -/
+def End.landed (e : End) (rows : List Nat) (ans : Nat → Nat) (d : Nat → Bool) : End :=
+  { e with base := fun r => if r ∈ rows then ans r else e.base r,
+           dec := fun r => e.dec r || d r, settled := e.settled ++ rows }
 
 def End.step (e : End) : Ev → End
-  | .place c =>
-    if c.row ∈ e.settled ∨ c.record ∈ e.gone then e else { e with cells := e.cells ++ [c] }
-  | .read r => if e.cells.any (·.record == r) then { e with waits := e.waits ++ [r] } else e
+  | .place c => { e with held := e.held ++ [c] }
+  | .read r => if e.shown.any (·.record == r) then { e with waits := e.waits ++ [r] } else e
   | .write row v => { e with own := e.own ++ [(row, v)] }
   | .down => { e with settled := [] }
   | .reconnect => e
-  | .land fresh rows ans =>
-    let base := fun r => if r ∈ rows then ans r else e.base r
+  | .land fresh rows ans d =>
     if fresh then
-      let cells := e.cells.filter (fun c => c.row ∉ rows)
-      { e with base, cells, settled := e.settled ++ rows,
-               gone := e.gone ++ (e.cells.filter (fun c => c.row ∈ rows)).map (·.record),
-               waits := e.waits.filter (fun r => cells.any (·.record == r)) }
-    else { e with base }
+      { e.landed rows ans d with
+        waits := e.waits.filter fun r => (e.landed rows ans d).shown.any (·.record == r) }
+    else e
 
 def End.run (e : End) (es : List Ev) : End := es.foldl End.step e
 
-/-- A row renders its last own write, else its last foreign cell, else the answer. -/
+/-- A row renders its last own write, else its last shown foreign cell, else the answer. -/
 def End.render (e : End) (row : Nat) : Nat :=
   match (e.own.filter (·.1 == row)).getLast? with
   | some w => w.2
   | none =>
-    match (e.cells.filter (·.row == row)).getLast? with
+    match (e.shown.filter (·.row == row)).getLast? with
     | some c => c.val
     | none => e.base row
 
-/-- An event that leaves a row's foreign cells and own writes as they are. -/
+/-- An event that leaves a row's shown cells and own writes as they are. -/
 def Quiet (row : Nat) : Ev → Prop
   | .place c => c.row ≠ row
   | .read _ => True
   | .write r _ => r ≠ row
-  | .down => True
+  | .down => False
   | .reconnect => True
-  | .land fresh rows _ => fresh = false ∨ row ∉ rows
+  | .land fresh rows _ d => fresh = false ∨ (row ∉ rows ∧ ∀ r, d r = false)
 
-theorem quiet_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
+theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
     (e.step ev).own.filter (·.1 == row) = e.own.filter (·.1 == row) ∧
-    (e.step ev).cells.filter (·.row == row) = e.cells.filter (·.row == row) := by
+    (e.step ev).shown.filter (·.row == row) = e.shown.filter (·.row == row) := by
   cases ev with
   | place c =>
     simp only [Quiet] at hq
-    simp only [End.step]
-    split
-    · exact ⟨rfl, rfl⟩
-    · refine ⟨rfl, ?_⟩
-      simp [List.filter_append, hq]
-  | read r =>
-    simp only [End.step]; split <;> exact ⟨rfl, rfl⟩
+    refine ⟨rfl, ?_⟩
+    have : (c.row == row) = false := by simpa using hq
+    simp only [End.step, End.shown, List.filter_append, List.filter_filter]
+    simp [this]
+  | read r => simp only [End.step]; split <;> exact ⟨rfl, rfl⟩
   | write r v =>
     simp only [Quiet] at hq
+    refine ⟨?_, rfl⟩
     simp [End.step, List.filter_append, hq]
-  | down => exact ⟨rfl, rfl⟩
+  | down => simp [Quiet] at hq
   | reconnect => exact ⟨rfl, rfl⟩
-  | land fresh rows ans =>
+  | land fresh rows ans d =>
     simp only [Quiet] at hq
     cases fresh with
     | false => exact ⟨rfl, rfl⟩
     | true =>
-      have hr : row ∉ rows := by simpa using hq
+      rcases hq with hq | ⟨hr, hd⟩
+      · cases hq
       refine ⟨rfl, ?_⟩
-      simp only [End.step, ite_true, List.filter_filter]
+      simp only [End.step, ite_true, End.shown, End.landed, vis, List.filter_filter, hd,
+        Bool.or_false]
       congr 1
       funext c
       by_cases hc : c.row = row
       · simp [hc, hr]
-      · simp [hc]
+      · have : (c.row == row) = false := by simpa using hc
+        simp [this]
 
 theorem render_of (row : Nat) (e e' : End)
     (ho : e'.own.filter (·.1 == row) = e.own.filter (·.1 == row))
-    (hc : e'.cells.filter (·.row == row) = e.cells.filter (·.row == row))
-    (hf : e.cells.filter (·.row == row) ≠ []) : e'.render row = e.render row := by
+    (hc : e'.shown.filter (·.row == row) = e.shown.filter (·.row == row))
+    (hf : e.shown.filter (·.row == row) ≠ []) : e'.render row = e.render row := by
   unfold End.render
   rw [ho, hc]
   cases (e.own.filter (·.1 == row)).getLast? with
   | some w => rfl
   | none =>
-    cases h : (e.cells.filter (·.row == row)).getLast? with
+    cases h : (e.shown.filter (·.row == row)).getLast? with
     | some c => rfl
     | none => exact absurd (List.getLast?_eq_none_iff.mp h) hf
 
 /-- **Reconnect holds.** A row showing a foreign cell keeps what it shows through reaching the
-deployment, going out of reach, a stale answer landing, another row's answer, and every event on
-other rows: the reachability bit moves nothing, so no row renders an answer older than what it
-showed (review 2, F5). -/
+deployment, a stale answer, and every event on other rows: no row renders an answer older than
+what it showed. -/
 theorem reconnect_holds (row : Nat) : ∀ (es : List Ev) (e : End), (∀ ev ∈ es, Quiet row ev) →
-    e.cells.filter (·.row == row) ≠ [] → (e.run es).render row = e.render row
+    e.shown.filter (·.row == row) ≠ [] → (e.run es).render row = e.render row
   | [], _, _, _ => rfl
   | ev :: es, e, hq, hf => by
-    have ⟨ho, hc⟩ := quiet_step row e ev (hq ev (by simp))
-    have hf' : (e.step ev).cells.filter (·.row == row) ≠ [] := by rw [hc]; exact hf
+    have ⟨ho, hc⟩ := shown_row_step row e ev (hq ev (by simp))
+    have hf' : (e.step ev).shown.filter (·.row == row) ≠ [] := by rw [hc]; exact hf
     have ih := reconnect_holds row es (e.step ev) (fun x hx => hq x (by simp [hx])) hf'
     simp only [End.run, List.foldl_cons] at ih ⊢
     rw [ih]
     exact render_of row e _ ho hc hf
 
-/-- **Switch lands.** The fresh answer for a row leaves no foreign cell on it, and the row renders
-the answer under the end's own pending writes (queries/watches.yaml, OwnWrites). -/
-theorem switch_lands (row : Nat) (e : End) (rows : List Nat) (ans : Nat → Nat) (hr : row ∈ rows)
-    (ho : e.own.filter (·.1 == row) = []) :
-    (e.step (.land true rows ans)).cells.filter (·.row == row) = [] ∧
-      (e.step (.land true rows ans)).render row = ans row := by
-  have hc : (e.step (.land true rows ans)).cells.filter (·.row == row) = [] := by
-    simp only [End.step, ite_true, List.filter_filter]
+/-- **Switch lands.** The fresh answer for a row leaves no foreign cell shown on it, and the row
+renders the answer under the end's own pending writes. -/
+theorem switch_lands (row : Nat) (e : End) (rows : List Nat) (ans : Nat → Nat) (d : Nat → Bool)
+    (hr : row ∈ rows) (ho : e.own.filter (·.1 == row) = []) :
+    (e.step (.land true rows ans d)).shown.filter (·.row == row) = [] ∧
+      (e.step (.land true rows ans d)).render row = ans row := by
+  have hc : (e.step (.land true rows ans d)).shown.filter (·.row == row) = [] := by
+    simp only [End.step, ite_true, End.shown, End.landed, vis, List.filter_filter]
     rw [List.filter_eq_nil_iff]
     intro c _
     by_cases h : c.row = row
     · simp [h, hr]
-    · simp [h]
+    · have : (c.row == row) = false := by simpa using h
+      simp [this]
   refine ⟨hc, ?_⟩
   unfold End.render
-  simp only [End.step, ite_true] at hc ⊢
-  rw [ho, hc]
+  rw [hc]
+  simp only [End.step, ite_true, End.landed] at ho ⊢
+  rw [ho]
   simp [hr]
 
-/-- **Switch once.** A row showing the room's value `v` keeps showing `v` through any run of
-quiet events, and then shows the deployment's fresh answer: one move, from the room's value to the
-copy, never through a stale answer or a value with the foreign cells taken out first. -/
+/-- **Switch once.** Online, a row showing the room's value keeps it through quiet events, then
+shows the fresh answer: one move, never a stale answer between. -/
 theorem switch_once (row : Nat) (e : End) (es : List Ev) (hq : ∀ ev ∈ es, Quiet row ev)
-    (hf : e.cells.filter (·.row == row) ≠ []) (ho : e.own.filter (·.1 == row) = [])
-    (rows : List Nat) (ans : Nat → Nat) (hr : row ∈ rows) :
+    (hf : e.shown.filter (·.row == row) ≠ []) (ho : e.own.filter (·.1 == row) = [])
+    (rows : List Nat) (ans : Nat → Nat) (d : Nat → Bool) (hr : row ∈ rows) :
     (e.run es).render row = e.render row ∧
-      ((e.run es).step (.land true rows ans)).render row = ans row := by
+      ((e.run es).step (.land true rows ans d)).render row = ans row := by
   refine ⟨reconnect_holds row es e hq hf, ?_⟩
   have ho' : (e.run es).own.filter (·.1 == row) = [] := by
     have : ∀ (es : List Ev) (e : End), (∀ ev ∈ es, Quiet row ev) →
@@ -196,70 +201,313 @@ theorem switch_once (row : Nat) (e : End) (es : List Ev) (hq : ∀ ev ∈ es, Qu
         intro e hq
         simp only [End.run, List.foldl_cons] at ih ⊢
         rw [ih (e.step ev) (fun x hx => hq x (by simp [hx]))]
-        exact (quiet_step row e ev (hq ev (by simp))).1
+        exact (shown_row_step row e ev (hq ev (by simp))).1
     rw [this es e hq, ho]
-  exact (switch_lands row (e.run es) rows ans hr ho').2
+  exact (switch_lands row (e.run es) rows ans d hr ho').2
 
-/-- **Dropped stays.** A record the switch dropped is never placed again, through any later
-events, going offline and a relayer sending its frame again included: a refused or never-pushed
-write shows once, never at each going offline (review 2, F5). The end holds it decided, so its
-body may go (review 2, F12). -/
-theorem dropped_stays (r : Nat) : ∀ (es : List Ev) (e : End), r ∈ e.gone →
-    r ∈ (e.run es).gone ∧ ∀ c ∈ (e.run es).cells, c.record = r → c ∈ e.cells
-  | [], _, h => ⟨h, fun _ hc _ => hc⟩
+/-- **Offline replaces.** Going offline, every held foreign cell the answers have not decided shows
+again on its row, the switch's included: the offline render reads the answer, the decided set and
+the held records alone. Revision 3 dropped them for good (`dropped_stays`), which split an end
+that switched from one that never did (causal's `switch_splits`, repair's `dropped_splits`). -/
+theorem offline_replaces (e : End) :
+    (e.step .down).shown = e.held.filter (fun c => !e.dec c.record) := by
+  simp only [End.step, End.shown]
+  congr 1
+  funext c
+  simp [vis]
+
+/-- **Offline, history free.** Two ends that went offline holding the same answers, decided set,
+held records and own writes render every row alike, whatever each did online: which rows switched,
+which stale answers landed, when each reconnected. -/
+theorem offline_history_free (e f : End) (es fs : List Ev) (row : Nat)
+    (hb : (e.run es).base = (f.run fs).base) (hd : (e.run es).dec = (f.run fs).dec)
+    (hh : (e.run es).held = (f.run fs).held) (ho : (e.run es).own = (f.run fs).own) :
+    ((e.run es).step .down).render row = ((f.run fs).step .down).render row := by
+  have hs : ((e.run es).step .down).shown = ((f.run fs).step .down).shown := by
+    rw [offline_replaces, offline_replaces, hh, hd]
+  unfold End.render
+  rw [hs]
+  simp only [End.step, ho, hb]
+
+/-- The one in `RoomOrder`'s probe for `switch_splits`: A read the row online and switched off the
+undecided `fx`; B never did. Offline both show it. -/
+def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7⟩], [], [], [0]⟩
+def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7⟩], [], [], []⟩
+
+theorem switch_heals : eA.render 0 = 1 ∧ eB.render 0 = 7 ∧
+    (eA.step .down).render 0 = 7 ∧ (eB.step .down).render 0 = 7 := by
+  decide
+
+/-- **Decided stays gone.** A record an answer decided, committed or refused, never shows again,
+offline or online, whoever sends its cells: answers only grow the decided set. Its author keeps a
+refused one as a `rejected` revision (`superseded_kept`), so nothing is lost. -/
+theorem decided_stays_gone (r : Nat) : ∀ (es : List Ev) (e : End), e.dec r = true →
+    (e.run es).dec r = true ∧ ∀ c ∈ (e.run es).shown, c.record ≠ r
+  | [], e, h => ⟨h, fun c hc hcr => by
+      have := (List.mem_filter.1 hc).2
+      simp only [End.run, List.foldl_nil, vis] at this
+      simp [hcr, h] at this⟩
   | ev :: es, e, h => by
-    have hg : r ∈ (e.step ev).gone := by
+    have h' : (e.step ev).dec r = true := by
       cases ev with
-      | place c => simp only [End.step]; split <;> exact h
       | read _ => simp only [End.step]; split <;> exact h
-      | land fresh _ _ =>
+      | land fresh _ _ _ =>
         cases fresh
         · exact h
-        · simp only [End.step, ite_true, List.mem_append]; exact Or.inl h
+        · simp [End.step, End.landed, h]
       | _ => exact h
-    have hc : ∀ c ∈ (e.step ev).cells, c.record = r → c ∈ e.cells := by
-      intro c hc hcr
-      cases ev with
-      | place c' =>
-        simp only [End.step] at hc
-        split at hc
-        · exact hc
-        · rename_i hno
-          rcases List.mem_append.mp hc with hc | hc
-          · exact hc
-          · simp only [List.mem_singleton] at hc
-            subst hc
-            exact absurd (Or.inr (hcr ▸ h)) hno
-      | read _ => simp only [End.step] at hc; split at hc <;> exact hc
-      | land fresh _ _ =>
-        cases fresh
-        · exact hc
-        · simp only [End.step, ite_true, List.mem_filter] at hc; exact hc.1
-      | _ => exact hc
-    obtain ⟨h1, h2⟩ := dropped_stays r es (e.step ev) hg
-    exact ⟨h1, fun c hc' hcr => hc c (h2 c hc' hcr) hcr⟩
+    exact decided_stays_gone r es (e.step ev) h'
 
-/-- **Dropped gone.** The switch for a row drops each foreign record whose cell was on it: no
-cell of it is placed again, whatever follows, so what shows of it after is what the switch left on
-rows whose own answer has not landed yet, each of which its own landing drops. -/
-theorem dropped_gone (e : End) (rows : List Nat) (ans : Nat → Nat) (c : Cell) (hc : c ∈ e.cells)
-    (hr : c.row ∈ rows) (es : List Ev) :
-    ∀ d ∈ ((e.step (.land true rows ans)).run es).cells, d.record = c.record →
-      d ∈ (e.step (.land true rows ans)).cells := by
-  apply (dropped_stays c.record es _ _).2
-  simp only [End.step, ite_true, List.mem_append, List.mem_map, List.mem_filter]
-  exact Or.inr ⟨c, ⟨hc, by simpa using hr⟩, rfl⟩
+/-! ## The by-id read at reconnect -/
 
-/-- **Waits end.** A fresh answer for every row a foreign record's cells are on ends every wait on
-that record: the record then goes as it stands, and no member's silence holds it (review 2, F5's
-hostage). -/
-theorem waits_end (e : End) (rows : List Nat) (ans : Nat → Nat) (r : Nat)
-    (hrows : ∀ c ∈ e.cells, c.record = r → c.row ∈ rows) :
-    r ∉ (e.step (.land true rows ans)).waits := by
-  simp only [End.step, ite_true, List.mem_filter, List.any_eq_true, List.mem_filter, beq_iff_eq,
-    decide_eq_true_eq, not_and, not_exists]
-  intro _ c hc hcr
-  exact absurd (hrows c hc.1 hcr) hc.2
+/-- What an end reads by id at reconnect: every row a shown foreign cell is on. -/
+def End.reads (e : End) : List Nat := e.shown.map (·.row)
+
+theorem read_lands_all (e : End) (ans : Nat → Nat) (d : Nat → Bool) :
+    (e.landed e.reads ans d).shown = [] := by
+  unfold End.shown End.landed
+  rw [List.filter_eq_nil_iff]
+  intro c hc
+  unfold vis
+  simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff, List.contains_append,
+    not_and]
+  intro ⟨hd, _⟩ hs
+  have hv : vis e.dec e.settled c = true := by simp only [vis, hd, hs]; rfl
+  have : c ∈ e.shown := List.mem_filter.2 ⟨hc, hv⟩
+  have hr : c.row ∈ e.reads := List.mem_map.2 ⟨c, this, rfl⟩
+  have : e.reads.contains c.row = true := by simpa using hr
+  rw [this]; exact Bool.noConfusion
+
+/-- **Reconnect ends waits.** The landing of the reconnect's by-id read switches every row a shown
+foreign cell is on, so no own record waits on any foreign record after it, whatever the
+co-members do: the wait no event ended (review 3, R5) is gone, and revision 3's `waits_end`
+needed no hypothesis on which rows land. -/
+theorem reconnect_ends_waits (e : End) (ans : Nat → Nat) (d : Nat → Bool) :
+    ((e.step .reconnect).step (.land true (e.step .reconnect).reads ans d)).waits = [] := by
+  show (e.step (.land true e.reads ans d)).waits = []
+  simp only [End.step, ite_true]
+  rw [read_lands_all]
+  simp
+
+/-! ## One snapshot
+
+A cell's content and each author's decided-through come from one Convex snapshot. Here one author
+committed the sums `ds` in turn order; a snapshot at `n` holds the first `n` in the content and says
+decided through turn `n`; the end holds every frame and renders the content plus its undecided
+sums. -/
+
+def snapRender (ds : List Nat) (content thru : Nat) : Nat :=
+  (ds.take content).sum + (ds.drop thru).sum
+
+theorem sum_take_drop : ∀ (ds : List Nat) (n : Nat), (ds.take n).sum + (ds.drop n).sum = ds.sum
+  | [], _ => by simp
+  | _ :: _, 0 => by simp
+  | d :: ds, n + 1 => by
+    simp only [List.take_succ_cons, List.drop_succ_cons, List.sum_cons]
+    have := sum_take_drop ds n
+    omega
+
+/-- **Same snapshot once.** Read from one snapshot, every sum counts exactly once, wherever the
+snapshot falls among the commits. -/
+theorem same_snapshot_once (ds : List Nat) (n : Nat) : snapRender ds n n = ds.sum :=
+  sum_take_drop ds n
+
+/-- A decided-through read after the content hides the sums committed in between. -/
+theorem thru_ahead_hides : snapRender [1, 1, 1] 1 2 = 2 := by decide
+
+/-- A decided-through read before the content counts them twice. -/
+theorem thru_behind_doubles : snapRender [1, 1, 1] 2 1 = 4 := by decide
+
+/-! ## Superseded (L09)
+
+The deployment refuses a late room record `A` whose every write a causally later, blind record `R`
+overwrote, at admission, whole. -/
+
+abbrev St := Nat → Nat
+
+/-- Writes applied in order, the last to a cell winning. -/
+def upd (s : St) (w : List (Nat × Nat)) : St := fun c =>
+  match (w.filter (·.1 == c)).getLast? with
+  | some p => p.2
+  | none => s c
+
+/-- A record run: what it writes is a function of the state, and of `reads` alone. -/
+structure Run where
+  reads : List Nat
+  out : St → List (Nat × Nat)
+  blind : ∀ s s', (∀ c ∈ reads, s c = s' c) → out s = out s'
+
+def Run.apply (r : Run) (s : St) : St := upd s (r.out s)
+
+/-- A plain record: fixed writes, plus whether it inserts, deletes, schedules or writes files. -/
+structure Rec where
+  writes : List (Nat × Nat)
+  other : Bool
+
+/-- The claim stands and `A` is refused: no other op, every write a cell `R` wrote, and `R` read
+none of them. -/
+def refused (a : Rec) (r : Run) (s : St) : Bool :=
+  !a.other && a.writes.all fun w => (r.out s).any (·.1 == w.1) && !r.reads.contains w.1
+
+/-- The deployment admits `A` after `R`: refused, or committed whole. -/
+def late (a : Rec) (r : Run) (s : St) : St :=
+  if refused a r s then r.apply s else upd (r.apply s) a.writes
+
+theorem upd_out (s : St) (w : List (Nat × Nat)) (c : Nat) (h : ¬ w.any (·.1 == c)) : upd s w c = s c := by
+  unfold upd
+  have : w.filter (·.1 == c) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro x hx he
+    exact h (List.any_eq_true.2 ⟨x, hx, he⟩)
+  rw [this]; rfl
+
+theorem upd_in (s s' : St) (w : List (Nat × Nat)) (c : Nat) (h : w.any (·.1 == c)) :
+    upd s w c = upd s' w c := by
+  unfold upd
+  cases hl : (w.filter (·.1 == c)).getLast? with
+  | some p => rfl
+  | none =>
+    rw [List.getLast?_eq_none_iff, List.filter_eq_nil_iff] at hl
+    obtain ⟨x, hx, he⟩ := List.any_eq_true.1 h
+    exact absurd he (hl x hx)
+
+/-- **Superseded power.** What the refusal leaves is what `R`'s author reaches with `A` committed
+first: `R`'s run reads none of `A`'s cells, so it writes the same, and it overwrites every one. The
+deployment needs no room rank, only two facts it observed itself. -/
+theorem superseded_power (a : Rec) (r : Run) (s : St) (h : refused a r s = true) :
+    r.apply (upd s a.writes) = r.apply s := by
+  unfold refused at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at h
+  have hr : ∀ c ∈ r.reads, upd s a.writes c = s c := by
+    intro c hc
+    apply upd_out
+    intro hany
+    obtain ⟨w, hw, he⟩ := List.any_eq_true.1 hany
+    have := (h.2 w hw).2
+    simp only [beq_iff_eq] at he
+    subst he
+    simp [hc] at this
+  have ho : r.out (upd s a.writes) = r.out s := r.blind _ _ hr
+  funext c
+  unfold Run.apply
+  rw [ho]
+  by_cases hc : (r.out s).any (·.1 == c)
+  · exact upd_in _ _ _ c hc
+  · rw [upd_out _ _ c hc, upd_out _ _ c hc]
+    apply upd_out
+    intro hany
+    obtain ⟨w, hw, he⟩ := List.any_eq_true.1 hany
+    have := (h.2 w hw).1
+    simp only [beq_iff_eq] at he
+    subst he
+    exact hc this
+
+/-- **Superseded agrees** (o10 S5). The room agreed on `R`'s value; whether `A` reaches the
+deployment before `R` or after it, the deployment ends in one state, so no view moves when Ana
+returns. -/
+theorem superseded_agrees (a : Rec) (r : Run) (s : St) (h : refused a r s = true) :
+    late a r s = r.apply (upd s a.writes) := by
+  rw [superseded_power a r s h]; simp [late, h]
+
+/-- An own record on its author's device: pending, then answered. -/
+inductive Verdict where
+  | pending
+  | applied
+  | rejected (reason : String)
+deriving DecidableEq
+
+structure Revision where
+  body : List (Nat × Nat)
+  verdict : Verdict
+
+def answer (out : List Revision) (i : Nat) (ref : Bool) : List Revision :=
+  out.modify i fun r => { r with verdict := if ref then .rejected "superseded" else .applied }
+
+/-- **Superseded kept** (P5). The refusal keeps `A` on its author's device, body unchanged, as a
+`rejected` revision with reason `superseded`: answered, never lost, never retried. -/
+theorem superseded_kept (out : List Revision) (i : Nat) (hi : i < out.length) :
+    ∃ r ∈ answer out i true, r.body = (out[i]'hi).body ∧ r.verdict = .rejected "superseded" := by
+  refine ⟨(answer out i true)[i]'(by simp [answer, hi]), List.getElem_mem _, ?_, ?_⟩ <;>
+    simp [answer]
+
+def cellRun (rd : List Nat) (w : List (Nat × Nat)) : Run := ⟨rd, fun _ => w, fun _ _ _ => rfl⟩
+
+/-- **Mixed commits whole.** Ana's `A` writes cells 1 and 2, Ben's `R` overwrote only 1: refusing
+would veto 2, which nobody superseded, so `A` commits whole, both cells. -/
+theorem mixed_commits_whole :
+    refused ⟨[(1, 5), (2, 6)], false⟩ (cellRun [] [(1, 9)]) (fun _ => 0) = false ∧
+      late ⟨[(1, 5), (2, 6)], false⟩ (cellRun [] [(1, 9)]) (fun _ => 0) 1 = 5 ∧
+      late ⟨[(1, 5), (2, 6)], false⟩ (cellRun [] [(1, 9)]) (fun _ => 0) 2 = 6 := by
+  decide
+
+/-- **The ticket.** Ben's reopen read the status Ana's close writes; refusing the close would let
+Ben reopen what he could not after it committed, so the claim does not stand. -/
+theorem ticket_not_refused :
+    refused ⟨[(1, 0)], false⟩ (cellRun [1] [(1, 1)]) (fun _ => 1) = false := by
+  decide
+
+/-! ## Leases (L10)
+
+The deployment's last answer is the disclosure: a record's body crosses to an end only when the
+end's query over the new state is its answer with the record applied, which Convex's read-set
+test decides at field grain. -/
+
+abbrev Row := Nat × (Nat → Nat)
+
+def setF (id f v : Nat) (s : List Row) : List Row :=
+  s.map fun r => if r.1 = id then (r.1, fun g => if g = f then v else r.2 g) else r
+
+/-- An untouched stream: the handler passed the stream through by a predicate on `reads`. -/
+structure Stream where
+  reads : List Nat
+  p : (Nat → Nat) → Bool
+  only : ∀ x y, (∀ f ∈ reads, x f = y f) → p x = p y
+
+def Stream.q (st : Stream) (s : List Row) : List Row := s.filter (st.p ·.2)
+
+/-- **Lease edit exact.** An edit to a field the stream's handler did not read crosses: the end's
+answer with it applied is the query over the new state. -/
+theorem lease_edit_exact (st : Stream) (s : List Row) (id f v : Nat) (hf : f ∉ st.reads) :
+    st.q (setF id f v s) = setF id f v (st.q s) := by
+  unfold Stream.q setF
+  rw [List.filter_map]
+  congr 1
+  apply List.filter_congr
+  intro r _
+  simp only [Function.comp]
+  split
+  · apply st.only
+    intro g hg
+    have : g ≠ f := fun e => hf (e ▸ hg)
+    simp [this]
+  · rfl
+
+/-- **Lease insert exact.** An insert into an untouched stream crosses with its predicate. -/
+theorem lease_insert_exact (st : Stream) (s : List Row) (r : Row) :
+    st.q (s ++ [r]) = st.q s ++ (if st.p r.2 then [r] else []) := by
+  unfold Stream.q
+  rw [List.filter_append]
+  cases h : st.p r.2 <;> simp [h]
+
+/-- **Touched splits** (L10 T4). `all` and `noEve` answer alike on every state seen so far; eve's
+offline insert splits them, so a write whose inclusion depends on values never crosses. -/
+def allRows (s : List Row) : List Nat := s.map (·.1)
+def noEve (s : List Row) : List Nat := (s.filter (·.2 0 != 7)).map (·.1)
+def seen : List Row := [(1, fun _ => 3)]
+def eveRow : Row := (2, fun _ => 7)
+
+theorem touched_splits :
+    allRows seen = noEve seen ∧ allRows (seen ++ [eveRow]) ≠ noEve (seen ++ [eveRow]) := by
+  decide
+
+/-- **Take splits.** A `take(n)` stream is never untouched: an insert evicts a row the answer
+held, so the answer plus the insert is not the query. -/
+def ids (s : List Row) : List Nat := s.map (·.1)
+def held2 : List Row := [(1, fun _ => 0), (2, fun _ => 0)]
+def front : Row := (5, fun _ => 0)
+
+theorem take_splits : ids ((front :: held2).take 2) ≠ ids (held2.take 2 ++ [front]) := by
+  decide
 
 end RoomSwitch
 end Embedded

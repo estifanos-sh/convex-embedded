@@ -18,26 +18,26 @@ process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once
 (Fence). Each host's sync is its own: `flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on
 Apple, `fdatasync` on Android and Linux. One fence syncs once however many commits it covers, at
 the edges (Edges), a `flush` or `close`, and a sequencer batch of answers (sync/push.yaml,
-Durable); a migration's cutover commits FULL, each synced before it returns. A store that may have
-sent records a power cut took back opens with its marker set (Marker) and writes under a fresh
-writer from then on, so no record it mints after the cut takes the counter of one it sent before
-(sync/reclaim.yaml, Fresh): a sent record the cut took back is answered from its receipt when the
-device holds it again, the deployment's record of one the store no longer holds is adopted as any
-admitted write, neither is refused, and none runs twice.
+Durable); a migration's cutover commits FULL, each synced before it returns. Nothing is sent before a fence holds it (Marker), and every open that writes does so under a fresh
+writer (sync/reclaim.yaml, Fresh), so a store restored from a backup, which may lack records the
+original sent, mints none at their counters: the deployment's record of one the store no longer
+holds is adopted as any admitted write, none is refused, and none runs twice.
 
 ## Marker
 
-The first send after an open or an edge, a push (a carried batch's too) or a frame, follows a fence that keeps the
-store's marker and its writer; a batch fence keeps the marker, and only an edge's fence or a
-`close` clears it, in the commit it syncs. Every host's edge reaches the core as one path, a
-`flush` (the browser's hidden page and departing worker, Android's and React Native's background,
-an application's own `flush()`), or iOS's suspension, the store's letting its lease go, which
-fences first: each clears the marker with its fence, so a process ended after an edge reopens under
-its writer, and only one ended in a foreground stretch that sent takes a fresh one. A store that
-opens with its marker set may have sent records a power cut took back, and takes a fresh writer
-(sync/reclaim.yaml, Fresh). One fence a foreground stretch that sends, however many records it
-sends, and one more before a call that names a retired writer sealed (sync/reclaim.yaml, Sealed);
-a record on the wire at an edge stays queued, and the next send arms again.
+Every open of a store that writes takes a fresh writer, drawn in the commit that mints the open's
+first record (sync/reclaim.yaml, Fresh); an open that mints nothing draws none. So a store reopened
+after a cut, restored from a backup or copied mints no record at the counter of one it sent before,
+and no room frame at a turn of a chain another end holds (sync/peers.yaml, Forked), with no marker
+to keep. Each send burst, the pushes and frames (a carried batch's and room frames among them) that
+one turn of the replication driver sends from what was committed when the turn began, follows one
+fence that syncs them and the writer they go under, so a cut takes back nothing sent and no room
+frame waits for an edge: one fence a burst however many records and frames it sends, none in a turn
+that sends nothing, and one more before a call that names a retired writer sealed
+(sync/reclaim.yaml, Sealed). A record on the wire at an edge stays queued and goes in the next
+burst. Every host's edge reaches the core as one path, a `flush` (the browser's hidden page and
+departing worker, Android's and React Native's background, an application's own `flush()`), or
+iOS's suspension, the store's letting its lease go, which fences first.
 
 ## Edges
 

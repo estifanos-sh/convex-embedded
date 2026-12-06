@@ -201,9 +201,8 @@ Taken:
 
 Fresh:
   rule: >-
-    A store that opens with its marker set (storage/durability.md, Marker) takes a fresh writer
-    under its root in the open, before any record is written, any answer lands or anything is
-    sent, and writes every record from then on under it, counted from 0, its frames under the
+    Every open of a store that writes takes a fresh writer under its root, in the commit that
+    mints the open's first record, before anything is sent (storage/durability.md, Marker), and writes every record from then on under it, counted from 0, its frames under the
     store's next draw (sync/peers.Stamp). The records it holds
     queued keep the writer, counter, seed, frame and bytes they were minted with, the replica naming
     each retired writer with the commit sequence of its last queued record and the draw its frames
@@ -322,8 +321,7 @@ Peered:
     that writer and are decided by its status, a row at their counter or the writer sealed
     (Sealed). Keyed by author and frame number alone, a cut that took back a framed record numbers
     the fresh writer's first frame as the lost one, an equivocation, and an author with a fresh
-    writer puts two writers' items under one held index, which a crash with the marker set does
-    with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
+    writer puts two writers' items under one held index, which every writing open does with no cut (`lean/Embedded/Cut.lean`, `place_equivocates`, `place_two_ties`); keyed by writer
     and counter no two frames meet at one key, each index holds one writer and every member ends
     on the log with nothing placed and no writer held unindexed (`writer_unequivocal`,
     `peers_end`). A member's session keys an author's frames by the draw of writers its store took
@@ -361,9 +359,10 @@ Peered:
 
 Copies:
   rule: >-
-    Two live copies of one store each rotate on their first reclaimed or taken answer. A copy of a
-    store closed clean holds no marker (storage/durability.md, Marker), so its open takes no fresh
-    writer and its records meet the other copy's as Taken states.
+    Two copies of one store, a restore or a copied profile among them, each take a fresh writer at
+    their writing open (Fresh), so their records meet at no counter. A memory clone resumed twice
+    shares its drawn writer, one device running twice: its records meet the other's as Taken
+    states, and each rotates on its first reclaimed or taken answer.
   from: [Refused]
 
 Cost:

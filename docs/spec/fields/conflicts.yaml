@@ -28,7 +28,9 @@ Framed:
     standing, so a write its principal superseded never returns over a write committed between
     them. A reset that clears a name keeps the name's floor with it, and an unset keeps the head of
     a map one later write of the principal left a key under. A frame stamped at 2^53 - 1 ranks as
-    unframed.
+    unframed. A room row's cell keeps beside it the room reference of the record whose write it
+    holds, which the fold carries and never compares, and an answer brings it with the cell
+    (sync/peers.yaml, Ranked): the fold is unchanged.
   from:
     [
       Keyed,
