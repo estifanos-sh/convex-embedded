@@ -51,7 +51,8 @@
  * `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks});
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,
- * 4 and 16 rich texts of the row started ({@link Replay.heads}).
+ * 4 and 16 rich texts of the row started ({@link Replay.heads}); `rooms <path>` the room order's
+ * TypeScript port against the lines the Rust port wrote ({@link Rooms}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -62,6 +63,7 @@ import { Behind } from "./behind";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { Replay, type Settled, type Torn } from "./replay";
+import { Rooms } from "./rooms";
 import { type Failure, System } from "./system";
 import { errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -1022,6 +1024,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
+  if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;
   if (
     args[0] === "growth" &&
     (args[2] === "answered" || args[2] === "args" || args[2] === "judged" || args[1] === "labels")

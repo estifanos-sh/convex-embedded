@@ -63,6 +63,8 @@ What decides a conflict is not this machinery but the deployment's run of the sa
 | `Id`, `Writer`, `Key`             | 25-byte ids, 17-byte writers, Convex's index sort key                                  |
 | `Fits`                            | Convex's bounds, checked before work grows with a value                                |
 | `Tree`                            | a counted B+ tree of runs: the fold's positions and the device's held view             |
+| `room::Header`, `room::Rank`      | a room frame's header and the rank it alone derives, `(era, depth, author, turn, op)`  |
+| `room::Marks`, `room::stand`      | a fold unit's marks a room author, and a cell's standing reset the record floor leaves |
 
 ## Invariants
 

@@ -2,8 +2,8 @@
 //! on (`chunk`: a container's router of chunks, each an incarnation's live chars in key order
 //! with their marks, and the fold that applies records' ops in commit order), the order-free fold
 //! rich texts and lists or trees of objects run on (`fold`), model A's write law for every
-//! collaborative kind over Convex values (`diff`), ids and keys, and the
-//! codec the fold's rows spell their ids in (`codec`).
+//! collaborative kind over Convex values (`diff`), ids and keys, the
+//! codec the fold's rows spell their ids in (`codec`), and a room's order (`room`).
 //! `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment;
 //! `packages/embedded/bench/run.ts --race merge` holds the two together line for line.
 //!
@@ -23,6 +23,7 @@ pub mod leaf;
 pub mod marks;
 pub mod mint;
 mod op;
+pub mod room;
 mod schema;
 pub mod shared;
 pub mod tree;

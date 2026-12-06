@@ -53,6 +53,7 @@ queue's first sequence id, so a read and a pop each cost a seek however many ent
 | `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                                     |
 | `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                                   |
 | `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                                  |
+| `room::Room`         | one room at this end: frames checked against the conviction index, placed by rank, decided by landed marks and signed facts, rendered by standing reset                  |
 | `Outbox`, `Carried`  | the frozen outbox (format 9): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
 | `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                        |
 | `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                                |

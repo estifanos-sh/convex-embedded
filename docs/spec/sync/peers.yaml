@@ -1272,7 +1272,10 @@ Ranked:
     (fields/conflicts.yaml, Framed): online the commit order rules (Released), and admission gains
     only Superseded. Offline a cell folds the frames this end places at it sorted by rank over the
     answer, the end keeping a row's shown cells in rank order, each placed by its rank
-    (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`). A placed record a source
+    (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`); the fold's result is the
+    cell's standing reset, the greatest placed reset above its floor that the record floor below
+    leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
+    no sum and its cost is flat in the frames the end holds. A placed record a source
     outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
     cell it resets, its sums still adding: the record floor. A reset ranked at or below the cell's
     floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is

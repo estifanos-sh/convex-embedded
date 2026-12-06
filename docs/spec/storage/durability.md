@@ -40,8 +40,9 @@ sends, and one more before a call that names a retired writer sealed (sync/recla
 a record on the wire at an edge stays queued, and the next send arms again. A room frame goes only
 in a send burst whose fence holds it: each send burst, the frames and pushes one turn of the
 replication driver sends from what was committed when the turn began, that carries a room frame
-follows one fence that syncs it however many it carries, none in a burst that carries none, so a
-cut never takes back a room frame another end holds and the store's room author continues its
+its store wrote and no earlier fence holds follows one fence that syncs it however many it carries,
+none in a burst that carries none (a relayed frame is another store's, whose own fence holds it),
+so a cut never takes back a room frame another end holds and the store's room author continues its
 turns across its writers (sync/peers.yaml, Forked). On Apple and Android that burst, after its
 fence and before it goes, also writes the count of room frames the store has written through it
 into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a

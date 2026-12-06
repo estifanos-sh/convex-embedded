@@ -1,5 +1,6 @@
 //! The review probes as rooms histories (`arch/rooms-review4.md` P2, P3, P4; `arch/rooms-review5.md`
-//! Q1, Q6; `arch/rooms-review6.md` S1, S2, S3), each in a room (`two`: the probe's accounts) and
+//! Q1, Q6; `arch/rooms-review6.md` S1, S2, S3, S6, F8; a removed member's frames anchored before
+//! its removal; a landed source over a lower placed reset), each in a room (`two`: the probe's accounts) and
 //! among one account's devices (`one`: every account the probe does not need apart made one).
 
 use super::ends::B;
@@ -265,8 +266,145 @@ fn p3(two: bool) -> History {
     probe("p3-torn", two, &[1, 2, 1, 2], steps)
 }
 
+/// F8, a succession: Bob writes `s` in the first root's era of one removal, the audience succeeds,
+/// and Bob's next `s` names his first as `prev`, a reference of an era of more removals on the old
+/// root; Alice holds both.
+fn f8(two: bool) -> History {
+    probe(
+        "f8-succession",
+        two,
+        &[1, 2],
+        vec![
+            Step::Remove { principal: 9 },
+            Step::Land { e: 0, row: 1 },
+            Step::Land { e: 1, row: 1 },
+            write(1, S),
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+            Step::Succeed,
+            Step::Land { e: 1, row: 1 },
+            write(1, S),
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+        ],
+    )
+}
+
+/// S6, a split log: Bob's `+1` states a log digest at its anchor that is not the one Alice holds;
+/// she refuses it, convicting no one, until the answer carries the record.
+fn s6(two: bool) -> History {
+    probe(
+        "s6-split",
+        two,
+        &[1, 2],
+        vec![
+            Step::Split { e: 1 },
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+            Step::Push { e: 1 },
+            Step::Land { e: 0, row: 1 },
+            Step::Land { e: 0, row: 0 },
+        ],
+    )
+}
+
+/// A removed member's frames anchored before the removal: account 4's `+1` and `s` reach Alice and
+/// Bob; the deployment orders account 4's `Remove`; Alice lands it, and the removed device's late
+/// push is refused.
+fn r1(two: bool) -> History {
+    probe(
+        "r1-removed",
+        two,
+        &[1, 2, 4],
+        vec![
+            write(2, ADD_S),
+            Step::Deliver {
+                from: 2,
+                to: 0,
+                pick: 0.0,
+            },
+            Step::Deliver {
+                from: 2,
+                to: 1,
+                pick: 0.0,
+            },
+            Step::Remove { principal: 4 },
+            Step::Land { e: 0, row: 0 },
+            Step::Land { e: 0, row: 1 },
+            Step::Push { e: 2 },
+            Step::Land { e: 1, row: 0 },
+        ],
+    )
+}
+
+/// A liar's reset of `s` names a fabricated reference past the bound, which convicts it; Bob holds
+/// it and writes, naming as `top` only a frame that placed, so his own frame stays well formed.
+fn bound(two: bool) -> History {
+    let mut history = probe(
+        "bound",
+        two,
+        &[1, 2, 3],
+        vec![
+            Step::Forge { e: 2, depth: B + 5 },
+            Step::Deliver {
+                from: 2,
+                to: 1,
+                pick: 0.0,
+            },
+            write(1, S),
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+        ],
+    );
+    history.apart.push((0, 2));
+    history
+}
+
+/// The landed floor: Bob resets `s` offline knowing nothing (depth 1) and relays it to Alice; Carol
+/// resets `s` three times (depths 1 to 3) and pushes; Alice lands `s` with Carol's third as its
+/// source, which outranks Bob's undecided reset, so she shows Carol's.
+fn floor(two: bool) -> History {
+    probe(
+        "floor-source",
+        two,
+        &[1, 2, 1],
+        vec![
+            Step::Offline { e: 1 },
+            write(1, S),
+            Step::Deliver {
+                from: 1,
+                to: 0,
+                pick: 0.0,
+            },
+            write(2, S),
+            write(2, S),
+            write(2, S),
+            Step::Push { e: 2 },
+            Step::Land { e: 0, row: 1 },
+            Step::Shows {
+                e: 0,
+                cell: 1,
+                record: 3,
+            },
+        ],
+    )
+}
+
 pub(super) fn all() -> Vec<History> {
-    let made: [fn(bool) -> History; 8] = [s1, s2, s3, p4, q1, q6, p2, p3];
+    let made: [fn(bool) -> History; 13] =
+        [s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor];
     made.iter()
         .flat_map(|make| [make(true), make(false)])
         .collect()

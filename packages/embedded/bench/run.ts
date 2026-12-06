@@ -1558,12 +1558,31 @@ const main = async (): Promise<void> => {
     if (side !== "deployment") {
       await workspace.must("lake", ["build", "oracle"], { cwd: join(workspace.root, "lean") });
       await workspace.cargo("-p", "bench-store", "--profile", "trace");
-      const code = await workspace.run(
-        join(workspace.target, "trace/bench-store"),
-        ["twin", String(n), String(seed), "all"],
-        { cwd: workspace.root },
-      );
+      const harness = join(workspace.target, "trace/bench-store");
+      const code = await workspace.run(harness, ["twin", String(n), String(seed), "all"], {
+        cwd: workspace.root,
+      });
       if (code !== 0) process.exitCode = code;
+      // The room order's two ports (bench/oracle/rooms.ts) over the same seeds.
+      const parity = `${out("oracle")}.rooms.jsonl`;
+      await workspace.must(harness, ["twin", "rooms", "parity", parity, String(seed), String(n)], {
+        cwd: workspace.root,
+      });
+      if (side === "device")
+        await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
+          cwd: workspace.package,
+        });
+      const parted = await workspace.run(
+        "node",
+        [
+          "--no-warnings",
+          join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs"),
+          "rooms",
+          parity,
+        ],
+        { cwd: workspace.package },
+      );
+      if (parted !== 0) process.exitCode = parted;
     }
     return;
   }

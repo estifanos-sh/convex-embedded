@@ -16,10 +16,16 @@
 //!   its render took in, landed with the unit's cells; no delta, no cursor; a restore pushes the
 //!   signed headers it holds.
 //!
-//! Both are models in the harness, not product code: the product lanes replace them with the
-//! device's own end.
+//! - [`Product`] is the device's own room rule: `storage::room::Room` over `sequence::room`'s rank,
+//!   marks and sorted fold, fed what the world's frames and answers state.
+//!
+//! [`Main`] and [`Rev6`] are models in the harness, not product code.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
+use storage::room::{self as rooms, Effect, Room, Write};
+use value::{Hex, Writer};
 
 use super::{Act, Answer, CELLS, Content, Frame, ROWS, Record, Ref, row};
 
@@ -38,6 +44,8 @@ pub(super) trait End {
     fn write(&mut self, record: &Record, principal: u32) -> Frame;
     /// A frame another end sent or relayed.
     fn receive(&mut self, frame: &Frame);
+    /// This end sends `frame` on a link: its burst's fence (docs/spec/storage/durability.md, Marker).
+    fn send(&mut self, _frame: &Frame) {}
     /// One row's answer, landed whole.
     fn land(&mut self, answer: &Answer<'_>);
     /// The deployment's answer to this end's own push of `record`.
@@ -54,6 +62,10 @@ pub(super) trait End {
     fn convicted(&self) -> Vec<u32>;
     /// Room authors this end's `deepest` names.
     fn blamed(&self) -> Vec<u32>;
+    /// What the end's order decided since it was last asked, as lines the TypeScript port checks
+    /// (`bench/oracle/rooms.ts`): each header it took, each landing's marks, each cell's standing
+    /// reset.
+    fn parity(&mut self, _out: &mut Vec<String>) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,16 +73,18 @@ pub(super) enum Design {
     Main,
     Rev6,
     Rev7,
+    Product,
 }
 
 impl Design {
-    pub(super) const ALL: [Self; 3] = [Self::Main, Self::Rev6, Self::Rev7];
+    pub(super) const ALL: [Self; 4] = [Self::Main, Self::Rev6, Self::Rev7, Self::Product];
 
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Main => "main",
             Self::Rev6 => "rev6",
             Self::Rev7 => "rev7",
+            Self::Product => "product",
         }
     }
 
@@ -78,11 +92,13 @@ impl Design {
         Self::ALL.into_iter().find(|design| design.name() == name)
     }
 
-    pub(super) fn open(self, principal: u32, author: u32) -> Box<dyn End> {
+    /// Device `principal`'s end as room author `author`, among devices of `principals`.
+    pub(super) fn open(self, principal: u32, author: u32, principals: &[u32]) -> Box<dyn End> {
         match self {
             Self::Main => Box::new(Main::new(principal, author)),
             Self::Rev6 => Box::new(Rev6::new(author, false)),
             Self::Rev7 => Box::new(Rev6::new(author, true)),
+            Self::Product => Box::new(Product::new(author, principals)),
         }
     }
 
@@ -134,8 +150,10 @@ impl End for Main {
             turn: self.turn,
             stamp: self.clock,
             id: Frame::digest(record.id),
+            succ: 0,
             rem: 0,
             anchor: 0,
+            log: 0,
             refs: Vec::new(),
         };
         self.turn += 1;
@@ -270,6 +288,7 @@ impl Frame {
             author: self.author,
             turn: self.turn,
             id: self.id,
+            succ: self.succ,
             rem: self.rem,
             d: self.depth(),
         }
@@ -417,8 +436,10 @@ impl End for Rev6 {
             turn: self.turn,
             stamp: 0,
             id: Frame::digest(record.id),
+            succ: 0,
             rem: self.removals,
             anchor: self.removals,
+            log: super::log(0, self.removals),
             refs,
         };
         self.turn += 1;
@@ -554,6 +575,334 @@ impl End for Rev6 {
             .into_iter()
             .collect()
     }
+}
+
+/// The device's own room rule over the world's frames and answers: a harness room author is a
+/// device's place among the world's (`rooms::author`), its account the device's principal.
+pub(super) struct Product {
+    room: Room,
+    principals: Vec<u32>,
+    records: BTreeMap<(Author, u32), Record>,
+    landed: BTreeMap<usize, Content>,
+    /// Headers taken and marks landed since `parity` last asked.
+    taken: Vec<Header>,
+    marked: Vec<Marks>,
+}
+
+impl Product {
+    fn new(author: u32, principals: &[u32]) -> Self {
+        let principals = principals.to_vec();
+        Self {
+            room: Room::new(Self::author(&principals, author)),
+            principals,
+            records: BTreeMap::new(),
+            landed: BTreeMap::new(),
+            taken: Vec::new(),
+            marked: Vec::new(),
+        }
+    }
+
+    fn author(principals: &[u32], author: u32) -> Author {
+        if author == 0 {
+            return Author::SYNTHESIZED;
+        }
+        let device = usize::try_from(author - 1).unwrap_or(usize::MAX) % 100;
+        Author {
+            account: principals.get(device).copied().unwrap_or(0),
+            device: author,
+        }
+    }
+
+    fn digest(id: u64) -> [u8; 32] {
+        let mut digest = [0; 32];
+        if let Some(head) = digest.first_chunk_mut::<8>() {
+            *head = id.to_le_bytes();
+        }
+        digest
+    }
+
+    fn id(digest: &[u8; 32]) -> u64 {
+        digest
+            .first_chunk::<8>()
+            .copied()
+            .map_or(0, u64::from_le_bytes)
+    }
+
+    fn reference(&self, reference: &Ref) -> Reference {
+        Reference {
+            author: Self::author(&self.principals, reference.author),
+            turn: reference.turn,
+            digest: Self::digest(reference.id),
+            era: Era {
+                successions: reference.succ,
+                removals: reference.rem,
+            },
+            depth: reference.d,
+        }
+    }
+
+    fn writes(record: &Record) -> Vec<Write> {
+        record
+            .writes
+            .iter()
+            .map(|(cell, act)| Write {
+                unit: u32::try_from(row(*cell)).unwrap_or(0),
+                cell: u32::try_from(*cell).unwrap_or(0),
+                effect: match act {
+                    Act::Set(_) => Effect::Reset,
+                    Act::Add => Effect::Sum(1),
+                },
+            })
+            .collect()
+    }
+
+    fn header(&self, frame: &Frame) -> Header {
+        Header {
+            author: Self::author(&self.principals, frame.author),
+            turn: frame.turn,
+            anchor: frame.anchor,
+            log: Self::digest(frame.log),
+            era: Era {
+                successions: frame.succ,
+                removals: frame.rem,
+            },
+            body: Self::digest(frame.id),
+            deletes: Vec::new(),
+            references: frame
+                .refs
+                .iter()
+                .map(|reference| self.reference(reference))
+                .collect(),
+            digest: Self::digest(frame.id),
+        }
+    }
+}
+
+impl End for Product {
+    fn write(&mut self, record: &Record, principal: u32) -> Frame {
+        let digest = Self::digest(Frame::digest(record.id));
+        let written = self
+            .room
+            .write(Self::writes(record), digest, &mut |_| digest);
+        let header = &written.header;
+        self.records
+            .insert((header.author, header.turn), record.clone());
+        self.taken.push(header.clone());
+        Frame {
+            record: record.clone(),
+            principal,
+            author: header.author.device,
+            turn: header.turn,
+            stamp: 0,
+            id: Self::id(&header.digest),
+            succ: header.era.successions,
+            rem: header.era.removals,
+            anchor: header.anchor,
+            log: Self::id(&header.log),
+            refs: header
+                .references
+                .iter()
+                .map(|reference| Ref {
+                    author: reference.author.device,
+                    turn: reference.turn,
+                    id: Self::id(&reference.digest),
+                    succ: reference.era.successions,
+                    rem: reference.era.removals,
+                    d: reference.depth,
+                })
+                .collect(),
+        }
+    }
+
+    fn receive(&mut self, frame: &Frame) {
+        let header = self.header(frame);
+        self.records
+            .insert((header.author, header.turn), frame.record.clone());
+        self.taken.push(header.clone());
+        self.room.take(&rooms::Frame {
+            header,
+            writes: Self::writes(&frame.record),
+        });
+    }
+
+    fn send(&mut self, frame: &Frame) {
+        self.room
+            .send(Self::author(&self.principals, frame.author), frame.turn);
+    }
+
+    fn land(&mut self, answer: &Answer<'_>) {
+        while self.room.successions() < answer.successions {
+            let successions = self.room.successions() + 1;
+            self.room.succeed(Self::digest(super::log(successions, 0)));
+        }
+        while self.room.length() < answer.removals {
+            let removals = self.room.length() + 1;
+            let successions = self.room.successions();
+            self.room.extend(
+                Era {
+                    successions,
+                    removals,
+                },
+                Self::digest(super::log(successions, removals)),
+            );
+        }
+        for principal in &answer.removed {
+            self.room.remove(*principal);
+        }
+        for commit in answer.commits.iter().filter(|commit| commit.refused) {
+            if let Some(frame) = &commit.header {
+                self.room
+                    .reject(Self::author(&self.principals, frame.author), frame.turn);
+            }
+        }
+        let mut marks = Marks::default();
+        for (author, mark) in answer.marks() {
+            if let Some(turn) = mark.checked_sub(1) {
+                marks.take(Self::author(&self.principals, author), turn);
+            }
+        }
+        let cells: Vec<(u32, Option<(Reference, u32)>)> = answer
+            .cells
+            .iter()
+            .map(|(cell, content, source)| {
+                self.landed.insert(*cell, *content);
+                (
+                    u32::try_from(*cell).unwrap_or(0),
+                    source
+                        .as_ref()
+                        .map(|(reference, op)| (self.reference(reference), *op)),
+                )
+            })
+            .collect();
+        self.marked.push(marks.clone());
+        self.room
+            .land(u32::try_from(answer.row).unwrap_or(0), &cells, marks);
+    }
+
+    fn verdict(&mut self, record: usize, refused: bool) {
+        if !refused {
+            return;
+        }
+        let written = self
+            .records
+            .iter()
+            .find(|(_, held)| held.id == record)
+            .map(|(key, _)| *key);
+        if let Some((author, turn)) = written {
+            self.room.reject(author, turn);
+        }
+    }
+
+    fn reopen(&mut self) {}
+
+    fn restore(&mut self, author: u32) {
+        self.room.restore(Self::author(&self.principals, author));
+    }
+
+    fn render(&self, cell: usize) -> Content {
+        let rendered = self.room.render(u32::try_from(cell).unwrap_or(0));
+        let standing = rendered.standing.and_then(|(author, turn, op)| {
+            self.records
+                .get(&(author, turn))
+                .and_then(|record| record.writes.get(usize::try_from(op).ok()?))
+                .map(|(_, act)| *act)
+        });
+        let landed = self.landed.get(&cell).copied().unwrap_or(Content::None);
+        let mut content = standing.map_or(landed, |act| landed.apply(act));
+        for _ in 0..rendered.sum {
+            content = content.apply(Act::Add);
+        }
+        content
+    }
+
+    fn waits(&self) -> usize {
+        self.room.waits()
+    }
+
+    fn convicted(&self) -> Vec<u32> {
+        self.room.convicted().map(|author| author.device).collect()
+    }
+
+    fn parity(&mut self, out: &mut Vec<String>) {
+        for header in std::mem::take(&mut self.taken) {
+            let mut bytes = Writer::new();
+            header.encode(&mut bytes);
+            let ranks: Vec<String> = (0..3).map(|op| rank(&header.rank(op))).collect();
+            out.push(format!(
+                "{{\"header\":\"{}\",\"digest\":\"{}\",\"depth\":\"{}\",\"malformed\":{},\"ranks\":[{}]}}",
+                Hex::encode(&bytes.finish()),
+                Hex::encode(&header.digest),
+                header.depth(),
+                header.malformed(),
+                ranks.join(",")
+            ));
+        }
+        for marks in std::mem::take(&mut self.marked) {
+            let mut bytes = Writer::new();
+            marks.encode(&mut bytes);
+            let authors: BTreeSet<Author> =
+                self.records.keys().map(|(author, _)| *author).collect();
+            let mut asks = Vec::new();
+            for author in authors {
+                for turn in 0..4 {
+                    asks.push(format!(
+                        "[{},{},{turn},{}]",
+                        author.account,
+                        author.device,
+                        marks.decides(author, turn)
+                    ));
+                }
+            }
+            out.push(format!(
+                "{{\"marks\":\"{}\",\"asks\":[{}]}}",
+                Hex::encode(&bytes.finish()),
+                asks.join(",")
+            ));
+        }
+        for cell in 0..CELLS {
+            let resets = self.room.resets(u32::try_from(cell).unwrap_or(0));
+            if resets.is_empty() {
+                continue;
+            }
+            let standing = order::stand(&mut resets.iter().map(|(rank, _)| *rank), &mut |rank| {
+                resets
+                    .iter()
+                    .any(|(held, absorbed)| held == rank && *absorbed)
+            });
+            let spelled: Vec<String> = resets
+                .iter()
+                .map(|(at, absorbed)| format!("[{},{absorbed}]", rank(at)))
+                .collect();
+            out.push(format!(
+                "{{\"resets\":[{}],\"standing\":{}}}",
+                spelled.join(","),
+                standing.as_ref().map_or_else(|| "null".to_owned(), rank)
+            ));
+        }
+    }
+
+    fn blamed(&self) -> Vec<u32> {
+        self.room
+            .deepest()
+            .map(|author| author.device)
+            .into_iter()
+            .collect()
+    }
+}
+
+/// A rank as the parity lines spell it: successions, removals, depth (text), account, device,
+/// turn, op.
+fn rank(rank: &Rank) -> String {
+    format!(
+        "[{},{},\"{}\",{},{},{},{}]",
+        rank.era.successions,
+        rank.era.removals,
+        rank.depth,
+        rank.author.account,
+        rank.author.device,
+        rank.turn,
+        rank.op
+    )
 }
 
 /// Every cell an end shows.

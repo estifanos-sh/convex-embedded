@@ -14,9 +14,12 @@
 //! nothing, and the row is the serial application of what committed; it serves a deferred record's
 //! effect only from the settle that renders it.
 //!
-//! An end is a device's rendering rule ([`ends::End`]): `main` (the device as main builds it, which
-//! places its own principal's frames and no other's), `rev6` or `rev7` (revision 6's and revision
-//! 7's rules, models in the harness). The checks read only what an end shows, never how it decided it, after every step:
+//! An end is a device's rendering rule ([`ends::End`]): `main` (the device's principal session,
+//! which places its own principal's frames and no other's), `rev6` or `rev7` (revision 6's and
+//! revision 7's rules, models in the harness), or `product` (the device's own room rule,
+//! `storage::room` over `sequence::room`). The world also seeds a succession, a split log and a
+//! removed member's frames anchored before its removal (the probes). The checks read only what an
+//! end shows, never how it decided it, after every step:
 //!
 //! - **counter** (c): the counter an end shows is the base plus every `+1` it has evidence of, once:
 //!   its own, every frame it holds, and every one the row it landed rendered, less those it holds a
@@ -25,6 +28,8 @@
 //!   of whole records: no record shows in one cell and not another (review 4 P3);
 //! - **agree** (e): two ends holding the same records, the same landings and the same refusals show
 //!   the same row (`agree`; `answers_split` allows a difference only where landings differ);
+//! - **floor**: where a probe states it, a cell whose landed source outranks every reset placed there
+//!   shows the source's value, the lower resets absorbed (docs/spec/sync/peers.yaml, Ranked);
 //! - **unconvicted** and **blamed**: no honest author is convicted or named by `deepest` (review 4
 //!   P2, review 5 Q6);
 //!
@@ -129,12 +134,14 @@ impl Record {
     }
 }
 
-/// A reference: the named frame's room author, turn, digest, removal count and depth.
+/// A reference: the named frame's room author, turn, digest, era (successions, removals) and
+/// depth. Revisions 6 and 7 read the removal count alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Ref {
     pub author: u32,
     pub turn: u32,
     pub id: u64,
+    pub succ: u32,
     pub rem: u32,
     pub d: u64,
 }
@@ -149,9 +156,17 @@ pub(super) struct Frame {
     pub turn: u32,
     pub stamp: u64,
     pub id: u64,
+    pub succ: u32,
     pub rem: u32,
     pub anchor: u32,
+    /// The audience log's chain digest at the anchor, as the author held it.
+    pub log: u64,
     pub refs: Vec<Ref>,
+}
+
+/// The audience log's chain digest after `removals` entries of the root `successions` names.
+pub(super) const fn log(successions: u32, removals: u32) -> u64 {
+    ((successions as u64) << 32) | removals as u64
 }
 
 pub(super) struct Commit {
@@ -178,6 +193,7 @@ pub(super) struct Answer<'a> {
     pub version: u32,
     pub cells: Vec<(usize, Content, Source)>,
     pub commits: &'a [Commit],
+    pub successions: u32,
     pub removals: u32,
     pub removed: Vec<u32>,
 }
@@ -246,11 +262,19 @@ struct Deployment {
     commits: Vec<Commit>,
     /// The audience log's `Remove`s: the version each was ordered at, and the principal.
     removes: Vec<(u32, u32)>,
+    /// The audience's successions, and the `Remove`s before the newest root's log.
+    successions: u32,
+    root: usize,
 }
 
 impl Deployment {
     fn removed(&self, principal: u32) -> bool {
         self.removes.iter().any(|(_, gone)| *gone == principal)
+    }
+
+    /// The newest root's removals.
+    fn removals(&self) -> u32 {
+        u32::try_from(self.removes.len() - self.root).unwrap_or(u32::MAX)
     }
 
     /// Each cell's content and standing source, from the commits `served` lets in, in commit order.
@@ -296,7 +320,7 @@ impl Deployment {
             return true;
         };
         let refused = written.refused || self.removed(principal);
-        let removals = u32::try_from(self.removes.len()).unwrap_or(u32::MAX);
+        let (successions, removals) = (self.successions, self.removals());
         let source = if let Some(frame) = &header {
             frame.reference()
         } else {
@@ -308,7 +332,7 @@ impl Deployment {
                 .iter()
                 .filter_map(|(cell, _)| standing.get(*cell))
                 .filter_map(|(_, source)| source.as_ref())
-                .filter(|(source, _)| source.rem == removals)
+                .filter(|(source, _)| source.succ == successions && source.rem == removals)
                 .map(|(source, _)| source.d)
                 .max()
                 .unwrap_or(0);
@@ -317,6 +341,7 @@ impl Deployment {
                 author: 0,
                 turn: u32::try_from(position).unwrap_or(u32::MAX),
                 id: SYNTH + position as u64,
+                succ: successions,
                 rem: removals,
                 d: below + 1,
             }
@@ -357,7 +382,8 @@ impl Deployment {
                 .map(|(cell, (content, source))| (cell, content, source))
                 .collect(),
             commits: &self.commits,
-            removals: u32::try_from(self.removes.len()).unwrap_or(u32::MAX),
+            successions: self.successions,
+            removals: self.removals(),
             removed: self
                 .removes
                 .iter()
@@ -449,6 +475,20 @@ pub(super) enum Step {
     Remove {
         principal: u32,
     },
+    /// The audience succeeds to a new root, its log's removals counted from 0.
+    Succeed,
+    /// A `+1` whose frame states a log digest at its anchor that is not the deployment's: its author
+    /// read a split log.
+    Split {
+        e: usize,
+    },
+    /// Device `e` must show record `record`'s reset at `cell` (**floor**): a probe's expectation of
+    /// which write wins where a landed source outranks a placed reset.
+    Shows {
+        e: usize,
+        cell: usize,
+        record: usize,
+    },
     /// A liar's write: a `+1`-free reset of `s` naming a fabricated reference at `depth`.
     Forge {
         e: usize,
@@ -488,6 +528,12 @@ impl Step {
             Self::Remove { principal } => {
                 format!("the deployment orders account {principal}'s Remove")
             }
+            Self::Succeed => "the audience succeeds to a new root".to_owned(),
+            Self::Split { e } => format!("d{e} writes +1 on a split log"),
+            Self::Shows { e, cell, record } => format!(
+                "d{e} must show #{record} at {}",
+                NAMES.get(cell).unwrap_or(&"?")
+            ),
             Self::Forge { e, depth } => {
                 format!("d{e} forges s naming a reference at depth {depth}")
             }
@@ -589,7 +635,16 @@ struct World {
     liars: BTreeSet<u32>,
     /// Devices that forged a frame: (e) holds between honest ends.
     forgers: BTreeSet<usize>,
+    /// A probe's expectation the next check holds (**floor**): a device, a cell and the record whose
+    /// reset it must show there.
+    shows: Option<(usize, usize, usize)>,
+    /// Records whose frame states a split log, and the devices that wrote them: no other end has
+    /// evidence of one from its frame, and its author's log is not the others' (e).
+    splits: BTreeSet<usize>,
+    split: BTreeSet<usize>,
     log: Option<Vec<String>>,
+    /// The parity lines every end's order wrote, where asked.
+    parity: Option<Vec<String>>,
     counted: Counted,
 }
 
@@ -615,7 +670,7 @@ impl World {
             .principals
             .iter()
             .enumerate()
-            .map(|(e, principal)| design.open(*principal, author(e, 0)))
+            .map(|(e, principal)| design.open(*principal, author(e, 0), &history.principals))
             .collect();
         let devices = history
             .principals
@@ -653,7 +708,11 @@ impl World {
             up,
             liars: BTreeSet::new(),
             forgers: BTreeSet::new(),
+            shows: None,
+            splits: BTreeSet::new(),
+            split: BTreeSet::new(),
             log: log.then(Vec::new),
+            parity: None,
             counted: Counted::default(),
         };
         for e in 0..count {
@@ -744,6 +803,9 @@ impl World {
         let Some(frame) = self.frames.get(&id) else {
             return;
         };
+        if let Some(end) = self.ends.get_mut(from) {
+            end.send(frame);
+        }
         if let Some(end) = self.ends.get_mut(to) {
             end.receive(frame);
         }
@@ -909,6 +971,21 @@ impl World {
                     .removes
                     .push((self.deployment.version, principal));
             }
+            Step::Shows { e, cell, record } => self.shows = Some((e, cell, record)),
+            Step::Succeed => {
+                self.deployment.version += 1;
+                self.deployment.successions += 1;
+                self.deployment.root = self.deployment.removes.len();
+            }
+            Step::Split { e } => {
+                if let Some(id) = self.write(e, vec![(0, Act::Add)], false, false)
+                    && let Some(frame) = self.frames.get_mut(&id)
+                {
+                    frame.log = u64::MAX - id as u64;
+                    self.splits.insert(id);
+                    self.split.insert(e);
+                }
+            }
             Step::Forge { e, depth } => {
                 if let Some(id) = self.write(e, vec![(1, Act::Set(0))], false, false) {
                     self.forgers.insert(e);
@@ -918,6 +995,7 @@ impl World {
                             author: 999,
                             turn: 0,
                             id: SYNTH * 2 + id as u64,
+                            succ: frame.succ,
                             rem: frame.rem,
                             d: depth,
                         });
@@ -948,6 +1026,7 @@ impl World {
                 let principal = self.frames.get(id).map_or(0, |frame| frame.principal);
                 record.adds()
                     && self.honest(*id)
+                    && (record.end == e || !self.splits.contains(id))
                     && !device.refusals.contains(id)
                     && !device.removed.contains(&principal)
             })
@@ -1060,6 +1139,24 @@ impl World {
         let rendered: Vec<[Content; CELLS]> =
             self.ends.iter().map(|end| shown(end.as_ref())).collect();
         self.counted.checks += 1;
+        if let Some((e, cell, record)) = self.shows.take() {
+            let expected = Content::Val(Record::value(record, cell));
+            let shown = rendered
+                .get(e)
+                .and_then(|cells| cells.get(cell))
+                .copied()
+                .unwrap_or(Content::None);
+            if shown != expected {
+                return Err((
+                    "floor",
+                    format!(
+                        "d{e} shows {} at {} where the landed source #{record} outranks every placed reset",
+                        shown.line(),
+                        NAMES.get(cell).unwrap_or(&"?")
+                    ),
+                ));
+            }
+        }
         for (e, cells) in rendered.iter().enumerate() {
             if self.forgers.contains(&e) {
                 continue;
@@ -1101,7 +1198,10 @@ impl World {
         }
         for (a, left) in self.devices.iter().enumerate() {
             for (b, right) in self.devices.iter().enumerate().skip(a + 1) {
-                let honest = !self.forgers.contains(&a) && !self.forgers.contains(&b);
+                let honest = !self.forgers.contains(&a)
+                    && !self.forgers.contains(&b)
+                    && !self.split.contains(&a)
+                    && !self.split.contains(&b);
                 let same = honest
                     && left.held == right.held
                     && left.landed == right.landed
@@ -1249,6 +1349,11 @@ impl World {
                     })
                     .collect();
                 self.say(format!("       {}", views.join("  ")));
+            }
+            if let Some(parity) = &mut self.parity {
+                for end in &mut self.ends {
+                    end.parity(parity);
+                }
             }
             if let Err((check, message)) = self.check() {
                 return Some(Failure {
@@ -1570,17 +1675,202 @@ fn designs(name: Option<&str>) -> Vec<Design> {
         .map_or_else(|| Design::ALL.to_vec(), |design| vec![design])
 }
 
-/// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`.
+/// `twin rooms parity <path> [from] [count]`: every seed and probe under the device's own room
+/// rule, each header its ends took, each landing's marks and each cell's fold written to `path`
+/// as a line the TypeScript port checks (`bench/oracle/rooms.ts`). Whether the file was written.
+fn parity(path: &str, from: u32, count: u32) -> bool {
+    let mut lines = Vec::new();
+    let histories = (from..from.saturating_add(count))
+        .flat_map(|seed| [draw(seed, false), draw(seed, true)])
+        .chain(probes::all());
+    for history in histories {
+        let mut world = World::new(Design::Product, &history, false);
+        world.parity = Some(Vec::new());
+        world.run(&history);
+        lines.extend(world.parity.unwrap_or_default());
+    }
+    lines.push(String::new());
+    let written = std::fs::write(path, lines.join("\n"));
+    println!(
+        "rooms parity: {} line(s) to {path}{}",
+        lines.len() - 1,
+        written
+            .as_ref()
+            .err()
+            .map_or_else(String::new, |error| format!(": {error}"))
+    );
+    written.is_ok()
+}
+
+/// One growth row's history: four devices of two accounts, linked, writing `writes` records in
+/// turn (a `+1`, `s`, `s` and `t`), each delivered to every other device as written; `landed`, every
+/// device pushes every 8 writes, the row settles and every device lands both rows every 16, else
+/// every device is offline from the deployment and nothing lands.
+fn grown(writes: usize, landed: bool) -> History {
+    let devices = 4;
+    let mut steps = Vec::new();
+    if !landed {
+        steps.extend((0..devices).map(|e| Step::Offline { e }));
+    }
+    for at in 0..writes {
+        let e = at % devices;
+        steps.push(Step::Write {
+            e,
+            shape: [0, 1, 3][at % 3],
+            deferred: false,
+            refused: false,
+        });
+        for to in (0..devices).filter(|to| *to != e) {
+            steps.push(Step::Deliver {
+                from: e,
+                to,
+                pick: 0.0,
+            });
+        }
+        if landed && at % 8 == 7 {
+            steps.extend((0..devices).map(|e| Step::Push { e }));
+        }
+        if landed && at % 16 == 15 {
+            steps.push(Step::Settle);
+            for e in 0..devices {
+                steps.extend((0..ROWS).map(|row| Step::Land { e, row }));
+            }
+        }
+    }
+    History {
+        name: format!(
+            "growth {writes} {}",
+            if landed { "landed" } else { "offline" }
+        ),
+        principals: vec![1, 2, 1, 2],
+        steps,
+        apart: Vec::new(),
+    }
+}
+
+/// `twin rooms growth [writes]`: the room rule's counted work at `writes` and ten times as many,
+/// landed and offline, per frame taken: takes, index lookups, writes placed and taken out, placed
+/// writes renders walked (every end renders every cell after every step), fences; then a header's
+/// bytes at 1 and 10 carried deletes and a unit's marks bytes at 1, 10 and 100 authors.
+fn growth(writes: usize) -> bool {
+    use std::sync::atomic::Ordering;
+    let names = ["taken", "looked", "placed", "unplaced", "walked", "fences"];
+    for landed in [true, false] {
+        let mut rows = Vec::new();
+        for size in [writes, writes * 10] {
+            let history = grown(size, landed);
+            let before: Vec<u64> = storage::room::WORK
+                .iter()
+                .map(|counter| counter.load(Ordering::Relaxed))
+                .collect();
+            let mut world = World::new(Design::Product, &history, false);
+            let failure = world.run(&history);
+            let counted: Vec<u64> = storage::room::WORK
+                .iter()
+                .zip(before)
+                .map(|(counter, at)| counter.load(Ordering::Relaxed) - at)
+                .collect();
+            let checks = world.counted.checks;
+            if let Some(failure) = failure {
+                println!(
+                    "rooms growth {}: RED {} at step {}: {}",
+                    history.name, failure.check, failure.step, failure.message
+                );
+                return false;
+            }
+            rows.push((size, counted, checks));
+        }
+        let [(small, at, checks), (large, at_m, checks_m)] = rows.as_slice() else {
+            return false;
+        };
+        for (index, name) in names.iter().enumerate() {
+            let per = |counted: &[u64], by: u64| {
+                #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
+                let ratio = counted.get(index).copied().unwrap_or(0) as f64 / by.max(1) as f64;
+                ratio
+            };
+            let (taken, taken_m) = (
+                at.first().copied().unwrap_or(0),
+                at_m.first().copied().unwrap_or(0),
+            );
+            let (by, by_m, unit) = if *name == "walked" {
+                (*checks, *checks_m, "check")
+            } else {
+                (taken, taken_m, "take")
+            };
+            let (a, b) = (per(at, by), per(at_m, by_m));
+            println!(
+                "rooms growth {}: {name} {:.2} a {unit} at {small} writes, {:.2} at {large} ({:.2}x)",
+                if landed { "landed" } else { "offline" },
+                a,
+                b,
+                if a > 0.0 { b / a } else { 0.0 }
+            );
+        }
+    }
+    let reference = sequence::room::Reference {
+        author: sequence::room::Author::default(),
+        turn: 0,
+        digest: [0; 32],
+        era: sequence::room::Era::default(),
+        depth: 1,
+    };
+    for deletes in [0, 1, 10] {
+        let header = sequence::room::Header {
+            author: sequence::room::Author::default(),
+            turn: 0,
+            anchor: 0,
+            log: [0; 32],
+            era: sequence::room::Era::default(),
+            body: [0; 32],
+            deletes: vec![[0; 32]; deletes],
+            references: vec![reference; 2],
+            digest: [0; 32],
+        };
+        let mut out = value::Writer::new();
+        header.encode(&mut out);
+        println!(
+            "rooms growth header: {} B with 2 references and {deletes} carried delete(s)",
+            out.finish().len()
+        );
+    }
+    for authors in [1, 10, 100] {
+        let mut marks = sequence::room::Marks::default();
+        for device in 1..=authors {
+            marks.take(sequence::room::Author { account: 1, device }, 7);
+        }
+        let mut out = value::Writer::new();
+        marks.encode(&mut out);
+        println!(
+            "rooms growth marks: {} B a unit's landing at {authors} room author(s)",
+            out.finish().len()
+        );
+    }
+    true
+}
+
+/// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`,
+/// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`.
 pub(super) fn command(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
+    let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
     if text(0) == Some("probes") {
         return logged(&designs(text(1)), text(2));
     }
-    let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+    if text(0) == Some("growth") {
+        return growth(usize::try_from(number(1, 100)).unwrap_or(100));
+    }
+    if text(0) == Some("parity") {
+        return parity(
+            text(1).unwrap_or("rooms-parity.jsonl"),
+            number(2, 1),
+            number(3, 300),
+        );
+    }
     rooms(number(0, 1), number(1, 300), &designs(text(2)), true)
 }
 
-/// `twin [count] [from] all`: each seed under main's end, the probes after.
+/// `twin [count] [from] all`: each seed under the device's own room rule, the probes after.
 pub(super) fn seeded(from: u32, count: u32) -> bool {
-    rooms(from, count, &[Design::Main], false)
+    rooms(from, count, &[Design::Product], false)
 }
