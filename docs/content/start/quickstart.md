@@ -25,8 +25,9 @@ npx convex dev --once
 This writes `.env.local` with `VITE_CONVEX_URL` and generates `convex/_generated`, which the
 Embedded bundler reads in step 9.
 
-**2. Install the component** in `convex/convex.config.ts` (the demo also installs Convex's static
-hosting, which serves its web build):
+**2. Install the component** in `convex/convex.config.ts`. Its `httpPrefix` exposes the route your
+own relays admit devices through ([Running a relay](/features/peers#running-a-relay)). The demo also
+installs Convex's static hosting, which serves its web build:
 
 <!-- sample: demos/notes/convex/convex.config.ts -->
 
@@ -36,7 +37,7 @@ import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
 
 const app = defineApp();
-app.use(embedded);
+app.use(embedded, { httpPrefix: "/embedded/" });
 app.use(staticHosting, { name: "staticHosting" });
 
 export default app;

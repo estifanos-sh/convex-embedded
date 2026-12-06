@@ -205,7 +205,9 @@ Members:
     A session's members are the deployment's directory rows of its principal: one row a device,
     its key, the partition key of the principal it signed in as and its home relay, which the device
     writes through `embedded:push` under its live token with its key's signature of that partition
-    key and the key (domain `directory`). A row replayed under another principal's token, or from a
+    key and the key (domain `directory`). A key's first row names no relay, as its endpoint opens at
+    a relay only once the directory lists the key (Admitted), and the row it writes next names that
+    relay. A row replayed under another principal's token, or from a
     key its caller does not hold, is refused `EMBEDDED_PEER_REFUSED` with reason `identity` and
     writes nothing, and a signed-out caller, a retired replica or a key one listed
     (mutations/admission.yaml, Retired), or a replica bound to another principal, holds none. A
@@ -345,8 +347,8 @@ Dialed:
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
     there is no other discovery path and no discovery server. A wanted member this end holds no link
     and no dial to is dialed on each event that can make it reachable: it joins the wanted set, a
-    directory answer moves its row (its home relay above all, which a device first lists before its
-    endpoint is open at the relay), the book finds addresses for it, the endpoint opens, or a link
+    directory answer moves its row (its home relay above all, which a device lists once its endpoint
+    is open at it, its key listed before, Admitted), the book finds addresses for it, the endpoint opens, or a link
     ends. A frame this end queues is no such event: a member away stays undialed through every
     keystroke until one arrives, and a member that returns opens its endpoint, which dials this
     end, so a session's writes cost no book read or dial for the members it lacks. A browser has no UDP and no local
@@ -370,6 +372,53 @@ Dialed:
     - name: iroh-relay 1.6.0, relay protocol v3
       what: the relay's challenge signed with the relay URL the client dialed, so no relay can replay it to another
       url: https://github.com/n0-computer/iroh/commit/d8673c65d4a6abe35d4e441662851adc057b6345
+
+Admitted:
+  rule: >-
+    A relay its operator runs for the deployment admits an endpoint only while the deployment's
+    directory lists its key under some principal (Members): any principal's, so the members of a
+    room between different people pass too. The component answers it at its HTTP route `POST
+    /relay`, which an application exposes by the `httpPrefix` it installs the component under, as
+    Convex mounts a component's routes (`/embedded/` puts it at `/embedded/relay` of the
+    deployment's HTTP actions URL). The request's `X-Iroh-Endpoint-Id` header, the key as 64
+    lowercase hex, is looked up by one read of the directory's index on key, so an answer costs one
+    logarithmic read whatever the directory holds, and the answer is `200` with the body `true` when a
+    row lists the key and `200` with `false` otherwise, a request without the header included. That
+    is stock iroh-relay's `access.http` callout, so an operator sets one thing, the relay's
+    `access.http.url`, to that route, and no token reaches a device or a browser. The route takes no
+    shared secret: a key is public, read by every relay it reaches, every peer it dials and every
+    host on its link (Advertised), so the answer tells only whether a key its caller already holds
+    is some device's here, never its principal, index or relay; no key is found by asking, among
+    2^256; and a call costs the deployment one index read, as a call of any public function does,
+    under Convex's own limits. A secret beside it would guard nothing the answer holds and be one
+    more credential kept on two sides. A row lists its key until `replicas:retire` deletes it, so a
+    retired device is refused at its next connect, while a connection already open stays until it
+    closes; a device the account log removed (Members) is admitted while its row stands, and its
+    members refuse its links all the same: admission spends the relay and never grants a session.
+    A device's endpoint opens at a relay only once the book lists its own key: until then it opens
+    at none and links on the local network alone, and the directory answer that lists the key
+    opens it again at the deployment's first relay, as a move of that relay does. So no device
+    connects to a relay before its key is listed, and none is refused for racing its own row: the
+    reopen waits on the directory's answer, never on a clock. The session holds no link then, as
+    its author index comes in that same answer.
+  from:
+    [
+      Members,
+      Book,
+      Advertised,
+      Dialed,
+      principles.Authorization,
+      principles.Cost,
+      principles.Events,
+      principles.OnePath,
+    ]
+  source:
+    - name: iroh-relay 1.4.1, `access.http`
+      what: the relay POSTs the connecting endpoint's key in `X-Iroh-Endpoint-Id` and admits on `200` with the body `true`
+      url: https://github.com/n0-computer/iroh/blob/v1.4.1/iroh-relay/src/main.rs
+    - name: Convex components, HTTP routes
+      what: a component's `http.ts` routes, exposed under the `httpPrefix` the application installs it with
+      url: https://docs.convex.dev/components/using#http-routes
 
 Tree:
   rule: >-

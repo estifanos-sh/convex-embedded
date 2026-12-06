@@ -93,6 +93,92 @@ URL is refused `EMBEDDED_DEFINITION`.
 | Android (Kotlin)        | `NsdManager`; below API 34 a device advertises but does not browse, and dials by relay | yes                          |
 | React Native (Android)  | none yet                                                                               | every link                   |
 
+## Running a relay
+
+A relay is a stock [`iroh-relay`](https://github.com/n0-computer/iroh/tree/v1.4.1/iroh-relay)
+server. It forwards encrypted QUIC packets between two devices that have no direct path, and it
+cannot read them.
+
+### For development: n0's public relays
+
+n0 runs four free relays open to every iroh endpoint. They need no account and no token:
+
+```sh
+npx convex env set CONVEX_EMBEDDED_RELAYS https://use1-1.relay.n0.iroh.link,https://usw1-1.relay.n0.iroh.link,https://euc1-1.relay.n0.iroh.link,https://aps1-1.relay.n0.iroh.link
+```
+
+They are fine for development and demos, but not for production. They have no SLA, they
+rate-limit traffic, they support only the latest iroh release, and they see connection metadata.
+n0 advises against using them for production or for sensitive data.
+
+### For production: your own relay, admitted by your deployment
+
+Run `iroh-relay` yourself, one per region. It lets a device connect only if your deployment's
+directory lists that device's key. Devices hold no relay token, and browsers need none either.
+
+1. Expose the component's HTTP route by installing it with an `httpPrefix` in
+   `convex/convex.config.ts`:
+
+   ```ts
+   app.use(embedded, { httpPrefix: "/embedded/" });
+   ```
+
+   The route is `POST /embedded/relay` on your deployment's HTTP actions URL
+   (`https://<deployment>.convex.site/embedded/relay`). For each connection, the relay sends it the
+   device's key in an `X-Iroh-Endpoint-Id` header. The route answers `true` if any user's directory
+   lists that key, and `false` if not. It costs one indexed read.
+
+2. Point the relay's `access.http.url` at that route. This is the only setting the relay needs
+   from Convex Embedded. A config file for a VM that terminates its own TLS:
+
+   ```toml
+   enable_quic_addr_discovery = true
+   
+   [tls]
+   cert_mode = "LetsEncrypt"
+   hostname = "relay-use1.example.com"
+   contact = "ops@example.com"
+   
+   [access.http]
+   url = "https://<deployment>.convex.site/embedded/relay"
+   ```
+
+   Run it with `iroh-relay --config-path config.toml`. You can use the `n0computer/iroh-relay`
+   image, or build the binary with `cargo build -p iroh-relay --features server`. Open ports 80
+   and 443 over TCP, and UDP 7842 for address discovery.
+
+3. List your relays in `CONVEX_EMBEDDED_RELAYS`:
+
+   ```sh
+   npx convex env set CONVEX_EMBEDDED_RELAYS https://relay-use1.example.com,https://relay-euc1.example.com
+   ```
+
+You don't need a shared secret between the relay and the deployment. A device's key is public
+anyway: every relay it connects to, every peer it dials and every host on its local network sees
+it. So the route only tells a caller whether a key it already knows belongs to one of your
+devices. It never reveals which user the device belongs to, and nobody can find keys by guessing
+among 2^256 of them. You can still set `access.http.bearer_token`; the route ignores it.
+
+Admission is checked when a device connects. A retired device is refused at its next connect, but
+a connection that is already open stays open until it closes. A device you remove from the account
+may still connect while its directory row exists, but its peers refuse its links all the same:
+admission only lets a device use the relay, and never adds it to a session. A device connects to
+a relay only after the directory lists its key, so its first connection is never refused for
+arriving before its own row.
+
+Where to host a relay. A relay is a single process with long-lived WebSockets, plus UDP if you
+want address discovery:
+
+| Host                              | Cost per region         | Notes                                                                                                                                                               |
+| --------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AWS Lightsail or EC2 (`t4g.nano`) | about $5–7 a month      | One small VM with the image; the relay gets its own certificate from Let's Encrypt.                                                                                 |
+| Fly.io                            | about $4–6 a month      | Add a dedicated IPv4 ($2 a month) for UDP; Fly doesn't officially support QUIC over UDP, so address discovery may not work there.                                   |
+| Cloudflare Containers             | about $5 a month and up | No inbound UDP, so set `enable_quic_addr_discovery = false`, leave out `[tls]` and let the Worker in front terminate TLS. Relaying works without address discovery. |
+
+Platforms that can't keep both ends of a connection in one process, or that drop binary WebSocket
+frames, can't run a relay. That rules out Vercel Functions and AWS API Gateway WebSockets.
+Browsers never use address discovery, since they have no UDP.
+
 ## Further reading
 
 - [Guarantees](/features/guarantees), what a write means after a crash, a power cut or a refusal.

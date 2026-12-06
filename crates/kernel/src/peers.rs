@@ -400,7 +400,7 @@ impl Peers {
             && matches!(self.listening, Endpoint::Closed)
             && let Some((contract, schema)) = runtime
         {
-            let relay = store.book().relays()?.into_iter().next();
+            let relay = Self::home(store, Self::listed(store, slot)?)?;
             outbox.effect(&CoreEffect::Listen {
                 contract: contract.to_owned(),
                 schema: schema.to_owned(),
@@ -430,7 +430,7 @@ impl Peers {
         let moved = self.list(slot);
         if self.stale || self.opened {
             self.stale = false;
-            self.derive(store, outbox)?;
+            self.derive(store, slot, outbox)?;
             if let Some(session) = &mut self.session {
                 session.listed(&self.wanted);
             }
@@ -526,24 +526,51 @@ impl Peers {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Members: the members of the listed principal less this device,
-    /// and this device's own author index; an endpoint open at another relay than the first the
-    /// directory names is opened again at it.
-    #[inline(never)]
-    fn derive(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) -> Result<(), StorageError> {
-        if let Endpoint::Open { relay: listened } = &self.listening {
-            let relay = store.book().relays()?.into_iter().next();
-            if *listened != relay {
-                outbox.effect(&CoreEffect::Unlisten);
-                self.listening = Endpoint::Closed;
-            }
+    /// Whether the book lists this device's key among the members of the partition the store
+    /// stands in.
+    fn listed(store: &EmbeddedStore, slot: &Slot) -> Result<bool, StorageError> {
+        slot.listed().map_or(Ok(false), |(principal, key, _)| {
+            Ok(store.book().wanted(principal)?.contains_key(key))
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Admitted: the relay the endpoint listens at, the first the
+    /// directory names once it lists this device's key and none before, so a relay that admits
+    /// by the directory never sees a connect that raced the device's own row.
+    fn home(store: &EmbeddedStore, listed: bool) -> Result<Option<String>, StorageError> {
+        if !listed {
+            return Ok(None);
         }
+        Ok(store.book().relays()?.into_iter().next())
+    }
+
+    /// docs/spec/sync/peers.yaml, Members: the members of the listed principal less this device,
+    /// and this device's own author index; an endpoint open at another relay than its home
+    /// ([`Self::home`]) is opened again there.
+    #[inline(never)]
+    fn derive(
+        &mut self,
+        store: &EmbeddedStore,
+        slot: &Slot,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
         let mut wanted = BTreeMap::new();
         if let Some(listing) = &self.listing {
             wanted = store.book().wanted(&listing.principal)?;
             self.index = wanted
                 .remove(&listing.key)
                 .map(|member| (listing.key, member.index));
+        }
+        if let Endpoint::Open { relay: listened } = &self.listening {
+            let listed = if self.listing.is_some() {
+                self.index.is_some()
+            } else {
+                Self::listed(store, slot)?
+            };
+            if *listened != Self::home(store, listed)? {
+                outbox.effect(&CoreEffect::Unlisten);
+                self.listening = Endpoint::Closed;
+            }
         }
         let opened = std::mem::take(&mut self.opened);
         let before: BTreeSet<[u8; 32]> = self.wanted.keys().copied().collect();

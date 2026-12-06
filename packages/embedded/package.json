@@ -43,6 +43,8 @@
     "dist/component/directory.js",
     "dist/component/fields.d.mts",
     "dist/component/fields.js",
+    "dist/component/http.d.mts",
+    "dist/component/http.js",
     "dist/component/keyrings.d.mts",
     "dist/component/keyrings.js",
     "dist/component/protocol.d.mts",

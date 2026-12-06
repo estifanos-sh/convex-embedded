@@ -4,8 +4,8 @@ import { peerRefused } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { Replicas } from "./sequenced/replicas";
 import { listedValidator } from "./listed";
-import { mutation, query } from "./server";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import { internalQuery, mutation, query } from "./server";
+import type { Admitted, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
 export const experimental_reuseContext = true;
@@ -88,4 +88,19 @@ export const read = query({
     ).map(({ key, index, relay }) =>
       relay === undefined ? { key, index } : { key, index, relay },
     ),
+});
+
+/** {@link Admitted}: whether any principal's directory lists `key`, one read of `by_key`. */
+export const admits = internalQuery({
+  get args() {
+    return { key: v.string() };
+  },
+  get returns() {
+    return v.boolean();
+  },
+  handler: async (ctx, { key }) =>
+    (await ctx.db
+      .query("directory")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .first()) !== null,
 });

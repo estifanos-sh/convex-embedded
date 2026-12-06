@@ -2,7 +2,7 @@ import { errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
 import type { Host } from "./host";
-import type { Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 
 /** The addon's endpoint, open under the device key of the store it was opened over. */
 export interface NativeEndpoint {
@@ -121,7 +121,7 @@ function decodeHeard(value: unknown): CoreInput | undefined {
 /**
  * The host's endpoint as the core's session asks for it: opened on `listen` under the device key
  * the store's slot holds, closed on `unlisten`, and each of its reports handed back to the core as
- * an input, at the relay the deployment's directory names first when it names one. A host whose
+ * an input, at the relay the core names ({@link Admitted}), none before the directory lists its key. A host whose
  * loop performs the endpoint itself (React Native's module) is handed none.
  */
 export class Peer {
