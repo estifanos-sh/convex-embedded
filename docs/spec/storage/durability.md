@@ -42,7 +42,10 @@ in a send burst whose fence holds it: each send burst, the frames and pushes one
 replication driver sends from what was committed when the turn began, that carries a room frame
 follows one fence that syncs it however many it carries, none in a burst that carries none, so a
 cut never takes back a room frame another end holds and the store's room author continues its
-turns across its writers (sync/peers.yaml, Forked).
+turns across its writers (sync/peers.yaml, Forked). On Apple and Android that burst, after its
+fence and before it goes, also writes the count of room frames the store has written through it
+into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a
+burst that carries a room frame, none in one that carries none.
 
 ## Edges
 

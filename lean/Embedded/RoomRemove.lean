@@ -2,7 +2,7 @@
 # Removal: withholding, ordering, the re-key, the keyless cleanup and the relay
 
 The executable model of `docs/spec/sync/keys.yaml` (Added, Generation, Anchored, Appended) and
-`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 6 states removal: L08 as the owner's
+`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 7 states removal: L08 as the owner's
 ruling of 2026-12-06 simplified it (a held delete withholds at once; the re-key waits for the
 deployment's order; no provisional generation), R8 and L12.
 
@@ -22,6 +22,12 @@ deployment's order; no provisional generation), R8 and L12.
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
   generations each holds, and a member the newest `Key` wraps opens every earlier one.
 * **Keyless cleanup** (`backdated_refused`, `r3_keyless_stands`).
+* **The owed `Remove`** (`owed_survives`; review 6, F6): every holder owes it, so no remover's
+  conviction strands a held delete.
+* **Scope** (review 6, N3): one log, never split, never re-adding an account, with every frame held
+  at or below its holder's log (`Inv.anchor_le`), which Room's rule that an end relays no frame
+  anchored past the log it holds keeps. A split is raised, never a proof
+  (`RoomOrder.honest_count_unrefuted`); a re-added account is a new room author.
 * **Unlisted** (`unlisted_while_removed`, `relisted`).
 -/
 
@@ -456,6 +462,26 @@ theorem relisted (s : Dir) (k : Nat) :
     ∃ t u, DStep s t ∧ DStep t u ∧ u.seat k = some true ∧ k ∈ u.rows ∧ k ∈ u.conns :=
   ⟨_, _, .add s k, .connect _ k List.mem_cons_self, by simp [upd], List.mem_cons_self,
     List.mem_cons_self⟩
+
+/-! ## The owed `Remove` (review 6, F6)
+
+Every device holding a membership delete its log does not order owes the user's `Remove`, as Added
+owes one for an `Add` ordered after a held delete, the component keeping the first. So a remover
+convicted or removed before it appended strands nothing: the hold ends once any holder its account
+keeps appends. -/
+
+/-- The devices that owe a held delete's `Remove`: every holder its account has not removed. -/
+def owers (holders : List Nat) (gone : Nat → Bool) : List Nat := holders.filter (fun h => !gone h)
+
+/-- The log orders the `Remove` once an owing device appended it. -/
+def owedOrdered (holders : List Nat) (gone appends : Nat → Bool) : Bool :=
+  (owers holders gone).any appends
+
+/-- **Owed survives its remover.** Whichever holders leave, one that stays and appends orders the
+`Remove`. -/
+theorem owed_survives (holders : List Nat) (gone appends : Nat → Bool) (h : Nat) (hh : h ∈ holders)
+    (hg : gone h = false) (ha : appends h = true) : owedOrdered holders gone appends = true :=
+  List.any_eq_true.2 ⟨h, List.mem_filter.2 ⟨hh, by simp [hg]⟩, ha⟩
 
 end RoomRemove
 end Embedded

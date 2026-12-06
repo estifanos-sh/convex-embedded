@@ -538,8 +538,11 @@ Slot:
     named by a digest of their kind (`device` or `recovery`), the deployment (the origin of the URL the host's `start` names,
     as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
     default, so every spelling of one deployment names one slot) and the partition's key, a
-    `device` slot's also by the store's location (its directory, or its OPFS name), so two stores
-    never share a device key: an extension opening its own store is a device of its own, and one
+    `device` slot's also by the store's name relative to its container (the application's
+    container, the Keychain access group's id, the origin, or, on Node and Bun, the store
+    directory's `realpath`), never by an absolute container path, which an iOS update or reinstall
+    moves, so an update finds the slot it filled, one store's every spelling names one slot, and two
+    stores never share a device key: an extension opening its own store is a device of its own, and one
     opening the application's store through a Keychain access group opens that one store, one
     writer at a time under its lease; and never in the store, so a clear or
     an emptied store keeps it, the same principal signing in again finds it, and a principal two
@@ -603,17 +606,37 @@ Slot:
     wrapping it in the application's storage, React Native's module reaching the Kotlin library's
     through the host library's JNI; a non-extractable WebCrypto key in the origin's IndexedDB
     wrapping it in an OPFS file in a browser; a file of mode 0600 in the store's directory on Node
-    and Bun. Beside a `device` seed the host fills a marker its platform keeps out of every backup
-    (`NSURLIsExcludedFromBackupKey` on Apple, a file outside Android's backup rules), and a seed
+    and Bun. On Apple and Android, where a restore can bring a store back beside a key the platform
+    kept, the host fills, before the seed and in a file its platform keeps out of every backup
+    (`NSURLIsExcludedFromBackupKey` on Apple, a file outside Android's backup rules), the slot's
+    marker, the store holding the key only once both are written; and each send burst that carries
+    a room frame writes into the marker, after its fence and before the burst goes, the count of
+    room frames the store has written through the burst (storage/durability.md, Marker). A seed
     found without its marker came back with a backup, as Apple restores a ThisDeviceOnly item into
-    a restore onto the same device: the host empties it as Leave empties a slot. So a restored or
-    copied store holds no device key: it opens as a new device, locked, and unlocks with the
-    synced `recovery` slot (Recovery; Unlocked), a device its audiences have not met; it never sends
-    a room frame of its old room author that it holds unsent, for the original may have signed that
-    turn since: those records push as any queued record does (sync/reclaim.yaml, Copies), their
-    room frames dropped. A copy that brought its key store with it, a copied browser profile or a
-    copied Node or Bun directory, is one device running twice, convicted where its two copies write
-    one room turn (sync/peers.yaml, Checked). A slot is emptied by the host's
+    a restore onto the same device, and one whose store counts fewer room frames than its marker
+    was rolled back under a kept key, as a restore onto an installed Android application that keeps
+    its data does: the host empties either as Leave empties a slot. On Node, Bun and the browser
+    nothing lies outside what a backup or a copy of the store's directory or profile brings back, so
+    their slots hold no marker and a restore there carries the key: the store resumes its room
+    authors at the turns it held. Where no peer holds a later turn of them it is the device it was;
+    where one does, its next room frame at that turn is a fork that convicts it (sync/peers.yaml,
+    Checked, Forked), a device of its account removes it (Leave), and it unlocks as a new device,
+    the outcome a restore has on Apple and Android, reached at its first colliding turn, its records
+    still pushing as below, so no write is lost. A copy that brought its key store with it, a copied
+    browser profile or a copied Node or Bun directory, is one device running twice wherever both
+    copies write. A store that holds no device key opens as a new device, locked, and unlocks with
+    the synced `recovery` slot (Recovery; Unlocked), a device its audiences have not met. It pushes
+    the records it holds queued with the signed room headers its store holds, each built and signed
+    in the commit of its write (sync/peers.yaml, Ranked), so the backup holds the very bytes the
+    device before signed at those turns and never a second frame at one: the component files their
+    references and the units that render them move their marks as any push does (sync/reclaim.yaml,
+    Copies). Once it unlocks and those pushes are answered, it appends its predecessor's `Remove`
+    to its account's log, the key its store held naming that device, before any other append or
+    push, so every frame the device before sent and never pushed, which no answer will decide, is
+    decided by the ordered `Remove` and leaves every end's view (sync/peers.yaml, Room); it signs no
+    room frame under the predecessor's room authors. A device before that is still in use is so
+    removed, and unlocks as a new device in its turn, its queued records pushing as these did.
+    A slot is emptied by the host's
     `empty`, which an absent slot answers as done (`errSecItemNotFound`, `ENOENT`, OPFS's
     `NotFoundError`), a file's directory synced after; a `recovery` slot as Recovery says.
   from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]
@@ -715,10 +738,12 @@ Leave:
     holds the proof, through its account's own session, with no call, and this procedure then runs
     on it as on any removed device; the convicted device holding the proof against itself writes no
     room frame after it and appends nothing for it. Since a room frame goes only once durable, two
-    stores never share a device key (Slot), and every reference is copied whole, an honest device is
+    stores never share a device key, a store restored under its key resumes past its sent turns
+    where its host keeps a marker (Slot), and every reference is copied whole, an honest device is
     convicted nowhere (sync/peers.yaml, Checked), so this reaches a memory clone resumed twice, a
-    copy that carried its key store, or a lying device alone, and the deletes the convicted
-    device's cut frames carried stay held (sync/peers.yaml, Forked); a fork of the account's own
+    copy that carried its key store, a store a restore resumed at an older turn on Node, Bun or a
+    browser, or a lying device alone, and the deletes the convicted device's cut frames carried stay
+    held, every device holding one owing its `Remove` (Added; sync/peers.yaml, Forked); a fork of the account's own
     session convicts nobody, the deployment deciding it
     (sync/reclaim.yaml, Peered). On this device it appends the `Remove` of itself alone, then
     empties its `device` slot, and its `recovery` slot where its host syncs none (Slot), and the
@@ -919,14 +944,16 @@ Added:
     generation keyed past their removal, whatever older generations each holds, and a member the
     newest `Key` wraps opens every earlier generation by `prev` (`lean/Embedded/RoomRemove.lean`,
     `removed_excluded`, `newest_opens`). The residual, stated: until the deployment orders the
-    `Remove`, a sealed value written offline is sealed under the generation the removed account
-    holds; the removed account receives no frame of it from any end that held the delete as it
+    `Remove`, a value sealed, online or offline, by a device holding the delete is sealed under the
+    generation the removed account holds; the removed account receives no frame of it from any end that held the delete as it
     wrote or relayed it, for sends withhold (`removal_withheld`, `ordered_withheld`), and reads it
     only by the deployment's order, where the value commits before the `Remove` does, the account
     then still a member, as online Convex would show it, or where the deployment colludes and
     serves the envelope outside the application's queries; a value written by an end that never
     received the delete reaches it as a member's, which no rule run at that end can prevent. The
-    remover keeps its owe in its store; a device run that deletes from a membership table refuses
+    remover keeps its owe in its store, and appends each `Remove` it owes before it pushes any record
+    it queued after the delete that owes it, so none of its later sealed records reaches the
+    deployment before the removal it made is ordered; a device run that deletes from a membership table refuses
     `EMBEDDED_PENDING` where the deployment would decide it, as an insert does. A patch or replace
     of a membership row
     that names another user or another audience than the row did before the run first wrote it is,
@@ -986,7 +1013,14 @@ Added:
     wait), and then under the re-key as Generation states, looking again at a delete only when its
     audience's log or its user's accounts move; a
     log that orders an `Add` of that user at or past that length makes the device owe the user's
-    `Remove` itself, so a delete never forgets an `Add` ordered after it. A membership row of that
+    `Remove` itself, so a delete never forgets an `Add` ordered after it; and so does a read by id
+    that answers the membership row absent, the delete committed, while the log names the user a
+    member: every device holding the delete then owes the user's `Remove` and the re-key, appended
+    as the remover's owe is, before any record it queued after taking the delete, and settled
+    appending nothing once the log removes the user at or past its length and a `Key` follows, as
+    the remover's own owe settles, so the first to append serves every holder and a remover convicted or
+    removed before it appended strands no delete (`lean/Embedded/RoomRemove.lean`,
+    `owed_survives`). A membership row of that
     user in that audience delivered live ends the hold, as a `rejected` verdict of the delete does,
     and the user being added again once the `Remove` is past it, or the verified `Key` that follows
     it. The device keeps each delete it holds, and the audience and user each membership row it

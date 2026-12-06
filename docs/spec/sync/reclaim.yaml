@@ -366,11 +366,15 @@ Copies:
     Two live copies of one store each rotate on their first reclaimed or taken answer. A copy of a
     store closed clean holds no marker (storage/durability.md, Marker), so its open takes no fresh
     writer and its records meet the other copy's as Taken states. A copy of a store, a restore
-    among them, holds no device key unless it carried its key store with it (sync/keys.yaml, Slot):
-    it opens as a new device, and its old author's room frames it holds unsent are never sent. One
-    that carried its key store (a copied browser profile, a copied Node directory) is one device
-    running twice, whose room frames at one turn of its room author are a fork that convicts the
-    device at every end holding both (sync/peers.yaml, Checked).
+    among them, holds no device key on Apple and Android unless the platform kept it beside a store
+    its marker shows current (sync/keys.yaml, Slot): it opens as a new device, pushes its queued
+    records with the signed room headers its store holds, and once it unlocks and they are answered
+    appends its predecessor's `Remove`, which decides the frames the device before sent and never
+    pushed. On Node, Bun and the browser a copy or restore carries its key store: it resumes its
+    room authors where it held them, the device it was while no peer holds a later turn, and one
+    device running twice once one does, whose room frames at one turn of its room author are a fork
+    that convicts the device at every end holding both (sync/peers.yaml, Checked), after which it
+    unlocks as a new device.
   from: [Refused]
 
 Cost:

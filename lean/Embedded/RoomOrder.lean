@@ -3,8 +3,8 @@ import Embedded.Register
 /-!
 # A room's order: one chain an author, carried depth, a checked rank, the answer's sources
 
-The executable model of `docs/spec/sync/peers.yaml` Ranked, Checked, Forked and Placed as revision 6
-states them (`arch/rooms.md`; review 5, `arch/rooms-review5.md`).
+The executable model of `docs/spec/sync/peers.yaml` Ranked, Checked, Forked and Placed as revision 7
+states them (`arch/rooms.md`; review 6, `arch/rooms-review6.md`).
 
 A room chain is one room author's frames: a store sends a room frame only once durable, no two
 stores share a device key, and a restored or copied store holds none and writes as a new author. A
@@ -13,14 +13,15 @@ room frame and the deepest frame its author knew), each by its own reference `(a
 removals, depth)`, the removal count and depth as the named header states them, or by a synthesized
 source of the reserved author `synth`; its depth is one past the greatest depth it carries of its
 own removal count, a reference of an earlier count counting 0, a function of the frame alone. Its
-rank is `(removals, depth, author, turn, op)`. Wherever an end holds a named header, the reference
+rank is `(era, depth, author, turn, op)`, its era `(successions, removals)` at its anchor. Wherever an end holds a named header, the reference
 must be that header's own: a mismatch, two frames of one author at one turn, a reference to its own
 author other than its previous turn, a reference of a later removal count than its own anchor, or a
 depth past `B` is a proof that convicts the device. Nothing waits on a reference.
 
-Each cell lands from one snapshot of the deployment: its content, its source's key, and every
-author's decided-through turn, which the end holds by exact deltas on a subscription of its own
-(`thru_delta`, `thru_run`). Offline a cell folds the frames this end places at it (undecided by
+Each cell lands from one snapshot of the deployment: its content, its source's key, and its fold
+unit's mark, one past the greatest turn of each author the unit's render took in, which the render
+writes beside the cells and the answer carries with them (`counter_exact`, `fold_in_order`).
+Offline a cell folds the frames this end places at it (undecided by
 that cell's snapshot, unproven, unremoved) sorted by rank over the answer: a placed record a source
 outranks at any cell it resets is absorbed whole, a reset ranked below the cell's floor is
 absorbed, a sum always adds.
@@ -32,14 +33,17 @@ absorbed, a sum always adds.
 * **Check** (`lie_convicts`, `malformed_convicts`, `suffix_stays`, `honest_unconvicted`,
   `synth_unconvicted`, `shared_key_forks`, `restore_new_device`).
 * **Bound** (`honest_bounded`, `checked_depth_bounded`, `capped_window`, `capped_shown`).
-* **Decided-through** (`thru_delta`, `thru_run`).
+* **The fold mark** (`fold_in_order`, `counter_exact`).
+* **The count against a digest** (`honest_count_unrefuted`, `proof_not_split`); **eras**
+  (`place_mono`).
 * **The window is inherent** (`cap_inherent`, `cap_inherent_model`, `clamp_splits`,
   `grounded_reorders`).
 * **Whole records** (`record_whole`, `record_floor`).
 * **No wait** (`arrival_places`, `placed_stays`).
 * **Moves** (`epoch_agree`, `departed_unrendered`, `moved_own_wins`).
 * **The probes** of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, re-run; those of
-  reviews 4 and 5 are restated in `arch/rooms6-probe.lean`.
+  reviews 4 to 6 are restated in `arch/rooms7-probe.lean`, and review 4's P2 and P4 are here
+  (`p2_unconvicted`, `p4_history_free`, `p4_per_cell`).
 -/
 
 set_option linter.unusedSectionVars false
@@ -331,9 +335,9 @@ def convicted (S : List (Frame V)) (a : Nat) : Bool := S.any fun f => f.author =
 
 /-! ## The answer and the offline view -/
 
-/-- One snapshot of the deployment: each cell's content and source key, and the decided-through
-turn of every author of the room (review 4, B3: never only the authors this end held frames of when
-it read; review 5, F1: one row an author, no ancestry to read). -/
+/-- One snapshot of the deployment as a cell landed it: each cell's content and source key, and
+its fold unit's mark for every author of the room, exclusive (review 4, B3: never only the authors
+this end held frames of; review 6, F1: the mark the render that wrote the content left). -/
 structure Snap (V : Type) where
   cell : Nat → Cell V
   thru : Nat → Nat
@@ -350,7 +354,8 @@ def Known.one (s : Snap V) : Known V := ⟨fun _ => s, fun _ => false, fun _ => 
 
 def Known.cell (k : Known V) (c : Nat) : Cell V := (k.snap c).cell c
 
-/-- A frame is decided at a cell by the snapshot that cell landed with, or by a signed fact. -/
+/-- A frame is decided at a cell by the mark of the snapshot that cell landed with, or by a signed
+fact. -/
 def Known.decides (k : Known V) (c : Nat) (f : Frame V) : Bool :=
   decide (f.turn < (k.snap c).thru f.author) || k.rejected f.id || k.removed f.author
 
@@ -519,7 +524,7 @@ theorem placed_distinct {k : Known V} {S : List (Frame V)} (hs : S.Nodup) (c : N
 /-- **Agree.** Two ends holding one answer (each cell's snapshot) and one set of frames, an
 equivocator's branches among them, render one value on every
 cell, whatever order the frames arrived in. The decided set is each cell's snapshot's and the
-signed facts', and a snapshot carries every author's decided-through, so neither end's landing,
+signed facts', and a snapshot carries its unit's mark for every author, so neither end's landing,
 read or arrival history enters; the record floor is a function of the answer and the frame; the
 fold is sorted, so no arrival-order hypothesis is needed, sums and resets alike. -/
 theorem agree (k : Known V) (S T : List (Frame V)) (hs : S.Nodup) (ht : T.Nodup)
@@ -968,65 +973,268 @@ theorem blames_source_author :
       blamed ansL [0, 1] [bobF] = some 3 ∧ blamed none0 [0, 1] [bobF] = some 2 := by
   decide
 
-/-! ## Decided-through by delta (review 5, F5)
+/-! ## The fold mark rides the row (review 6, F1, F3)
 
-The end reads a room's decided-through on its own subscription, outside every row query's read
-set: each answer holds the rows that moved since the commit the end last applied, landing in the
-same transition as the rows. Applying a delta that holds every moved row gives the deployment's
-vector, so the end's vector is the deployment's at that transition whatever deltas it applied
-before. -/
+Each fold unit of a row, its plain fields, which its push renders, or one collaborative field,
+which its fold renders, keeps beside its cells' sources one mark a room author: one past the
+greatest turn of that author's records its render took in, applied or refused, 0 for none
+(exclusive, as `Known.decides` reads it). The transaction that renders the unit writes the mark, so
+a cell's content and its mark are functions of one set of folded records, landed in one snapshot:
+no cursor, no subscription of its own, no document the render does not already write. A deferred
+record's push leaves the mark where it was, and the settle that renders it moves both together, so
+a committed, unrendered `+1` stays undecided and still adds (`s1_fold_lag_hides` negated). -/
 
-/-- Apply a delta: each author it names takes its new turn; every other keeps its own. -/
-def applyD (v : Nat → Nat) (d : List (Nat × Nat)) : Nat → Nat :=
-  fun a => match d.find? (·.1 == a) with
-    | some p => p.2
-    | none => v a
+/-- The mark of a unit whose render took in `D`. -/
+def mark (D : List (Frame V)) (a : Nat) : Nat := maxL ((D.filter (·.author == a)).map (·.turn + 1))
 
-/-- A delta exact from vector `v` to `w`: each row it holds is `w`'s, and it holds every author
-whose row moved. -/
-def Exact (v w : Nat → Nat) (d : List (Nat × Nat)) : Prop :=
-  (∀ p ∈ d, w p.1 = p.2) ∧ ∀ a, v a ≠ w a → ∃ p ∈ d, p.1 = a
+/-- A unit's render takes each author's records in turn order, for a store pushes them in order and
+a unit folds its log in the order of its pushes: of the frames `U` that write the unit, one is folded
+exactly when its turn is below its author's mark. -/
+def InOrder (U D : List (Frame V)) : Prop := ∀ f ∈ U, f ∈ D ↔ f.turn < mark D f.author
 
-/-- **Delta exact.** An exact delta takes the end's vector to the deployment's. -/
-theorem thru_delta (v w : Nat → Nat) (d : List (Nat × Nat)) (h : Exact v w d) :
-    applyD v d = w := by
-  funext a
-  unfold applyD
-  cases hf : d.find? (·.1 == a) with
-  | some p =>
-    have hp := List.mem_of_find?_eq_some hf
-    have ha := List.find?_some hf
-    simp only [beq_iff_eq] at ha
-    rw [← ha]
-    exact (h.1 p hp).symm
-  | none =>
-    apply Classical.byContradiction
-    intro hne
-    obtain ⟨p, hp, hpa⟩ := h.2 a hne
-    have := List.find?_eq_none.1 hf p hp
-    simp [hpa] at this
+theorem maxL_cons (x : Nat) (l : List Nat) : maxL (x :: l) = max x (maxL l) := by
+  apply Nat.le_antisymm
+  · apply maxL_le
+    intro y hy
+    rcases List.mem_cons.1 hy with rfl | hy
+    · exact Nat.le_max_left _ _
+    · exact Nat.le_trans (le_maxL hy) (Nat.le_max_right _ _)
+  · exact Nat.max_le.2 ⟨le_maxL (by simp), maxL_le fun y hy => le_maxL (List.mem_cons_of_mem _ hy)⟩
 
-/-- A run of landings, each with the deployment's vector at its transition and the delta it
-brought. -/
-def Runs : (Nat → Nat) → List ((Nat → Nat) × List (Nat × Nat)) → Prop
-  | _, [] => True
-  | v, (w, d) :: ts => Exact v w d ∧ Runs w ts
+theorem mark_cons (f : Frame V) (D : List (Frame V)) (a : Nat) :
+    mark (f :: D) a = if f.author = a then max (f.turn + 1) (mark D a) else mark D a := by
+  unfold mark
+  by_cases h : f.author = a
+  · simp [h, maxL_cons]
+  · simp [h]
 
-/-- **Run of deltas.** After any run of exact deltas, the end holds the deployment's vector at the
-last transition it applied: history-free. -/
-theorem thru_run : ∀ (v : Nat → Nat) (ts : List ((Nat → Nat) × List (Nat × Nat))), Runs v ts →
-    ts.foldl (fun acc t => applyD acc t.2) v = (ts.getLast?.map (·.1)).getD v
-  | _, [], _ => rfl
-  | v, (w, d) :: ts, ⟨he, hr⟩ => by
-    simp only [List.foldl_cons]
-    rw [thru_delta v w d he, thru_run w ts hr]
-    cases hl : ts.getLast? with
-    | none =>
-      have : ts = [] := List.getLast?_eq_none_iff.1 hl
-      subst this; rfl
-    | some x =>
-      rw [List.getLast?_cons, hl]
-      rfl
+theorem lt_mark {D : List (Frame V)} {g : Frame V} (hg : g ∈ D) : g.turn < mark D g.author :=
+  Nat.lt_of_lt_of_le (Nat.lt_succ_self _)
+    (le_maxL (List.mem_map.2 ⟨g, List.mem_filter.2 ⟨hg, by simp⟩, rfl⟩))
+
+/-- **Fold in order.** Rendering the next record of an author, every earlier one of its that writes
+the unit already folded, keeps the mark exact: the deployment's fold needs no other state. -/
+theorem fold_in_order (U D : List (Frame V)) (f : Frame V) (ho : InOrder U D) (hf : f ∈ U)
+    (hone : ∀ g ∈ U, g.author = f.author → g.turn = f.turn → g = f)
+    (hprev : ∀ g ∈ U, g.author = f.author → g.turn < f.turn → g ∈ D) : InOrder U (f :: D) := by
+  intro g hg
+  rw [mark_cons]
+  by_cases ha : f.author = g.author
+  · simp only [ha, ite_true, List.mem_cons]
+    constructor
+    · rintro (rfl | h)
+      · omega
+      · have := lt_mark h; omega
+    · intro h
+      by_cases hm : g.turn < mark D g.author
+      · exact Or.inr ((ho g hg).2 hm)
+      · have hle : g.turn ≤ f.turn := by omega
+        rcases Nat.lt_or_eq_of_le hle with hl | he
+        · exact Or.inr (hprev g hg ha.symm hl)
+        · exact Or.inl (hone g hg ha.symm he)
+  · simp only [ha, ite_false, List.mem_cons]
+    constructor
+    · rintro (rfl | h)
+      · exact absurd rfl ha
+      · exact (ho g hg).1 h
+    · exact fun h => Or.inr ((ho g hg).2 h)
+
+/-- What a sum adds; a reset, nothing. -/
+def W.d (w : W V) : Int :=
+  match w.act with
+  | .sum d => d
+  | .reset _ => 0
+
+/-- The sums frames write at a cell, each frame once. -/
+def tot (c : Nat) (P : List (Frame V)) : Int := (P.map fun f => ((f.at c).map W.d).sum).sum
+
+theorem perm_sum {l m : List Int} (h : l.Perm m) : l.sum = m.sum := by
+  induction h with
+  | nil => rfl
+  | cons x _ ih => simp [ih]
+  | swap x y l => simp only [List.sum_cons]; omega
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+theorem fold_sums : ∀ (l : List (W V)) (s : Cell V) (x : Int), s.content = .count x →
+    (∀ w ∈ l, w.isSum = true) → (l.foldl step s).content = .count (x + (l.map W.d).sum)
+  | [], s, x, h, _ => by simp [h]
+  | w :: ws, s, x, h, hw => by
+    have hs := hw w (by simp)
+    cases ha : w.act with
+    | reset c => simp [W.isSum, ha] at hs
+    | sum d =>
+      have hstep : (step s w).content = .count (x + d) := by
+        simp [step, ha, h, Content.add]
+      simp only [List.foldl_cons, List.map_cons, List.sum_cons]
+      rw [fold_sums ws _ _ hstep (fun y hy => hw y (by simp [hy]))]
+      simp only [W.d, ha, Content.count.injEq]
+      omega
+
+theorem tot_flat (k : Known V) (c : Nat) : ∀ (P : List (Frame V)),
+    (∀ f ∈ P, ∀ w ∈ f.at c, w.isSum = true) → ((writesAt k c P).map W.d).sum = tot c P
+  | [], _ => by simp [writesAt, tot]
+  | f :: P, h => by
+    have hl : f.live k c = f.at c := by
+      unfold Frame.live
+      split
+      · exact List.filter_eq_self.2 (h f (by simp))
+      · rfl
+    have ih := tot_flat k c P (fun g hg => h g (by simp [hg]))
+    simp only [writesAt, tot] at ih ⊢
+    simp only [List.flatMap_cons, List.map_append, List.sum_append, hl, List.map_cons,
+      List.sum_cons, ih]
+
+/-- The snapshot a unit's render leaves: its content, the base and every folded sum, and its mark,
+both of one `D`. -/
+def folded (base : Int) (fl : Option Key) (D : List (Frame V)) : Snap V :=
+  ⟨fun _ => ⟨.count (base + tot 0 D), fl⟩, mark D⟩
+
+theorem placed_mark (U D S : List (Frame V)) (c : Nat) (s : Snap V) (hm : s.thru = mark D)
+    (hSU : ∀ f ∈ S, f ∈ U) (ho : InOrder U D) (hcut : ∀ f ∈ S, cut S f.author f.turn = false) :
+    placed (Known.one s) S c = S.filter (fun f => !decide (f ∈ D)) := by
+  unfold placed
+  apply List.filter_congr
+  intro f hf
+  simp [Known.decides, Known.one, hm, hcut f hf, (ho f (hSU f hf)).symm]
+
+/-- **Counters exact** (review 6, F1, F3). A counter cell landed with its unit's mark shows, offline,
+every record the unit folded once, in its content, and every frame the end holds that the unit did
+not fold once, over it: none hidden, none counted twice, whatever the end landed before and in
+whatever order its frames came. The theorem's only premise on the deployment is that a unit folds
+each author's records in turn order (`InOrder`, kept by `fold_in_order`). -/
+theorem counter_exact (U D S : List (Frame V)) (base : Int) (fl : Option Key)
+    (hSU : ∀ f ∈ S, f ∈ U) (ho : InOrder U D) (hsum : ∀ f ∈ S, ∀ w ∈ f.at 0, w.isSum = true)
+    (hcut : ∀ f ∈ S, cut S f.author f.turn = false) :
+    (view (Known.one (folded base fl D)) S 0).content =
+      .count (base + tot 0 D + tot 0 (S.filter (fun f => !decide (f ∈ D)))) := by
+  unfold view
+  rw [placed_mark U D S 0 _ rfl hSU ho hcut]
+  have hP : ∀ f ∈ S.filter (fun f => !decide (f ∈ D)), ∀ w ∈ f.at 0, w.isSum = true :=
+    fun f hf => hsum f (List.mem_filter.1 hf).1
+  have hall : ∀ w ∈ wsort (writesAt (Known.one (folded base fl D)) 0
+      (S.filter (fun f => !decide (f ∈ D)))), w.isSum = true := by
+    intro w hw
+    obtain ⟨f, hf, hwf⟩ := List.mem_flatMap.1 ((perm_wsort _).subset hw)
+    exact hP f hf w (mem_live hwf)
+  rw [fold_sums _ _ (base + tot 0 D) rfl hall, perm_sum ((perm_wsort _).map W.d),
+    tot_flat _ 0 _ hP]
+
+/-! ## Moved here from the probes (review 6, N7) -/
+
+/-- Review 4, P2: `cOld` was written before a `Remove` (count 0, depth 50) and committed after it;
+`cNew` is the world where it is in count 1. The 56 B reference carries the count; Bob copies the
+source's reference and no end holding either header convicts him. -/
+def cOld : Frame Nat := ⟨3, 0, 300, 0, [⟨9, 0, 900, 0, 49⟩], [(0, .reset (.val 1))]⟩
+def cNew : Frame Nat := ⟨3, 0, 300, 1, [⟨9, 0, 900, 1, 49⟩], [(0, .reset (.val 1))]⟩
+def bobOf (r : Ref) : Frame Nat := ⟨2, 0, 301, 1, [r], [(0, .reset (.val 5))]⟩
+
+theorem p2_unconvicted :
+    cOld.ref ≠ cNew.ref ∧ proof [cOld, bobOf cOld.ref] (bobOf cOld.ref) = false ∧
+      proof [cNew, bobOf cNew.ref] (bobOf cNew.ref) = false := by
+  decide
+
+/-- **History free** (review 4, P4). Two ends whose cells landed from the same snapshots, told the
+same facts, are one input, whatever each landed before. -/
+theorem p4_history_free (kA kB : Known V) (hs : kA.snap = kB.snap) (hr : kA.rejected = kB.rejected)
+    (hm : kA.removed = kB.removed) (S : List (Frame V)) (c : Nat) : view kA S c = view kB S c := by
+  cases kA; cases kB; simp only at hs hr hm; subst hs hr hm; rfl
+
+def x2 : Frame Nat := ⟨8, 1, 501, 0, [], [(0, .sum 1)]⟩
+def oldS : Snap Nat := ⟨fun _ => ⟨.count 10, none⟩, fun a => if a == 8 then 1 else 0⟩
+def newS : Snap Nat := ⟨fun _ => ⟨.count 11, none⟩, fun a => if a == 8 then 2 else 0⟩
+def mixed : Known Nat := ⟨fun c => if c == 0 then oldS else newS, fun _ => false, fun _ => false⟩
+
+/-- **Per cell** (review 4, P4): two cells landed from two snapshots each judge `x2` by their own
+mark, so each counts it once. -/
+theorem p4_per_cell :
+    (view mixed [x2] 0).content = .count 11 ∧ (view mixed [x2] 1).content = .count 11 := by
+  decide
+
+/-! ## A removal count against the log's digest (review 6, F7)
+
+A header states its anchor's length, the audience log's chain digest there (32 B) and its removal
+count. A count is a proof only against a log whose digest at the anchor is the header's: the end and
+the author then hold one log there, so the count is the author's own lie. A digest that differs is
+a split (keys.yaml, Split), the deployment's word against the author's, raised and never a
+conviction. -/
+
+/-- An audience log as an end holds it, `true` at each `Remove`; its digest at a length is its prefix
+there (collision resistance idealised). -/
+def remsAt (L : List Bool) (n : Nat) : Nat := ((L.take n).filter id).length
+
+structure Anchor where
+  len : Nat
+  dig : List Bool
+  rem : Nat
+deriving DecidableEq, Repr
+
+/-- The anchor an honest author states from the log it holds. -/
+def Anchor.of (L : List Bool) (n : Nat) : Anchor := ⟨n, L.take n, remsAt L n⟩
+
+/-- A proof against the count: the held log's digest at the anchor is the header's, its count is
+not. -/
+def remProof (L : List Bool) (a : Anchor) : Bool :=
+  decide (L.take a.len = a.dig) && decide (remsAt L a.len ≠ a.rem)
+
+/-- A split: the held log reaches the anchor with another digest there. -/
+def splitAt (L : List Bool) (a : Anchor) : Bool :=
+  decide (a.len ≤ L.length) && decide (L.take a.len ≠ a.dig)
+
+/-- **Honest count unrefuted.** Whatever log the deployment serves an end, an honest author's count
+is never a proof against it there: a log that refutes it differs at the anchor, a split. -/
+theorem honest_count_unrefuted (LA L : List Bool) (n : Nat) : remProof L (Anchor.of LA n) = false := by
+  unfold remProof Anchor.of
+  by_cases h : L.take n = LA.take n
+  · simp [remsAt, h]
+  · simp [h]
+
+theorem proof_not_split (L : List Bool) (a : Anchor) (h : remProof L a = true) :
+    splitAt L a = false := by
+  simp only [remProof, Bool.and_eq_true, decide_eq_true_eq] at h
+  simp [splitAt, h.1]
+
+/-! ## Succession ranks above removals (review 6, F8)
+
+A frame's era is `(successions, removals)`: the audience's successions (keys.yaml, Succeeded)
+before its anchor, then the `Remove`s of the log its anchor is on, which a succession starts again.
+Eras compare lexicographically, so a frame after a succession outranks every frame before it, and an
+honest frame names a pre-succession frame of a greater count without refuting itself. The model's
+`rem` is an era's place among the eras its room passed through (`Era.place`), which the order embeds
+strictly (`place_mono`), so every theorem over `rem` holds over eras. -/
+
+structure Era where
+  succ : Nat
+  rem : Nat
+deriving DecidableEq, Repr
+
+def Era.lt (a b : Era) : Prop := a.succ < b.succ ∨ (a.succ = b.succ ∧ a.rem < b.rem)
+
+instance : LT Era := ⟨Era.lt⟩
+
+instance (a b : Era) : Decidable (a < b) := by
+  show Decidable (Era.lt a b); unfold Era.lt; infer_instance
+
+theorem Era.lt_irrefl (a : Era) : ¬ a < a := by
+  show ¬ Era.lt a a; unfold Era.lt; omega
+
+theorem Era.lt_trans {a b c : Era} : a < b → b < c → a < c := by
+  show Era.lt a b → Era.lt b c → Era.lt a c; unfold Era.lt; omega
+
+theorem Era.lt_total (a b : Era) (h : a ≠ b) : a < b ∨ b < a := by
+  cases a; cases b
+  show Era.lt _ _ ∨ Era.lt _ _
+  simp only [ne_eq, Era.mk.injEq] at h
+  simp only [Era.lt]; omega
+
+/-- An era's place among the eras a room passed through. -/
+def Era.place (hist : List Era) (e : Era) : Nat := (hist.filter (fun x => decide (x < e))).length
+
+/-- **Place monotone.** The place strictly embeds the era order, so `rem` stands for an era. -/
+theorem place_mono (hist : List Era) (a b : Era) (ha : a ∈ hist) (h : a < b) :
+    Era.place hist a < Era.place hist b :=
+  count_lt hist _ _ (fun x _ hx => by
+    simp only [decide_eq_true_eq] at hx ⊢; exact Era.lt_trans hx h)
+    ⟨a, ha, by simp [h], by simp [Era.lt_irrefl]⟩
 
 /-! ## Why the window stays: every way out is refuted
 
@@ -1312,7 +1520,7 @@ theorem moved_own_wins (k : Known V) (S : List (Frame V)) (arr ed : Frame V) (r 
 /-! ## The probes, re-run
 
 Every counterexample of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, restated in
-this model. `RoomSwitch` re-runs the ones about the switch; `arch/rooms6-probe.lean` restates
+this model. `RoomSwitch` re-runs the ones about the switch; `arch/rooms7-probe.lean` restates
 review 4's. -/
 
 /-- review 3, R1: `c1` committed; A's answer carries it at its source rank, B's nothing. `d1`
