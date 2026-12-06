@@ -7,6 +7,7 @@ import type {
 } from "convex/server";
 
 import { Value } from "../client/value";
+import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { Lineage } from "../component/sequenced/lineage";
@@ -26,6 +27,7 @@ import { WithheldRow } from "./withheld";
 import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Projected as Leased, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
   Known,
@@ -123,12 +125,17 @@ export const askValidator = () =>
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
 /**
- * {@link Reduced}, {@link Tail}: `prints` empty for an open's run, which names none and answers
- * none; a withheld change as its `WithheldRow` text.
+ * {@link Reduced}, {@link Tail}, {@link Leased}: `prints` empty for an open's run, which names none
+ * and answers none; a withheld change as its `WithheldRow` text.
  */
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
+    /** {@link Leased}: the signed lease of an answer returning a room's rows, with each such row's
+     * fold units, marks and cells' sources (`Answer.rooms`), carried with every answer of them, so
+     * a mark that moves while the rows and result do not still reaches the device ({@link Ranked}). */
+    lease: v.optional(v.bytes()),
+    rooms: v.optional(v.bytes()),
     members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(
       v.union(
@@ -162,6 +169,42 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
+  /** {@link Ranked}: each room row's fold units as the answer's part carries them: a count of
+   * rows, each its table, id and units, each unit its name, marks, sources and each cell's name
+   * and source index. */
+  static rooms(
+    this: void,
+    rows: readonly {
+      table: string;
+      rowId: string;
+      units: readonly {
+        unit: string;
+        marks: ArrayBuffer;
+        sources: ArrayBuffer;
+        cells: readonly { cell: string; source: number }[];
+      }[];
+    }[],
+  ): Uint8Array<ArrayBuffer> {
+    return Writer.encode((out) => {
+      out.count(rows.length);
+      for (const { table, rowId, units } of rows) {
+        out.str(table);
+        out.str(rowId);
+        out.count(units.length);
+        for (const { unit, marks, sources, cells } of units) {
+          out.str(unit);
+          out.bytes(new Uint8Array(marks));
+          out.bytes(new Uint8Array(sources));
+          out.count(cells.length);
+          for (const { cell, source } of cells) {
+            out.str(cell);
+            out.count(source);
+          }
+        }
+      }
+    });
+  }
+
   static async of(
     this: void,
     ctx: Reader,

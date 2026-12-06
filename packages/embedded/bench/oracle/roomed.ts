@@ -1,0 +1,500 @@
+/**
+ * `roomed`: the deployment's half of a room ({@link Ranked}, {@link SupersededLaw}, {@link Audience},
+ * {@link Projected}) over the component's own `Room` and `rooms` module, each act in a transaction of
+ * its own over the oracle's store, the frames signed by real Ed25519 device keys the directory
+ * lists. A unit's marks move only in the transaction that renders it: a frame its push admitted and
+ * deferred stays undecided at the unit until its fold takes it, and a cell's source is its
+ * renderer's reference. A record every write of which is a standing claimed cell is refused
+ * `EMBEDDED_REJECTED` `superseded`; a mixed one commits, and a claimant that read the row claims
+ * nothing. A frame its writer's directory key did not sign is refused. A late sealed write whose
+ * envelope's sender handle names only another audience's filed sender records is refused `moved`,
+ * from the envelope and the deployment's own records, never a device's word. A run again of a
+ * room's rows carries their units whenever it runs, so a mark that moves where the rows do not
+ * reaches the device; and a keyless `e.audience` table is a room table as a sealed one is. A lease lists exactly the rows
+ * read and not returned, the streams, and each returned row's fields its handler read, signed under
+ * the deployment's lease key.
+ */
+import { ConvexError, v } from "convex/values";
+
+import { Room } from "../../src/component/room";
+import { internalMutation } from "../../src/component/server";
+import { Hex } from "../../src/lib/digest";
+import { Reader } from "../../src/lib/reader";
+import { Header } from "../../src/sequence/room/header";
+import { Marks } from "../../src/sequence/room/marks";
+import { Reference } from "../../src/sequence/room/reference";
+import type { Author } from "../../src/sequence/room/rank";
+import { Lease } from "../../src/server/lease";
+import { Page } from "../../src/server/page";
+import { defineEmbeddedSchema } from "../../src/schema/define";
+import { replicatedTable } from "../../src/schema/table";
+import { e } from "../../src/schema/values";
+import type { QueryRow } from "../../src/server/query";
+import { Writer } from "../../src/sequence/id";
+import { Registry } from "./registry";
+import { type Used, Versions } from "./store";
+import type {
+  Projected,
+  Ranked,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
+import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+
+const ED25519 = { name: "Ed25519" } as const;
+const ROOM = "s1";
+const ROOT = "aa".repeat(32);
+/** Sender ids filed under the audience a row left and under the one it moved to. */
+const LEFT = "11".repeat(32);
+const CURRENT = "22".repeat(32);
+
+const frameValidator = v.object({ room: v.string(), header: v.bytes(), signature: v.bytes() });
+const cellValidator = v.object({ table: v.string(), rowId: v.string(), cell: v.string() });
+
+/** One act of a room's deployment state, in a transaction of its own. */
+const act = internalMutation({
+  args: {
+    op: v.union(
+      v.literal("render"),
+      v.literal("admit"),
+      v.literal("claim"),
+      v.literal("supersede"),
+      v.literal("moved"),
+      v.literal("audience"),
+    ),
+    writer: v.string(),
+    counter: v.number(),
+    frames: v.array(frameValidator),
+    unit: v.optional(v.object({ table: v.string(), rowId: v.string(), unit: v.string() })),
+    cells: v.array(cellValidator),
+    read: v.array(v.string()),
+    claimed: v.optional(v.object({ writer: v.string(), counter: v.number() })),
+    root: v.optional(v.string()),
+  },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    const room = new Room(ctx);
+    switch (args.op) {
+      case "audience": {
+        const left = await ctx.db.insert("keyrings", {
+          root: "bb".repeat(32),
+          table: "spaces",
+          row: "s0",
+          head: "",
+          length: 0,
+        });
+        const current = await ctx.db.insert("keyrings", {
+          root: ROOT,
+          table: "spaces",
+          row: ROOM,
+          head: "",
+          length: 0,
+        });
+        const bytes = new ArrayBuffer(0);
+        await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
+        await ctx.db.insert("senders", { keyring: current, key: "k1", sender: CURRENT, bytes });
+        return 0;
+      }
+      case "moved":
+        await room.moved([{ table: "spaces", row: ROOM, handle: args.root ?? "" }]);
+        return 0;
+      case "admit":
+        return (await room.admit(args.writer, args.counter, args.frames)).length;
+      case "render": {
+        const [frame] = await room.admit(args.writer, args.counter, args.frames);
+        if (frame === undefined || args.unit === undefined) return 0;
+        await room.take(
+          args.unit,
+          frame.reference,
+          args.cells.map(({ cell }) => cell),
+        );
+        return 1;
+      }
+      case "claim": {
+        const [frame] = args.frames;
+        if (frame === undefined || args.claimed === undefined) return 0;
+        return await room.claim(
+          { writer: args.writer, counter: args.counter },
+          [{ ...args.claimed, frame, cells: args.cells }],
+          new Set(args.cells.map((cell) => Room.cell(cell))),
+          new Set(args.read),
+        );
+      }
+      case "supersede": {
+        const frames = await room.admit(args.writer, args.counter, args.frames);
+        await room.supersede(frames, args.cells, true);
+        return 0;
+      }
+    }
+  },
+});
+
+/** A device: its replica, writer, room author and Ed25519 key pair. */
+interface Device {
+  readonly replica: string;
+  readonly writer: string;
+  readonly author: Author;
+  readonly keys: CryptoKeyPair;
+}
+
+export class Roomed {
+  readonly #registry: Registry;
+  readonly lines: string[] = [];
+  readonly costs: string[] = [];
+  #held = true;
+
+  constructor() {
+    this.#registry = new Registry(new Versions());
+    this.#registry.add("roomed:act", act);
+  }
+
+  async #device(replica: string, author: Author, principal: string): Promise<Device> {
+    const keys = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey));
+    await this.#registry.mutation("directory:write", {
+      principal,
+      key: Hex.encode(raw),
+      replica,
+    });
+    return { replica, writer: Writer.replica(replica).hex, author, keys };
+  }
+
+  async #frame(device: Device, turn: number) {
+    const header = new Header(
+      device.author,
+      turn,
+      1,
+      new Uint8Array(32),
+      { successions: 0, removals: 0 },
+      new Uint8Array(32).fill(turn),
+      [],
+      [],
+      new Uint8Array(32),
+    ).encode();
+    const digest = Room.digest(ROOT, header) ?? new Uint8Array(32);
+    const signature = await crypto.subtle.sign(ED25519, device.keys.privateKey, digest.slice());
+    return { room: ROOT, header: header.slice().buffer, signature };
+  }
+
+  async #act(args: Record<string, unknown>): Promise<string> {
+    try {
+      const answered = await this.#registry.mutation("roomed:act", {
+        frames: [],
+        cells: [],
+        read: [],
+        ...args,
+      });
+      return `ok ${String(answered)}`;
+    } catch (error) {
+      if (!(error instanceof ConvexError)) throw error;
+      const data: unknown = error.data;
+      return `${String(Reflect.get(Object(data), "code"))} ${String(Reflect.get(Object(data), "reason"))}`;
+    }
+  }
+
+  #cost(op: string): void {
+    const used: Used | undefined = this.#registry.used;
+    if (used !== undefined)
+      this.costs.push(
+        `roomed cost ${op}: ${used.documentsRead} read, ${used.documentsWritten} written, ${used.databaseQueries} ranges`,
+      );
+  }
+
+  async #marks(table: string, rowId: string, unit: string): Promise<Marks | undefined> {
+    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    if (!Array.isArray(rows)) return undefined;
+    for (const row of rows) {
+      const units: unknown = Reflect.get(Object(row), "units");
+      if (!Array.isArray(units)) continue;
+      for (const held of units) {
+        const marks: unknown = Reflect.get(Object(held), "marks");
+        if (Reflect.get(Object(held), "unit") === unit && marks instanceof ArrayBuffer)
+          return Marks.decode(new Reader(new Uint8Array(marks)));
+      }
+    }
+    return undefined;
+  }
+
+  async #source(table: string, rowId: string, unit: string, cell: string): Promise<number> {
+    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    if (!Array.isArray(rows)) return -1;
+    for (const row of rows) {
+      const units: unknown = Reflect.get(Object(row), "units");
+      if (!Array.isArray(units)) continue;
+      for (const held of units) {
+        if (Reflect.get(Object(held), "unit") !== unit) continue;
+        const sources: unknown = Reflect.get(Object(held), "sources");
+        const cells: unknown = Reflect.get(Object(held), "cells");
+        if (!(sources instanceof ArrayBuffer) || !Array.isArray(cells)) continue;
+        const input = new Reader(new Uint8Array(sources));
+        const references = Array.from({ length: input.count() }, () => Reference.decode(input));
+        for (const named of cells)
+          if (Reflect.get(Object(named), "cell") === cell) {
+            const at: unknown = Reflect.get(Object(named), "source");
+            return typeof at === "number" ? (references[at]?.turn ?? -1) : -1;
+          }
+      }
+    }
+    return -1;
+  }
+
+  #expect(step: string, seen: unknown, wanted: unknown): void {
+    const held = seen === wanted;
+    this.#held &&= held;
+    this.lines.push(`roomed ${step}: ${String(seen)}${held ? "" : `, wanted ${String(wanted)}`}`);
+  }
+
+  async check(): Promise<boolean> {
+    const a = await this.#device("a1".repeat(16), { account: 1, device: 1 }, "alice");
+    const r = await this.#device("b2".repeat(16), { account: 2, device: 1 }, "bob");
+    const row = { table: "notes", rowId: "n1" };
+
+    await this.#act({
+      op: "render",
+      writer: a.writer,
+      counter: 1,
+      frames: [await this.#frame(a, 5)],
+      unit: { ...row, unit: "" },
+      cells: [{ ...row, cell: "title" }],
+    });
+    this.#cost("render");
+    const plain = await this.#marks(row.table, row.rowId, "");
+    this.#expect("a rendered frame decided at its unit", plain?.decides(a.author, 5), true);
+    this.#expect("the next turn undecided", plain?.decides(a.author, 6), false);
+    this.#expect(
+      "its cell's source names its turn",
+      await this.#source(row.table, row.rowId, "", "title"),
+      5,
+    );
+
+    this.#expect(
+      "a deferred +1 admitted",
+      await this.#act({
+        op: "admit",
+        writer: a.writer,
+        counter: 2,
+        frames: [await this.#frame(a, 6)],
+      }),
+      "ok 1",
+    );
+    this.#cost("admit");
+    const unfolded = await this.#marks(row.table, row.rowId, "count");
+    this.#expect(
+      "the deferred +1 undecided before its fold",
+      unfolded?.decides(a.author, 6) ?? false,
+      false,
+    );
+    await this.#act({
+      op: "render",
+      writer: a.writer,
+      counter: 2,
+      frames: [await this.#frame(a, 6)],
+      unit: { ...row, unit: "count" },
+      cells: [{ ...row, cell: "count" }],
+    });
+    const folded = await this.#marks(row.table, row.rowId, "count");
+    this.#expect("the deferred +1 decided by its fold's mark", folded?.decides(a.author, 6), true);
+    this.#expect(
+      "the plain unit's mark unmoved by the fold",
+      (await this.#marks(row.table, row.rowId, ""))?.decides(a.author, 6),
+      false,
+    );
+
+    const forged = await this.#frame(a, 7);
+    const wrong = await this.#frame(r, 7);
+    this.#expect(
+      "a frame signed by another device's key",
+      await this.#act({
+        op: "admit",
+        writer: a.writer,
+        counter: 3,
+        frames: [{ ...forged, signature: wrong.signature }],
+      }),
+      "EMBEDDED_INVALID_ARGUMENT undefined",
+    );
+
+    const late = await this.#frame(a, 8);
+    const title = { ...row, cell: "title" };
+    this.#expect(
+      "a blind overwrite's claim of the late record stands",
+      await this.#act({
+        op: "claim",
+        writer: r.writer,
+        counter: 1,
+        frames: [late],
+        claimed: { writer: a.writer, counter: 4 },
+        cells: [title],
+      }),
+      "ok 1",
+    );
+    this.#cost("claim");
+    this.#expect(
+      "a claimant that read the row claims nothing",
+      await this.#act({
+        op: "claim",
+        writer: r.writer,
+        counter: 2,
+        frames: [late],
+        claimed: { writer: a.writer, counter: 4 },
+        cells: [{ ...row, cell: "body" }],
+        read: [`${row.table}\u0000${row.rowId}`],
+      }),
+      "ok 0",
+    );
+    this.#expect(
+      "a record writing a cell no claim stands on commits",
+      await this.#act({
+        op: "supersede",
+        writer: a.writer,
+        counter: 4,
+        frames: [late],
+        cells: [title, { ...row, cell: "body" }],
+      }),
+      "ok 0",
+    );
+    this.#cost("supersede committed");
+    const later = await this.#frame(a, 9);
+    await this.#act({
+      op: "claim",
+      writer: r.writer,
+      counter: 3,
+      frames: [later],
+      claimed: { writer: a.writer, counter: 5 },
+      cells: [title],
+    });
+    this.#expect(
+      "the late record, every write a standing claimed cell",
+      await this.#act({
+        op: "supersede",
+        writer: a.writer,
+        counter: 5,
+        frames: [later],
+        cells: [title],
+      }),
+      "EMBEDDED_REJECTED superseded",
+    );
+
+    await this.#act({ op: "audience", writer: a.writer, counter: 0 });
+    this.#expect(
+      "an envelope whose handle names the row's current audience",
+      await this.#act({ op: "moved", writer: a.writer, counter: 0, root: CURRENT.slice(0, 16) }),
+      "ok 0",
+    );
+    this.#expect(
+      "an envelope whose handle names the audience the row left, whatever its device states",
+      await this.#act({ op: "moved", writer: a.writer, counter: 0, root: LEFT.slice(0, 16) }),
+      "EMBEDDED_REJECTED moved",
+    );
+    this.#expect(
+      "an envelope whose handle no filed sender record names yet",
+      await this.#act({ op: "moved", writer: a.writer, counter: 0, root: "33".repeat(8) }),
+      "ok 0",
+    );
+    this.#cost("moved");
+
+    const answered = {
+      prints: new Uint8Array(8).buffer,
+      changes: [],
+      files: [],
+      resultHash: "",
+      rooms: new Uint8Array(1).buffer,
+    };
+    this.#expect(
+      "a run again whose rows and result held still but whose marks moved is carried",
+      Page.carries(answered, new Uint8Array(8).buffer, 0),
+      true,
+    );
+    const { rooms: _rooms, ...roomless } = answered;
+    this.#expect(
+      "one with no room rows and nothing new is not",
+      Page.carries(roomless, new Uint8Array(8).buffer, 0),
+      false,
+    );
+    this.#expect(
+      "a keyless e.audience table's audience field",
+      defineEmbeddedSchema({
+        teams: replicatedTable({ name: v.string() }),
+        seats: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+        tasks: replicatedTable({ team: e.audience(v.id("teams")), title: v.string() }),
+      }).analysis.placements.audiences.tasks,
+      "team",
+    );
+
+    await this.#lease();
+    this.lines.push(`roomed: ${this.#held ? "held" : "RED"}`);
+    return this.#held;
+  }
+
+  /** {@link Projected}: a lease's read set against what its run read. */
+  async #lease(): Promise<void> {
+    const rows: QueryRow[] = [
+      {
+        table: "notes",
+        rowId: "n1",
+        fields: { _id: "n1", title: "t", body: "b" },
+        mergeFields: [],
+        lazy: ["body"],
+      },
+      {
+        table: "notes",
+        rowId: "n2",
+        fields: { _id: "n2", title: "u" },
+        mergeFields: [],
+        handed: true,
+      },
+    ];
+    const stream = {
+      table: "notes",
+      lo: new ArrayBuffer(0),
+      hi: Uint8Array.of(0xff).buffer,
+      page: { order: "asc" as const, edge: null, rows: 1 },
+    };
+    const caps = new Uint8Array(32).fill(7);
+    const lease = new Uint8Array(
+      await new Lease("notes:list", { space: "s1" }, 9n, [stream], rows).sign(caps),
+    );
+    const body = lease.subarray(0, lease.length - 64);
+    const input = new Reader(body);
+    input.byte();
+    const key = input.take(32).slice();
+    input.bigint();
+    const query = input.str();
+    input.take(32);
+    const reads = Array.from({ length: input.count() }, () => {
+      const table = input.str();
+      const id = input.str();
+      input.take(8);
+      return `${table}/${id}`;
+    });
+    const streams = Array.from({ length: input.count() }, () => {
+      const table = input.str();
+      input.bytes();
+      input.bytes();
+      input.byte();
+      input.byte();
+      return table;
+    });
+    const returned = Array.from({ length: input.count() }, () => {
+      const table = input.str();
+      const id = input.str();
+      const fields = Array.from({ length: input.count() }, () => input.str());
+      return `${table}/${id}:${fields.join(",")}`;
+    });
+    const verifier = await crypto.subtle.importKey("raw", key, ED25519, false, ["verify"]);
+    this.#expect("the lease names its query", query, "notes:list");
+    this.#expect("the lease's reads: the rows read, not returned", reads.join(" "), "notes/n2");
+    this.#expect("the lease's streams", streams.join(" "), "notes");
+    this.#expect(
+      "the lease's returned rows and the fields read",
+      returned.join(" "),
+      "notes/n1:_id,title",
+    );
+    this.#expect(
+      "the lease verifies under its key",
+      await crypto.subtle.verify(ED25519, verifier, lease.subarray(lease.length - 64), body),
+      true,
+    );
+    this.costs.push(
+      `roomed lease: ${lease.length} B for 1 read, 1 stream, 1 returned row of 2 fields`,
+    );
+  }
+}

@@ -42,12 +42,18 @@ import type {
   Staged,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
-import type { Members, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Members,
+  Moved,
+  Ranked,
+  Signed,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -63,6 +69,9 @@ export default defineSchema({
     rendered: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
     wake: v.optional(v.string()),
+    /** The reference of its record's room frame, which the fold that renders it takes a mark of
+     * ({@link Ranked}). */
+    room: v.optional(v.bytes()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_row", ["table", "rowId", "ts", "seq"])
@@ -556,6 +565,44 @@ export default defineSchema({
     .index("by_principal", ["principal", "index"])
     .index("by_writer", ["writer"]),
   /**
+   * A room record's reference ({@link Ranked}): 60 B read from the signed header its push carried,
+   * verified under its writer's directory key, beside the record it frames and the header's digest.
+   */
+  roomRecords: defineTable({
+    writer: v.string(),
+    counter: v.number(),
+    room: v.string(),
+    digest: v.string(),
+    reference: v.bytes(),
+  })
+    .index("by_record", ["writer", "counter"])
+    .index("by_digest", ["digest"]),
+  /**
+   * A room row's fold unit ({@link Ranked}): its plain fields (`unit` empty) or one collaborative
+   * field, with its marks, one a room author whose record its render took in, its cells' distinct
+   * sources and each cell's source by index; written only by the transaction that renders the unit.
+   */
+  roomUnits: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    unit: v.string(),
+    marks: v.bytes(),
+    sources: v.bytes(),
+    cells: v.array(v.object({ cell: v.string(), source: v.number() })),
+  }).index("by_unit", ["table", "rowId", "unit"]),
+  /**
+   * A claim a later record of another principal made of a cell it overwrote blindly
+   * ({@link SupersededLaw}): the claimed record's header digest, the cell, and the claimant.
+   */
+  superseded: defineTable({
+    digest: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    cell: v.string(),
+    writer: v.string(),
+    counter: v.number(),
+  }).index("by_digest", ["digest"]),
+  /**
    * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory
    * row named when it had one. Neither lists again, and no reset clears it.
    */
@@ -696,5 +743,7 @@ export default defineSchema({
     key: v.string(),
     sender: v.string(),
     bytes: v.bytes(),
-  }).index("by_keyring_and_key_and_sender", ["keyring", "key", "sender"]),
+  })
+    .index("by_keyring_and_key_and_sender", ["keyring", "key", "sender"])
+    .index("by_sender", ["sender"]),
 });

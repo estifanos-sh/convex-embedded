@@ -104,6 +104,8 @@ export class Domain {
   static readonly ROOM_FRAME = new Domain("convex-embedded/sync/room-frame");
   /** A room frame's body: the room and the frame's writes. */
   static readonly ROOM_BODY = new Domain("convex-embedded/sync/room-body");
+  /** A synthesized room source: the committing record's writer and counter. */
+  static readonly ROOM_SOURCE = new Domain("convex-embedded/sync/room-source");
   /** A sealing key's id, which commits to its secret. */
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
@@ -167,6 +169,7 @@ export class Domain {
     ["ROOM_WITNESS", Domain.ROOM_WITNESS],
     ["ROOM_FRAME", Domain.ROOM_FRAME],
     ["ROOM_BODY", Domain.ROOM_BODY],
+    ["ROOM_SOURCE", Domain.ROOM_SOURCE],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],
@@ -201,6 +204,8 @@ export class Keyed {
   static readonly SEAL_DRAW = new Keyed("convex-embedded/seal/draw");
   /** The sealing stream's next secret, which replaces the one it is keyed by. */
   static readonly SEAL_RATCHET = new Keyed("convex-embedded/seal/ratchet");
+  /** The key a deployment signs its answers' leases under, from the capability key. */
+  static readonly ROOM_LEASE = new Keyed("convex-embedded/sync/room-lease");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
@@ -211,5 +216,6 @@ export class Keyed {
     ["SPAN", Keyed.SPAN],
     ["SEAL_DRAW", Keyed.SEAL_DRAW],
     ["SEAL_RATCHET", Keyed.SEAL_RATCHET],
+    ["ROOM_LEASE", Keyed.ROOM_LEASE],
   ];
 }

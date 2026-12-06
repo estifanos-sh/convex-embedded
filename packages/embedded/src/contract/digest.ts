@@ -212,6 +212,16 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A room frame's body: the room and the frame's writes.",
   },
+  roomSource: {
+    path: "sync/room-source",
+    hash: "sha256",
+    about: "A synthesized room source: the committing record's writer and counter.",
+  },
+  roomLease: {
+    path: "sync/room-lease",
+    hash: "hmac",
+    about: "The key a deployment signs its answers' leases under, from the capability key.",
+  },
 
   sealKey: {
     path: "seal/key",

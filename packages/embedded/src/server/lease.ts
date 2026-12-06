@@ -1,0 +1,140 @@
+import { Hasher, Hex } from "../lib/digest";
+import { Domain, Keyed } from "../lib/domain";
+import { hashValue } from "../lib/hash";
+import { Writer } from "../lib/writer";
+import type { Read } from "./reads";
+import type { QueryRow } from "./query";
+import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
+
+/** The PKCS #8 prefix of an Ed25519 private key's 32-byte seed (RFC 8410). */
+const PKCS8 = Uint8Array.of(
+  0x30,
+  0x2e,
+  0x02,
+  0x01,
+  0x00,
+  0x30,
+  0x05,
+  0x06,
+  0x03,
+  0x2b,
+  0x65,
+  0x70,
+  0x04,
+  0x22,
+  0x04,
+  0x20,
+);
+const VERSION = 1;
+const ED25519 = { name: "Ed25519" } as const;
+
+/** A row a lease names: read outside every stream by version, or returned whole with the fields
+ * its handler read. */
+interface Leased {
+  readonly table: string;
+  readonly rowId: string;
+}
+
+/**
+ * {@link Projected}: what one answer of a replicated query disclosed to its caller, signed by the
+ * deployment, so a member's device may cross a room frame's body to a peer exactly where the
+ * peer's answer with that body applied is its query over the new state. Its wire form, every
+ * number little-endian, `str` and `bytes` a count then the bytes:
+ *
+ * ```text
+ * lease   = body signature:64
+ * body    = version:u8=1 key:32 snapshot:u64 query:str args:32
+ *           count × read     (table:str id:str version:8)
+ *           count × stream   (table:str lo:bytes hi:bytes order:u8 untouched:u8)
+ *           count × returned (table:str id:str count × field:str)
+ * ```
+ *
+ * `key` is the deployment's lease key, Ed25519 from the seed `HMAC(sync/room-lease, capability
+ * key)`, which signs `body` and nothing else. `args` is `sha256` under `sync/room-source` of the
+ * query's name and its arguments' encoding, a read's `version` the first eight bytes of its value's
+ * digest under the same domain. A read is a row the handler read and did not return; a stream is a
+ * paginated range read, `untouched` never set until the handler's reads of a stream's array are
+ * tracked; a returned row lists the top fields its handler read.
+ */
+export class Lease {
+  constructor(
+    readonly query: string,
+    readonly args: unknown,
+    readonly snapshot: bigint,
+    readonly reads: readonly Read[],
+    readonly rows: readonly QueryRow[],
+  ) {}
+
+  /** The lease's body: what the deployment signs. */
+  body(key: Uint8Array): Uint8Array<ArrayBuffer> {
+    const reads: (Leased & { version: Uint8Array })[] = [];
+    const returned: (Leased & { fields: string[] })[] = [];
+    for (const row of this.rows) {
+      if (row.handed !== undefined) {
+        const digest = Hex.decode(hashValue(Domain.ROOM_SOURCE, row.fields)) ?? new Uint8Array(8);
+        reads.push({ table: row.table, rowId: row.rowId, version: digest.slice(0, 8) });
+        continue;
+      }
+      const lazy = new Set(row.lazy ?? []);
+      const fields = Object.keys(row.fields)
+        .filter((field) => !lazy.has(field))
+        .sort();
+      returned.push({ table: row.table, rowId: row.rowId, fields });
+    }
+    return Writer.encode((out) => {
+      out.byte(VERSION);
+      out.raw(key);
+      out.bigint(this.snapshot);
+      out.str(this.query);
+      out.raw(
+        new Hasher(Domain.ROOM_SOURCE)
+          .text(this.query)
+          .fixed(Writer.encode((args) => args.value(this.args)))
+          .finish(),
+      );
+      out.count(reads.length);
+      for (const { table, rowId, version } of reads) {
+        out.str(table);
+        out.str(rowId);
+        out.raw(version);
+      }
+      out.count(this.reads.length);
+      for (const { table, lo, hi, page } of this.reads) {
+        out.str(table);
+        out.bytes(new Uint8Array(lo));
+        out.bytes(new Uint8Array(hi));
+        out.byte(page.order === "asc" ? 0 : 1);
+        out.byte(0);
+      }
+      out.count(returned.length);
+      for (const { table, rowId, fields } of returned) {
+        out.str(table);
+        out.str(rowId);
+        out.count(fields.length);
+        for (const field of fields) out.str(field);
+      }
+    });
+  }
+
+  /** The lease signed under the key `caps` derives. */
+  async sign(caps: Uint8Array): Promise<ArrayBuffer> {
+    const seed = Hasher.keyed(Keyed.ROOM_LEASE, caps).fixed(Uint8Array.of(0)).finish();
+    const pkcs8 = new Uint8Array(PKCS8.length + seed.length);
+    pkcs8.set(PKCS8);
+    pkcs8.set(seed, PKCS8.length);
+    const pair = await crypto.subtle.importKey("pkcs8", pkcs8, ED25519, true, ["sign"]);
+    const jwk = await crypto.subtle.exportKey("jwk", pair);
+    const key = jwk.x === undefined ? new Uint8Array(32) : Lease.#unbase64url(jwk.x);
+    const body = this.body(key);
+    const signature = new Uint8Array(await crypto.subtle.sign(ED25519, pair, body));
+    const out = new Uint8Array(body.length + signature.length);
+    out.set(body);
+    out.set(signature, body.length);
+    return out.buffer;
+  }
+
+  static #unbase64url(this: void, text: string): Uint8Array {
+    const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  }
+}

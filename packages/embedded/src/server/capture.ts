@@ -53,6 +53,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -129,6 +130,8 @@ export class Capture implements HostedWriter {
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
+  /** The top plain fields each row's writes named, by row ({@link Ranked}). */
+  readonly #cells = new Map<string, Set<string>>();
   /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
   readonly #restoring = new Set<string>();
   /** {@link Patch}: the held fields a restore wrote last, by row and field. */
@@ -268,6 +271,7 @@ export class Capture implements HostedWriter {
     bounded(value, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(() => this.writer().insert(table, value));
     this.#inserted.set(id, value);
+    this.#cell(table, id, Object.keys(value));
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -309,6 +313,7 @@ export class Capture implements HostedWriter {
     }
     this.ledger.track(table, id, true, false);
     const plain = this.plainValue(table, value);
+    this.#cell(table, id, Object.keys(plain));
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
@@ -389,6 +394,7 @@ export class Capture implements HostedWriter {
     this.ledger.track(table, id, true, false);
     this.#replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
+    this.#cell(table, id, Object.keys(next));
     const current = await this.row(table, id);
     const presence = this.#presence(table, value, true, current);
     this.#unkeyed(table, id, current, presence);
@@ -1097,6 +1103,28 @@ export class Capture implements HostedWriter {
       this.nested.set(row.rowId, row);
       for (const field of row.mergeFields) this.#note(row.rowId, root(field));
     }
+  }
+
+  /** {@link Ranked}: the top plain fields each row's writes named, by row. */
+  get cells(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.#cells;
+  }
+
+  /** {@link Ranked}: row `id` as the run's last write left it, where this capture holds it. */
+  left(table: string, id: string): GenericDocument | undefined {
+    return this.#rows.get(memberKey(table, id)) ?? this.#inserted.get(id) ?? undefined;
+  }
+
+  /** {@link SupersededLaw}: the rows a mutation's handler read, by row. */
+  get seen(): ReadonlySet<string> {
+    return this.#read;
+  }
+
+  #cell(table: string, id: string, fields: readonly string[]): void {
+    const key = memberKey(table, id);
+    const held = this.#cells.get(key) ?? new Set<string>();
+    for (const field of fields) if (!field.startsWith("_")) held.add(field);
+    this.#cells.set(key, held);
   }
 
   /** {@link Accessors} */

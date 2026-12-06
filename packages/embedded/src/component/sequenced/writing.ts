@@ -163,9 +163,9 @@ export class Writing {
   }
 
   /** {@link Fence} */
-  async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
+  async defer(named: Named, row: Row, seq: number, tail: Tail, room?: ArrayBuffer): Promise<void> {
     await this.#started(named);
-    await Log.append(this.db, named.field, named.owner, row, seq, { wake: named.wake });
+    await Log.append(this.db, named.field, named.owner, row, seq, { wake: named.wake, room });
     tail.logged(row, seq);
   }
 

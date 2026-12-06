@@ -53,6 +53,8 @@ export interface Mark {
   readonly digest?: string;
   readonly ts?: bigint;
   readonly wake?: string | undefined;
+  /** The record's room reference, which the fold that renders the row takes a mark of. */
+  readonly room?: ArrayBuffer | undefined;
 }
 
 /** {@link Cursor} */
@@ -103,7 +105,7 @@ export class Log {
     { table, rowId }: { readonly table: string; readonly rowId: string },
     row: Row,
     seq: number,
-    { refused, rendered, digest, ts, wake }: Mark = {},
+    { refused, rendered, digest, ts, wake, room }: Mark = {},
   ): Promise<Id<"fieldLog">> {
     const spelled = await Log.spelled(db, field, row);
     return await db.insert("fieldLog", {
@@ -119,6 +121,7 @@ export class Log {
       ...(rendered === true ? { rendered } : {}),
       ...(digest === undefined ? {} : { digest }),
       ...(wake === undefined ? {} : { wake }),
+      ...(room === undefined ? {} : { room }),
     });
   }
 

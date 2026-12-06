@@ -1,6 +1,6 @@
 import { Loads } from "../component/loads";
 import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
-import type { TableDef } from "../storage/types";
+import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { EmbeddedComponent, MergeFields } from "./define";
 import { Lookup } from "./lookup";
 import type { Placements } from "./query";
@@ -35,6 +35,7 @@ class Derived {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly mergeFields: MergeFields;
   readonly memberships: ReadonlyMap<string, Readers>;
+  readonly sealed: ReadonlyMap<string, readonly SealedFieldDef[]>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
   #named: ReadonlySet<string> | undefined;
@@ -55,6 +56,7 @@ class Derived {
     });
     this.mergeFields = mergeFields;
     this.memberships = new Lookup(names, (name) => schema.table(name)?.readers);
+    this.sealed = new Lookup(names, (name) => schema.table(name)?.sealedFields);
     const kinds = new Lookup(names, (name) => {
       const fields = mergeFields.get(name);
       return fields === undefined
@@ -154,6 +156,16 @@ export class Installation {
   /** The membership tables, each by its one `e.readers` field. */
   get memberships(): ReadonlyMap<string, Readers> {
     return this.derived.memberships;
+  }
+
+  /** The field naming each room table's audience row, by table. */
+  get audiences(): Readonly<Record<string, string>> {
+    return this.derived.placements.audiences;
+  }
+
+  /** The sealed fields of each table that declares one, each with its audience field. */
+  get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {
+    return this.derived.sealed;
   }
 
   /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */

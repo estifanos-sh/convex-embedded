@@ -53,7 +53,8 @@
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,
  * 4 and 16 rich texts of the row started ({@link Replay.heads}); `rooms <path>` the room order's
  * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
- * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}).
+ * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
+ * deployment's half of a room ({@link Roomed}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -62,6 +63,7 @@ import { type History, Histories, SIZES, type Step } from "./history";
 import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { Admission } from "./admitted";
+import { Roomed } from "./roomed";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { Replay, type Settled, type Torn } from "./replay";
@@ -674,6 +676,15 @@ const admitted = async (): Promise<boolean> => {
   return held;
 };
 
+/** `roomed`: the deployment's half of a room: marks, sources, Superseded, `moved` and a lease's read
+ * set ({@link Roomed}). */
+const roomed = async (): Promise<boolean> => {
+  const room = new Roomed();
+  const held = await room.check();
+  for (const line of [...room.lines, ...room.costs]) process.stdout.write(`${line}\n`);
+  return held;
+};
+
 /** `removed`: the live `removed` check's last stage through the whole push path, the device's
  * write settled and not before a hosted run removes the field ({@link Replay.removed}). */
 const removed = async (): Promise<boolean> => {
@@ -1034,6 +1045,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "admitted") return (await admitted()) ? 0 : 1;
+  if (args[0] === "roomed") return (await roomed()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;
@@ -1356,6 +1368,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const behinds = await behind();
   const removal = await removed();
   const admission = await admitted();
+  const roomHeld = await roomed();
   const holding = await holds();
   const plant =
     (await planted()) &&
@@ -1398,6 +1411,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     behinds &&
     removal &&
     admission &&
+    roomHeld &&
     holding &&
     plant &&
     splits &&

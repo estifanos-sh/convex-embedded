@@ -6,6 +6,7 @@ import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
 import { pagedValidator } from "../server/paged";
+import { roomPushValidator } from "./room";
 import type { Deferred } from "../../../../docs/spec/fields/log.yaml";
 
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
@@ -107,4 +108,6 @@ export const pushedValidator = () =>
      * `_id`, started in the push's transaction from the empty value (docs/spec/fields/merge.yaml,
      * Assigned). */
     starts: v.optional(v.array(startValidator())),
+    /** Its room frames, claims, plain units and sealed roots (docs/spec/sync/peers.yaml, Ranked). */
+    room: v.optional(roomPushValidator()),
   });

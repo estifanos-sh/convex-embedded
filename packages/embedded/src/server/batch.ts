@@ -25,6 +25,7 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
+import { roomClaimValidator, roomFrameValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
@@ -47,7 +48,13 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Indexed, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Indexed,
+  Moved,
+  Ranked,
+  Signed,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -203,7 +210,7 @@ export type HeldCall = Infer<ReturnType<typeof heldCallValidator>>;
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 
-/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered} */
+/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw} */
 export const pushedValidator = () =>
   v.object({
     functionName: v.string(),
@@ -251,6 +258,10 @@ export const pushedValidator = () =>
      * so the records behind it run.
      */
     failed: v.optional(v.string()),
+    /** {@link Ranked}: its room frames, one a room it wrote rows of. */
+    frames: v.optional(v.array(roomFrameValidator())),
+    /** {@link SupersededLaw}: the foreign room records it overwrote blindly. */
+    claims: v.optional(v.array(roomClaimValidator())),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
@@ -262,8 +273,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
- * revision checkpoints, `g` its author's chain, and `o` and `x` a
- * stub's size and failure. A list it holds nothing in is absent.
+ * revision checkpoints, `g` its author's chain, `o` and `x` a
+ * stub's size and failure, `y` its room frames and `z` its claims of foreign room records. A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -296,6 +307,8 @@ export const sentValidator = () => {
     b: v.optional(pagedValidator(unfoldedValidator())),
     o: pushed.oversize,
     x: pushed.failed,
+    y: pushed.frames,
+    z: pushed.claims,
   });
 };
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
@@ -339,6 +352,8 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(sent.b === undefined ? {} : { unfolded: Paged.decode(sent.b) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
+    ...(sent.y === undefined ? {} : { frames: sent.y }),
+    ...(sent.z === undefined ? {} : { claims: sent.z }),
   };
 }
 

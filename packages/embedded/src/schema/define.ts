@@ -166,6 +166,9 @@ export interface EmbeddedSchemaPlacements {
   merge: Record<string, string[]>;
   /** The sealed fields of each table that declares one, sorted. */
   sealed: Record<string, string[]>;
+  /** The field naming each room table's audience row: its `e.audience` field, else its sealed
+   * fields' audience field (docs/spec/sync/peers.yaml, Room). */
+  audiences: Record<string, string>;
   indexes: Record<string, EmbeddedIndexPlacements>;
 }
 
@@ -320,6 +323,7 @@ function place(
     remoteTables: [],
     replicatedTables: [],
     sealed: {},
+    audiences: {},
   };
   const stored: TableDef[] = [];
   ensureAudiences(tables);
@@ -357,6 +361,11 @@ function place(
       })
       .sort((a, b) => compare(a.field, b.field));
     if (sealedFields.length > 0) placements.sealed[name] = sealedFields.map(({ field }) => field);
+    const audienced =
+      Object.entries(fields).find(
+        ([, validator]) => audienceMeta.decode(validator) !== undefined,
+      )?.[0] ?? sealedFields[0]?.audience;
+    if (audienced !== undefined) placements.audiences[name] = audienced;
     placements.indexes[name] = indexes;
     if (placement === "remote") continue;
     const readers = Object.entries(fields).flatMap(([field, validator]) => {

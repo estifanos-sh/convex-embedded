@@ -1465,7 +1465,8 @@ Projected:
     what it writes; its body crosses to an end only under that end's lease, for the deployment's
     last answer is the disclosure. With each answer to a member's device the replicated wrapper, its
     proxies extended to plain fields and page arrays (fields/disclosure.yaml, Accessors), signs a
-    lease (Ed25519, under a key derived from Capability's secret): the reads outside its streams as
+    lease (Ed25519, under a key derived from Capability's secret by `sync/room-lease`, its bytes
+    `packages/embedded/src/server/lease.ts`'s `Lease`): the reads outside its streams as
     `(table, id, version)`; each stream as `(table, index, range, filter)`, untouched where the
     handler made no `get` and no `ownKeys` on its array or rows before returning, a `take(n)` or
     `first()` stream never; the rows it returned whole with the fields it read; and the snapshot. A

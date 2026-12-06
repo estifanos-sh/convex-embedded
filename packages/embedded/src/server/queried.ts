@@ -17,7 +17,11 @@ import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
 import { boundaryValidator } from "../component/pages";
 import { Crossed } from "./crossed";
-import { componentIdentity, QueryRun, transportResultValidator } from "./query";
+import { componentIdentity, QueryRun, type QueryRow, transportResultValidator } from "./query";
+import type { Capture } from "./capture";
+import type { Installation } from "./installation";
+import { Lease } from "./lease";
+import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import { Transport } from "./transport";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
@@ -86,14 +90,20 @@ export class Queried {
       !QueryRun.discards(ran, transport)
     ) {
       try {
+        const rows = ran.capture.read(ran.value);
         answered = await Answer.of(
           ctx,
           installation,
           ran.value,
-          ran.capture.read(ran.value),
+          rows,
           ran.capture.minted,
           transport.ask,
         );
+        if (transport.keys !== undefined)
+          answered = await Queried.#leased(ctx, installation, name, authored, ran.capture, rows, {
+            answered,
+            caps: new Uint8Array(transport.keys.caps),
+          });
       } catch (thrown) {
         ran = {
           kind: "thrown",
@@ -139,6 +149,37 @@ export class Queried {
       ...(capture.journaled ? { journaled: true as const } : {}),
       ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
     };
+  }
+
+  /**
+   * {@link Projected}, {@link Ranked}: every answer returning a room's rows, a row of a table with
+   * an audience, sealed or keyless, carries the lease of what its run read, signed, and each such
+   * row's fold units, whether or not its part moved, so a moved mark always reaches the device; one
+   * component read for them all. An answer of no room row carries neither and costs nothing more.
+   */
+  static async #leased(
+    this: void,
+    ctx: GenericQueryCtx<GenericDataModel>,
+    installation: Installation,
+    query: string,
+    args: Record<string, unknown>,
+    capture: Capture,
+    rows: readonly QueryRow[],
+    { answered, caps }: { answered: Answered; caps: Uint8Array },
+  ): Promise<Answered> {
+    const roomed = rows.filter(({ table }) => installation.audiences[table] !== undefined);
+    if (roomed.length === 0) return answered;
+    const units = await ctx.runQuery(installation.component.rooms.units, {
+      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
+    });
+    const lease = await new Lease(
+      query,
+      args,
+      ctx.meta.getSnapshotTs(),
+      capture.reads?.list() ?? [],
+      rows,
+    ).sign(caps);
+    return { ...answered, lease, rooms: Answer.rooms(units).buffer };
   }
 }
 

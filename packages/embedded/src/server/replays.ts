@@ -10,6 +10,7 @@ import type {
 } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
+import { Hex } from "../lib/digest";
 import type { Beyond } from "../component/pushed";
 import { type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
@@ -64,6 +65,7 @@ import { Run } from "./run";
 import type { Mutation } from "./mutation";
 import { Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
+import type { RoomPush } from "../component/room";
 import type { Marks } from "./marks";
 import { type Entry, type Hosting, type Verdict, Writes } from "./writes";
 import { Schema } from "../sequence/schema";
@@ -84,6 +86,8 @@ import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
+import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Admitted,
@@ -594,6 +598,16 @@ export class Replays {
         this.installation.named.has(table),
       ),
       ...(admits.length === 0 ? {} : { admits }),
+      ...Replays.#room(this.installation, capture, pushed, {
+        plain:
+          inserts.taken.length === 0 &&
+          run.schedules.list().length === 0 &&
+          run.uploads.list().length === 0 &&
+          pushed.files.length === 0 &&
+          (pushed.held ?? []).length === 0 &&
+          verdicts.length === 0 &&
+          ![...capture.ledger.rows()].some(({ deleted }) => deleted),
+      }),
       seq: replay.seq,
       fields: await Promise.all(
         verdicts.map(async (verdict) => {
@@ -748,6 +762,71 @@ export class Replays {
     }
     await run.owe(true);
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /**
+   * {@link Ranked}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
+   * rooms: its frames and claims, each room row's plain unit with the fields its writes named and
+   * the room its audience field leaves it in, the rows its run read, whether every write it made is
+   * a plain field of an existing row, and each sealed write's audience row as the run left it
+   * beside its envelope's sender handle. None for a record that names no room and seals nothing.
+   */
+  static #room(
+    this: void,
+    installation: Installation,
+    capture: Capture,
+    pushed: Pick<Pushed, "frames" | "claims">,
+    { plain }: { plain: boolean },
+  ): { room?: RoomPush } {
+    const { frames, claims } = pushed;
+    const units = [];
+    const sealed = [];
+    for (const [key, cells] of capture.cells) {
+      const [table = "", rowId = ""] = key.split("\u0000");
+      const field = installation.audiences[table];
+      if (field === undefined) continue;
+      const left = capture.left(table, rowId);
+      const room = left?.[field];
+      units.push({
+        table,
+        rowId,
+        unit: "",
+        ...(typeof room === "string" ? { room } : {}),
+        cells: [...cells],
+      });
+      for (const declared of installation.sealed.get(table) ?? []) {
+        const value = left?.[declared.field];
+        const row = left?.[declared.audience];
+        if (
+          !cells.has(declared.field) ||
+          !(value instanceof ArrayBuffer) ||
+          typeof row !== "string"
+        )
+          continue;
+        const handle = Replays.#sender(value);
+        if (handle !== undefined) sealed.push({ table: declared.table, row, handle });
+      }
+    }
+    if (frames === undefined && claims === undefined && sealed.length === 0) return {};
+    return {
+      room: {
+        ...(frames === undefined ? {} : { frames }),
+        ...(claims === undefined ? {} : { claims, read: [...capture.seen] }),
+        ...(frames === undefined && claims === undefined
+          ? {}
+          : units.length === 0
+            ? {}
+            : { units }),
+        ...(sealed.length === 0 ? {} : { sealed }),
+        ...(plain ? { plain: true as const } : {}),
+      },
+    };
+  }
+
+  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation
+   * (fields/sealed.yaml, Envelope); none for a value too short to be one. */
+  static #sender(this: void, envelope: ArrayBuffer): string | undefined {
+    return envelope.byteLength < 16 ? undefined : Hex.encode(new Uint8Array(envelope, 8, 8));
   }
 
   /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with

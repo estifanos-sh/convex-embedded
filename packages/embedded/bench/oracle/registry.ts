@@ -22,6 +22,7 @@ import * as protocol from "../../src/component/protocol";
 import * as receipts from "../../src/component/receipts";
 import * as replicas from "../../src/component/replicas";
 import * as rev from "../../src/component/rev";
+import * as rooms from "../../src/component/rooms";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -106,6 +107,7 @@ export class Registry {
       receipts,
       replicas,
       rev,
+      rooms,
       rows,
       steps,
     })) {

@@ -95,6 +95,8 @@ impl Domain {
     pub const ROOM_FRAME: Self = Self::new(b"convex-embedded/sync/room-frame\0");
     /// A room frame's body: the room and the frame's writes.
     pub const ROOM_BODY: Self = Self::new(b"convex-embedded/sync/room-body\0");
+    /// A synthesized room source: the committing record's writer and counter.
+    pub const ROOM_SOURCE: Self = Self::new(b"convex-embedded/sync/room-source\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -158,6 +160,7 @@ impl Domain {
         ("ROOM_WITNESS", Self::ROOM_WITNESS),
         ("ROOM_FRAME", Self::ROOM_FRAME),
         ("ROOM_BODY", Self::ROOM_BODY),
+        ("ROOM_SOURCE", Self::ROOM_SOURCE),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),
@@ -181,6 +184,8 @@ impl Keyed {
     pub const SEAL_DRAW: Self = Self::new(b"convex-embedded/seal/draw\0");
     /// The sealing stream's next secret, which replaces the one it is keyed by.
     pub const SEAL_RATCHET: Self = Self::new(b"convex-embedded/seal/ratchet\0");
+    /// The key a deployment signs its answers' leases under, from the capability key.
+    pub const ROOM_LEASE: Self = Self::new(b"convex-embedded/sync/room-lease\0");
 
     /// Every registered domain of this kind, by name: what the fixtures
     /// enumerate.
@@ -191,5 +196,6 @@ impl Keyed {
         ("SPAN", Self::SPAN),
         ("SEAL_DRAW", Self::SEAL_DRAW),
         ("SEAL_RATCHET", Self::SEAL_RATCHET),
+        ("ROOM_LEASE", Self::ROOM_LEASE),
     ];
 }

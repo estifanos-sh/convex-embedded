@@ -254,6 +254,8 @@ impl Span {
             "withheld",
             "resultHash",
             "withholds",
+            "lease",
+            "rooms",
         ])?;
         let mut prints = Self::prints(&fields)?;
         if fields.present("withholds").is_some() {
@@ -452,6 +454,8 @@ impl PageAnswer {
             "resultKeys",
             "withheld",
             "resultHash",
+            "lease",
+            "rooms",
         ])?;
         let members = fields
             .present("members")

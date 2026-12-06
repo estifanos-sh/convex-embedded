@@ -74,6 +74,7 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
   const localTables = strings(placements?.localTables);
   const merge = record(placements?.merge);
   const sealed = record(placements?.sealed);
+  const audiences = record(placements?.audiences);
   const indexes = record(placements?.indexes);
   if (
     replicatedTables === undefined ||
@@ -81,6 +82,7 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
     localTables === undefined ||
     merge === undefined ||
     sealed === undefined ||
+    audiences === undefined ||
     indexes === undefined
   )
     return undefined;
@@ -90,8 +92,13 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
     localTables,
     merge: {},
     sealed: {},
+    audiences: {},
     indexes: {},
   };
+  for (const [table, field] of Object.entries(audiences)) {
+    if (typeof field !== "string") return undefined;
+    placed.audiences[table] = field;
+  }
   for (const [into, held] of [
     [placed.merge, merge],
     [placed.sealed, sealed],

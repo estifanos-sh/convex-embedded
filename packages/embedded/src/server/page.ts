@@ -379,6 +379,7 @@ export class Page {
       ...(members === undefined ? {} : { members: Paged.encode(members) }),
       ...(await this.answer(ctx, bounds, answered)),
       ...part,
+      ...Page.roomed(answered),
     };
   }
 
@@ -597,6 +598,7 @@ export class Page {
         return {
           fingerprints: answered.prints,
           ...(answered.withholds === undefined ? {} : { withholds: answered.withholds }),
+          ...Page.roomed(answered),
           ...(tails.length === 0 ? {} : { tails }),
           ...(await this.answer(ctx, bounds, answered)),
           ...answered.part,
@@ -620,11 +622,32 @@ export class Page {
     const tails = await this.tails(ctx, request.follows ?? [], answered, bytes);
     const rows = { answered, tails };
     if (answered.part !== undefined) return { kind: "whole", rows };
-    const carried =
+    return Page.carries(answered, request.known, tails.length)
+      ? { kind: "rows", rows }
+      : { kind: "same" };
+  }
+
+  /** {@link Watch}: whether a run again carries anything past what the device's `known` names: a
+   * change, a tail, a fingerprint it lacks, or a room's units, whose marks move where nothing else
+   * does (docs/spec/sync/peers.yaml, Ranked). */
+  static carries(this: void, answered: Answered, known: ArrayBuffer, tails: number): boolean {
+    return (
+      answered.rooms !== undefined ||
       answered.changes.length > 0 ||
-      tails.length > 0 ||
-      answered.prints.byteLength + Page.withheld(answered) * 8 !== request.known.byteLength;
-    return carried ? { kind: "rows", rows } : { kind: "same" };
+      tails > 0 ||
+      answered.prints.byteLength + Page.withheld(answered) * 8 !== known.byteLength
+    );
+  }
+
+  /** An answer's room part, its lease and units, as the wire carries it (`answer.ts`, `lease`). */
+  static roomed(
+    this: void,
+    { lease, rooms }: Answered,
+  ): { lease?: ArrayBuffer; rooms?: ArrayBuffer } {
+    return {
+      ...(lease === undefined ? {} : { lease }),
+      ...(rooms === undefined ? {} : { rooms }),
+    };
   }
 
   /** {@link Withholds}: how many withheld rows the answer leaves out of its fingerprints. */
