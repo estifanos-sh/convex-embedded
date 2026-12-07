@@ -9,12 +9,13 @@ use crate::outbox::Outbox;
 use crate::peers::Peers;
 
 /// One report as its host observes it: unobserved, or observed with what was last sent, none
-/// until the first turn after the host asked.
+/// until the first turn after the host asked; boxed, so the core that holds it stays small
+/// whatever a report carries.
 #[derive(Default)]
 enum Observed<T> {
     #[default]
     Off,
-    On(Option<T>),
+    On(Option<Box<T>>),
 }
 
 impl<T: PartialEq> Observed<T> {
@@ -36,9 +37,9 @@ impl<T: PartialEq> Observed<T> {
         T: Clone,
     {
         match self {
-            Self::On(Some(sent)) if sent == report => false,
+            Self::On(Some(sent)) if **sent == *report => false,
             Self::On(sent) => {
-                *sent = Some(report.clone());
+                *sent = Some(Box::new(report.clone()));
                 true
             }
             Self::Off => false,

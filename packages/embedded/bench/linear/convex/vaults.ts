@@ -119,6 +119,33 @@ export const vault = replicated.query({
   handler: async (ctx, { vault }) => await ctx.db.get("vaults", vault),
 });
 
+/** A node `n` planted last at the top of `vault`'s tree. */
+export const plant = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => {
+    const row = await ctx.db.get("vaults", vault);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: vault });
+    await ctx.db.patch("vaults", vault, { pages: [...(row.pages ?? []), { n }] });
+    return null;
+  },
+});
+
+/** `vault`'s tree with node `n` moved first, its `_id` kept. */
+export const move = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => {
+    const row = await ctx.db.get("vaults", vault);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: vault });
+    const pages = row.pages ?? [];
+    const node = pages.find((each) => each.n === n);
+    if (node === undefined) throw new ConvexError({ code: "NOT_FOUND", n });
+    await ctx.db.patch("vaults", vault, {
+      pages: [node, ...pages.filter((each) => each !== node)],
+    });
+    return null;
+  },
+});
+
 /** The vault of `run`, by its hosted id. */
 export const named = replicated.query({
   args: { run: v.string() },

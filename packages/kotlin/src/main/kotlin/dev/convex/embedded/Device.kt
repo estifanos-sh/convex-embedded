@@ -30,6 +30,7 @@ import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
 import dev.convex.android.PeerRefusal
+import dev.convex.android.PeerRoom
 import dev.convex.android.Publication
 import dev.convex.android.SessionState
 import java.io.FileNotFoundException
@@ -147,6 +148,13 @@ internal class Device private constructor(
   private var status: Status? = null
   /** Where the store's session stands, as the core's `shared` effect last named it. */
   val shared = MutableStateFlow<SessionState>(SessionState.Closed)
+  /**
+   * The rooms of the core's `peers` report, null until it first sent one; the core sends it only
+   * while a reader observes it (docs/spec/sync/peers.yaml, Observed).
+   */
+  val rooms = MutableStateFlow<List<PeerRoom>?>(null)
+  /** How many readers observe the rooms. */
+  private var observers = 0
   /** The local network's DNS-SD while the loop's endpoint is open (docs/spec/sync/peers.yaml, Advertised). */
   private var nearby: Nearby? = null
   private val reports = object : Reports {
@@ -201,6 +209,19 @@ internal class Device private constructor(
   /** Guards the one direct buffer lent to the core, which reads it before `give` returns. */
   private val lent = Any()
   private var inputs = ByteBuffer.allocateDirect(256)
+
+  /**
+   * One reader of the rooms begins, or ends, observing them: the core is told when they gain their
+   * first reader and lose their last.
+   */
+  fun report(on: Boolean) {
+    val moved = synchronized(lent) {
+      val was = observers > 0
+      observers = maxOf(0, observers + if (on) 1 else -1)
+      if (was != observers > 0) observers > 0 else null
+    }
+    if (moved != null) give(CoreInput.Observe(moved, false))
+  }
 
   /** Queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
   fun give(input: CoreInput): Long {
@@ -423,7 +444,7 @@ internal class Device private constructor(
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Channel -> Unit
       is CoreEffect.Unlink -> Unit
-      is CoreEffect.Peers -> Unit
+      is CoreEffect.Peers -> rooms.value = effect.report.rooms.map(::PeerRoom)
       is CoreEffect.Keys -> Unit
       is CoreEffect.Shared ->
         shared.value =

@@ -237,6 +237,15 @@ public class ConvexClient {
   public func watchFailure() -> AnyPublisher<ClientError?, Never> {
     return webSocketStateAdapter.failure.eraseToAnyPublisher()
   }
+
+  /// Publishes the rooms this device is seated in and how far each member's edits have reached
+  /// it, each time the report moves. Not in convex-swift; convex-js's `client.peers()` and
+  /// `subscribeToPeers()`. The device reports its rooms only while a subscriber observes them, so
+  /// nothing is published before the first report, and a client whose calls reach no store of
+  /// this device publishes nothing.
+  public func watchPeers() -> AnyPublisher<[PeerRoom], Never> {
+    return ffiClient.peers()
+  }
 }
 
 /// Authentication states that can be experienced when using an ``AuthProvider`` with

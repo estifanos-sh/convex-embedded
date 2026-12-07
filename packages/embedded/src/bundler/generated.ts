@@ -325,9 +325,15 @@ export const devices = makeFunctionReference<
   Array<{ device: string; name: string; current: boolean }>
 >("_embedded/keys:devices");
 
-export const unlock = makeFunctionReference<"mutation", { value: string }, null>(
-  "_embedded/keys:unlock",
-);
+/**
+ * Unlocks this device's keys with a code, a request, a fingerprint or an invite's text; an
+ * invite's answers its audience row and the token that links the application's row to it.
+ */
+export const unlock = makeFunctionReference<
+  "mutation",
+  { value: string },
+  { audience: string; token: string } | null
+>("_embedded/keys:unlock");
 
 export const remove = makeFunctionReference<"mutation", { device: string }, null>(
   "_embedded/keys:remove",

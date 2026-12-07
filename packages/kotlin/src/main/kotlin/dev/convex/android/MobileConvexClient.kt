@@ -21,6 +21,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -234,6 +238,24 @@ class MobileConvexClient(
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
+
+    /**
+     * The rooms of the core's `peers` report, each one it sends while collected: the core walks the
+     * report only while a collector observes it (docs/spec/sync/peers.yaml, Observed).
+     */
+    internal fun peers(): Flow<List<PeerRoom>> = flow {
+        val device = try {
+            hosted { it }
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
+        device.report(true)
+        try {
+            emitAll(device.rooms.filterNotNull())
+        } finally {
+            device.report(false)
+        }
+    }
 
     /** Returns once every write committed before it is durable on the device, surviving a power cut. */
     override suspend fun flush() {

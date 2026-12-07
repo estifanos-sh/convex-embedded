@@ -10,12 +10,11 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "invites").register([
   "create",
   "get",
-  "link",
   "list",
   "members",
   "remove",
 ]);
 
-export const { create, get, link, list, members, remove } = $transports;
+export const { create, get, list, members, remove } = $transports;
 
 export const embeddedRun = Runs.of($app, "invites");

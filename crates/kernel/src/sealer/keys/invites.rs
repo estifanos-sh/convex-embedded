@@ -9,7 +9,7 @@ use seal::{Entropy, Fingerprint, Invitation};
 use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
-use super::acts::{Act, Moved};
+use super::acts::{Act, Entered, Moved};
 use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
 
 /// The `_embedded/keyrings` mutation a join is filed through, and the query its escrow is read by.
@@ -554,8 +554,11 @@ impl Keys {
             });
             self.entering.entry(token.to_owned()).or_insert(*started);
         }
-        if over && self.joined.remove(token) {
-            return Moved::Done;
+        if over && let Some(audience) = self.joined.remove(token) {
+            return Moved::Entered(Box::new(Entered {
+                audience,
+                token: token.to_owned(),
+            }));
         }
         let Some(entering) = self.entering.get_mut(token) else {
             return refused("EMBEDDED_INVALID_ARGUMENT", "keys.unlock: a dead invite");
@@ -565,7 +568,13 @@ impl Keys {
             return answered(&code, message);
         }
         if entering.filed {
-            return if over { Moved::Waits } else { Moved::Done };
+            return match (&entering.name, over) {
+                (Some((_, row)), false) => Moved::Entered(Box::new(Entered {
+                    audience: row.clone(),
+                    token: token.to_owned(),
+                })),
+                _ => Moved::Waits,
+            };
         }
         self.file(token)
     }
@@ -821,12 +830,11 @@ impl Keys {
             match self.completion(entropy, &own, &token) {
                 Ok(Some(true)) => moved = true,
                 Ok(Some(false)) => {
-                    if self
-                        .entering
-                        .get(&token)
-                        .is_some_and(|entering| entering.over)
+                    if let Some(entering) = self.entering.get(&token)
+                        && entering.over
+                        && let Some((_, row)) = &entering.name
                     {
-                        self.joined.insert(token.clone());
+                        self.joined.insert(token.clone(), row.clone());
                     }
                     self.forget_join(&token);
                     moved = true;

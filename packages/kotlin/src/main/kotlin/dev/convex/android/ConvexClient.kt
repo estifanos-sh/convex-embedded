@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Contextual
@@ -179,6 +181,18 @@ open class ConvexClient(
      * queries still answer from the store meanwhile.
      */
     val failureFlow: StateFlow<ClientException.EmbeddedException?> = _failureFlow.asStateFlow()
+
+    /**
+     * A [Flow] of the rooms this device is seated in and how far each member's edits have reached
+     * it, each time the report moves: convex-js's `client.peers()` and `subscribeToPeers()`, not in
+     * the official SDK. The device reports its rooms only while the flow is collected, so nothing
+     * is emitted before the first report, and a client whose calls reach no store of this device
+     * emits nothing.
+     */
+    val peersFlow: Flow<List<PeerRoom>> = flow {
+        val client = ffiClient
+        if (client is MobileConvexClient) emitAll(client.peers())
+    }
 
     /**
      * Subscribes to the query with the given [name] and converts data from the subscription into a

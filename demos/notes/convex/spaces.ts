@@ -80,22 +80,22 @@ export const create = replicated.mutation({
 
 /**
  * The application's join (docs/spec/sync/keys.yaml, Invited): the caller becomes a member of the
- * space the invite `code` names, in the invite's role, unless another person joined by it already.
- * Called once `keys.unlock` of the link's text has filed the join, so the `readers` row it inserts
- * admits that join and the caller's device completes it; a caller already a member is answered
- * the space, writing nothing.
+ * space the invite `token` names, in the invite's role, unless another person joined by it
+ * already. Called with the token `keys.unlock` of the link's text answered once it filed the join,
+ * so the `readers` row it inserts admits that join and the caller's device completes it; a caller
+ * already a member is answered the space, writing nothing.
  */
 export const join = replicated.mutation({
-  args: { code: v.string() },
+  args: { token: v.string() },
   returns: v.id("spaces"),
-  handler: async (ctx, { code }) => {
+  handler: async (ctx, { token }) => {
     const { user, name } = await caller(ctx);
     const invite = await ctx.db
       .query("invites")
-      .withIndex("by_code", (q) => q.eq("code", code))
+      .withIndex("by_token", (q) => q.eq("token", token))
       .unique();
     if (invite === null || (invite.joined !== undefined && invite.joined !== user))
-      throw new ConvexError({ code: "NOT_FOUND", id: code });
+      throw new ConvexError({ code: "NOT_FOUND", id: token });
     if ((await membership(ctx, invite.space)) !== null) return invite.space;
     await ctx.db.insert("members", { space: invite.space, user, name, role: invite.role });
     await ctx.db.insert("readers", { space: invite.space, user });

@@ -363,7 +363,10 @@ export const BINDING_DECLARATION = {
     // membership delete pending at this device, its audience row, the room account it removes and
     // how many of the room's member devices' frames show they hold it. The frames: the link
     // machine's counts, the frames waiting on a barrier, and this member's records held back from
-    // the deployment.
+    // the deployment. A room: its audience row's id and each member account but this device's
+    // alone, by the user its verified log roots: the turns this end holds and has heard of its
+    // other devices, summed, and the user whose device it takes them from, none while no link
+    // carries them.
     PeersLink: { fields: { link: "u32", key: "bytes", dialed: "bool", state: "str" } },
     PeersMember: {
       fields: {
@@ -388,6 +391,8 @@ export const BINDING_DECLARATION = {
       },
     },
     PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
+    PeersUser: { fields: { user: "str", held: "i64", heard: "i64", via: "str?" } },
+    PeersRoom: { fields: { audience: "str", members: "PeersUser[]" } },
     PeersFrames: {
       fields: {
         frames: "i64",
@@ -412,8 +417,8 @@ export const BINDING_DECLARATION = {
     // Where the session and the endpoint stand: \`open\` while a handle is, the endpoint's state
     // and this device's key, author index and home relay, the relay's state (\`relayed\` once its
     // handshake completed, \`down\` the reason it last went down, none since), the members wanted,
-    // the links to no member, the routes and the frames, none while no session runs, and the
-    // removals pending in the device's rooms.
+    // the links to no member, the routes and the frames, none while no session runs, the
+    // removals pending in the device's rooms, and its rooms' members.
     PeersReport: {
       fields: {
         open: "bool",
@@ -430,6 +435,7 @@ export const BINDING_DECLARATION = {
         routes: "PeersRoute[]",
         frames: "PeersFrames?",
         removals: "PeersRemoval[]",
+        rooms: "PeersRoom[]",
       },
     },
     // The \`keys\` report (docs/spec/sync/keys.yaml, Observed), never a code: the device's state

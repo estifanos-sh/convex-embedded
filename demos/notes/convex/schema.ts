@@ -57,19 +57,19 @@ const schema = defineEmbeddedSchema({
     space: v.id("spaces"),
     user: e.readers("space"),
   }).index("by_space_and_user", ["space", "user"]),
-  // A space's invite links, each found by the `code` its link's path names. `token` links the row
-  // to the keyring's `Invite` once the deployment orders it; `space` names no audience, so a
-  // joiner reads the row before it is a member (docs/spec/sync/keys.yaml, Invited). `name` is the
-  // inviter's, as the link's page says it. One person joins by a link: `joined` is their principal.
+  // A space's invite links, each found by the token `keys.invite` answered for it, which links the
+  // row to the keyring's `Invite` and which the joiner's `keys.unlock` of the link's text answers
+  // too; `space` names no audience, so a joiner reads the row before it is a member
+  // (docs/spec/sync/keys.yaml, Invited). `name` is the inviter's, as the link's page says it. One
+  // person joins by a link: `joined` is their principal.
   invites: replicatedTable({
     space: v.id("spaces"),
-    code: v.string(),
+    token: v.string(),
     role: inviteRoleValidator,
     name: v.string(),
-    token: v.optional(v.string()),
     joined: v.optional(v.string()),
   })
-    .index("by_code", ["code"])
+    .index("by_token", ["token"])
     .index("by_space_and_joined", ["space", "joined"]),
   pages: replicatedTable({
     space: e.audience(v.id("spaces")),

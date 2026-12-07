@@ -20,8 +20,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
+use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser};
 use remote::Home;
+use remote::link::fingers::Route;
 use remote::link::key::IndexKey;
 use remote::link::lease::{Leased, Range};
 use remote::link::room::{
@@ -263,6 +264,8 @@ struct Room {
     root: Digest,
     me: Author,
     members: Vec<Member>,
+    /// The user each member account's verified log roots, by its root.
+    users: BTreeMap<Digest, String>,
     stream: Stream,
 }
 
@@ -374,6 +377,7 @@ impl Rooms {
                         room.members = seat.members;
                         room.me = seat.me;
                     }
+                    room.users = seat.users;
                     room
                 }
                 _ => {
@@ -398,23 +402,18 @@ impl Rooms {
                         root: seat.root,
                         me: seat.me,
                         members: seat.members,
+                        users: seat.users,
                         stream,
                     }
                 }
             };
-            Self::grow(&mut room.stream, &seat.log);
-            for root in &seat.removed {
-                room.stream.removed_root(root);
-            }
-            for account in seat.withheld {
-                room.stream.withhold(account);
-            }
-            if let Some(seed) = &self.seed {
-                for (root, at) in &seat.deleted {
-                    room.stream
-                        .deleted(root, *at, &mut |digest| seed.roomed(digest));
-                }
-            }
+            self.follow(
+                &mut room,
+                &seat.log,
+                &seat.removed,
+                &seat.withheld,
+                &seat.deleted,
+            );
             kept.insert(seat.audience, room);
         }
         self.held = kept;
@@ -1292,6 +1291,91 @@ impl Rooms {
             .collect()
     }
 
+    /// The room `room` follows its seat as the logs now name it: its log grown to `log`, each
+    /// `Remove` ordered of the roots `removed` deciding its account's frames, the accounts
+    /// `withheld` withholding, and each delete of its own run, `deleted`, kept.
+    fn follow(
+        &self,
+        room: &mut Room,
+        log: &[(Digest, Era)],
+        removed: &[Digest],
+        withheld: &[u32],
+        deleted: &[(Digest, u32)],
+    ) {
+        Self::grow(&mut room.stream, log);
+        for root in removed {
+            room.stream.removed_root(root);
+        }
+        for account in withheld {
+            room.stream.withhold(*account);
+        }
+        if let Some(seed) = &self.seed {
+            for (root, at) in deleted {
+                room.stream
+                    .deleted(root, *at, &mut |digest| seed.roomed(digest));
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each room's member accounts by the user its verified
+    /// log roots, this device alone left out: the turns held and heard of its devices, summed, and
+    /// the user whose device this end takes them from, the member itself where a device of its own
+    /// carries one, none while no link does.
+    pub(crate) fn rooms(&self) -> Vec<PeersRoom> {
+        self.held
+            .iter()
+            .map(|((_, row), room)| {
+                let routes: BTreeMap<Author, Route> = room.stream.routes().into_iter().collect();
+                let through = |handle: u32| {
+                    let carried = self.carried.get(&handle)?;
+                    let (key, _) = self.links.get(&carried.link)?;
+                    let member = room
+                        .members
+                        .iter()
+                        .find(|member| member.devices.iter().any(|device| device.key == *key))?;
+                    room.users.get(&member.root)
+                };
+                let members = room
+                    .members
+                    .iter()
+                    .filter_map(|member| {
+                        let user = room.users.get(&member.root)?;
+                        let mut devices = member
+                            .devices
+                            .iter()
+                            .filter(|device| device.author != room.me)
+                            .peekable();
+                        devices.peek()?;
+                        let (mut held, mut heard) = (0_i64, 0_i64);
+                        let mut via: Option<&String> = None;
+                        for device in devices {
+                            let Some(route) = routes.get(&device.author) else {
+                                continue;
+                            };
+                            held = held.saturating_add(i64::from(route.held));
+                            heard = heard.saturating_add(i64::from(route.heard));
+                            if let Some(carrier) = route.via.and_then(through)
+                                && (via.is_none() || carrier == user)
+                            {
+                                via = Some(carrier);
+                            }
+                        }
+                        Some(PeersUser {
+                            user: user.clone(),
+                            held,
+                            heard,
+                            via: via.cloned(),
+                        })
+                    })
+                    .collect();
+                PeersRoom {
+                    audience: row.clone(),
+                    members,
+                }
+            })
+            .collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Observed: each membership removal pending at this device, with
     /// the count of the room's member devices whose frames show they hold it.
     pub(crate) fn removals(&self) -> Vec<PeersRemoval> {
@@ -1345,6 +1429,7 @@ impl Bench {
             root,
             me,
             members,
+            users: BTreeMap::new(),
             withheld: Vec::new(),
             removed: Vec::new(),
             log: Vec::new(),

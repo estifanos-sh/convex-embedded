@@ -241,9 +241,13 @@ data class PeersRoute(val author: Long, val leaving: Boolean, val held: Long, va
 
 data class PeersRemoval(val table: String, val row: String, val account: Long, val holders: Long)
 
+data class PeersUser(val user: String, val held: Long, val heard: Long, val via: String? = null)
+
+data class PeersRoom(val audience: String, val members: List<dev.convex.embedded.wire.PeersUser>)
+
 data class PeersFrames(val frames: Long, val frameBytes: Long, val duplicates: Long, val coalesced: Long, val carried: Long, val carriedBytes: Long, val verdicts: Long, val unheld: Long, val pending: Long, val refused: Long, val forged: Long, val exiled: Long, val strangers: Long, val tips: Long, val keys: Long, val waiting: Long, val held: Long)
 
-data class PeersReport(val open: Boolean, val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<dev.convex.embedded.wire.PeersMember>, val strangers: List<dev.convex.embedded.wire.PeersLink>, val routes: List<dev.convex.embedded.wire.PeersRoute>, val removals: List<dev.convex.embedded.wire.PeersRemoval>, val key: ByteArray? = null, val index: Long? = null, val relay: String? = null, val down: String? = null, val refused: String? = null, val frames: dev.convex.embedded.wire.PeersFrames? = null)
+data class PeersReport(val open: Boolean, val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<dev.convex.embedded.wire.PeersMember>, val strangers: List<dev.convex.embedded.wire.PeersLink>, val routes: List<dev.convex.embedded.wire.PeersRoute>, val removals: List<dev.convex.embedded.wire.PeersRemoval>, val rooms: List<dev.convex.embedded.wire.PeersRoom>, val key: ByteArray? = null, val index: Long? = null, val relay: String? = null, val down: String? = null, val refused: String? = null, val frames: dev.convex.embedded.wire.PeersFrames? = null)
 
 data class KeysDevice(val key: ByteArray, val label: String, val current: Boolean)
 
@@ -1624,6 +1628,32 @@ internal fun readPeersRemoval(input: Reader): PeersRemoval {
   return PeersRemoval(table = f_table, row = f_row, account = f_account, holders = f_holders)
 }
 
+internal fun writePeersUser(out: Writer, value: PeersUser) {
+  out.str(value.user)
+  out.i64(value.held)
+  out.i64(value.heard)
+  out.option(value.via) { o0 -> out.str(o0) }
+}
+
+internal fun readPeersUser(input: Reader): PeersUser {
+  val f_user = input.str()
+  val f_held = input.i64()
+  val f_heard = input.i64()
+  val f_via = input.option { input.str() }
+  return PeersUser(user = f_user, held = f_held, heard = f_heard, via = f_via)
+}
+
+internal fun writePeersRoom(out: Writer, value: PeersRoom) {
+  out.str(value.audience)
+  out.list(value.members) { v0 -> writePeersUser(out, v0) }
+}
+
+internal fun readPeersRoom(input: Reader): PeersRoom {
+  val f_audience = input.str()
+  val f_members = input.list { readPeersUser(input) }
+  return PeersRoom(audience = f_audience, members = f_members)
+}
+
 internal fun writePeersFrames(out: Writer, value: PeersFrames) {
   out.i64(value.frames)
   out.i64(value.frameBytes)
@@ -1680,6 +1710,7 @@ internal fun writePeersReport(out: Writer, value: PeersReport) {
   out.list(value.routes) { v0 -> writePeersRoute(out, v0) }
   out.option(value.frames) { o0 -> writePeersFrames(out, o0) }
   out.list(value.removals) { v0 -> writePeersRemoval(out, v0) }
+  out.list(value.rooms) { v0 -> writePeersRoom(out, v0) }
 }
 
 internal fun readPeersReport(input: Reader): PeersReport {
@@ -1697,7 +1728,8 @@ internal fun readPeersReport(input: Reader): PeersReport {
   val f_routes = input.list { readPeersRoute(input) }
   val f_frames = input.option { readPeersFrames(input) }
   val f_removals = input.list { readPeersRemoval(input) }
-  return PeersReport(open = f_open, endpoint = f_endpoint, key = f_key, index = f_index, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, frames = f_frames, removals = f_removals)
+  val f_rooms = input.list { readPeersRoom(input) }
+  return PeersReport(open = f_open, endpoint = f_endpoint, key = f_key, index = f_index, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, frames = f_frames, removals = f_removals, rooms = f_rooms)
 }
 
 internal fun writeKeysDevice(out: Writer, value: KeysDevice) {

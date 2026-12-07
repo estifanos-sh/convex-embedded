@@ -7,5 +7,11 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
+  },
+  {
+    "side": "paired",
+    "step": "moved",
+    "owner": "wroomaudience",
+    "cause": "offline read of the audience row is withheld (`result_withheld`), so `vaults:move` is forwarded and refused"
   }
 ]

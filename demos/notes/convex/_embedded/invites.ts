@@ -24,7 +24,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
     invites: {
       create: "mutation",
       get: "query",
-      link: "mutation",
       list: "query",
       members: "query",
       remove: "mutation",

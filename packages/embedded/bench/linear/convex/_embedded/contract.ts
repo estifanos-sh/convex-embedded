@@ -520,7 +520,9 @@ const entries = {
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
+    move: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
+    plant: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
     uploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -554,9 +556,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "65b5dae236901d5b546df626b1e74fd1904ed5bb46e1e0bca39495cfadf7d719";
+export const moduleGraphHash = "da6a598d3fe513c82d58f548a0abf954bb8bd4df1ee7677c9207a3cf84772fbe";
 
-export const schemaHash = "90ffb5f88b431fb714a0b2d72f0b51f7f20565381abf58ff390c20c23fb2de6c";
+export const schemaHash = "49604a8e8472d7cfccf0544065f67f14cb772fb43db5a461d967299b5dfc3c86";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

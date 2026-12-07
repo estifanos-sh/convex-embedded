@@ -2,15 +2,14 @@ import type { Id } from "~convex/_generated/dataModel";
 
 /**
  * What the canvas shows: nothing chosen, a page, the trash, settings, or an invite link opened,
- * its `code` the link's path and its `text` the fragment no server receives
- * (docs/spec/sync/keys.yaml, Invited).
+ * its `text` the fragment no server receives (docs/spec/sync/keys.yaml, Invited).
  */
 export type Route =
   | { readonly kind: "home" }
   | { readonly kind: "page"; readonly id: Id<"pages"> }
   | { readonly kind: "trash" }
   | { readonly kind: "settings" }
-  | { readonly kind: "join"; readonly code: string; readonly text: string };
+  | { readonly kind: "join"; readonly text: string };
 
 const HOME: Route = { kind: "home" };
 
@@ -20,12 +19,11 @@ function page(text: string): text is Id<"pages"> {
 }
 
 /**
- * The route an address names: an invite link's `/join/<code>#<text>`, else its hash's
- * `#/page/<id>`, `#/trash` or `#/settings`.
+ * The route an address names: an invite link's `/join#<text>`, else its hash's `#/page/<id>`,
+ * `#/trash` or `#/settings`.
  */
 export function decodeRoute(path: string, hash: string): Route {
-  const joined = /^\/join\/([0-9a-z-]+)\/?$/.exec(path);
-  if (joined?.[1] !== undefined) return { kind: "join", code: joined[1], text: hash.slice(1) };
+  if (/^\/join\/?$/.test(path)) return { kind: "join", text: hash.slice(1) };
   const [kind, id] = hash.replace(/^#\/?/, "").split("/");
   if (kind === "trash") return { kind: "trash" };
   if (kind === "settings") return { kind: "settings" };

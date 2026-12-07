@@ -10,5 +10,5 @@ export type {
   Watch,
 } from "./client/client";
 export type { EmbeddedRevision } from "./contract/revision";
-export type { EmbeddedConnectionError } from "./client/connection";
+export type { EmbeddedConnectionError, PeerMember, PeerRoom } from "./client/connection";
 export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./client/upload";

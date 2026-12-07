@@ -17,6 +17,36 @@ public enum SessionState: Equatable, Hashable, Sendable {
   case closed
 }
 
+/// A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id,
+/// and each member account but this device alone, by the user id its verified keyring log names,
+/// never the deployment's word.
+public struct PeerRoom: Equatable, Hashable, Sendable {
+  public let audience: String
+  public let members: [PeerMember]
+
+  init(_ room: Wire.PeersRoom) {
+    audience = room.audience
+    members = room.members.map(PeerMember.init)
+  }
+}
+
+/// How far a member's edits have reached this device: the turns of its devices this device holds
+/// and those it has heard of, and `via`, the user whose device carries them to this one (the
+/// member itself when linked directly), nil while no link does.
+public struct PeerMember: Equatable, Hashable, Sendable {
+  public let user: String
+  public let held: Int
+  public let heard: Int
+  public let via: String?
+
+  init(_ user: Wire.PeersUser) {
+    self.user = user.user
+    held = Int(user.held)
+    heard = Int(user.heard)
+    via = user.via
+  }
+}
+
 /// A session this device shares with its principal's other signed-in devices, the members the
 /// deployment's directory names (docs/spec/sync/peers.yaml, Members): while any session of the
 /// store is open, each write of this device reaches the members it links to as it lands, and

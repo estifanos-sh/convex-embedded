@@ -9,6 +9,12 @@ import { router } from "./lib/client";
 import { Person } from "./mark";
 import { Banner, decodeFailure, Empty, Loading, type Failure } from "./ui";
 
+type Opening =
+  | { kind: "idle" }
+  | { kind: "opening" }
+  | { kind: "opened"; token: string }
+  | { kind: "failed"; failure: Failure };
+
 type Joining = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: Failure };
 
 /** A refusal of a join as the person reads it. */
@@ -28,13 +34,65 @@ function refusal(error: unknown): Failure {
   }
 }
 
+const NOT_AN_INVITE: Failure = {
+  code: undefined,
+  message: "This isn't an invite link. Open the whole link you were sent.",
+};
+
 /**
- * An invite link opened (docs/spec/sync/keys.yaml, Invited): who invited, who is in the space, and
- * one button. Joining files the join with the link's text (`keys.unlock`), then runs the
+ * An invite link opened (docs/spec/sync/keys.yaml, Invited). Opening it files the join with the
+ * link's text (`keys.unlock`), which answers the invite's token; the app's row of the invite is
+ * read by that token: who invited, who is in the space, and one button, which runs the
  * application's own join (`spaces.join`), whose membership row admits it.
  */
-export function Join(props: { code: string; text: string }): ReactElement {
-  const answer = useQuery(api.invites.get, { code: props.code });
+export function Join(props: { text: string }): ReactElement {
+  const file = useMutation(unlock);
+  const [opening, setOpening] = useState<Opening>({ kind: "idle" });
+  if (props.text === "")
+    return (
+      <Empty title="This link is missing its last part" body="Open the whole link you were sent." />
+    );
+  if (opening.kind === "opened") return <Invited token={opening.token} />;
+  const open = (): void => {
+    setOpening({ kind: "opening" });
+    file({ value: props.text }).then(
+      (answer) =>
+        setOpening(
+          answer === null
+            ? { kind: "failed", failure: NOT_AN_INVITE }
+            : { kind: "opened", token: answer.token },
+        ),
+      (error: unknown) => setOpening({ kind: "failed", failure: refusal(error) }),
+    );
+  };
+  return (
+    <div className="grouped join">
+      <h1 className="largeTitle">You're invited to a space</h1>
+      <p className="lede">Opening the link keeps it for you: nobody else can join with it after.</p>
+      {opening.kind === "failed" ? <Banner failure={opening.failure} /> : null}
+      <div className="joinActions">
+        <button
+          className="button primary block"
+          type="button"
+          disabled={opening.kind === "opening"}
+          onClick={open}
+        >
+          {opening.kind === "opening" ? <span className="spinner" /> : "Open invite"}
+        </button>
+        <button className="plainButton" type="button" onClick={() => router.go({ kind: "home" })}>
+          Not now
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The invite `token` names, as the app's row of it says: `null` until the inviter's device wrote
+ * the row, and again once someone else joined by the link or it was turned off.
+ */
+function Invited(props: { token: string }): ReactElement {
+  const answer = useQuery(api.invites.get, { token: props.token });
   if (answer === undefined) return <Loading />;
   if (answer === null)
     return (
@@ -49,8 +107,7 @@ export function Join(props: { code: string; text: string }): ReactElement {
     );
   return (
     <Invitation
-      code={props.code}
-      text={props.text}
+      token={props.token}
       title={answer.title}
       home={answer.home}
       inviter={answer.invite.name}
@@ -61,8 +118,7 @@ export function Join(props: { code: string; text: string }): ReactElement {
 }
 
 function Invitation(props: {
-  code: string;
-  text: string;
+  token: string;
   title: string | null;
   home: Id<"pages"> | null;
   inviter: string;
@@ -71,19 +127,18 @@ function Invitation(props: {
 }): ReactElement {
   const members = usePaginatedQuery(
     api.invites.members,
-    { code: props.code },
+    { token: props.token },
     { initialNumItems: 8 },
   );
-  const file = useMutation(unlock);
   const join = useMutation(api.spaces.join);
   const [joining, setJoining] = useState<Joining>({ kind: "idle" });
   const open = (): void =>
     router.go(props.home === null ? { kind: "home" } : { kind: "page", id: props.home });
   const run = (): void => {
     setJoining({ kind: "joining" });
-    file({ value: props.text })
-      .then(() => join({ code: props.code }))
-      .then(open, (error: unknown) => setJoining({ kind: "failed", failure: refusal(error) }));
+    join({ token: props.token }).then(open, (error: unknown) =>
+      setJoining({ kind: "failed", failure: refusal(error) }),
+    );
   };
   const named = props.title === null || props.title === "" ? "A private space" : props.title;
   const verb = props.role === "editor" ? "edit" : "read";
@@ -106,13 +161,6 @@ function Invitation(props: {
         <button className="button primary block" type="button" onClick={open}>
           Open
         </button>
-      ) : props.text === "" ? (
-        <Banner
-          failure={{
-            code: undefined,
-            message: "This link is missing its last part. Open the whole link you were sent.",
-          }}
-        />
       ) : (
         <div className="joinActions">
           <button

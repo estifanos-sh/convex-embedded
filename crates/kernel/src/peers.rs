@@ -652,6 +652,7 @@ impl Peers {
                 .collect(),
             frames: self.session.as_ref().map(Session::frames),
             removals: self.rooms.removals(),
+            rooms: self.rooms.rooms(),
         })
     }
 

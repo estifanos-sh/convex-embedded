@@ -1,28 +1,75 @@
-import { useConvexConnectionState } from "convex/react";
-import { useSyncExternalStore, type ReactElement } from "react";
+import type { PeerMember } from "@estifanos-sh/convex-embedded/browser";
+import { useConvexConnectionState, usePaginatedQuery, useQuery } from "convex/react";
+import { Fragment, useSyncExternalStore, type ReactElement } from "react";
 
-import { peers } from "./lib/client";
+import { api } from "~convex/_generated/api";
+import type { Id } from "~convex/_generated/dataModel";
+
+import { client } from "./lib/client";
+import { Person } from "./mark";
+
+const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
+const read = () => client.peers();
+
+/** "Mina", "Mina and Alex", "Mina, Alex and Sam". */
+function listed(names: readonly string[]): string {
+  const last = names.at(-1) ?? "";
+  return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
+}
 
 /**
- * A page's line while the deployment is out of reach and this browser is linked directly to the
- * user's other devices (`Session.state()`'s `links`, docs/spec/sync/peers.yaml, Members): what it
- * writes reaches them now, and everyone else once it is back online. The session counts its
- * member links alone and names nobody, so the line names no co-member of the space and draws no
- * mark: a room's links, and who is behind each, are in no report an application reads.
+ * A page's line while the deployment is out of reach and this browser is linked directly to some
+ * of the space's members (`client.peers()`, docs/spec/sync/peers.yaml, Observed): who edits
+ * together now, and who gets it once this browser is back online. A member is named by the user
+ * id the space's verified keyring log names, with their mark; the name is the app's own
+ * `members` row for that user.
  */
-export function Together(): ReactElement | null {
+export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
   const connection = useConvexConnectionState();
-  const session = useSyncExternalStore(peers.subscribe, () => peers.state);
+  const rooms = useSyncExternalStore(subscribe, read);
+  const space = useQuery(api.spaces.get, { id: props.space });
+  const members = usePaginatedQuery(
+    api.members.list,
+    { space: props.space },
+    { initialNumItems: 64 },
+  );
   const offline =
     !connection.isWebSocketConnected &&
     (connection.hasEverConnected || connection.connectionRetries > 0);
-  const links = session.kind === "open" ? session.links : 0;
-  if (!offline || links === 0) return null;
+  const room = rooms?.find((each) => each.audience === props.space);
+  if (!offline || room === undefined || space === undefined) return null;
+  const me = space.member.user;
+  const names = new Map(members.results.map((member) => [member.user, member.name]));
+  const others = room.members.filter((member) => member.user !== me);
+  const direct = others.filter((member) => member.via !== null);
+  const later = others.filter((member) => member.via === null);
+  const mine = room.members.some((member) => member.user === me && member.via !== null);
+  if (direct.length === 0 && !mine) return null;
+  const name = (member: PeerMember): string => names.get(member.user) ?? "Someone";
+  const together = [...(mine ? ["your other device"] : []), ...direct.map(name)];
   return (
     <p className="together" role="status">
-      No internet. You and{" "}
-      {links === 1 ? "your other device are" : `your ${links} other devices are`} editing directly;
-      everyone else gets it when you're back online.
+      No internet.{" "}
+      {direct.map((member) => (
+        <Fragment key={member.user}>
+          <Person user={member.user} name={name(member)} size={22} />{" "}
+        </Fragment>
+      ))}
+      You and {listed(together)} are editing directly
+      {later.length === 0 ? (
+        "."
+      ) : (
+        <>
+          ;{" "}
+          {later.map((member) => (
+            <Fragment key={member.user}>
+              <Person user={member.user} name={name(member)} size={22} />{" "}
+            </Fragment>
+          ))}
+          {listed(later.map(name))} {later.length === 1 ? "gets" : "get"} it when you're back
+          online.
+        </>
+      )}
     </p>
   );
 }

@@ -470,8 +470,9 @@ Invited:
     who joins with its own code: its mutation keeps the token in its own row, and its join mutation,
     run on the joiner's device over that row as a query of the application's discloses it to whoever
     names the token, inserts the membership row of its own caller (Added), by role, revocation or a
-    scheduled delete as it chooses (principles.Authorization). The joiner's `keys.unlock` of the
-    text pins the inviter's root under a link pin of this audience alone (Trusted) and files a join
+    scheduled delete as it chooses (principles.Authorization); the joiner learns the token from
+    its own `keys.unlock` of the text (Unlock), so the application draws no code of its own. The
+    joiner's `keys.unlock` of the text pins the inviter's root under a link pin of this audience alone (Trusted) and files a join
     with the keyring, kept in its store with the text until its `Invited` is ordered or the join
     ends, so a restart files it again and completes it, as the link pin it took is kept: the
     invite, its account's newest root and `proof`, the invite key's signature
@@ -765,6 +766,9 @@ Unlock:
     the log orders and verifies the append, and keeps its wrap in its store, so a restart offline
     opens it. The call waits until the act ends: the deployment
     orders and this device verifies the append, the host answers the slot, or the act is refused.
+    An invite's call answers `{ audience, token }`, the audience row's id the escrow read named and
+    the invite's token, which its text's seed derives (Invited), so the application finds its own
+    row of the invite by the token it kept at mint; every other act answers `null`.
     Any other value is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it; an act the
     deployment's answer is owed to, offline, is refused `EMBEDDED_PENDING`; a schema declaring no
     audience, by neither `e.sealed` nor `e.audience` (fields/sealed.yaml, Audience), is refused

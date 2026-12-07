@@ -6,44 +6,26 @@ import { caller, member, membership } from "./lib/access";
 import { inviteRow } from "./lib/rows";
 import { inviteRoleValidator } from "./schema";
 
-const CODE = /^[0-9a-z]{4}(?:-[0-9a-z]{4}){3}$/;
+const TOKEN = /^[0-9a-f]{32}$/;
 
 /**
- * A new invite link to `space`, which only an owner may make: `code` is the link's path, drawn by
- * the inviter's device, and whoever opens the link first joins as `role` (`spaces.join`).
+ * The row of an invite link to `space`, which only an owner may make: `token` is what
+ * `keys.invite` answered once the keyring ordered the link's `Invite`, and whoever opens the link
+ * first joins as `role` (`spaces.join`).
  */
 export const create = replicated.mutation({
-  args: { space: v.id("spaces"), code: v.string(), role: inviteRoleValidator },
+  args: { space: v.id("spaces"), token: v.string(), role: inviteRoleValidator },
   returns: v.id("invites"),
-  handler: async (ctx, { space, code, role }) => {
+  handler: async (ctx, { space, token, role }) => {
     const { name } = await caller(ctx);
     await member(ctx, space, "owner");
-    if (!CODE.test(code)) throw new ConvexError({ code: "INVALID_CODE" });
+    if (!TOKEN.test(token)) throw new ConvexError({ code: "INVALID_TOKEN" });
     const taken = await ctx.db
       .query("invites")
-      .withIndex("by_code", (q) => q.eq("code", code))
+      .withIndex("by_token", (q) => q.eq("token", token))
       .unique();
-    if (taken !== null) throw new ConvexError({ code: "INVALID_CODE" });
-    return await ctx.db.insert("invites", { space, code, role, name });
-  },
-});
-
-/**
- * Keeps the token `keys.invite` answered for the link `code` in its row, which links the row to
- * the keyring's `Invite` (docs/spec/sync/keys.yaml, Invited).
- */
-export const link = replicated.mutation({
-  args: { code: v.string(), token: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { code, token }) => {
-    const invite = await ctx.db
-      .query("invites")
-      .withIndex("by_code", (q) => q.eq("code", code))
-      .unique();
-    if (invite === null) throw new ConvexError({ code: "NOT_FOUND", id: code });
-    await member(ctx, invite.space, "owner");
-    await ctx.db.patch(invite._id, { token });
-    return null;
+    if (taken !== null) throw new ConvexError({ code: "INVALID_TOKEN" });
+    return await ctx.db.insert("invites", { space, token, role, name });
   },
 });
 
@@ -74,13 +56,14 @@ export const remove = replicated.mutation({
 });
 
 /**
- * The invite `code` names, for whoever opens its link: the row itself, which `spaces.join` reads
- * on the joiner's device, the space's name (a private space's is sealed, so `null`), its home
- * page, and whether the caller is a member already. A link another person joined by, or one
- * turned off, answers `null`.
+ * The invite `token` names, for whoever opened its link (`keys.unlock` of its text answers the
+ * token): the row itself, which `spaces.join` reads on the joiner's device, the space's name (a
+ * private space's is sealed, so `null`), its home page, and whether the caller is a member
+ * already. A link another person joined by, one turned off, or one whose row the inviter's device
+ * has not yet written answers `null`.
  */
 export const get = replicated.query({
-  args: { code: v.string() },
+  args: { token: v.string() },
   returns: v.union(
     v.object({
       invite: inviteRow,
@@ -90,11 +73,11 @@ export const get = replicated.query({
     }),
     v.null(),
   ),
-  handler: async (ctx, { code }) => {
+  handler: async (ctx, { token }) => {
     const { user } = await caller(ctx);
     const invite = await ctx.db
       .query("invites")
-      .withIndex("by_code", (q) => q.eq("code", code))
+      .withIndex("by_token", (q) => q.eq("token", token))
       .unique();
     if (invite === null || (invite.joined !== undefined && invite.joined !== user)) return null;
     const space = await ctx.db.get(invite.space);
@@ -109,18 +92,18 @@ export const get = replicated.query({
   },
 });
 
-/** Who is in the space an open invite `code` names, a page at a time, for whoever opens its link. */
+/** Who is in the space an open invite `token` names, a page at a time, for whoever opened its link. */
 export const members = replicated.query({
-  args: { code: v.string(), paginationOpts: paginationOptsValidator },
+  args: { token: v.string(), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(v.object({ user: v.string(), name: v.string() })),
-  handler: async (ctx, { code, paginationOpts }) => {
+  handler: async (ctx, { token, paginationOpts }) => {
     const { user } = await caller(ctx);
     const invite = await ctx.db
       .query("invites")
-      .withIndex("by_code", (q) => q.eq("code", code))
+      .withIndex("by_token", (q) => q.eq("token", token))
       .unique();
     if (invite === null || (invite.joined !== undefined && invite.joined !== user))
-      throw new ConvexError({ code: "NOT_FOUND", id: code });
+      throw new ConvexError({ code: "NOT_FOUND", id: token });
     const found = await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", invite.space))

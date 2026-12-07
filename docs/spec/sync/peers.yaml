@@ -1874,7 +1874,12 @@ Observed:
     and its carrier otherwise (Checked),
     `convicted`, each room's convicted authors, each the account and device a proof convicted,
     Checked, and `removals`, each membership removal pending at this device with the count of the
-    room's member devices whose frames show they hold it, sync/keys.yaml, Added) is read from the
+    room's member devices whose frames show they hold it, sync/keys.yaml, Added, and `rooms`, each
+    room by its audience row's id with each member account but this device alone, named by the user
+    its verified account log roots, never the deployment's word: the turns `held` and `heard` of its
+    devices this end has, summed, and `via`, the user whose device it takes them from, the member
+    itself where a device of its own is that link, none while no link carries one; an application
+    reads `rooms` as `client.peers()`, observing it while subscribed) is read from the
     structures that hold each part, sent whole when it moved at the end of a turn, and neither read
     nor sent while no reader observes it, so a host with no reader pays no walk and no byte; the
     `shared` effect, which every host shows, is sent as it moves whatever is observed.

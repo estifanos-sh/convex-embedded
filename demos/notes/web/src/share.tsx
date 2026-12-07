@@ -12,7 +12,7 @@ import { title } from "../../lib/workspace";
 import { Icon } from "./icon";
 import { Verify } from "./keys";
 import { Person } from "./mark";
-import { Banner, decodeFailure, Loading, Region, type Failure } from "./ui";
+import { Banner, decodeFailure, Loading, Region, when, type Failure } from "./ui";
 
 type Role = Doc<"members">["role"];
 
@@ -30,27 +30,6 @@ const LINKED: readonly { role: Linked; label: string; body: string }[] = ROLES.f
 
 function label(role: Role): string {
   return ROLES.find((each) => each.role === role)?.label ?? role;
-}
-
-/** Crockford's base32 alphabet, lowercase: a link's code reads aloud without 0/O or 1/l doubts. */
-const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-
-/** A fresh link code: 80 random bits as four groups of four symbols, `7q4k-m2zx-...`. */
-function draw(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  let bits = 0;
-  let held = 0;
-  let code = "";
-  for (const byte of bytes) {
-    held = (held << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      code += ALPHABET[(held >> bits) & 31] ?? "";
-      if (code.length % 5 === 4 && code.length < 19) code += "-";
-    }
-  }
-  return code;
 }
 
 /** A refusal of an invite link as the person reads it. */
@@ -176,32 +155,23 @@ function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): 
 
 /**
  * The invite section: a role, one button that hands a fresh link to the platform's share, and the
- * links nobody has joined by yet, each of which an owner turns off. The app's row is written
- * before the link is minted, in the same tap, so a link shared is never one the app cannot find;
- * a mint refused deletes it again.
+ * links nobody has joined by yet, each of which an owner turns off. The app's row of a link is
+ * keyed by the token its mint answers once the keyring ordered its `Invite`, which the joiner's
+ * `keys.unlock` of the link answers too, so the app draws no code of its own
+ * (docs/spec/sync/keys.yaml, Invited).
  */
 function Links(props: { space: Id<"spaces"> }): ReactElement {
   const open = usePaginatedQuery(api.invites.list, { space: props.space }, { initialNumItems: 16 });
   const create = useMutation(api.invites.create);
-  const link = useMutation(api.invites.link);
   const remove = useMutation(api.invites.remove);
   const share = useMutation(mint);
   const [role, setRole] = useState<Linked>("editor");
   const [failure, setFailure] = useState<Failure | null>(null);
   const invite = (): void => {
     setFailure(null);
-    const code = draw();
-    const report = (error: unknown): void => setFailure(refusal(error));
-    const made = create({ space: props.space, code, role });
-    share({ audience: props.space, url: `${location.origin}/join/${code}` })
-      .then(
-        ({ token }) => link({ code, token }),
-        (error: unknown) => {
-          report(error);
-          return made.then((id) => remove({ id }));
-        },
-      )
-      .catch(report);
+    share({ audience: props.space, url: `${location.origin}/join` })
+      .then(({ token }) => create({ space: props.space, token, role }))
+      .catch((error: unknown) => setFailure(refusal(error)));
   };
   return (
     <>
@@ -235,9 +205,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
               <li key={each._id} className="row two">
                 <span className="rowText">
                   <span className="rowName">Joins as {label(each.role)}</span>
-                  <span className="rowSub">
-                    {location.host}/join/{each.code}
-                  </span>
+                  <span className="rowSub">Made {when(each._creationTime)}</span>
                 </span>
                 <button
                   className="button quiet small"

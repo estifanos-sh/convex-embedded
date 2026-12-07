@@ -95,6 +95,11 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// Where the store's session stands, as the core's `shared` effect last named it, each move
   /// sent on the core's queue.
   let shared = CurrentValueSubject<SessionState, Never>(.closed)
+  /// The rooms of the core's `peers` report, nil until it first sent one; the core sends it only
+  /// while a reader observes it (docs/spec/sync/peers.yaml, Observed).
+  let rooms = CurrentValueSubject<[PeerRoom]?, Never>(nil)
+  /// How many readers observe the rooms, on the core's queue.
+  private var observers = 0
 
   private init(deployment: Deployment?, handed: Handed) {
     self.deployment = deployment
@@ -305,6 +310,16 @@ final class Host: CorePerformer, @unchecked Sendable {
   func on<T>(_ work: @escaping () throws -> T) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
       queue.async { continuation.resume(with: Result(catching: work)) }
+    }
+  }
+
+  /// One reader of the rooms begins, or ends, observing them: the core is told when they gain
+  /// their first reader and lose their last.
+  func report(_ on: Bool) {
+    run {
+      let was = self.observers > 0
+      self.observers = max(0, self.observers + (on ? 1 : -1))
+      if was != (self.observers > 0) { self.give(.observe(peers: self.observers > 0, keys: false)) }
     }
   }
 
@@ -565,8 +580,10 @@ final class Host: CorePerformer, @unchecked Sendable {
     case .shared(let open, let links, let refused):
       shared.send(
         open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
+    case .peers(let report):
+      rooms.send(report.rooms.map(PeerRoom.init))
     case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
-      .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .peers, .keys:
+      .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys:
       return
     }
   }

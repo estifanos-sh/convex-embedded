@@ -14,12 +14,21 @@
 //! - `bob`: Bob signs in, unlocks the link's text (`_embedded/keys:unlock`), holds the vault and
 //!   runs the application's join (`vaults:forge`, his own membership row): his join is admitted and
 //!   his `Invited` appended, so both devices' keys trust the vault and seat its room.
+//! - `token`: Bob's unlock answered the vault's id and the token Alice's invite answered
+//!   (docs/spec/sync/keys.yaml, Unlock).
 //! - `dialed`: each room asks the directory for its co-member's home (`homes`), and a link between
 //!   the two devices carries the room's stream.
+//! - `planted`: Alice plants two nodes in the vault row's own tree (`vaults:plant`), online, which
+//!   both devices show.
 //! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
 //!   on its own device, and its frame crosses the link with its body: the insert lands inside the
 //!   untouched stream the co-member's `vaults:list` answer read (its lease), so each device shows
 //!   both rows (docs/spec/sync/peers.yaml, Projected).
+//! - `peers`: each device's `peers` report names its room by the vault's id and its co-member by
+//!   the user id the verified log roots, taken directly from that co-member's own device, the
+//!   co-member's offline write held (docs/spec/sync/peers.yaml, Observed).
+//! - `moved`: Alice, still offline, moves the tree's second node first (`vaults:move`): the move of
+//!   the audience row crosses the link, and Bob shows the new order (Projected).
 //! - `online`: both return. Each push carries its frame (`y`), named by the room's id, which the
 //!   component's signature check admits and renders; no record is rejected, both devices and the
 //!   deployment hold the same rows, and every answer's room units decode where they land.
@@ -108,6 +117,8 @@ struct Peer {
     frames: Option<binding::PeersFrames>,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
+    /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
+    seats: Vec<binding::PeersRoom>,
     /// The vault's newest log as the device verified it: its length and member accounts.
     vault: Option<(u32, u32)>,
     inbox: Vec<CoreInput<'static>>,
@@ -132,6 +143,7 @@ impl Peer {
             traces: Vec::new(),
             frames: None,
             rooms: 0,
+            seats: Vec::new(),
             vault: None,
             inbox: Vec::new(),
         }
@@ -534,6 +546,7 @@ impl World {
                         .filter(|route| route.room.is_some())
                         .count();
                     peer.frames = report.frames;
+                    peer.seats = report.rooms;
                 }
                 _ => {}
             }
@@ -750,6 +763,57 @@ fn row(vault: &Value, n: f64, owner: &str) -> Value {
     ])
 }
 
+/// The `n` of each node of the vault row's tree as device `peer` shows it, in order.
+fn pages(peer: &Peer) -> Option<Vec<u64>> {
+    let vault = Value::decode(peer.driven.shown(AUDIENCE)?).ok()?;
+    let Some(Value::Array(nodes)) = vault.get("pages") else {
+        return Some(Vec::new());
+    };
+    Some(
+        nodes
+            .iter()
+            .filter_map(|node| match node.get("n") {
+                Some(Value::Float64(n)) => Some(*n as u64),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// What device `peer`'s report says of the room `audience`: each member's user, held, heard and via.
+fn seated(peer: &Peer, audience: &str) -> String {
+    peer.seats
+        .iter()
+        .filter(|room| room.audience == audience)
+        .flat_map(|room| &room.members)
+        .map(|member| {
+            format!(
+                "{} held {} heard {} via {}",
+                member.user,
+                member.held,
+                member.heard,
+                member.via.as_deref().unwrap_or("none")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Whether device `peer`'s report names `user` in the room `audience`, taken from `user`'s own
+/// device, with at least `held` of its turns held.
+fn names(peer: &Peer, audience: &str, user: &str, held: i64) -> bool {
+    peer.seats
+        .iter()
+        .filter(|room| room.audience == audience)
+        .flat_map(|room| &room.members)
+        .any(|member| {
+            member.user == user
+                && member.via.as_deref() == Some(user)
+                && member.held >= held
+                && member.heard >= member.held
+        })
+}
+
 fn shows(peer: &Peer) -> String {
     peer.shown().map_or_else(
         || "loading".to_owned(),
@@ -874,6 +938,30 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             rings.join(", ")
         ),
     );
+    let token = invited
+        .as_ref()
+        .ok()
+        .and_then(|invited| invited.get("token"))
+        .and_then(Value::as_str);
+    let answered = unlocked.as_ref().ok();
+    let audience = answered
+        .and_then(|answered| answered.get("audience"))
+        .and_then(Value::as_str);
+    let id = vault.as_str().unwrap_or("");
+    judged.check(
+        "token",
+        token.is_some()
+            && answered
+                .and_then(|answered| answered.get("token"))
+                .and_then(Value::as_str)
+                == token
+            && audience == Some(id),
+        format!(
+            "unlock answered {}; the invite answered token {}, the vault is {id}",
+            answered.map_or_else(|| "nothing".to_owned(), |answered| format!("{answered:?}")),
+            token.unwrap_or("none")
+        ),
+    );
     let linked = world.links.len() / 2;
     let mut tables = Vec::new();
     tables.push(format!("failed pushes {:?}", world.socket.failed));
@@ -902,6 +990,32 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 .map(|peer| format!("{} {}", peer.user, peer.reach))
                 .collect::<Vec<_>>()
                 .join("; ")
+        ),
+    );
+    let planted = [1.0, 2.0].iter().try_for_each(|n| {
+        world
+            .call(
+                0,
+                CallKind::Mutation,
+                "vaults:plant",
+                &object(&[("vault", vault.clone()), ("n", Value::Float64(*n))]),
+            )
+            .map(drop)
+    });
+    judged.check(
+        "planted",
+        planted.is_ok()
+            && world
+                .peers
+                .iter()
+                .all(|peer| pages(peer) == Some(vec![1, 2])),
+        format!(
+            "alice planted 1 and 2 online: {}; alice shows {:?}, bob shows {:?}",
+            planted
+                .as_ref()
+                .map_or_else(Clone::clone, |()| "written".to_owned()),
+            world.peers.first().and_then(pages),
+            world.peers.get(1).and_then(pages),
         ),
     );
     for at in 0..2 {
@@ -961,6 +1075,51 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 .iter()
                 .map(|peer| peer.driven.refused(LIST).unwrap_or("nothing"))
                 .collect::<Vec<_>>(),
+        ),
+    );
+    let (alice, bob) = (world.peers.first(), world.peers.get(1));
+    judged.check(
+        "peers",
+        alice.is_some_and(|alice| names(alice, id, "bob", 1))
+            && bob.is_some_and(|bob| names(bob, id, "alice", 1)),
+        format!(
+            "alice's report of {id}: [{}]; bob's: [{}]",
+            alice.map_or_else(String::new, |alice| seated(alice, id)),
+            bob.map_or_else(String::new, |bob| seated(bob, id)),
+        ),
+    );
+    let before = world.transmitted;
+    let moved = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:move",
+        &object(&[("vault", vault.clone()), ("n", Value::Float64(2.0))]),
+    );
+    let crossed = world.transmitted - before;
+    let mut read = Vec::new();
+    for at in 0..2 {
+        read.push(
+            world
+                .call(
+                    at,
+                    CallKind::Query,
+                    "vaults:vault",
+                    &object(&[("vault", vault.clone())]),
+                )
+                .map(|row| row.get("pages").map(|pages| format!("{pages:?}"))),
+        );
+    }
+    judged.check(
+        "moved",
+        moved.is_ok()
+            && crossed > 0
+            && world.peers.iter().all(|peer| pages(peer) == Some(vec![2, 1])),
+        format!(
+            "alice moved 2 first offline: {}; {crossed} byte(s) crossed the link; alice shows {:?} (her watch last refused {:?}; each device's call of vaults:vault answers {read:?}), bob shows {:?}",
+            moved.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            world.peers.first().and_then(pages),
+            world.peers.first().and_then(|alice| alice.driven.refused(AUDIENCE)),
+            world.peers.get(1).and_then(pages),
         ),
     );
     let failed_before = world.socket.failed.len();

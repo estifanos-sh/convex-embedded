@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// The client ``ConvexClient`` marshals to, over this device's store: queries, mutations and
@@ -120,6 +121,27 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       throw Self.failure(error)
     }
     return device
+  }
+
+  /// The rooms of the core's `peers` report, each one it sends while subscribed: the core walks
+  /// the report only while a subscriber observes it (docs/spec/sync/peers.yaml, Observed).
+  func peers() -> AnyPublisher<[PeerRoom], Never> {
+    let opening = opening
+    return Deferred {
+      Future<Host?, Never> { promise in
+        Task { promise(.success(try? await opening.device())) }
+      }
+    }
+    .flatMap { device -> AnyPublisher<[PeerRoom], Never> in
+      guard let device else { return Empty().eraseToAnyPublisher() }
+      return device.rooms
+        .compactMap { $0 }
+        .handleEvents(
+          receiveSubscription: { _ in device.report(true) },
+          receiveCancel: { device.report(false) })
+        .eraseToAnyPublisher()
+    }
+    .eraseToAnyPublisher()
   }
 
   private func install(_ source: TokenSource?) async throws {

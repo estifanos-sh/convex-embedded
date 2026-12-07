@@ -325,6 +325,16 @@ export interface PeersRemoval {
   account: number;
   holders: number;
 }
+export interface PeersUser {
+  user: string;
+  held: number;
+  heard: number;
+  via?: string;
+}
+export interface PeersRoom {
+  audience: string;
+  members: PeersUser[];
+}
 export interface PeersFrames {
   frames: number;
   frameBytes: number;
@@ -359,6 +369,7 @@ export interface PeersReport {
   routes: PeersRoute[];
   frames?: PeersFrames;
   removals: PeersRemoval[];
+  rooms: PeersRoom[];
 }
 export interface KeysDevice {
   key: Uint8Array;
@@ -1542,6 +1553,21 @@ function readPeersRemoval(input: Reader): PeersRemoval {
   const result: PeersRemoval = { table: $table, row: $row, account: $account, holders: $holders };
   return result;
 }
+function readPeersUser(input: Reader): PeersUser {
+  const $user = input.str();
+  const $held = input.i64();
+  const $heard = input.i64();
+  const $via = input.bool() ? input.str() : undefined;
+  const result: PeersUser = { user: $user, held: $held, heard: $heard };
+  if ($via !== undefined) result.via = $via;
+  return result;
+}
+function readPeersRoom(input: Reader): PeersRoom {
+  const $audience = input.str();
+  const $members = input.list(() => readPeersUser(input));
+  const result: PeersRoom = { audience: $audience, members: $members };
+  return result;
+}
 function readPeersFrames(input: Reader): PeersFrames {
   const $frames = input.i64();
   const $frameBytes = input.i64();
@@ -1596,6 +1622,7 @@ function readPeersReport(input: Reader): PeersReport {
   const $routes = input.list(() => readPeersRoute(input));
   const $frames = input.bool() ? readPeersFrames(input) : undefined;
   const $removals = input.list(() => readPeersRemoval(input));
+  const $rooms = input.list(() => readPeersRoom(input));
   const result: PeersReport = {
     open: $open,
     endpoint: $endpoint,
@@ -1605,6 +1632,7 @@ function readPeersReport(input: Reader): PeersReport {
     strangers: $strangers,
     routes: $routes,
     removals: $removals,
+    rooms: $rooms,
   };
   if ($key !== undefined) result.key = $key;
   if ($index !== undefined) result.index = $index;

@@ -633,6 +633,9 @@ pub(crate) struct Seated {
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
     pub(crate) members: Vec<room::Member>,
+    /// The user each member account's verified log roots, by that account's root
+    /// (docs/spec/sync/peers.yaml, Observed).
+    pub(crate) users: BTreeMap<Digest, String>,
     pub(crate) withheld: Vec<u32>,
     pub(crate) removed: Vec<Digest>,
     /// The newest root's audience log as this device verified it: its chain digest and era at
@@ -811,8 +814,8 @@ pub(crate) struct Keys {
     /// account owes an `Anchor{}`, kept in the store.
     anchors: BTreeSet<(String, String)>,
     /// docs/spec/sync/keys.yaml, Invited: the joins that started this user over and whose
-    /// `Invited` the log ordered while their call waited.
-    joined: BTreeSet<String>,
+    /// `Invited` the log ordered while their call waited, each by its token with its audience row.
+    joined: BTreeMap<String, String>,
     /// docs/spec/sync/keys.yaml, Slot: each device the store's keys were held under before this
     /// one whose `Remove` is not yet ordered, a restore's predecessors, with the newest commit
     /// sequence the queue held at the open that found it, 0 until that open's queue is read: their
@@ -1096,7 +1099,7 @@ impl Keys {
             shares: Vec::new(),
             resumed: BTreeMap::new(),
             anchors: BTreeSet::new(),
-            joined: BTreeSet::new(),
+            joined: BTreeMap::new(),
             predecessors: BTreeMap::new(),
             sealing: None,
             unbound: false,
@@ -1360,6 +1363,7 @@ impl Keys {
             let mut me = None;
             let mut places = BTreeMap::new();
             let mut members = Vec::new();
+            let mut users = BTreeMap::new();
             for member in log.members().filter(|member| member.kind == Kind::Account) {
                 let (Some((_, at)), Some(account)) = (
                     log.admitted(&member.key),
@@ -1373,6 +1377,11 @@ impl Keys {
                 };
                 let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
                 places.insert(member.key, place);
+                if let Some(Name::Account { user }) =
+                    self.rings.get(&member.key).and_then(Ring::name)
+                {
+                    users.insert(member.key, user.clone());
+                }
                 let mut devices = Vec::new();
                 for device_member in account.members() {
                     if device_member.kind != Kind::Device {
@@ -1416,6 +1425,7 @@ impl Keys {
                 root,
                 me,
                 members,
+                users,
                 withheld,
                 removed: log.removers().map(|(member, _, _)| *member).collect(),
                 log: chain,
@@ -6970,7 +6980,7 @@ impl Bench {
 
     fn ended(moved: Moved) -> Result<bool, String> {
         match moved {
-            Moved::Done | Moved::Token(_) => Ok(true),
+            Moved::Done | Moved::Token(_) | Moved::Entered(_) => Ok(true),
             Moved::Waits => Ok(false),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
         }
@@ -6985,7 +6995,7 @@ impl Bench {
         let name = Some((audience.0.to_owned(), audience.1.to_owned()));
         match self.keys.invite(&mut self.entropy, name, url, true) {
             Moved::Token(token) => Ok(Some(token)),
-            Moved::Done | Moved::Waits => Ok(None),
+            Moved::Done | Moved::Entered(_) | Moved::Waits => Ok(None),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
         }
     }

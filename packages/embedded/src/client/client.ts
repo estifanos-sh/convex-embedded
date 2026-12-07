@@ -52,6 +52,8 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
+  peerRooms,
+  type PeerRoom,
   type ProtocolState,
   type SessionState,
 } from "./connection";
@@ -215,7 +217,8 @@ export class EmbeddedClient implements QuerySource {
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly shared = new Signal<Shared>({ open: false, links: 0 });
   /** The observed reports, as the runner last framed them ({@link Observed}). */
-  private readonly peers = new Signal<Peers | undefined>(undefined);
+  private readonly reported = new Signal<Peers | undefined>(undefined);
+  private readonly rooms = new Signal<readonly PeerRoom[] | undefined>(undefined);
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
   /** The invite links this client's own calls minted, which the host's share presents. */
   private readonly invites = new Invites();
@@ -339,6 +342,20 @@ export class EmbeddedClient implements QuerySource {
     return this.ended ? () => undefined : this.failureState.subscribe(cb);
   }
 
+  /**
+   * The rooms this device is seated in and how far each member's edits have reached it
+   * ({@link Observed}), `undefined` until the core first reports them: the core reports them only
+   * while a listener of {@link subscribeToPeers} is subscribed.
+   */
+  peers(): readonly PeerRoom[] | undefined {
+    return this.rooms.get();
+  }
+
+  /** Calls `cb` with each next {@link peers}; returns the unsubscriber. */
+  subscribeToPeers(cb: (peers: readonly PeerRoom[] | undefined) => void): () => void {
+    return this.ended ? () => undefined : this.observe("peers", this.rooms.subscribe(cb));
+  }
+
   /** The deployment's URL; a device-only client has none and refuses `EMBEDDED_OFFLINE`. */
   get url(): string {
     if (this.hosted === undefined) throw new EmbeddedOfflineError();
@@ -383,9 +400,9 @@ export class EmbeddedClient implements QuerySource {
      * a report only while a listener here is subscribed to it ({@link Observed}).
      */
     peers: {
-      get: (): Peers | undefined => this.peers.get(),
+      get: (): Peers | undefined => this.reported.get(),
       subscribe: (listener: (peers: Peers | undefined) => void): (() => void) =>
-        this.observe("peers", this.peers.subscribe(listener)),
+        this.observe("peers", this.reported.subscribe(listener)),
     },
     keys: {
       get: (): KeysReport | undefined => this.keys.get(),
@@ -1122,7 +1139,10 @@ export class EmbeddedClient implements QuerySource {
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     for (const { logged } of frame.logs ?? []) this.lines.print(logged);
     if (frame.shared !== undefined) this.shared.write(frame.shared);
-    if (frame.peers !== undefined) this.peers.write(frame.peers);
+    if (frame.peers !== undefined) {
+      this.reported.write(frame.peers);
+      this.rooms.write(peerRooms(frame.peers));
+    }
     if (frame.keys !== undefined) this.keys.write(frame.keys);
     if (frame.invite !== undefined) this.invites.frame(frame.invite);
     const current = this.state.get();

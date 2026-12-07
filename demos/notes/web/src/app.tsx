@@ -169,7 +169,7 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
               <div className="canvasScroll">
                 {route.kind === "join" ? (
                   <Region>
-                    <Join code={route.code} text={route.text} />
+                    <Join text={route.text} />
                   </Region>
                 ) : route.kind === "trash" ? (
                   <Trash now={Date.now()} />

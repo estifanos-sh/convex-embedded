@@ -114,11 +114,21 @@ pub(super) enum Act {
     },
 }
 
+/// What a join of an invite's text answers: its audience row's id and the invite's token.
+pub(crate) struct Entered {
+    pub(crate) audience: String,
+    pub(crate) token: String,
+}
+
 /// How a run of `unlock` or `remove` ends.
 pub(crate) enum Moved {
     Done,
     /// The invite act ended, answering its token (docs/spec/sync/keys.yaml, Invited).
     Token(String),
+    /// The join of an invite's text ended, answering its audience row and the invite's token
+    /// (docs/spec/sync/keys.yaml, Unlock), boxed so the rare answer leaves every `Moved` as small
+    /// as before.
+    Entered(Box<Entered>),
     /// The act waits on an answer the deployment or the host still owes, which runs the call again.
     Waits,
     Refused(&'static str, String),

@@ -12,15 +12,22 @@ device writes the `readers` row of a member it adds, so the space's members edit
 directly, offline too, over the local network or a relay, while the deployment still decides
 every write ([Peers](../../docs/content/features/peers.md)).
 
-A space joins by link. An owner's share sheet hands a link to the platform's share: the app writes
-an `invites` row under a code drawn on the device, and `keys.invite` presents
-`<origin>/join/<code>#<text>`. The person who opens it signs in, files their join with the text
-(`keys.unlock`) and runs `spaces.join`, which checks the `invites` row and inserts their
-`members` and `readers` rows. Each link adds one person; turning it off deletes its row.
+A space joins by link. An owner's share sheet hands a link to the platform's share:
+`keys.invite` presents `<origin>/join#<text>` and answers the invite's token, under which the app
+writes its `invites` row. The person who opens it signs in and opens the invite: `keys.unlock` of
+the text files their join and answers the same token, by which the page reads the `invites` row,
+and Join runs `spaces.join`, which checks that row and inserts their `members` and `readers` rows.
+Each link adds one person; turning it off deletes its row.
+
+While a space's page is open with no internet, its line names the members this browser is linked
+to directly and those who get its edits once it is back online, from `client.peers()`: each member
+by the user id the space's verified keyring log names, never the deployment's word.
 
 Only spaces made on a device (New space) are rooms. The sample spaces the deployment seeds at
-first sign-in have no `readers` rows, since the deployment never decides a keyring's members
-(`docs/spec/sync/keys.yaml`, Added), so they take no invite link.
+first sign-in have no `readers` rows and no keyring: a keyring's every entry is signed by a member's
+device, so the deployment's own seed can root none and decides none of its members
+(`docs/spec/sync/keys.yaml`, Keyring, Added), and a sample space takes no invite link. To share,
+make a space with New space.
 
 ## Relays
 

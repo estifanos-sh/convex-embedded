@@ -57,6 +57,44 @@ export interface EmbeddedConnectionState {
 export type ProtocolState = "current" | "mismatched";
 
 /**
+ * A room this device is seated in ({@link Observed}): its audience row's id, and each member
+ * account but this device alone, by the user id its verified keyring log names, never the
+ * deployment's word.
+ */
+export interface PeerRoom {
+  readonly audience: string;
+  readonly members: readonly PeerMember[];
+}
+
+/**
+ * How far a member's edits have reached this device: the turns of its devices this device holds
+ * and those it has heard of, and `via`, the user whose device carries them to this one (the member
+ * itself when linked directly), `null` while no link does.
+ */
+export interface PeerMember {
+  readonly user: string;
+  readonly held: number;
+  readonly heard: number;
+  readonly via: string | null;
+}
+
+/** The public rooms of the core's `peers` report. */
+export function peerRooms(report: Peers): readonly PeerRoom[] {
+  return Object.freeze(
+    report.rooms.map(({ audience, members }) =>
+      Object.freeze({
+        audience,
+        members: Object.freeze(
+          members.map(({ user, held, heard, via }) =>
+            Object.freeze({ user, held, heard, via: via ?? null }),
+          ),
+        ),
+      }),
+    ),
+  );
+}
+
+/**
  * Convex's `ConnectionState` facts of the replication session, as the core reports them
  * (`BaseConvexClient.connectionState`, {@link Facts}): the oldest request's wall time
  * in milliseconds, or `null` with none in flight.

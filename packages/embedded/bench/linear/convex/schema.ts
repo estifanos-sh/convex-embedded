@@ -382,7 +382,12 @@ export default defineEmbeddedSchema({
     "n",
   ]),
   /** The `sealed` check's audiences: each vault's members read its rows' pay. */
-  vaults: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
+  // `pages`, the audience row's own tree, which its room carries as it carries any row of its
+  // own (docs/spec/sync/peers.yaml, Projected).
+  vaults: replicatedTable({
+    run: v.string(),
+    pages: v.optional(e.tree(v.object({ n: v.number() }))),
+  }).index("by_run", ["run"]),
   vaultMembers: replicatedTable({
     vault: v.id("vaults"),
     user: e.readers("vault"),

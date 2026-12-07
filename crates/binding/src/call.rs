@@ -2359,6 +2359,56 @@ impl PeersRemoval {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PeersUser {
+    pub user: String,
+    pub held: i64,
+    pub heard: i64,
+    pub via: Option<String>,
+}
+
+impl PeersUser {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.user);
+        out.i64(self.held);
+        out.i64(self.heard);
+        out.option(self.via.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            user: input.str()?,
+            held: input.i64()?,
+            heard: input.i64()?,
+            via: input.option(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersRoom {
+    pub audience: String,
+    pub members: Vec<PeersUser>,
+}
+
+impl PeersRoom {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.audience);
+        out.list(&self.members, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            audience: input.str()?,
+            members: input.list(&mut |input| PeersUser::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PeersFrames {
     pub frames: i64,
     pub frame_bytes: i64,
@@ -2439,6 +2489,7 @@ pub struct PeersReport {
     pub routes: Vec<PeersRoute>,
     pub frames: Option<PeersFrames>,
     pub removals: Vec<PeersRemoval>,
+    pub rooms: Vec<PeersRoom>,
 }
 
 impl PeersReport {
@@ -2477,6 +2528,9 @@ impl PeersReport {
         out.list(&self.removals, &mut |out, v0| {
             v0.encode(out);
         });
+        out.list(&self.rooms, &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2495,6 +2549,7 @@ impl PeersReport {
             routes: input.list(&mut |input| PeersRoute::decode(input))?,
             frames: input.option(&mut |input| PeersFrames::decode(input))?,
             removals: input.list(&mut |input| PeersRemoval::decode(input))?,
+            rooms: input.list(&mut |input| PeersRoom::decode(input))?,
         })
     }
 }
@@ -6392,6 +6447,28 @@ impl PeersRemoval {
     }
 }
 
+impl PeersUser {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.i64()?;
+        input.i64()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        Ok(())
+    }
+}
+
+impl PeersRoom {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        for _ in 0..input.count()? {
+            PeersUser::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
 impl PeersFrames {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.i64()?;
@@ -6450,6 +6527,9 @@ impl PeersReport {
         }
         for _ in 0..input.count()? {
             PeersRemoval::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            PeersRoom::skip(input)?;
         }
         Ok(())
     }

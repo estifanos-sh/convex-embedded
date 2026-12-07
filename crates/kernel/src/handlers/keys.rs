@@ -71,6 +71,12 @@ impl Session<'_, '_> {
                 out.insert("token", Value::String(token));
                 Ok(Value::Object(out))
             }
+            Moved::Entered(entered) => {
+                let mut out = Object::new();
+                out.insert("audience", Value::String(entered.audience));
+                out.insert("token", Value::String(entered.token));
+                Ok(Value::Object(out))
+            }
             Moved::Waits => {
                 self.state.keyed = true;
                 Err(typed(storage::StorageError::Pending(

@@ -1,6 +1,8 @@
 package dev.convex.android
 
 import dev.convex.embedded.Device
+import dev.convex.embedded.wire.PeersRoom
+import dev.convex.embedded.wire.PeersUser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,24 @@ sealed class SessionState {
     data class Open(val links: Int, val refused: PeerRefusal?) : SessionState()
 
     data object Closed : SessionState()
+}
+
+/**
+ * A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id, and
+ * each member account but this device alone, by the user id its verified keyring log names, never
+ * the deployment's word.
+ */
+data class PeerRoom(val audience: String, val members: List<PeerMember>) {
+    internal constructor(room: PeersRoom) : this(room.audience, room.members.map(::PeerMember))
+}
+
+/**
+ * How far a member's edits have reached this device: the turns of its devices this device holds
+ * and those it has heard of, and [via], the user whose device carries them to this one (the member
+ * itself when linked directly), null while no link does.
+ */
+data class PeerMember(val user: String, val held: Long, val heard: Long, val via: String?) {
+    internal constructor(user: PeersUser) : this(user.user, user.held, user.heard, user.via)
 }
 
 /**

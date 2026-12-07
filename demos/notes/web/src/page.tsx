@@ -182,7 +182,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
               />
             )}
             <Properties page={page} meta={meta} sealed={sealed} now={now} />
-            <Together />
+            <Together space={page.space} />
             <Saving status={status} />
             {space === undefined ? (
               <Loading />

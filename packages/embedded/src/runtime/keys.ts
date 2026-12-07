@@ -56,7 +56,7 @@ export class Keys {
         visibility: "public",
         placement: "local",
         args: { value: v.string() },
-        returns: v.null(),
+        returns: v.union(v.null(), v.object({ audience: v.string(), token: v.string() })),
         handler: (_: unknown, { value }: { value: string }) =>
           port.sync(Op.keys, { step: "unlock", value }),
       },
