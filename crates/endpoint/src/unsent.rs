@@ -19,18 +19,30 @@ struct Waiting {
 
 #[derive(Default)]
 pub struct Unsent {
-    /// Each open link with the bytes its stream has not taken yet, none while it took them all.
-    links: BTreeMap<u32, Waiting>,
+    /// Each open link with the bytes each of its streams has not taken yet, none while a stream
+    /// took them all.
+    links: BTreeMap<u32, BTreeMap<u32, Waiting>>,
     /// Bytes this moved inside its buffers: shifted to reclaim what a stream took, or copied to
     /// join a waiting send.
     pub moved: u64,
 }
 
 impl Unsent {
-    /// Writes `bytes` to `link` behind any still waiting for it; answers whether its stream took
-    /// all of them, when the host reports the link writable. A link that is not open takes none.
-    pub fn send(&mut self, endpoint: &mut Endpoint, link: Link, mut bytes: Vec<u8>) -> bool {
-        let Some(waiting) = self.links.get_mut(&link.0) else {
+    /// Writes `bytes` to `link`'s stream `stream` behind any still waiting for it; answers whether
+    /// the stream took all of them, when the host reports it writable. A link that is not open
+    /// takes none.
+    pub fn send(
+        &mut self,
+        endpoint: &mut Endpoint,
+        link: Link,
+        stream: u32,
+        mut bytes: Vec<u8>,
+    ) -> bool {
+        let Some(waiting) = self
+            .links
+            .get_mut(&link.0)
+            .map(|streams| streams.entry(stream).or_default())
+        else {
             return false;
         };
         if waiting.taken < waiting.bytes.len() {
@@ -43,7 +55,7 @@ impl Unsent {
             waiting.bytes.append(&mut bytes);
             return false;
         }
-        let taken = endpoint.send(link, &bytes);
+        let taken = endpoint.send(link, stream, &bytes);
         if taken < bytes.len() {
             *waiting = Waiting { bytes, taken };
             return false;
@@ -56,17 +68,21 @@ impl Unsent {
         self.links.entry(link.0).or_default();
     }
 
-    /// The endpoint's `Writable` for `link`: what waits for it is written; answers whether its
-    /// stream took all of it. A link nothing waited for answers `false`: the host told it
-    /// writable when its last send went whole.
-    pub fn writable(&mut self, endpoint: &mut Endpoint, link: Link) -> bool {
-        let Some(waiting) = self.links.get_mut(&link.0) else {
+    /// The endpoint's `Writable` for `link`'s stream `stream`: what waits for it is written;
+    /// answers whether the stream took all of it. A stream nothing waited for answers `false`: the
+    /// host told it writable when its last send went whole.
+    pub fn writable(&mut self, endpoint: &mut Endpoint, link: Link, stream: u32) -> bool {
+        let Some(waiting) = self
+            .links
+            .get_mut(&link.0)
+            .and_then(|streams| streams.get_mut(&stream))
+        else {
             return false;
         };
         if waiting.taken == waiting.bytes.len() {
             return false;
         }
-        waiting.taken += endpoint.send(link, &waiting.bytes[waiting.taken..]);
+        waiting.taken += endpoint.send(link, stream, &waiting.bytes[waiting.taken..]);
         if waiting.taken < waiting.bytes.len() {
             return false;
         }

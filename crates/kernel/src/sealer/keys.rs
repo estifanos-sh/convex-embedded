@@ -622,13 +622,14 @@ fn settled(owed: &Owed) -> Settled {
 /// docs/spec/sync/peers.yaml, Room: an audience this device trusts whose verified log admits its
 /// account, as the logs it verified alone name it: its root, this device's room author, each
 /// member account with the devices its verified log names, and the accounts a membership delete
-/// this device holds removed.
+/// this device holds removed, and the account roots the audience log's ordered `Remove`s removed.
 pub(crate) struct Seated {
     pub(crate) audience: (String, String),
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
     pub(crate) members: Vec<room::Member>,
     pub(crate) withheld: Vec<u32>,
+    pub(crate) removed: Vec<Digest>,
 }
 
 /// The hosted id of an audience row as this device holds it, the store's or, with none, itself.
@@ -1364,6 +1365,7 @@ impl Keys {
                 me,
                 members,
                 withheld,
+                removed: log.removers().map(|(member, _, _)| *member).collect(),
             });
         }
         rooms

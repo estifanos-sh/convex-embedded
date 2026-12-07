@@ -103,6 +103,7 @@ impl Core {
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
+            | CoreInput::Channeled { .. }
             | CoreInput::Unlinked { .. }) => self.peer(input),
             input @ (CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }

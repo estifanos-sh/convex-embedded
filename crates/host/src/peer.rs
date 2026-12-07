@@ -1,5 +1,5 @@
 //! The core's endpoint on the native loop (docs/spec/sync/peers.yaml, Members, Book, Dialed): the
-//! loop performs the session's `listen`, `unlisten`, `dial`, `transmit`, `unlink` and `browse`
+//! loop performs the session's `listen`, `unlisten`, `dial`, `transmit`, `channel`, `unlink` and `browse`
 //! itself on the [`Station`] its poll serves, and hands the core back what the station reports as
 //! inputs; no platform sees them, but where the station runs no DNS-SD (Android) the platform
 //! performs that part, handed what it must advertise and browse. A relay host is resolved on a
@@ -140,11 +140,23 @@ impl Peer {
                     _ => inputs.push(CoreInput::Dialed { key, link: None }),
                 }
             }
-            CoreEffect::Transmit { link, bytes } => {
+            CoreEffect::Transmit {
+                link,
+                channel,
+                bytes,
+            } => {
                 if let Some(station) = &mut self.station {
-                    station.send(link, bytes);
+                    station.send(link, channel, bytes);
                 }
             }
+            CoreEffect::Channel { link } => match &mut self.station {
+                Some(station) => station.stream(link),
+                None => inputs.push(CoreInput::Channeled {
+                    link,
+                    channel: None,
+                    opened: true,
+                }),
+            },
             CoreEffect::Unlink { link, refusal } => {
                 if let Some(station) = &mut self.station {
                     match refusal.as_deref().and_then(Refusal::decode) {
@@ -214,11 +226,28 @@ fn input(heard: Heard) -> CoreInput<'static> {
             key: key.0.to_vec(),
             dialed,
         },
-        Heard::Received { link, bytes } => CoreInput::Received {
+        Heard::Received {
             link,
+            stream,
+            bytes,
+        } => CoreInput::Received {
+            link,
+            channel: stream,
             bytes: bytes.to_vec(),
         },
-        Heard::Writable { link } => CoreInput::Writable { link },
+        Heard::Writable { link, stream } => CoreInput::Writable {
+            link,
+            channel: stream,
+        },
+        Heard::Streamed {
+            link,
+            stream,
+            opened,
+        } => CoreInput::Channeled {
+            link,
+            channel: stream,
+            opened,
+        },
         Heard::Ended { link, ended } => CoreInput::Unlinked {
             link,
             ended: ended.to_owned(),

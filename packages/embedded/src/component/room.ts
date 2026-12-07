@@ -12,14 +12,17 @@ import { type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { Replicas } from "./sequenced/replicas";
 import type { MutationCtx, QueryCtx } from "./server";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Ranked,
+  Room as RoomLaw,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 
 /**
- * A room frame a record's push carries ({@link Ranked}): its room's keyring root (64 hex), the
- * header's order fields as `Header.encode` writes them, and its author's device key's Ed25519
- * signature of the frame's digest (`Room.digest`). A frame keeps the room's id, its audience row,
- * where the deployment holds the root's keyring.
+ * A room frame a record's push carries ({@link Ranked}): its room's id, the audience row's id,
+ * which a successor root keeps, the header's order fields as `Header.encode` writes them, and its
+ * author's device key's Ed25519 signature of the frame's digest (`Room.digest`).
  */
 export const roomFrameValidator = () =>
   v.object({ room: v.string(), header: v.bytes(), signature: v.bytes() });
@@ -435,14 +438,10 @@ export class Room {
     return `${table}\u0000${rowId}\u0000${cell}`;
   }
 
-  /** A frame's digest, what its author's device key signs: `sync/room-frame` over the room's
-   * keyring root and the header, as `crates/kernel/src/rooms.rs` builds it; none for a root that
-   * is not 32 bytes. */
-  static digest(this: void, root: string, header: Uint8Array): Uint8Array | undefined {
-    const bytes = Hex.decode(root);
-    return bytes?.length === 32
-      ? new Hasher(Domain.ROOM_FRAME).fixed(bytes).bytes(header).finish()
-      : undefined;
+  /** A frame's digest, what its author's device key signs: `sync/room-frame` over the room's id
+   * and the header, as `crates/remote/src/link/room.rs` builds it ({@link RoomLaw}). */
+  static digest(this: void, room: string, header: Uint8Array): Uint8Array {
+    return new Hasher(Domain.ROOM_FRAME).text(room).bytes(header).finish();
   }
 
   static #sources(this: void, bytes: ArrayBuffer): Uint8Array[] {
@@ -458,7 +457,6 @@ export class Room {
     if (key === null || signature.byteLength !== SIGNATURE) return undefined;
     const bytes = new Uint8Array(header);
     const digest = Room.digest(room, bytes);
-    if (digest === undefined) return undefined;
     const ed25519 = { name: "Ed25519" } as const;
     if (!(await crypto.subtle.verify(ed25519, key, signature, digest.slice()))) return undefined;
     let decoded: Header;
@@ -475,12 +473,8 @@ export class Room {
       decoded.era,
       decoded.depth,
     );
-    const keyring = await this.ctx.db
-      .query("keyrings")
-      .withIndex("by_root", (q) => q.eq("root", room))
-      .first();
     return {
-      room: keyring?.row ?? room,
+      room,
       header: decoded,
       digest: Hex.encode(digest),
       reference,

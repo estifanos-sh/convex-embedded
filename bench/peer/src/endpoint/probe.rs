@@ -1,7 +1,8 @@
 //! Two vendored endpoints on the native loop's sockets (`host::endpoint::Net`), as a device holds
 //! them, both reachable through one relay: one dials the other by key through it and has one
-//! frame echoed back, and then, given a stock iroh endpoint's key on that relay, dials it the same
-//! way. Every wait ends on its event or on the harness's guard.
+//! frame echoed back, then opens a room's stream on that link and has a frame echoed on it
+//! (docs/spec/sync/peers.yaml, Room), and then, given a stock iroh endpoint's key on that relay,
+//! dials it the same way. Every wait ends on its event or on the harness's guard.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -29,6 +30,9 @@ struct Side {
     relayed: Option<Duration>,
     opened: Vec<(Link, Key)>,
     received: Vec<u8>,
+    /// Bytes of room streams, and the room streams the peer opened.
+    roomed: Vec<u8>,
+    streamed: Vec<u32>,
     ended: Option<&'static str>,
     echo: bool,
 }
@@ -74,6 +78,8 @@ impl Probe {
                 relayed: None,
                 opened: Vec::new(),
                 received: Vec::new(),
+                roomed: Vec::new(),
+                streamed: Vec::new(),
                 ended: None,
                 echo: at > 0,
             });
@@ -107,17 +113,27 @@ impl Probe {
                             side.unsent.opened(link);
                             side.opened.push((link, peer));
                         }
-                        Event::Received { link, bytes } => {
-                            side.received.extend_from_slice(&bytes);
+                        Event::Received {
+                            link,
+                            stream,
+                            bytes,
+                        } => {
+                            if stream == 0 {
+                                side.received.extend_from_slice(&bytes);
+                            } else {
+                                side.roomed.extend_from_slice(&bytes);
+                            }
                             if side.echo {
-                                side.unsent.send(side.net.endpoint(), link, bytes.to_vec());
+                                side.unsent
+                                    .send(side.net.endpoint(), link, stream, bytes.to_vec());
                                 again = true;
                             }
                         }
-                        Event::Writable { link } => {
-                            side.unsent.writable(side.net.endpoint(), link);
+                        Event::Writable { link, stream } => {
+                            side.unsent.writable(side.net.endpoint(), link, stream);
                             again = true;
                         }
+                        Event::Streamed { stream, .. } => side.streamed.push(stream),
                         Event::Ended { link, ended } => {
                             side.unsent.ended(link);
                             side.ended = Some(ended.name());
@@ -162,9 +178,33 @@ impl Probe {
             .map_or("none", Down::name)
     }
 
+    /// The first side opens a room's stream on `link` and sends [`FRAME`] on it; answers whether
+    /// the second side took the stream and the echo came back whole on it.
+    fn room(&mut self, link: Link) -> Result<u32, String> {
+        let Some(first) = self.sides.first_mut() else {
+            return Err("no endpoint".to_owned());
+        };
+        first.roomed.clear();
+        let stream = first
+            .net
+            .endpoint()
+            .open(link)
+            .ok_or("the link took no room stream")?;
+        first
+            .unsent
+            .send(first.net.endpoint(), link, stream, FRAME.to_vec());
+        if !self.until(&|sides| {
+            sides.first().is_some_and(|side| side.roomed == FRAME)
+                && sides.get(1).is_some_and(|side| !side.streamed.is_empty())
+        }) {
+            return Err("the room stream's frame was not echoed".to_owned());
+        }
+        Ok(stream)
+    }
+
     /// The first side dials `key` through the relay and sends [`FRAME`]; answers whether the
-    /// echo came back whole.
-    fn echo(&mut self, key: Key) -> Result<Duration, String> {
+    /// echo came back whole, and the link.
+    fn echo(&mut self, key: Key) -> Result<(Duration, Link), String> {
         let begun = Instant::now();
         let Some(first) = self.sides.first_mut() else {
             return Err("no endpoint".to_owned());
@@ -196,11 +236,11 @@ impl Probe {
         }
         first
             .unsent
-            .send(first.net.endpoint(), link, FRAME.to_vec());
+            .send(first.net.endpoint(), link, 0, FRAME.to_vec());
         if !self.until(&|sides| sides.first().is_some_and(|side| side.received == FRAME)) {
             return Err("the frame was not echoed".to_owned());
         }
-        Ok(begun.elapsed())
+        Ok((begun.elapsed(), link))
     }
 }
 
@@ -225,13 +265,14 @@ pub(crate) fn linked(relay: &Relay<'_>, stock: Option<[u8; 32]>) -> Result<Strin
         .get_mut(1)
         .map(|side| side.net.endpoint().key())
         .ok_or("no second endpoint")?;
-    let ours = probe.echo(second)?;
+    let (ours, linked) = probe.echo(second)?;
+    let stream = probe.room(linked)?;
     let mut line = format!(
-        "handshakes at {reached:?} ms, ours to ours echoed in {} ms",
+        "handshakes at {reached:?} ms, ours to ours echoed in {} ms, and on room stream {stream}",
         ours.as_millis()
     );
     if let Some(stock) = stock {
-        let theirs = probe.echo(Key(stock))?;
+        let (theirs, _) = probe.echo(Key(stock))?;
         write!(line, ", ours to stock echoed in {} ms", theirs.as_millis())
             .map_err(|error| error.to_string())?;
     }

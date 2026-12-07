@@ -236,6 +236,11 @@ impl Client {
         self.driver.carried()
     }
 
+    /// docs/spec/sync/peers.yaml, Projected
+    pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.driver.leases()
+    }
+
     #[inline(never)]
     pub(crate) fn report(&mut self) -> Report {
         std::mem::take(&mut self.report)
@@ -425,6 +430,7 @@ impl Client {
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
+            | CoreInput::Channeled { .. }
             | CoreInput::Unlinked { .. }
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }

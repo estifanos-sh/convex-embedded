@@ -66,6 +66,16 @@ impl Seed {
         let signing = ed25519_dalek::SigningKey::from_bytes(&self.0);
         signing.sign(&statement_digest(statement)).to_bytes()
     }
+
+    /// docs/spec/sync/peers.yaml, Room: the seed's signature of a room frame, a note or a proof,
+    /// `digest` its digest under `sync/room-frame` over the room's id.
+    #[must_use]
+    pub fn roomed(&self, digest: &[u8; 32]) -> [u8; 64] {
+        use ed25519_dalek::Signer as _;
+        ed25519_dalek::SigningKey::from_bytes(&self.0)
+            .sign(digest)
+            .to_bytes()
+    }
 }
 
 fn frame_digest(frame: &[u8]) -> [u8; 32] {
@@ -94,6 +104,23 @@ pub fn framed_by(key: &[u8; 32], frame: &[u8], signature: &[u8; 64]) -> bool {
 #[must_use]
 pub fn said_by(key: &[u8; 32], statement: &[u8], signature: &[u8; 64]) -> bool {
     verified(key, &statement_digest(statement), signature)
+}
+
+/// docs/spec/sync/peers.yaml, Room: whether `signature` is the device key `key`'s of the room
+/// frame digest `digest`, verified strictly (docs/spec/sync/keys.yaml, Strict).
+#[must_use]
+pub fn roomed_by(key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
+    verified(key, digest, signature)
+}
+
+/// docs/spec/sync/peers.yaml, Projected: whether `signature` is the lease key `key`'s of a lease's
+/// `body`, which the deployment signs whole, verified strictly (docs/spec/sync/keys.yaml, Strict).
+#[must_use]
+pub fn leased_by(key: &[u8; 32], body: &[u8], signature: &[u8; 64]) -> bool {
+    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| {
+        key.verify_strict(body, &ed25519_dalek::Signature::from_bytes(signature))
+            .is_ok()
+    })
 }
 
 fn verified(key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {

@@ -447,6 +447,9 @@ pub struct PullPage {
     pub seam: Option<Value>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PullTail>,
+    /// docs/spec/sync/peers.yaml, Projected: the lease the deployment signed with this answer, as
+    /// it carried it, which this device presents to its rooms' members.
+    pub lease: Option<Vec<u8>>,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail: one tail a `rows` answer carries, by its `fieldRef`.
@@ -686,6 +689,11 @@ impl PullPage {
             read_at: None,
             seam,
             tails: Vec::new(),
+            lease: fields
+                .present("lease")
+                .is_some()
+                .then(|| fields.bytes("lease"))
+                .transpose()?,
         })
     }
 }

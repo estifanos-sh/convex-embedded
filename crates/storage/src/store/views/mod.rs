@@ -20,6 +20,7 @@ pub(crate) mod outbox;
 pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
+pub(crate) mod rooms;
 pub(crate) mod run;
 pub(crate) mod schedule;
 pub(crate) mod session;
@@ -87,6 +88,7 @@ receivers! {
     replica: replica::Replica,
     outbox: outbox::Outbox,
     session: session::Session,
+    rooms: rooms::Rooms,
 }
 
 /// Views over one store, each a borrowing handle with no state of its own.

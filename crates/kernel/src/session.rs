@@ -138,6 +138,8 @@ impl Session {
                 leaving: route.leaving,
                 held: i64::try_from(route.held).unwrap_or(i64::MAX),
                 heard: i64::try_from(route.held).unwrap_or(i64::MAX),
+                room: None,
+                member: None,
             })
             .collect()
     }
@@ -615,7 +617,11 @@ impl Session {
         for effect in effects {
             match effect {
                 Effect::Send { link, bytes } => {
-                    outbox.effect(&CoreEffect::Transmit { link, bytes });
+                    outbox.effect(&CoreEffect::Transmit {
+                        link,
+                        channel: 0,
+                        bytes,
+                    });
                 }
                 Effect::Link { link, event } => {
                     self.lived(link, event, outbox);

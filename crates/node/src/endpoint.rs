@@ -27,15 +27,18 @@ const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
 
 /// One report of the endpoint's thread, in order: `browsed` and `found` (DNS-SD), `dialed` (a
-/// dial of `key` began `link`, or none), `opened`, `received`, `writable` and `ended` (a link),
-/// `relayed` (the relay's handshake completed).
+/// dial of `key` began `link`, or none), `opened`, `received`, `writable`, `channeled` and `ended`
+/// (a link and its streams, its `channel` 0 the principal one), `relayed` (the relay's handshake
+/// completed).
 #[napi(object)]
 pub struct Heard {
     pub kind: String,
     pub key: Option<Uint8Array>,
     pub addresses: Option<Uint8Array>,
     pub link: Option<u32>,
+    pub channel: Option<u32>,
     pub dialed: Option<bool>,
+    pub opened: Option<bool>,
     pub bytes: Option<Uint8Array>,
     pub ended: Option<String>,
 }
@@ -47,7 +50,9 @@ impl Heard {
             key: None,
             addresses: None,
             link: None,
+            channel: None,
             dialed: None,
+            opened: None,
             bytes: None,
             ended: None,
         }
@@ -64,7 +69,11 @@ enum Order {
     },
     Send {
         link: u32,
+        stream: u32,
         bytes: Vec<u8>,
+    },
+    Stream {
+        link: u32,
     },
     Close {
         link: u32,
@@ -197,11 +206,18 @@ impl Endpoint {
     }
 
     #[napi]
-    pub fn send(&self, link: u32, bytes: Uint8Array) -> napi::Result<()> {
+    pub fn send(&self, link: u32, channel: u32, bytes: Uint8Array) -> napi::Result<()> {
         self.order(Order::Send {
             link,
+            stream: channel,
             bytes: bytes.to_vec(),
         })
+    }
+
+    /// Opens a room's stream on `link`, reported `channeled` (docs/spec/sync/peers.yaml, Room).
+    #[napi]
+    pub fn channel(&self, link: u32) -> napi::Result<()> {
+        self.order(Order::Stream { link })
     }
 
     #[napi(js_name = "closeLink")]
@@ -279,7 +295,12 @@ impl Thread {
                     Order::Dial { key, direct, relay } => {
                         self.station.dial(registry, now, key, direct, relay);
                     }
-                    Order::Send { link, bytes } => self.station.send(link, bytes),
+                    Order::Send {
+                        link,
+                        stream,
+                        bytes,
+                    } => self.station.send(link, stream, bytes),
+                    Order::Stream { link } => self.station.stream(link),
                     Order::Close { link } => self.station.close(now, link),
                     Order::Refuse { link, refusal } => self.station.refuse(now, link, refusal),
                     Order::Network => network = true,
@@ -341,14 +362,30 @@ fn reported(heard: host::endpoint::Heard) -> Heard {
             dialed: Some(dialed),
             ..Heard::new("opened")
         },
-        Station::Received { link, bytes } => Heard {
+        Station::Received {
+            link,
+            stream,
+            bytes,
+        } => Heard {
             link: Some(link),
+            channel: Some(stream),
             bytes: Some(Uint8Array::from(bytes.to_vec())),
             ..Heard::new("received")
         },
-        Station::Writable { link } => Heard {
+        Station::Writable { link, stream } => Heard {
             link: Some(link),
+            channel: Some(stream),
             ..Heard::new("writable")
+        },
+        Station::Streamed {
+            link,
+            stream,
+            opened,
+        } => Heard {
+            link: Some(link),
+            channel: stream,
+            opened: Some(opened),
+            ..Heard::new("channeled")
         },
         Station::Ended { link, ended } => Heard {
             link: Some(link),

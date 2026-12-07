@@ -702,6 +702,10 @@ pub(crate) struct RowsLane {
     /// Boxed: a page is several times the size of its key, and a map node holds eleven slots
     /// whether or not they are filled.
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
+    /// docs/spec/sync/peers.yaml, Projected: the lease the last answer of each page carried, and
+    /// whether one moved since the core last took them.
+    leases: BTreeMap<String, Vec<u8>>,
+    leased: bool,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: super::tails::Tails,
     /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
@@ -1084,6 +1088,12 @@ impl RowsLane {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Projected: every lease the held pages' last answers carried,
+    /// where one moved since this was last asked.
+    pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
+        std::mem::take(&mut self.leased).then(|| self.leases.values().cloned().collect())
+    }
+
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
@@ -1095,6 +1105,9 @@ impl RowsLane {
         self.resetting.remove(page_id);
         self.lapse(page_id);
         self.printed.remove(page_id);
+        if self.leases.remove(page_id).is_some() {
+            self.leased = true;
+        }
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
         self.landed -= usize::from(std::mem::take(&mut held.landed));
@@ -3107,6 +3120,12 @@ impl RowsLane {
     }
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
+        if let Some(lease) = page.lease.take()
+            && self.leases.get(page_id) != Some(&lease)
+        {
+            self.leases.insert(page_id.to_owned(), lease);
+            self.leased = true;
+        }
         let (tails, again) = self.tails.taken(std::mem::take(&mut page.tails));
         self.tailing.insert(page_id.to_owned(), tails);
         again
@@ -4367,6 +4386,7 @@ impl RowsLane {
             read_at,
             seam: None,
             tails: Vec::new(),
+            lease: None,
         }
     }
 

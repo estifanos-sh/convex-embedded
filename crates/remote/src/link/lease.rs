@@ -1,0 +1,103 @@
+//! A member's lease as the deployment signed it with an answer (docs/spec/sync/peers.yaml,
+//! Projected), decoded from the wire form `packages/embedded/src/server/lease.ts` writes: what one
+//! answer of a replicated query disclosed to its caller, so a room frame's body crosses to that
+//! member exactly where the member's answer with the body applied is its query over the new state.
+
+use value::{Reader, Refusal};
+
+const VERSION: u8 = 1;
+const SIGNATURE: usize = 64;
+
+/// A paginated range the handler read: its table, its bounds and order, and whether the handler
+/// left its array untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub table: String,
+    pub lo: Vec<u8>,
+    pub hi: Vec<u8>,
+    pub descending: bool,
+    pub untouched: bool,
+}
+
+/// One signed lease: the deployment's lease key, the snapshot it answered at, the query and its
+/// arguments' digest, the rows read outside every range by version, the ranges, and each row
+/// returned whole with the top fields its handler read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leased {
+    pub key: [u8; 32],
+    pub snapshot: i64,
+    pub query: String,
+    pub args: [u8; 32],
+    pub reads: Vec<(String, String, [u8; 8])>,
+    pub ranges: Vec<Range>,
+    pub returned: Vec<(String, String, Vec<String>)>,
+}
+
+impl Leased {
+    /// The lease `bytes` holds, its signature verified under the key it names; none for bytes of
+    /// another form or a signature that does not verify.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let split = bytes.len().checked_sub(SIGNATURE)?;
+        let (body, signature) = bytes.split_at(split);
+        let signature = <[u8; SIGNATURE]>::try_from(signature).ok()?;
+        let leased = Self::body(body).ok()?;
+        seal::leased_by(&leased.key, body, &signature).then_some(leased)
+    }
+
+    fn body(body: &[u8]) -> Result<Self, Refusal> {
+        let mut input = Reader::new(body);
+        if input.byte()? != VERSION {
+            return Err(input.refusal_at(0, "lease version 1"));
+        }
+        let key = input.array::<32>()?;
+        let snapshot = input.i64()?;
+        let query = input.str()?;
+        let args = input.array::<32>()?;
+        let reads =
+            input.list(&mut |input| Ok((input.str()?, input.str()?, input.array::<8>()?)))?;
+        let ranges = input.list(&mut |input| {
+            Ok(Range {
+                table: input.str()?,
+                lo: input.bytes()?,
+                hi: input.bytes()?,
+                descending: input.byte()? == 1,
+                untouched: input.byte()? == 1,
+            })
+        })?;
+        let returned = input.list(&mut |input| {
+            Ok((
+                input.str()?,
+                input.str()?,
+                input.list(&mut |input| input.str())?,
+            ))
+        })?;
+        input.finish()?;
+        Ok(Self {
+            key,
+            snapshot,
+            query,
+            args,
+            reads,
+            ranges,
+            returned,
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: whether an edit to the plain field `field` of the row
+    /// `(table, row)` leaves this answer its query over the new state: the row returned whole, the
+    /// field unread, and the row read nowhere else.
+    #[must_use]
+    pub fn covers(&self, table: &str, row: &str, field: &str) -> bool {
+        if self
+            .reads
+            .iter()
+            .any(|(read, id, _)| read == table && id == row)
+        {
+            return false;
+        }
+        self.returned.iter().any(|(returned, id, fields)| {
+            returned == table && id == row && !fields.iter().any(|read| read == field)
+        })
+    }
+}

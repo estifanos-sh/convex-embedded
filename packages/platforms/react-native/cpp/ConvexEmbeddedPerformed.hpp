@@ -127,7 +127,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(39)) {
+    switch (in.tag(40)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -250,7 +250,7 @@ inline std::vector<uint8_t> fetched(uint32_t op, const std::optional<FetchReply>
 /// `slotted`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector<uint8_t>> &secret, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(44);
+  out.u64(45);
   out.u32(op);
   out.boolean(secret.has_value()); if (secret) { out.bytes(*secret); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -260,7 +260,7 @@ inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector
 /// `filled`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(45);
+  out.u64(46);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
@@ -269,7 +269,7 @@ inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure>
 /// `emptied`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> emptied(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(46);
+  out.u64(47);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();

@@ -357,7 +357,9 @@ export const BINDING_DECLARATION = {
     // (\`endpoint::peer::State\`). A member: its key, author index and home relay, how many of the
     // book's addresses of it are IPv4 and IPv6 (never the addresses), and its link. A route: the
     // link an author's frames come over, \`leaving\` while its \`left\` is not yet in, the
-    // counter of its last frame held and the greatest a head or \`hello\` named. A removal: a
+    // counter of its last frame held and the greatest a head or \`hello\` named; a room author's
+    // also names its room, the audience row's id, and its member, the author's account and device
+    // places, its link the one it takes the author from (docs/spec/sync/peers.yaml, Room). A removal: a
     // membership delete pending at this device, its audience row, the room account it removes and
     // how many of the room's member devices' frames show they hold it. The frames: the link
     // machine's counts, the frames waiting on a barrier, and this member's records held back from
@@ -373,8 +375,17 @@ export const BINDING_DECLARATION = {
         link: "PeersLink?",
       },
     },
+    PeersPlace: { fields: { account: "u32", device: "u32" } },
     PeersRoute: {
-      fields: { author: "u32", link: "u32?", leaving: "bool", held: "i64", heard: "i64" },
+      fields: {
+        author: "u32",
+        link: "u32?",
+        leaving: "bool",
+        held: "i64",
+        heard: "i64",
+        room: "str?",
+        member: "PeersPlace?",
+      },
     },
     PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
     PeersFrames: {
@@ -705,13 +716,17 @@ export const BINDING_DECLARATION = {
         // dropping every foreign cell (Closed). The endpoint's links: \`dialed\`, the dial of
         // \`key\` the \`dial\` effect asked made \`link\`, none when it cannot be dialed;
         // \`linked\`, the link's handshake completed with \`key\` proven; \`received\`, bytes of
-        // its stream, in order; \`writable\`, it takes bytes again; \`unlinked\`, it ended, \`ended\`
-        // the endpoint's name for why (a refusal's its reason, docs/spec/sync/peers.yaml, Gated).
+        // its stream \`channel\`, in order, 0 the principal stream; \`writable\`, that stream takes
+        // bytes again; \`channeled\`, a room's stream \`channel\` on the link, \`opened\` when the
+        // \`channel\` effect asked it and none when the far end opened it (docs/spec/sync/peers.yaml,
+        // Room), none at all when the link took no more; \`unlinked\`, it ended, \`ended\` the
+        // endpoint's name for why (a refusal's its reason, docs/spec/sync/peers.yaml, Gated).
         session: { call: "u32", open: "bool" },
         dialed: { key: "bytes", link: "u32?" },
         linked: { link: "u32", key: "bytes", dialed: "bool" },
-        received: { link: "u32", bytes: "bytes" },
-        writable: { link: "u32" },
+        received: { link: "u32", channel: "u32", bytes: "bytes" },
+        writable: { link: "u32", channel: "u32" },
+        channeled: { link: "u32", channel: "u32?", opened: "bool" },
         unlinked: { link: "u32", ended: "str" },
         // The host's secret slots (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
         // `slot` effect `op` named holds, none for an empty slot; `filled`, the `fill` effect
@@ -848,13 +863,15 @@ export const BINDING_DECLARATION = {
         // \`contract\` and schema \`schema\` (Gated), and \`unlisten\` closes it, each answered with
         // the \`endpoint\` input; \`dial\` dials \`key\` at \`addresses\`
         // (\`found\`'s encoding) and through this endpoint's relay when \`relay\`, answered
-        // \`dialed\`; \`transmit\` writes \`bytes\` to the link's stream; \`unlink\` closes the link,
+        // \`dialed\`; \`transmit\` writes \`bytes\` to the link's stream \`channel\`, 0 the principal
+        // one; \`channel\` opens a room's stream on the link, answered \`channeled\`; \`unlink\` closes the link,
         // with the \`EMBEDDED_PEER_REFUSED\` reason \`refusal\` as its close code when it names one;
         // \`shared\`, where the session stands for its handles, each time it moves.
         listen: { contract: "str", schema: "str", relay: "str?" },
         unlisten: {},
         dial: { key: "bytes", addresses: "bytes", relay: "bool" },
-        transmit: { link: "u32", bytes: "bytes" },
+        transmit: { link: "u32", channel: "u32", bytes: "bytes" },
+        channel: { link: "u32" },
         unlink: { link: "u32", refusal: "str?" },
         shared: { open: "bool", links: "u32", refused: "str?" },
         // Told by the native host loop, never the core, where the endpoint it opened holds no
@@ -895,7 +912,7 @@ export const BINDING_DECLARATION = {
       "filled",
       "emptied",
     ],
-    loop: ["listen", "unlisten", "dial", "transmit", "unlink", "browse"],
+    loop: ["listen", "unlisten", "dial", "transmit", "channel", "unlink", "browse"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

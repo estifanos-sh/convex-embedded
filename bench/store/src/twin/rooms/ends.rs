@@ -582,7 +582,7 @@ impl End for Rev6 {
 struct Delivered;
 
 impl Lease for Delivered {
-    fn covers(&self, _: u32, _: &rooms::Frame) -> bool {
+    fn covers(&self, _: u32, _: &[remote::link::room::Named]) -> bool {
         true
     }
 }
@@ -605,6 +605,7 @@ impl Product {
         let principals = principals.to_vec();
         Self {
             room: Stream::new(
+                "s1",
                 [0; 32],
                 [0; 32],
                 Self::author(&principals, author),
@@ -698,9 +699,12 @@ impl Product {
 impl End for Product {
     fn write(&mut self, record: &Record, principal: u32) -> Frame {
         let digest = Self::digest(Frame::digest(record.id));
-        let written = self
-            .room
-            .write(Self::writes(record), digest, &mut |_| digest, &Delivered);
+        let written = self.room.write(
+            Self::writes(record),
+            digest,
+            &mut |_| (digest, [0; 64]),
+            &Delivered,
+        );
         let header = &written.header;
         self.records
             .insert((header.author, header.turn), record.clone());
@@ -740,6 +744,7 @@ impl End for Product {
             None,
             &rooms::Frame {
                 header,
+                signature: [0; 64],
                 writes: Self::writes(&frame.record),
             },
             &Delivered,

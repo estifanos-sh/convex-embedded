@@ -689,6 +689,12 @@ impl RemoteDriver {
         operations
     }
 
+    /// docs/spec/sync/peers.yaml, Projected: the leases the held pages' answers carried, where one
+    /// moved since this was last asked.
+    pub fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.rows.leases()
+    }
+
     /// docs/spec/sync/pages.yaml, `CatchUp`
     #[must_use]
     pub fn awake(&self, key: &str) -> bool {

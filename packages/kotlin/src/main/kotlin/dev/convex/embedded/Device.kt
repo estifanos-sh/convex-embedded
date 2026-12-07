@@ -421,6 +421,7 @@ internal class Device private constructor(
       }
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit
+      is CoreEffect.Channel -> Unit
       is CoreEffect.Unlink -> Unit
       is CoreEffect.Peers -> Unit
       is CoreEffect.Keys -> Unit

@@ -12,8 +12,8 @@ use mio::{Registry, Token};
 use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve, Unsent};
 
 /// One report of the endpoint, in order: `Browsed` and `Found` (DNS-SD), `Dialed` (a dial of `key`
-/// began `link`, or none), `Opened`, `Received`, `Writable` and `Ended` (a link), `Relayed` (the
-/// relay's handshake completed).
+/// began `link`, or none), `Opened`, `Received`, `Writable`, `Streamed` and `Ended` (a link and
+/// its streams, 0 the principal one), `Relayed` (the relay's handshake completed).
 pub enum Heard {
     Browsed,
     Found {
@@ -31,10 +31,19 @@ pub enum Heard {
     },
     Received {
         link: u32,
+        stream: u32,
         bytes: bytes::Bytes,
     },
     Writable {
         link: u32,
+        stream: u32,
+    },
+    /// A room's stream on `link`: one `open` asked (`opened`), none where the link took no more,
+    /// or one the peer opened.
+    Streamed {
+        link: u32,
+        stream: Option<u32>,
+        opened: bool,
     },
     Ended {
         link: u32,
@@ -137,11 +146,24 @@ impl Station {
         self.heard.push(Heard::Dialed { key, link });
     }
 
-    /// Writes `bytes` to `link`, reporting `Writable` once its stream took all of them.
-    pub fn send(&mut self, link: u32, bytes: Vec<u8>) {
-        if self.unsent.send(self.net.endpoint(), Link(link), bytes) {
-            self.heard.push(Heard::Writable { link });
+    /// Writes `bytes` to `link`'s stream `stream`, reporting `Writable` once it took all of them.
+    pub fn send(&mut self, link: u32, stream: u32, bytes: Vec<u8>) {
+        if self
+            .unsent
+            .send(self.net.endpoint(), Link(link), stream, bytes)
+        {
+            self.heard.push(Heard::Writable { link, stream });
         }
+    }
+
+    /// Opens a room's stream on `link`, reported `Streamed`.
+    pub fn stream(&mut self, link: u32) {
+        let stream = self.net.endpoint().open(Link(link));
+        self.heard.push(Heard::Streamed {
+            link,
+            stream,
+            opened: true,
+        });
     }
 
     pub fn close(&mut self, now: Instant, link: u32) {
@@ -218,16 +240,29 @@ impl Station {
                             dialed,
                         });
                     }
-                    Event::Received { link, bytes } => self.heard.push(Heard::Received {
+                    Event::Received {
+                        link,
+                        stream,
+                        bytes,
+                    } => self.heard.push(Heard::Received {
                         link: link.0,
+                        stream,
                         bytes,
                     }),
-                    Event::Writable { link } => {
+                    Event::Writable { link, stream } => {
                         wrote = true;
-                        if self.unsent.writable(self.net.endpoint(), link) {
-                            self.heard.push(Heard::Writable { link: link.0 });
+                        if self.unsent.writable(self.net.endpoint(), link, stream) {
+                            self.heard.push(Heard::Writable {
+                                link: link.0,
+                                stream,
+                            });
                         }
                     }
+                    Event::Streamed { link, stream } => self.heard.push(Heard::Streamed {
+                        link: link.0,
+                        stream: Some(stream),
+                        opened: false,
+                    }),
                     Event::Ended { link, ended } => {
                         self.unsent.ended(link);
                         self.heard.push(Heard::Ended {

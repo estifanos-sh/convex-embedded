@@ -1,0 +1,462 @@
+//! `rooms`: one room's streams between devices of different accounts, each a real device key and,
+//! where a row needs one, a real store, every message carried as the bytes `Stream::encode` writes
+//! and the far end's `Stream::bytes` reads (docs/spec/sync/peers.yaml, Room, Signed, Projected,
+//! Forked; docs/spec/sync/keys.yaml, Added; docs/spec/storage/durability.md, Marker). Each row is
+//! held when its outcome is the rule's:
+//!
+//! - `exchange`: a frame account 1 writes, signed under its device key over the room's id, crosses
+//!   to account 2 as bytes and places there; the wire carries its writes by name.
+//! - `forged`: a frame naming account 1's author signed by account 3's key, and account 1's frame
+//!   with its body altered after signing, each fault their link and place nothing.
+//! - `restart`: account 2's store keeps every frame it holds; reopened, the room holds them again
+//!   in the same order, and its own next frame takes the turn past those it wrote before.
+//! - `removed`: an ordered `Remove` of account 1's root, as the logs hold it, decides account 1's
+//!   undecided frame: the cell it placed shows it no longer.
+//! - `deleted`: a membership delete signed by its remover's device key withholds the removed
+//!   account at once; one signed by a key that is not the remover's, one naming an account the
+//!   logs do not seat, and a second delete of an account already held are never held, so no
+//!   member makes an end withhold an account by its word alone and the held deletes stay at most
+//!   one an account.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use bench_trace::KEY;
+use bench_trace::fixture::inputs::Inputs;
+use remote::link::room::{Author, Device, Lease, Member, Message, Named, Out, Stream};
+use storage::room::Effect;
+use storage::{EmbeddedStore, StorageError};
+
+const NAME: &str = "k57a1room";
+const RING: [u8; 32] = [7; 32];
+
+struct All;
+
+impl Lease for All {
+    fn covers(&self, _: u32, _: &[Named]) -> bool {
+        true
+    }
+}
+
+fn seed(account: u8) -> Option<seal::Seed> {
+    seal::Seed::take(vec![account; 32])
+}
+
+fn key(account: u8) -> [u8; 32] {
+    seed(account).map_or([0; 32], |seed| seed.key())
+}
+
+const fn author(account: u8) -> Author {
+    Author {
+        account: account as u32,
+        device: 1,
+    }
+}
+
+const fn root(account: u8) -> [u8; 32] {
+    [100 + account; 32]
+}
+
+fn members(accounts: u8) -> Vec<Member> {
+    (1..=accounts)
+        .map(|account| Member {
+            root: root(account),
+            admitted: [200 + account; 32],
+            devices: vec![Device {
+                key: key(account),
+                author: author(account),
+            }],
+        })
+        .collect()
+}
+
+fn end(account: u8, accounts: u8) -> Stream {
+    Stream::new(
+        NAME,
+        RING,
+        key(account),
+        author(account),
+        &[account; 32],
+        &members(accounts),
+    )
+}
+
+fn named(row: &str, field: &str) -> Named {
+    Named {
+        table: "notes".to_owned(),
+        row: row.to_owned(),
+        field: field.to_owned(),
+        own: false,
+        effect: Effect::Reset,
+    }
+}
+
+fn sign(account: u8) -> impl FnMut(&[u8; 32]) -> [u8; 64] {
+    let signer = seed(account);
+    move |digest| {
+        signer
+            .as_ref()
+            .map_or([0; 64], |signer| signer.roomed(digest))
+    }
+}
+
+/// The ends of one room and the links between them: each link's id at each end.
+struct World {
+    ends: Vec<Stream>,
+    far: BTreeMap<(usize, u32), (usize, u32)>,
+    next: u32,
+    faults: Vec<(usize, u32)>,
+}
+
+impl World {
+    fn new(accounts: u8) -> Self {
+        Self {
+            ends: (1..=accounts)
+                .map(|account| end(account, accounts))
+                .collect(),
+            far: BTreeMap::new(),
+            next: 1,
+            faults: Vec::new(),
+        }
+    }
+
+    fn link(&mut self, a: usize, b: usize) {
+        let (at_a, at_b) = (self.next, self.next + 1);
+        self.next += 2;
+        self.far.insert((a, at_a), (b, at_b));
+        self.far.insert((b, at_b), (a, at_a));
+        let account = |at: usize| u8::try_from(at + 1).unwrap_or(0);
+        if let Some(end) = self.ends.get_mut(a) {
+            end.linked(at_a, &key(account(b)));
+        }
+        if let Some(end) = self.ends.get_mut(b) {
+            end.linked(at_b, &key(account(a)));
+        }
+    }
+
+    /// Carries every message any end sends, as bytes, until none sends more.
+    fn pump(&mut self) {
+        loop {
+            let mut moved = false;
+            for near in 0..self.ends.len() {
+                let Some(at) = self.ends.get_mut(near) else {
+                    continue;
+                };
+                let effects: Vec<Out> = at.effects().collect();
+                let mut sends = Vec::new();
+                for effect in effects {
+                    match effect {
+                        Out::Send { link, message } => sends.push((link, at.encode(&message))),
+                        Out::Fault { link } => self.faults.push((near, link)),
+                        Out::Fence | Out::Dial { .. } | Out::Refuse { .. } | Out::Leased { .. } => {
+                        }
+                    }
+                }
+                for (link, bytes) in sends {
+                    moved = true;
+                    if let Some((far, at)) = self.far.get(&(near, link)).copied()
+                        && let Some(end) = self.ends.get_mut(far)
+                    {
+                        end.bytes(at, &bytes, &All);
+                    }
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+    }
+
+    /// Sends `bytes` to `to` as if over its link from `from`.
+    fn inject(&mut self, from: usize, to: usize, bytes: &[u8]) {
+        let link = self
+            .far
+            .iter()
+            .find(|((near, _), (far, _))| *near == from && *far == to)
+            .map(|(_, (_, at))| *at);
+        if let (Some(link), Some(end)) = (link, self.ends.get_mut(to)) {
+            end.bytes(link, bytes, &All);
+        }
+    }
+
+    fn holds(&self, at: usize, by: Author) -> u32 {
+        self.ends.get(at).map_or(0, |end| {
+            end.room()
+                .vector()
+                .into_iter()
+                .find(|(author, _)| *author == by)
+                .map_or(0, |(_, turn)| turn)
+        })
+    }
+
+    fn shows(&self, at: usize, row: &str, field: &str) -> bool {
+        self.ends
+            .get(at)
+            .and_then(|end| end.render("notes", row, field))
+            .is_some_and(|rendered| rendered.standing.is_some())
+    }
+}
+
+fn failed(said: &str) -> StorageError {
+    StorageError::Invariant(said.to_owned())
+}
+
+fn open(dir: &Path) -> Result<EmbeddedStore, StorageError> {
+    std::fs::create_dir_all(dir).map_err(|error| failed(&error.to_string()))?;
+    let path = dir.join("store").to_string_lossy().into_owned();
+    let inputs = Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&storage::StoreSchema {
+        hash: "0".repeat(64),
+        tables: Vec::new(),
+    })?;
+    Ok(store)
+}
+
+fn exchange() -> Result<String, String> {
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[named("n1", "title")], &mut sign(1), &All);
+    }
+    world.pump();
+    let held = world.holds(1, author(1));
+    if held != 1 || !world.shows(1, "n1", "title") || !world.faults.is_empty() {
+        return Err(format!(
+            "account 2 holds account 1 through turn {held}, shows the write {}, faults {:?}",
+            world.shows(1, "n1", "title"),
+            world.faults
+        ));
+    }
+    let bytes = world.ends.get(1).map_or(0, |end| end.counts.bytes_in);
+    Ok(format!(
+        "account 1's signed frame placed at account 2 from {bytes} B of wire"
+    ))
+}
+
+fn forged() -> Result<String, String> {
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(2, 1);
+    world.pump();
+    // Account 3 signs a frame as account 1's author: its own key, not the one the logs give it.
+    let mut liar = end(1, 3);
+    let frame = liar.frame(&[named("n1", "title")], &mut sign(3), &All);
+    let message = Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(frame.writes),
+    };
+    let bytes = liar.encode(&message);
+    world.inject(2, 1, &bytes);
+    world.pump();
+    let forged_signature = world.ends.get(1).map_or(0, |end| end.counts.forged);
+    if forged_signature != 1 || world.holds(1, author(1)) != 0 || world.faults.len() != 1 {
+        return Err(format!(
+            "a frame signed by another member's key: {forged_signature} forged, account 1 held through {}, {} fault(s)",
+            world.holds(1, author(1)),
+            world.faults.len()
+        ));
+    }
+    // Account 1's own frame, its body altered after signing.
+    let mut honest = end(1, 3);
+    let frame = honest.frame(&[named("n2", "title")], &mut sign(1), &All);
+    let message = Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(frame.writes),
+    };
+    let mut bytes = honest.encode(&message);
+    // The row's name in the body, `n2`, becomes `n3`: the header still names the signed body.
+    if let Some(at) = bytes.windows(2).rposition(|pair| pair == b"n2")
+        && let Some(byte) = bytes.get_mut(at + 1)
+    {
+        *byte = b'3';
+    }
+    world.inject(0, 1, &bytes);
+    world.pump();
+    let forged_body = world.ends.get(1).map_or(0, |end| end.counts.forged);
+    if forged_body != 2 || world.shows(1, "n2", "title") || world.shows(1, "n3", "title") {
+        return Err(format!(
+            "a body altered after signing: {} forged in all, its write shown {}",
+            forged_body,
+            world.shows(1, "n2", "title")
+        ));
+    }
+    Ok("a frame signed by another key and a body altered after signing each faulted their link, placing nothing".to_owned())
+}
+
+fn restart(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-restart");
+    std::fs::remove_dir_all(&home).ok();
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let before = {
+        let (a, b) = world.ends.split_at_mut(1);
+        let (Some(a), Some(b)) = (a.first_mut(), b.first_mut()) else {
+            return Err("two ends".to_owned());
+        };
+        a.frame(&[named("n1", "title")], &mut sign(1), &All);
+        b.frame(&[named("n2", "title")], &mut sign(2), &All);
+        b.frame(&[named("n3", "title")], &mut sign(2), &All);
+        world.pump();
+        let Some(b) = world.ends.get_mut(1) else {
+            return Err("account 2".to_owned());
+        };
+        b.persist(&store).map_err(|error| error.to_string())?;
+        b.room().vector()
+    };
+    drop(store);
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut reopened = end(2, 2);
+    let taken = reopened
+        .restore(&store)
+        .map_err(|error| error.to_string())?;
+    let after = reopened.room().vector();
+    let shown = reopened
+        .render("notes", "n1", "title")
+        .is_some_and(|shown| shown.standing.is_some());
+    let next = reopened.frame(&[named("n4", "title")], &mut sign(2), &All);
+    if after != before || next.header.turn != 2 || !shown {
+        return Err(format!(
+            "reopened: {taken} frame(s) taken again, vector {after:?} against {before:?}, the next own turn {}",
+            next.header.turn
+        ));
+    }
+    Ok(format!(
+        "{taken} frame(s) kept and taken again in order; the next own frame takes turn 2"
+    ))
+}
+
+fn removed() -> Result<String, String> {
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[named("n1", "title")], &mut sign(1), &All);
+    }
+    world.pump();
+    if !world.shows(1, "n1", "title") {
+        return Err("account 1's frame never placed".to_owned());
+    }
+    let ordered = world
+        .ends
+        .get_mut(1)
+        .is_some_and(|end| end.removed_root(&root(1)));
+    if !ordered || world.shows(1, "n1", "title") {
+        return Err(format!(
+            "after the ordered Remove of account 1's root (seated {ordered}) its undecided write still shows"
+        ));
+    }
+    Ok("the ordered Remove decided the removed account's undecided frame".to_owned())
+}
+
+fn deleted() -> Result<String, String> {
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(1, 2);
+    world.pump();
+    let held = |world: &World| world.ends.get(1).map_or(0, |end| end.removals().len());
+    // Account 2 forges a delete of account 3 in account 1's name: signed by its own key.
+    let statement = remote::link::room::Deletion::statement(NAME, &root(3), 0, author(1));
+    let forged = remote::link::room::Deletion {
+        root: root(3),
+        at: 0,
+        remover: author(1),
+        signature: sign(2)(&statement),
+    };
+    let forged_held = world.ends.get_mut(1).is_some_and(|end| end.delete(&forged));
+    // A delete of a root the logs do not seat, signed honestly.
+    let statement = remote::link::room::Deletion::statement(NAME, &[9; 32], 0, author(1));
+    let stranger = remote::link::room::Deletion {
+        root: [9; 32],
+        at: 0,
+        remover: author(1),
+        signature: sign(1)(&statement),
+    };
+    let stranger_held = world
+        .ends
+        .get_mut(1)
+        .is_some_and(|end| end.delete(&stranger));
+    if forged_held || stranger_held || held(&world) != 0 {
+        return Err(format!(
+            "a delete signed by another key held {forged_held}, one of an unseated root held {stranger_held}, {} held",
+            held(&world)
+        ));
+    }
+    // Account 1's own delete of account 3, signed by its key, reaches account 2 as bytes.
+    if let Some(end) = world.ends.get_mut(0) {
+        end.deleted(&root(3), 0, &mut sign(1));
+    }
+    world.pump();
+    // A second delete of account 3, by account 2, is the same account's: not held again.
+    if let Some(end) = world.ends.get_mut(1) {
+        end.deleted(&root(3), 0, &mut sign(2));
+    }
+    world.pump();
+    if let Some(end) = world.ends.get_mut(1) {
+        end.frame(&[named("n5", "title")], &mut sign(2), &All);
+    }
+    world.pump();
+    let to_removed = world.holds(2, author(2));
+    if held(&world) != 1 || to_removed != 0 {
+        return Err(format!(
+            "after account 1's signed delete: {} delete(s) held at account 2, account 3 holds account 2 through turn {to_removed}",
+            held(&world)
+        ));
+    }
+    Ok("only the remover's signed delete of a seated account withheld it; one delete an account held".to_owned())
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("device-harness").join("rooms"),
+        std::path::PathBuf::from,
+    );
+    let rows: Vec<(&str, Result<String, String>)> = match args.first().map(String::as_str) {
+        Some("exchange") => vec![("exchange", exchange())],
+        Some("forged") => vec![("forged", forged())],
+        Some("restart") => vec![("restart", restart(&dir))],
+        Some("removed") => vec![("removed", removed())],
+        Some("deleted") => vec![("deleted", deleted())],
+        Some("all") => vec![
+            ("exchange", exchange()),
+            ("forged", forged()),
+            ("restart", restart(&dir)),
+            ("removed", removed()),
+            ("deleted", deleted()),
+        ],
+        _ => {
+            eprintln!(
+                "usage: bench-peer rooms exchange | forged | restart [dir] | removed | deleted | all [dir]"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut green = true;
+    for (name, outcome) in rows {
+        match outcome {
+            Ok(said) => println!("rooms {name}: held, {said}"),
+            Err(why) => {
+                println!("rooms {name}: RED {why}");
+                green = false;
+            }
+        }
+    }
+    if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

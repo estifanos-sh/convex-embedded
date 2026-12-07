@@ -28,6 +28,7 @@ pub(crate) mod remote;
 pub(crate) mod replicas;
 pub(crate) mod results;
 pub(crate) mod revisions;
+pub(crate) mod rooms;
 pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod session;

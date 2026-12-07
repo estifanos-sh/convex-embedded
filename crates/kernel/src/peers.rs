@@ -135,14 +135,46 @@ impl Peers {
         self.owed.push(call);
     }
 
-    /// One of the endpoint's link events, for the session's link machine; a link no session
-    /// stands for is closed.
+    /// One of the endpoint's link events: a room stream's for the rooms, the principal stream's
+    /// for the session's link machine. A link to a key no principal member but a room member
+    /// holds is the rooms' alone; any other link no session stands for is closed.
     pub(crate) fn link(
         &mut self,
         store: &EmbeddedStore,
         input: CoreInput<'_>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
+        match &input {
+            CoreInput::Linked { link, key, dialed } => {
+                if let Ok(key) = <[u8; 32]>::try_from(key.as_slice())
+                    && self.rooms.seats(&key)
+                {
+                    self.rooms.linked(*link, key, *dialed);
+                    if !self.wanted.contains_key(&key) {
+                        return Ok(());
+                    }
+                }
+            }
+            CoreInput::Received {
+                link,
+                channel,
+                bytes,
+            } if *channel != 0 => {
+                self.rooms.received(*link, *channel, bytes);
+                return Ok(());
+            }
+            CoreInput::Writable { channel, .. } if *channel != 0 => return Ok(()),
+            CoreInput::Channeled {
+                link,
+                channel,
+                opened,
+            } => {
+                self.rooms.streamed(*link, *channel, *opened);
+                return Ok(());
+            }
+            CoreInput::Unlinked { link, .. } => self.rooms.unlinked(*link),
+            _ => {}
+        }
         let Some(session) = &mut self.session else {
             if let CoreInput::Linked { link, .. } = input {
                 outbox.effect(&CoreEffect::Unlink {
@@ -168,8 +200,10 @@ impl Peers {
                     refusal: Some("identity".to_owned()),
                 }),
             },
-            CoreInput::Received { link, bytes } => session.received(store, link, &bytes, outbox)?,
-            CoreInput::Writable { link } => session.writable(store, link, outbox)?,
+            CoreInput::Received { link, bytes, .. } => {
+                session.received(store, link, &bytes, outbox)?;
+            }
+            CoreInput::Writable { link, .. } => session.writable(store, link, outbox)?,
             CoreInput::Unlinked { link, ended } => {
                 session.unlinked(store, link, &ended, outbox)?;
                 self.redial = true;
@@ -254,6 +288,9 @@ impl Peers {
         outbox: &mut Outbox,
         watches: &mut Watches,
     ) -> Result<(), StorageError> {
+        if let Some(leases) = client.leases() {
+            self.rooms.present(&leases);
+        }
         let Some(session) = &mut self.session else {
             return Ok(());
         };
@@ -441,7 +478,8 @@ impl Peers {
             }
         }
         self.stand(store, slot, runtime, outbox)?;
-        self.seat(store, slot, outbox);
+        self.seat(store, slot, outbox)?;
+        self.rooms.drain(store, outbox)?;
         if let Some(session) = &mut self.session {
             session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint
@@ -470,19 +508,27 @@ impl Peers {
 
     /// docs/spec/sync/peers.yaml, Room: the rooms the verified logs seat the slot's key in, read
     /// again only when the key or a keyring moved.
-    fn seat(&mut self, store: &EmbeddedStore, slot: &Slot, outbox: &Outbox) {
+    fn seat(
+        &mut self,
+        store: &EmbeddedStore,
+        slot: &Slot,
+        outbox: &Outbox,
+    ) -> Result<(), StorageError> {
         let held = slot
             .listed()
             .map(|(_, key, _)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
         let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
         if self.seated == at {
-            return;
+            return Ok(());
         }
         self.seated = at;
         match held {
-            Some((key, secret)) => self.rooms.stand(outbox.sealer.seated(&key), &key, &secret),
-            None => self.rooms.stand(Vec::new(), &[0; 32], &[0; 32]),
+            Some((key, secret)) => {
+                self.rooms
+                    .stand(store, outbox.sealer.seated(&key), &key, &secret)
+            }
+            None => self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]),
         }
     }
 
@@ -545,7 +591,13 @@ impl Peers {
                 .map(str::to_owned),
             members,
             strangers,
-            routes: self.session.as_ref().map_or_default(Session::routes),
+            routes: self
+                .session
+                .as_ref()
+                .map_or_default(Session::routes)
+                .into_iter()
+                .chain(self.rooms.routes())
+                .collect(),
             frames: self.session.as_ref().map(Session::frames),
             removals: self.rooms.removals(),
         })

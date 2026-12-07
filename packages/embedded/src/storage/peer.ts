@@ -7,7 +7,9 @@ import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/pee
 /** The addon's endpoint, open under the device key of the store it was opened over. */
 export interface NativeEndpoint {
   dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void;
-  send(link: number, bytes: Uint8Array): void;
+  send(link: number, channel: number, bytes: Uint8Array): void;
+  /** Opens a room's stream on `link`, reported `channeled`. */
+  channel(link: number): void;
   closeLink(link: number): void;
   refuse(link: number, reason: string): void;
   browse(add: Uint8Array, drop: Uint8Array): void;
@@ -80,6 +82,7 @@ function decodeHeard(value: unknown): CoreInput | undefined {
   const heard = record(value);
   const key = bytes(heard?.key);
   const link = count(heard?.link);
+  const channel = count(heard?.channel);
   switch (heard?.kind) {
     case "browsed":
       return { kind: "browsed" };
@@ -99,12 +102,23 @@ function decodeHeard(value: unknown): CoreInput | undefined {
         : { kind: "linked", link, key, dialed: heard.dialed };
     case "received": {
       const received = bytes(heard.bytes);
-      return link === undefined || received === undefined
+      return link === undefined || channel === undefined || received === undefined
         ? undefined
-        : { kind: "received", link, bytes: received };
+        : { kind: "received", link, channel, bytes: received };
     }
     case "writable":
-      return link === undefined ? undefined : { kind: "writable", link };
+      return link === undefined || channel === undefined
+        ? undefined
+        : { kind: "writable", link, channel };
+    case "channeled":
+      return link === undefined || typeof heard.opened !== "boolean"
+        ? undefined
+        : {
+            kind: "channeled",
+            link,
+            opened: heard.opened,
+            ...(channel === undefined ? {} : { channel }),
+          };
     case "ended":
       return link === undefined || typeof heard.ended !== "string"
         ? undefined
@@ -161,8 +175,14 @@ export class Peer {
     else this.inputs.give({ kind: "dialed", key });
   }
 
-  transmit(link: number, bytes: Uint8Array): void {
-    if (this.state.kind === "open") this.state.endpoint.send(link, bytes);
+  transmit(link: number, channel: number, bytes: Uint8Array): void {
+    if (this.state.kind === "open") this.state.endpoint.send(link, channel, bytes);
+  }
+
+  /** Opens a room's stream on `link`; a closed endpoint opens none. */
+  channel(link: number): void {
+    if (this.state.kind === "open") this.state.endpoint.channel(link);
+    else this.inputs.give({ kind: "channeled", link, opened: true });
   }
 
   unlink(link: number, refusal: string | undefined): void {

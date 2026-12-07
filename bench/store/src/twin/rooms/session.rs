@@ -22,20 +22,21 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use remote::link::room::{Author, Cells, Device, Lease, Member, Message, Out, Stream};
+use remote::link::room::{Author, Cells, Device, Lease, Member, Message, Named, Out, Stream};
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
 use sequence::room::Era;
 use storage::push::{FieldRow, Image, Push, Runtime};
-use storage::room::{Effect, Frame, Write};
+use storage::room::{Effect, Write};
 use value::{Digest, Object, Value};
 
 const ROOM: [u8; 32] = [7; 32];
+const NAME: &str = "s1";
 
 struct All;
 
 impl Lease for All {
-    fn covers(&self, _: u32, _: &Frame) -> bool {
+    fn covers(&self, _: u32, _: &[Named]) -> bool {
         true
     }
 }
@@ -44,13 +45,14 @@ impl Lease for All {
 struct Only(u32);
 
 impl Lease for Only {
-    fn covers(&self, account: u32, _: &Frame) -> bool {
+    fn covers(&self, account: u32, _: &[Named]) -> bool {
         account == self.0
     }
 }
 
-const fn key(account: u8) -> [u8; 32] {
-    [account; 32]
+/// The device key of `account`'s one device, whose seed signs its deletes.
+fn key(account: u8) -> [u8; 32] {
+    seal::Seed::take(vec![account; 32]).map_or([account; 32], |seed| seed.key())
 }
 
 const fn author(account: u8) -> Author {
@@ -95,6 +97,7 @@ impl World {
         let ends: Vec<Stream> = (1..=accounts)
             .map(|account| {
                 Stream::new(
+                    NAME,
                     ROOM,
                     key(account),
                     author(account),
@@ -141,9 +144,9 @@ impl World {
         for effect in out {
             match effect {
                 Out::Send { link, message } => {
-                    let held = matches!(message, Message::Frame { .. } | Message::Heads { .. });
+                    let held = matches!(*message, Message::Frame { .. } | Message::Heads { .. });
                     if !(held && self.mute.contains(&from)) {
-                        self.flight.push_back((from, link, message));
+                        self.flight.push_back((from, link, *message));
                     }
                 }
                 Out::Dial { key } => {
@@ -151,7 +154,7 @@ impl World {
                         dials.push(key);
                     }
                 }
-                Out::Fence | Out::Refuse { .. } => {}
+                Out::Fence | Out::Refuse { .. } | Out::Fault { .. } | Out::Leased { .. } => {}
             }
         }
     }
@@ -171,7 +174,7 @@ impl World {
         let Some((to, at)) = self.links.get(&(from, link)).copied() else {
             return true;
         };
-        if let Message::Frame { header, writes } = &message
+        if let Message::Frame { header, writes, .. } = &message
             && let Some(got) = self.got.get_mut(to)
         {
             got.push((header.author, writes.is_some()));
@@ -210,7 +213,7 @@ impl World {
                     digest[1] = u8::try_from(header.turn).unwrap_or(0);
                     digest[2] = turn;
                     digest[3] = 0xaa;
-                    digest
+                    (digest, [0; 64])
                 },
                 lease,
             );
@@ -232,7 +235,12 @@ fn withheld() -> Result<String, String> {
     world.link(0, 2);
     world.pump(&All);
     if let Some(end) = world.ends.get_mut(0) {
-        end.delete([9; 32], 3);
+        let signer = seal::Seed::take(vec![1; 32]);
+        end.deleted(&[103; 32], 0, &mut |digest| {
+            signer
+                .as_ref()
+                .map_or([0; 64], |signer| signer.roomed(digest))
+        });
     }
     world.pump(&All);
     world.write(0, 1, &All);
@@ -280,8 +288,9 @@ fn around() -> Result<String, String> {
         world.collect(2);
         let dials = world.dials.get_mut(2).map_or_default(std::mem::take);
         for dialed in dials {
-            let far = usize::from(dialed[0]).saturating_sub(1);
-            world.link(2, far);
+            if let Some(far) = (1..=4u8).position(|account| key(account) == dialed) {
+                world.link(2, far);
+            }
         }
         world.pump(&All);
     }
@@ -357,7 +366,12 @@ fn silenced() -> Result<String, String> {
     world.step(&All);
     world.step(&All);
     if let Some(end) = world.ends.get_mut(0) {
-        end.delete([9; 32], 3);
+        let signer = seal::Seed::take(vec![1; 32]);
+        end.deleted(&[103; 32], 0, &mut |digest| {
+            signer
+                .as_ref()
+                .map_or([0; 64], |signer| signer.roomed(digest))
+        });
     }
     world.collect(0);
     world.pump(&All);
@@ -414,9 +428,9 @@ fn relayed() -> Result<String, String> {
 
 fn reseated() -> Result<String, String> {
     let members = members(2);
-    let mut stream = Stream::new(ROOM, key(1), author(1), &[1; 32], &members);
+    let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
     let write = |stream: &mut Stream, digest: u8| {
-        stream.write(Vec::new(), [0; 32], &mut |_| [digest; 32], &All)
+        stream.write(Vec::new(), [0; 32], &mut |_| ([digest; 32], [0; 64]), &All)
     };
     let first = write(&mut stream, 1);
     let renamed = Author {

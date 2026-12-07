@@ -204,7 +204,7 @@ class Device {
     switch (heard.kind) {
       case "received":
         this.frames += 1;
-        if (this.echo) this.endpoint?.send(heard.link, heard.bytes);
+        if (this.echo) this.endpoint?.send(heard.link, heard.channel, heard.bytes);
         return;
       case "opened":
         postMessage({ ...heard, key: Hex.encode(heard.key) });

@@ -1199,6 +1199,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
         Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
+        Table::Rooms => keys.rooms_keep(ROW, 0, &[vec![1, 2, 3]]),
         Table::SessionRows => {
             keys.session_row_wait_write(IDENTITY, 3, (TABLE, ROW), crate::Turn::new(1, 41))?;
         }

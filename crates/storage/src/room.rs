@@ -38,10 +38,12 @@ pub struct Write {
     pub effect: Effect,
 }
 
-/// A room frame as an end takes it: its signed header and its writes.
+/// A room frame as an end takes it: its signed header, its author's device key's signature of the
+/// header's digest, and its writes.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub header: Header,
+    pub signature: [u8; 64],
     pub writes: Vec<Write>,
 }
 
@@ -94,6 +96,7 @@ const FLOORED: usize = 8;
 
 struct Held {
     header: Header,
+    signature: [u8; 64],
     writes: Vec<Write>,
     depth: u64,
 }
@@ -172,6 +175,9 @@ impl Tops {
             .or_else(|| self.second.filter(|second| second.author != me))
     }
 }
+
+/// What signs this end's own header: its digest, and the device key's signature of it.
+pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 
 /// docs/spec/sync/peers.yaml, Room: one room at this end.
 pub struct Room {
@@ -258,13 +264,14 @@ impl Room {
 
     /// This end's own write, built in the commit of its write: its author's next turn, anchored
     /// at the log it holds, naming its previous frame and the deepest of its era it knows
-    /// (docs/spec/sync/peers.yaml, Ranked). `sign` gives the signed header's digest.
+    /// (docs/spec/sync/peers.yaml, Ranked). `sign` gives the header's digest and the device key's
+    /// signature of it.
     pub fn write(
         &mut self,
         writes: Vec<Write>,
         body: [u8; 32],
         deletes: Vec<[u8; 32]>,
-        sign: &mut dyn FnMut(&Header) -> [u8; 32],
+        sign: &mut Sign<'_>,
     ) -> Frame {
         let (log, era) = self.head();
         let mut references: Vec<Reference> = self.prev.into_iter().collect();
@@ -280,10 +287,15 @@ impl Room {
             references,
             digest: [0; 32],
         };
-        header.digest = sign(&header);
+        let (digest, signature) = sign(&header);
+        header.digest = digest;
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
-        let frame = Frame { header, writes };
+        let frame = Frame {
+            header,
+            signature,
+            writes,
+        };
         self.take(&frame);
         frame
     }
@@ -312,6 +324,13 @@ impl Room {
             }
             self.convict(header.author, header.turn);
             return Taken::Convicted;
+        }
+        if header.author == self.me && header.turn >= self.turn {
+            // A frame of this end's own the store kept, taken again as the store reopens: its
+            // turns resume past it, and it went before (docs/spec/storage/durability.md, Marker).
+            self.turn = header.turn.saturating_add(1);
+            self.prev = Some(header.reference());
+            self.fenced = self.turn;
         }
         let entry = self.entry(header);
         if let Some((log, era)) = entry {
@@ -389,6 +408,7 @@ impl Room {
             key,
             Held {
                 header: header.clone(),
+                signature: frame.signature,
                 writes,
                 depth: header.depth(),
             },
@@ -572,6 +592,20 @@ impl Room {
                 count(UNPLACED, 1);
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: two headers `author` signed at `turn`, which another end
+    /// held and this one may not: the chain is cut from that turn on.
+    pub fn prove(&mut self, author: Author, turn: u32) {
+        self.convict(author, turn);
+    }
+
+    /// The signed header this end holds of `author` at `turn`.
+    #[must_use]
+    pub fn header(&self, author: Author, turn: u32) -> Option<(&Header, &[u8; 64])> {
+        self.frames
+            .get(&(author, turn))
+            .map(|held| (&held.header, &held.signature))
     }
 
     /// docs/spec/sync/peers.yaml, Forked: the author's chain is cut from the least proof's turn
@@ -853,6 +887,7 @@ impl Room {
             .filter(|(_, held)| self.relays(&held.header))
             .map(|(_, held)| Frame {
                 header: held.header.clone(),
+                signature: held.signature,
                 writes: held.writes.clone(),
             })
             .collect()

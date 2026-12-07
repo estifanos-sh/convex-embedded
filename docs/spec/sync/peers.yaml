@@ -1127,9 +1127,9 @@ Room:
     Trusted, Added, Invited), so whatever the directory answers, a room holds a device the
     deployment holds the key of only beside an insider's act, in every copy of its log
     (`lean/Embedded/RoomPin.lean`, `insider_floor`, `no_deployment_member`). A frame carries every
-    membership delete of the audience its author holds that its anchor's log does not order, the
-    remover's own whole and every later carrier's as the delete's 32-byte digest alone; a relayer
-    streams a delete before the first frame carrying it to an end (named before namer, Link), and an
+    membership delete of the audience its author holds that its anchor's log does not order, as the
+    signed delete's 32-byte digest, the remover's own and every later carrier's alike; a relayer
+    streams the signed delete before the first frame carrying it to an end (named before namer, Link), and an
     end crosses no frame to an account a delete it holds removed, so a removed member receives
     nothing written after its removal reached the writer, and an end that took any frame carrying a
     delete carries it in every frame it writes after (`lean/Embedded/RoomRemove.lean`,
@@ -1146,7 +1146,19 @@ Room:
     one gate (Gated); an end opens or accepts a room's stream only to a key the room's members name,
     refusing any other `identity` where the core takes the link once its handshake proved the key,
     so it names a room only to a member, who holds its log, and no exchange to find shared rooms is
-    needed. A room's author is `(account place, device place)`: the place in the audience log of the
+    needed. The link's dialer opens a stream for each room whose members name the far key and
+    writes the room's id on it first; the acceptor takes a stream naming a room it holds, leaves
+    one naming another unread, and refuses the link `limit` for a name past Convex's longest id; a
+    link whose key a room's members name and no principal member holds is the rooms' alone, the
+    principal session never taking it. A membership delete travels in its signed form: the removed
+    account's root, the audience log's length when its remover's own run deleted the row, and the
+    remover's room author, signed by the remover's device key under `sync/room-frame` over the
+    room's id and an empty part no header is; an end holds a delete only where its remover is a
+    device the room's logs seat, its signature that device's, and its account one the logs seat
+    that no delete it holds already removes, so no member makes an end withhold an account by its
+    word alone and the deletes an end holds number at most the log's member accounts; the 32-byte
+    digest frames carry is that statement's. An ordered `Remove` the logs hold names the removed
+    account's root, which an end maps to the account place the logs seated it at. A room's author is `(account place, device place)`: the place in the audience log of the
     last entry at or before the frame's anchor that made the account a member, and the place in its
     account log of the device's `Add`, the anchor being the audience log's length the frame's author
     held when it signed, on the newest root of the room it adopted (sync/keys.yaml, Succeeded),
@@ -1481,7 +1493,9 @@ Projected:
     last answer is the disclosure. With each answer to a member's device the replicated wrapper, its
     proxies extended to plain fields and page arrays (fields/disclosure.yaml, Accessors), signs a
     lease (Ed25519, under a key derived from Capability's secret by `sync/room-lease`, its bytes
-    `packages/embedded/src/server/lease.ts`'s `Lease`): the reads outside its streams as
+    `packages/embedded/src/server/lease.ts`'s `Lease`; a device verifies a member's lease under
+    the key it names and holds it only where that key is the one its own answers' leases name,
+    the deployment's): the reads outside its streams as
     `(table, id, version)`; each stream as `(table, index, range, filter)`, untouched where the
     handler made no `get` and no `ownKeys` on its array or rows before returning, a `take(n)` or
     `first()` stream never; the rows it returned whole with the fields it read, each field it
@@ -1689,7 +1703,9 @@ Observed:
     endpoint, its relay's state and its counts, each wanted member with its book's addresses counted
     by family and never listed, its link and that link's state, the links to no member, each
     author's route, with `held`, the turn this end holds of the author, `heard`, the greatest turn
-    a head or `hello` named, and `via`, the link it takes the author from (Fingers), the link
+    a head or `hello` named, and `via`, the link it takes the author from (Fingers), a room
+    author's also naming its `room`, the audience row's id, and its `member`, the account and
+    device places of its author (Room), the link
     machine's counts, `deepest`, each room's unheld reference of greatest depth this end holds with
     the account and device it blames, the reference's author where an answer carried it as a source
     and its carrier otherwise (Checked),

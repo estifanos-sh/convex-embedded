@@ -11,8 +11,11 @@
 //! opened itself, a browser worker's, one binary message a relay frame. A browser has no UDP, so
 //! its links are relayed only.
 //!
-//! A link is one connection and one bidirectional stream, a reliable ordered stream of bytes; the
-//! dialer writes first, since a QUIC stream reaches its peer with its first bytes.
+//! A link is one connection and its bidirectional streams, each a reliable ordered stream of
+//! bytes: the principal stream, numbered 0, which the dialer opens and writes first, since a QUIC
+//! stream reaches its peer with its first bytes, and one for each room both ends hold
+//! (docs/spec/sync/peers.yaml, Room), which either end opens on its core's word and writes at
+//! once, numbered by its QUIC stream id, never 0.
 //!
 //! What iroh runs on clocks runs here on events (`docs/spec/principles.yaml`, Events):
 //!
@@ -360,10 +363,16 @@ impl Down {
 pub enum Event {
     /// A link's handshake completed and its peer's key is proven.
     Opened { link: Link, peer: Key, dialed: bool },
-    /// Bytes of a link's stream, in order, borrowed from the datagram they arrived in.
-    Received { link: Link, bytes: Bytes },
-    /// A link's stream takes bytes again after refusing some.
-    Writable { link: Link },
+    /// Bytes of one of a link's streams, in order, borrowed from the datagram they arrived in.
+    Received {
+        link: Link,
+        stream: u32,
+        bytes: Bytes,
+    },
+    /// One of a link's streams takes bytes again after refusing some.
+    Writable { link: Link, stream: u32 },
+    /// The peer opened another stream on the link, its first bytes the next `Received` of it.
+    Streamed { link: Link, stream: u32 },
     /// A link ended; its slot is free.
     Ended { link: Link, ended: Ended },
 }
@@ -452,6 +461,8 @@ enum Role {
         /// discards.
         early: bool,
         relay_path: Option<PathId>,
+        /// The link's other streams, each with whether it refused bytes since it last took all.
+        rooms: BTreeMap<StreamId, bool>,
     },
     #[cfg_attr(
         not(feature = "stream"),
@@ -599,6 +610,12 @@ fn connected(
         (true, false, _) => Connected::Proven,
     };
     (connected, Some(proven))
+}
+
+/// A room stream's number: its QUIC stream id, which is never the principal stream's 0, for the
+/// dialer's first stream is the principal one.
+fn numbered(id: StreamId) -> u32 {
+    u32::try_from(u64::from(id)).unwrap_or(u32::MAX)
 }
 
 /// iroh 1.6.0's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
@@ -866,6 +883,7 @@ impl Endpoint {
                 blocked: false,
                 early: false,
                 relay_path,
+                rooms: BTreeMap::new(),
             },
         );
         if let Some(index) = index {
@@ -919,18 +937,19 @@ impl Endpoint {
         }
     }
 
-    /// Writes as much of `bytes` to `link`'s stream as its flow control takes, copied once into the
-    /// stream's send buffer; the rest waits for its `Writable`.
-    pub fn send(&mut self, link: Link, bytes: &[u8]) -> usize {
+    /// Writes as much of `bytes` to `link`'s stream `stream` as its flow control takes, copied once
+    /// into the stream's send buffer; the rest waits for its `Writable`.
+    pub fn send(&mut self, link: Link, stream: u32, bytes: &[u8]) -> usize {
         self.touch(link.0);
         let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
             return 0;
         };
         let Role::Peer {
-            stream,
+            stream: principal,
             blocked,
             state,
             early,
+            rooms,
             ..
         } = &mut slot.role
         else {
@@ -946,7 +965,17 @@ impl Endpoint {
             | State::Orphan => false,
             State::Ended | State::Dropped => return 0,
         };
-        let Some(id) = *stream else {
+        if stream != 0 {
+            let Some((id, refused)) = rooms.iter_mut().find(|(id, _)| numbered(**id) == stream)
+            else {
+                return 0;
+            };
+            let written = slot.conn.send_stream(*id).write(bytes).unwrap_or(0);
+            self.counts.copied_send += written as u64;
+            *refused |= written < bytes.len();
+            return written;
+        }
+        let Some(id) = *principal else {
             *blocked = true;
             return 0;
         };
@@ -957,6 +986,26 @@ impl Endpoint {
             *blocked = true;
         }
         written
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: another stream on the open link `link`, for a room both
+    /// ends hold, its number; none where the link is not open or the peer's limit takes no more.
+    pub fn open(&mut self, link: Link) -> Option<u32> {
+        self.touch(link.0);
+        let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
+            return None;
+        };
+        let Role::Peer {
+            state: State::Opened(_) | State::Linked | State::Greeted,
+            rooms,
+            ..
+        } = &mut slot.role
+        else {
+            return None;
+        };
+        let id = slot.conn.streams().open(Dir::Bi)?;
+        rooms.insert(id, false);
+        Some(numbered(id))
     }
 
     /// The connections an input touched that no drive has run on since, which a host that goes
@@ -1035,6 +1084,7 @@ impl Endpoint {
                                 blocked: false,
                                 early: false,
                                 relay_path,
+                                rooms: BTreeMap::new(),
                             },
                         ))
                     }
@@ -1404,14 +1454,30 @@ impl Endpoint {
                 let (connected, proven) = connected(&slot.conn, &self.full, peer, stream, early);
                 self.live(now, link, slot, peer::Event::Connected(connected), proven);
             }
-            Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) if stream.is_none() => {
-                let accepted = slot.conn.streams().accept(Dir::Bi);
-                self.streamed(link, slot, accepted);
+            Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
+                if stream.is_none() {
+                    let accepted = slot.conn.streams().accept(Dir::Bi);
+                    self.streamed(link, slot, accepted);
+                }
+                if stream.is_some() || !dialer {
+                    self.accepted(link, slot);
+                }
             }
             Quic::Stream(StreamEvent::Available { dir: Dir::Bi }) if dialer && stream.is_none() => {
                 let opened = slot.conn.streams().open(Dir::Bi);
                 if opened.is_some() {
                     self.streamed(link, slot, opened);
+                }
+            }
+            Quic::Stream(StreamEvent::Writable { id }) if Some(id) != stream => {
+                if let Role::Peer { rooms, .. } = &mut slot.role
+                    && let Some(refused) = rooms.get_mut(&id)
+                    && std::mem::take(refused)
+                {
+                    self.events.push(Event::Writable {
+                        link,
+                        stream: numbered(id),
+                    });
                 }
             }
             Quic::Stream(StreamEvent::Writable { .. }) => self.streamed(link, slot, stream),
@@ -1449,6 +1515,20 @@ impl Endpoint {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Room: the streams the peer opened past the principal one, each
+    /// taken as a room's, given as `Streamed` before its bytes.
+    fn accepted(&mut self, link: Link, slot: &mut Slot) {
+        while let Some(id) = slot.conn.streams().accept(Dir::Bi) {
+            if let Role::Peer { rooms, .. } = &mut slot.role {
+                rooms.insert(id, false);
+            }
+            self.events.push(Event::Streamed {
+                link,
+                stream: numbered(id),
+            });
+        }
+    }
+
     /// A link's stream is `stream` now; a link that refused bytes takes them again.
     fn streamed(&mut self, link: Link, slot: &mut Slot, now: Option<StreamId>) {
         if let Role::Peer {
@@ -1457,7 +1537,7 @@ impl Endpoint {
         {
             *stream = now;
             if std::mem::take(blocked) {
-                self.events.push(Event::Writable { link });
+                self.events.push(Event::Writable { link, stream: 0 });
             }
         }
     }
@@ -1544,25 +1624,35 @@ impl Endpoint {
         self.events.push(Event::Opened { link, peer, dialed });
     }
 
-    /// The bytes an open link's stream holds, each chunk a slice of the datagram it came in.
+    /// The bytes an open link's streams hold, each chunk a slice of the datagram it came in: the
+    /// principal stream's as stream 0, each room stream's by its number.
     fn read(&mut self, link: Link, slot: &mut Slot) {
         let Role::Peer {
-            stream: Some(id),
+            stream: principal,
             state: State::Opened(_),
+            rooms,
             ..
-        } = slot.role
+        } = &slot.role
         else {
             return;
         };
-        let mut recv = slot.conn.recv_stream(id);
-        if let Ok(mut chunks) = recv.read(true) {
-            while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
-                self.events.push(Event::Received {
-                    link,
-                    bytes: chunk.bytes,
-                });
+        let streams: Vec<(StreamId, u32)> = principal
+            .iter()
+            .map(|id| (*id, 0))
+            .chain(rooms.keys().map(|id| (*id, numbered(*id))))
+            .collect();
+        for (id, stream) in streams {
+            let mut recv = slot.conn.recv_stream(id);
+            if let Ok(mut chunks) = recv.read(true) {
+                while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
+                    self.events.push(Event::Received {
+                        link,
+                        stream,
+                        bytes: chunk.bytes,
+                    });
+                }
+                chunks.finalize().should_transmit();
             }
-            chunks.finalize().should_transmit();
         }
     }
 

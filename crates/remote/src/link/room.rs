@@ -7,23 +7,78 @@
 //! chose as the author's upstream and hears the author's heads from every other, so a withholder
 //! is passed on evidence (Fingers), and the witness steps through the room's accounts on this end's
 //! own session events. The machine keeps no timer: every move is an input's (Principle 3).
+//!
+//! On the wire (`Stream::encode`, `Stream::bytes`) a message is its length, then its body; a
+//! frame's header travels as the bytes its author signed, its writes by their cells' names, so
+//! each end numbers its cells its own way. A frame is checked at the wire before anything takes
+//! it: its digest is `sync/room-frame` over the room's id, the audience row's, and the header's
+//! bytes, its signature the device key's the room's logs give its author, and its body's digest
+//! `sync/room-body` over the room's id and its named writes (docs/spec/sync/peers.yaml, Room,
+//! Signed); a frame that fails either is forged and refuses its link.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use sequence::room::Author;
 use sequence::room::Header;
 use storage::push::{Image, Push};
-use storage::room::{Effect, Frame, Room, Taken, Write};
-use value::Value;
+use storage::room::{Effect, Frame, Room, Sign, Taken, Write};
+use storage::{EmbeddedStore, StorageError};
+use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
+use super::BOUND;
 use super::fingers::{Head, Heads, Overlay, Route, Routes, Seat, Witness};
+use super::lease::Leased;
 use super::tree::Key;
 
 /// docs/spec/sync/peers.yaml, Projected: the deployment's last answer to a member, as the lease it
-/// signed: whether every write of `frame`'s body is an edit the member's query would show as that
-/// answer with the body applied.
+/// signed: whether every write of a frame's body, by its cell's name, is an edit the member's
+/// query would show as that answer with the body applied.
 pub trait Lease {
-    fn covers(&self, account: u32, frame: &Frame) -> bool;
+    fn covers(&self, account: u32, writes: &[Named]) -> bool;
+}
+
+/// One write of a frame's body by its cell's name, as the wire carries it and every end names it
+/// alike: its table and row, the field (none for the row itself), whether the field is a
+/// collaborative field's own fold unit, and its effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub table: String,
+    pub row: String,
+    pub field: String,
+    pub own: bool,
+    pub effect: Effect,
+}
+
+impl Named {
+    fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.row);
+        out.str(&self.field);
+        out.bool(self.own);
+        match self.effect {
+            Effect::Reset => out.byte(0),
+            Effect::Sum(amount) => {
+                out.byte(1);
+                out.i64(amount);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let (table, row, field, own) = (input.str()?, input.str()?, input.str()?, input.bool()?);
+        let effect = match input.byte()? {
+            0 => Effect::Reset,
+            1 => Effect::Sum(input.i64()?),
+            _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
+        };
+        Ok(Self {
+            table,
+            row,
+            field,
+            own,
+            effect,
+        })
+    }
 }
 
 /// A room member device as the verified logs name it: its key and its room author.
@@ -42,16 +97,63 @@ pub struct Member {
     pub devices: Vec<Device>,
 }
 
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/peers.yaml, Room: a membership delete in its
+/// signed form: the removed account's root, the audience log's length when its remover's own run
+/// deleted the row, and the remover's room author, signed by the remover's device key. Its digest
+/// is what frames carry while no ordered `Remove` replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deletion {
+    pub root: Key,
+    pub at: u32,
+    pub remover: Author,
+    pub signature: [u8; 64],
+}
+
+impl Deletion {
+    /// What the remover signs: `sync/room-frame` over the room's id, an empty part no header is,
+    /// then the delete, so no delete's digest is a frame's.
+    #[must_use]
+    pub fn statement(name: &str, account: &Key, at: u32, remover: Author) -> Digest {
+        let mut hasher = Hasher::new(Domain::ROOM_FRAME);
+        hasher
+            .bytes(name.as_bytes())
+            .bytes(&[])
+            .fixed(account)
+            .fixed(&at.to_le_bytes())
+            .fixed(&remover.account.to_le_bytes())
+            .fixed(&remover.device.to_le_bytes());
+        hasher.finish()
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        out.raw(&self.root);
+        out.u32(self.at);
+        author_encode(out, self.remover);
+        out.raw(&self.signature);
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            root: input.array::<32>()?,
+            at: input.u32()?,
+            remover: author_decode(input)?,
+            signature: input.array::<64>()?,
+        })
+    }
+}
+
 /// What a room stream carries, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// The turn past the greatest this end holds of each author.
     Hello { vector: Vec<(Author, u32)> },
-    /// A membership delete this end holds, by its digest, and the account it removes.
-    Delete { digest: [u8; 32], account: u32 },
-    /// A frame's signed header, with its writes where the far end's lease covers them.
+    /// A membership delete this end holds, in its signed form.
+    Delete { deletion: Deletion },
+    /// A frame's signed header and its signature, with its writes where the far end's lease
+    /// covers them.
     Frame {
         header: Header,
+        signature: [u8; 64],
         writes: Option<Vec<Write>>,
     },
     /// Turns of authors the far end does not take from this end.
@@ -60,6 +162,213 @@ pub enum Message {
     Acked,
     /// Stream `author`'s frames from `from` on: this link is now the author's upstream.
     Take { author: Author, from: u32 },
+    /// docs/spec/sync/peers.yaml, Projected: a lease the deployment signed with an answer to the
+    /// sending member, its bytes as the answer carried them, presented at link open.
+    Lease { lease: Vec<u8> },
+    /// docs/spec/sync/peers.yaml, Forked: two headers one author signed at one turn, each with its
+    /// signature.
+    Proof { proof: Box<Proof> },
+}
+
+/// docs/spec/sync/peers.yaml, Forked: two signed headers of one author at one turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    pub first: (Header, [u8; 64]),
+    pub second: (Header, [u8; 64]),
+}
+
+const HELLO: u64 = 0;
+const DELETE: u64 = 1;
+const FRAME: u64 = 2;
+const HEADS: u64 = 3;
+const ACKED: u64 = 4;
+const TAKE: u64 = 5;
+const LEASE: u64 = 6;
+const PROOF: u64 = 7;
+
+/// A message as the wire carries it, its frames' writes named.
+enum Wired {
+    Message(Message),
+    Frame {
+        header: Header,
+        signature: [u8; 64],
+        writes: Option<Vec<Named>>,
+    },
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undecoded() -> StorageError {
+    StorageError::IncompatibleStore("a kept room frame does not decode".to_owned())
+}
+
+fn author_encode(out: &mut Writer, author: Author) {
+    out.u32(author.account);
+    out.u32(author.device);
+}
+
+fn author_decode(input: &mut Reader<'_>) -> Result<Author, Refusal> {
+    Ok(Author {
+        account: input.u32()?,
+        device: input.u32()?,
+    })
+}
+
+fn header_bytes(header: &Header) -> Vec<u8> {
+    let mut out = Writer::new();
+    header.encode(&mut out);
+    out.finish()
+}
+
+/// docs/spec/sync/peers.yaml, Room: what the author's device key signs of a frame, `sync/room-frame`
+/// over the room's id and the header's bytes.
+#[must_use]
+pub fn digest(room: &str, header: &[u8]) -> Digest {
+    let mut hasher = Hasher::new(Domain::ROOM_FRAME);
+    hasher.bytes(room.as_bytes()).bytes(header);
+    hasher.finish()
+}
+
+/// docs/spec/sync/peers.yaml, Projected: a frame's body digest, `sync/room-body` over the room's id
+/// and its writes by name, which its header carries.
+#[must_use]
+pub fn body(room: &str, writes: &[Named]) -> Digest {
+    let mut hasher = Hasher::new(Domain::ROOM_BODY);
+    hasher.bytes(room.as_bytes()).written(&mut |out| {
+        out.count(writes.len());
+        for write in writes {
+            write.encode(out);
+        }
+    });
+    hasher.finish()
+}
+
+fn signed_encode(out: &mut Writer, (header, signature): &(Header, [u8; 64])) {
+    out.bytes(&header_bytes(header));
+    out.raw(signature);
+}
+
+fn signed_decode(input: &mut Reader<'_>, room: &str) -> Result<(Header, [u8; 64]), Refusal> {
+    let bytes = input.slice()?;
+    let header = Header::decode(bytes, digest(room, bytes))?;
+    Ok((header, input.array::<64>()?))
+}
+
+impl Wired {
+    fn encode(&self) -> Vec<u8> {
+        let mut body = Writer::new();
+        self.body(&mut body);
+        let body = body.finish();
+        let mut out = Writer::with_capacity(body.len() + 10);
+        out.count(body.len());
+        out.raw(&body);
+        out.finish()
+    }
+
+    fn body(&self, out: &mut Writer) {
+        let message = match self {
+            Self::Frame {
+                header,
+                signature,
+                writes,
+            } => {
+                out.u64(FRAME);
+                signed_encode(out, &(header.clone(), *signature));
+                out.option(writes.as_ref(), &mut |out, writes| {
+                    out.count(writes.len());
+                    for write in writes {
+                        write.encode(out);
+                    }
+                });
+                return;
+            }
+            Self::Message(message) => message,
+        };
+        match message {
+            Message::Hello { vector } => {
+                out.u64(HELLO);
+                out.count(vector.len());
+                for (author, turn) in vector {
+                    author_encode(out, *author);
+                    out.u32(*turn);
+                }
+            }
+            Message::Delete { deletion } => {
+                out.u64(DELETE);
+                deletion.encode(out);
+            }
+            Message::Frame { .. } => {}
+            Message::Heads { heads } => {
+                out.u64(HEADS);
+                out.count(heads.len());
+                for head in heads {
+                    out.u64(head.author);
+                    out.u32(head.turn);
+                }
+            }
+            Message::Acked => out.u64(ACKED),
+            Message::Take { author, from } => {
+                out.u64(TAKE);
+                author_encode(out, *author);
+                out.u32(*from);
+            }
+            Message::Lease { lease } => {
+                out.u64(LEASE);
+                out.bytes(lease);
+            }
+            Message::Proof { proof } => {
+                out.u64(PROOF);
+                signed_encode(out, &proof.first);
+                signed_encode(out, &proof.second);
+            }
+        }
+    }
+
+    fn decode(bytes: &[u8], room: &str) -> Result<Self, Refusal> {
+        let mut input = Reader::new(bytes);
+        let wired = match input.tag(PROOF + 1)? {
+            HELLO => Self::Message(Message::Hello {
+                vector: input.list(&mut |input| Ok((author_decode(input)?, input.u32()?)))?,
+            }),
+            DELETE => Self::Message(Message::Delete {
+                deletion: Deletion::decode(&mut input)?,
+            }),
+            FRAME => {
+                let (header, signature) = signed_decode(&mut input, room)?;
+                let writes = input.option(&mut |input| input.list(&mut Named::decode))?;
+                Self::Frame {
+                    header,
+                    signature,
+                    writes,
+                }
+            }
+            HEADS => Self::Message(Message::Heads {
+                heads: input.list(&mut |input| {
+                    Ok(Head {
+                        author: input.u64()?,
+                        turn: input.u32()?,
+                    })
+                })?,
+            }),
+            ACKED => Self::Message(Message::Acked),
+            TAKE => Self::Message(Message::Take {
+                author: author_decode(&mut input)?,
+                from: input.u32()?,
+            }),
+            LEASE => Self::Message(Message::Lease {
+                lease: input.bytes()?,
+            }),
+            _ => Self::Message(Message::Proof {
+                proof: Box::new(Proof {
+                    first: signed_decode(&mut input, room)?,
+                    second: signed_decode(&mut input, room)?,
+                }),
+            }),
+        };
+        input.finish()?;
+        Ok(wired)
+    }
 }
 
 /// What the stream asks of its host.
@@ -67,7 +376,7 @@ pub enum Message {
 pub enum Out {
     Send {
         link: u32,
-        message: Message,
+        message: Box<Message>,
     },
     /// docs/spec/storage/durability.md, Marker: the store syncs its room frames before the bytes
     /// queued after this leave.
@@ -79,6 +388,17 @@ pub enum Out {
     /// The link's key is no member's: closed `identity`.
     Refuse {
         link: u32,
+    },
+    /// docs/spec/sync/peers.yaml, Signed, Bounded: the link sent a frame, proof or lease no key of
+    /// the room signs, bytes that do not decode, or a message past the bound: closed.
+    Fault {
+        link: u32,
+    },
+    /// docs/spec/sync/peers.yaml, Projected: a member's lease its link presented, its signature
+    /// verified under the lease key it names, which the host holds against the deployment's.
+    Leased {
+        account: u32,
+        lease: Box<Leased>,
     },
 }
 
@@ -93,20 +413,40 @@ pub struct Counts {
     pub taken: u64,
     /// Frames the room refused or convicted.
     pub refused: u64,
+    /// Frames, proofs and leases whose signature or body did not verify.
+    pub forged: u64,
+    /// Proofs that convicted an author.
+    pub proofs: u64,
+    /// Bytes the wire carried in and out.
+    pub bytes_in: u64,
+    pub bytes_out: u64,
 }
 
 struct Far {
     author: Author,
     takes: BTreeSet<Author>,
+    /// The link's bytes not yet read as whole messages.
+    buffer: Vec<u8>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
 pub struct Stream {
     room: Room,
+    /// The room's id, its audience row's, which a successor root keeps.
+    name: String,
     me: Author,
     key: Key,
     secret: Key,
     members: BTreeMap<Key, Author>,
+    /// The device key the room's logs give each author.
+    keys: BTreeMap<Author, Key>,
+    cells: Cells,
+    /// This device's leases, presented to each link as it opens.
+    leases: Vec<Vec<u8>>,
+    /// docs/spec/storage/durability.md, Marker: frames taken or written since the store last kept
+    /// them, each its wire form, and the place the next takes in the store.
+    unkept: Vec<Vec<u8>>,
+    kept: u64,
     accounts: BTreeMap<u32, Vec<Key>>,
     roots: BTreeMap<Key, u32>,
     /// The account the witness's step in flight dialed.
@@ -116,8 +456,12 @@ pub struct Stream {
     links: BTreeMap<u32, Far>,
     routes: Routes,
     heads: Heads,
-    /// The membership deletes this end holds that no ordered `Remove` has yet replaced.
-    deletes: BTreeMap<[u8; 32], u32>,
+    /// The membership deletes this end holds that no ordered `Remove` has yet replaced, by digest:
+    /// at most one an account, so never more than the log has members.
+    deletes: BTreeMap<[u8; 32], (u32, Deletion)>,
+    /// Each account root the logs ever seated here, with its account place: an ordered `Remove`
+    /// names the root of an account the logs no longer seat.
+    places: BTreeMap<Key, u32>,
     /// The accounts a delete this end holds or an ordered `Remove` removed.
     withheld: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Observed: the member devices whose frames show each delete held.
@@ -138,25 +482,40 @@ fn unpacked(author: u64) -> Author {
 }
 
 impl Stream {
-    /// The stream of the room `room` at the device `key`, whose author the verified logs make
-    /// `me`, among `members`; `secret` keys the witness's order.
+    /// The stream of the room `name`, its audience row's id, whose ring the keyring root `ring`
+    /// places, at the device `key`, whose author the verified logs make `me`, among `members`;
+    /// `secret` keys the witness's order.
     #[must_use]
-    pub fn new(room: Key, key: Key, me: Author, secret: &Key, members: &[Member]) -> Self {
+    pub fn new(
+        name: &str,
+        ring: Key,
+        key: Key,
+        me: Author,
+        secret: &Key,
+        members: &[Member],
+    ) -> Self {
         let mut stream = Self {
             room: Room::new(me),
+            name: name.to_owned(),
             me,
             key,
             secret: *secret,
             members: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            cells: Cells::default(),
+            leases: Vec::new(),
+            unkept: Vec::new(),
+            kept: 0,
             accounts: BTreeMap::new(),
             roots: BTreeMap::new(),
             stepping: None,
-            overlay: Overlay::new(room, &[]),
+            overlay: Overlay::new(ring, &[]),
             witness: Witness::new(secret, &[]),
             links: BTreeMap::new(),
             routes: Routes::default(),
             heads: Heads::default(),
             deletes: BTreeMap::new(),
+            places: BTreeMap::new(),
             withheld: BTreeSet::new(),
             carriers: BTreeMap::new(),
             out: Vec::new(),
@@ -186,12 +545,15 @@ impl Stream {
             .collect();
         let roots: Vec<Key> = members.iter().map(|member| member.root).collect();
         self.members.clear();
+        self.keys.clear();
         self.accounts.clear();
         self.roots.clear();
         for member in members {
             for device in &member.devices {
                 self.members.insert(device.key, device.author);
+                self.keys.insert(device.author, device.key);
                 self.roots.insert(member.root, device.author.account);
+                self.places.insert(member.root, device.author.account);
                 self.accounts
                     .entry(device.author.account)
                     .or_default()
@@ -281,23 +643,38 @@ impl Stream {
             Far {
                 author,
                 takes: BTreeSet::new(),
+                buffer: Vec::new(),
             },
         );
         self.ended(author.account);
-        for (digest, account) in &self.deletes {
+        if self.withheld.contains(&author.account) {
+            self.counts.withheld += 1;
+            return;
+        }
+        for lease in &self.leases {
             self.out.push(Out::Send {
                 link,
-                message: Message::Delete {
-                    digest: *digest,
-                    account: *account,
-                },
+                message: Box::new(Message::Lease {
+                    lease: lease.clone(),
+                }),
+            });
+        }
+        let deletions: Vec<Deletion> = self
+            .deletes
+            .values()
+            .map(|(_, deletion)| deletion.clone())
+            .collect();
+        for deletion in deletions {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Delete { deletion }),
             });
         }
         self.out.push(Out::Send {
             link,
-            message: Message::Hello {
+            message: Box::new(Message::Hello {
                 vector: self.room.vector(),
-            },
+            }),
         });
     }
 
@@ -316,21 +693,64 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room: this end holds the membership delete `digest` of
-    /// `account`, which withholds every frame from that account at once.
-    pub fn delete(&mut self, digest: [u8; 32], account: u32) {
-        if self.deletes.insert(digest, account).is_some() {
-            return;
+    /// docs/spec/sync/keys.yaml, Added: this end's own run deleted the membership row of the
+    /// account `root` at the audience log's length `at`: the delete, signed by `sign` (the device
+    /// key's signature of a digest), withholds every frame from that account at once and rides
+    /// every frame this end writes until the log orders the `Remove`.
+    pub fn deleted(&mut self, root: &Key, at: u32, sign: &mut dyn FnMut(&Digest) -> [u8; 64]) {
+        let statement = Deletion::statement(&self.name, root, at, self.me);
+        let deletion = Deletion {
+            root: *root,
+            at,
+            remover: self.me,
+            signature: sign(&statement),
+        };
+        self.delete(&deletion);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: a membership delete in its signed form, this end's own or
+    /// a link's, held where its remover is a device the room's logs seat, its signature that
+    /// device key's, and its account one the logs seat that no delete held here removes yet; it
+    /// withholds every frame from that account at once and streams on to every link. Answers
+    /// whether it was held: a delete that fails a check is never held, so no member makes an end
+    /// withhold an account by its word alone.
+    pub fn delete(&mut self, deletion: &Deletion) -> bool {
+        let statement =
+            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
+        let Some(account) = self.roots.get(&deletion.root).copied() else {
+            return false;
+        };
+        let signed = self
+            .keys
+            .get(&deletion.remover)
+            .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
+        if !signed {
+            self.counts.forged += 1;
+            return false;
         }
+        if self.deletes.values().any(|(held, _)| *held == account) {
+            return true;
+        }
+        self.deletes.insert(statement, (account, deletion.clone()));
         self.withheld.insert(account);
         self.silence(account);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
+            if self
+                .links
+                .get(&link)
+                .is_some_and(|far| self.withheld.contains(&far.author.account))
+            {
+                continue;
+            }
             self.out.push(Out::Send {
                 link,
-                message: Message::Delete { digest, account },
+                message: Box::new(Message::Delete {
+                    deletion: deletion.clone(),
+                }),
             });
         }
+        true
     }
 
     /// The heads queued for `account`'s links are dropped: the next acknowledgement would send them
@@ -355,8 +775,21 @@ impl Stream {
     pub fn removed(&mut self, account: u32) {
         self.room.remove(account);
         self.withheld.insert(account);
-        self.deletes.retain(|_, removed| *removed != account);
+        self.deletes.retain(|_, (removed, _)| *removed != account);
         self.silence(account);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of the account
+    /// `root`, which decides its devices' undecided frames at the place the logs seated it.
+    /// Answers whether the logs ever seated it here.
+    pub fn removed_root(&mut self, root: &Key) -> bool {
+        match self.places.get(root).copied() {
+            Some(account) => {
+                self.removed(account);
+                true
+            }
+            None => false,
+        }
     }
 
     /// This end's own write, built in the commit of its write, carrying every delete it holds
@@ -365,11 +798,12 @@ impl Stream {
         &mut self,
         writes: Vec<Write>,
         body: [u8; 32],
-        sign: &mut dyn FnMut(&Header) -> [u8; 32],
+        sign: &mut Sign<'_>,
         lease: &dyn Lease,
     ) -> Frame {
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
         let frame = self.room.write(writes, body, deletes, sign);
+        self.keep(&frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
@@ -404,7 +838,8 @@ impl Stream {
         if self.room.send(frame.header.author, frame.header.turn) {
             self.out.push(Out::Fence);
         }
-        let writes = if lease.covers(account, frame) {
+        let named = self.cells.named(&frame.writes);
+        let writes = if lease.covers(account, &named) {
             self.counts.bodies += 1;
             Some(frame.writes.clone())
         } else {
@@ -413,10 +848,11 @@ impl Stream {
         };
         self.out.push(Out::Send {
             link,
-            message: Message::Frame {
+            message: Box::new(Message::Frame {
                 header: frame.header.clone(),
+                signature: frame.signature,
                 writes,
-            },
+            }),
         });
     }
 
@@ -427,9 +863,14 @@ impl Stream {
         let taken = self.room.take(frame);
         let header = &frame.header;
         match taken {
-            Taken::Placed | Taken::Waits => {}
+            Taken::Placed | Taken::Waits => self.keep(frame),
             Taken::Held => return taken,
-            Taken::Split | Taken::Convicted => {
+            Taken::Convicted => {
+                self.keep(frame);
+                self.counts.refused += 1;
+                return taken;
+            }
+            Taken::Split => {
                 self.counts.refused += 1;
                 return taken;
             }
@@ -474,7 +915,7 @@ impl Stream {
                 self.counts.heads += 1;
                 self.out.push(Out::Send {
                     link: other,
-                    message: Message::Heads { heads },
+                    message: Box::new(Message::Heads { heads }),
                 });
             }
         }
@@ -493,35 +934,81 @@ impl Stream {
                     self.cross(link, &frame, lease);
                 }
             }
-            Message::Delete { digest, account } => self.delete(digest, account),
-            Message::Frame { header, writes } => match writes {
+            Message::Delete { deletion } => {
+                if !self.delete(&deletion) {
+                    self.counts.refused += 1;
+                }
+            }
+            Message::Frame {
+                header,
+                signature,
+                writes,
+            } => match writes {
                 Some(writes) => {
-                    self.take(Some(link), &Frame { header, writes }, lease);
+                    self.take(
+                        Some(link),
+                        &Frame {
+                            header,
+                            signature,
+                            writes,
+                        },
+                        lease,
+                    );
                 }
                 None => self.counts.headers += 1,
             },
+            Message::Lease { lease } => {
+                if let Some(far) = self.links.get(&link) {
+                    let account = far.author.account;
+                    if let Some(leased) = Leased::decode(&lease) {
+                        self.out.push(Out::Leased {
+                            account,
+                            lease: Box::new(leased),
+                        });
+                    } else {
+                        self.counts.forged += 1;
+                        self.out.push(Out::Fault { link });
+                    }
+                }
+            }
+            Message::Proof { proof } => {
+                let Proof { first, second } = *proof;
+                let (author, turn) = (first.0.author, first.0.turn);
+                if second.0.author == author
+                    && second.0.turn == turn
+                    && second.0.digest != first.0.digest
+                    && self.signed(&first.0, &first.1)
+                    && self.signed(&second.0, &second.1)
+                {
+                    self.counts.proofs += 1;
+                    self.room.prove(author, turn);
+                } else {
+                    self.counts.forged += 1;
+                    self.out.push(Out::Fault { link });
+                }
+            }
             Message::Heads { heads } => {
                 for head in heads {
                     if let Some(moved) = self.routes.heard(link, head) {
                         self.out.push(Out::Send {
                             link: moved.link,
-                            message: Message::Take {
+                            message: Box::new(Message::Take {
                                 author: unpacked(moved.author),
                                 from: moved.from,
-                            },
+                            }),
                         });
                     }
                 }
                 self.out.push(Out::Send {
                     link,
-                    message: Message::Acked,
+                    message: Box::new(Message::Acked),
                 });
             }
             Message::Acked => {
                 if let Some(heads) = self.heads.acked(link) {
                     self.out.push(Out::Send {
                         link,
-                        message: Message::Heads { heads },
+                        message: Box::new(Message::Heads { heads }),
                     });
                 }
             }
@@ -534,6 +1021,227 @@ impl Stream {
                 }
             }
         }
+    }
+
+    /// The room's id: its audience row's.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What the cell `(table, row, field)` renders over its landed content, none where this end
+    /// never numbered it.
+    #[must_use]
+    pub fn render(&self, table: &str, row: &str, field: &str) -> Option<storage::room::Rendered> {
+        let key = (table.to_owned(), row.to_owned(), field.to_owned());
+        let (_, cell) = self.cells.numbers.get(&key)?;
+        Some(self.room.render(*cell))
+    }
+
+    /// A record's writes to rows `ours` answers are this room's, by name
+    /// (docs/spec/sync/peers.yaml, Projected).
+    pub fn project(
+        &mut self,
+        push: &Push,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        self.cells.project(push, ours)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
+    /// and its header's under the room's id, the header signed by `sign` (the device key's
+    /// signature of a digest), then sent as [`Self::write`] sends.
+    pub fn frame(
+        &mut self,
+        named: &[Named],
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+        lease: &dyn Lease,
+    ) -> Frame {
+        let writes = self.cells.numbered(named);
+        let body = body(&self.name, named);
+        let name = self.name.clone();
+        self.write(
+            writes,
+            body,
+            &mut |header| {
+                let digest = digest(&name, &header_bytes(header));
+                (digest, sign(&digest))
+            },
+            lease,
+        )
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: this device's leases, each as its answer carried it,
+    /// presented to every link now and to each as it opens.
+    pub fn present(&mut self, leases: Vec<Vec<u8>>) {
+        if leases == self.leases {
+            return;
+        }
+        self.leases = leases;
+        let links: Vec<u32> = self.links.keys().copied().collect();
+        for link in links {
+            for lease in &self.leases {
+                self.out.push(Out::Send {
+                    link,
+                    message: Box::new(Message::Lease {
+                        lease: lease.clone(),
+                    }),
+                });
+            }
+        }
+    }
+
+    /// Whether `signature` is the device key's the room's logs give `header`'s author, of the
+    /// header's digest.
+    fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
+        self.keys
+            .get(&header.author)
+            .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
+    }
+
+    /// `message` as the wire carries it: its length, then its body, a frame's writes named.
+    #[must_use]
+    pub fn encode(&mut self, message: &Message) -> Vec<u8> {
+        let bytes = match message {
+            Message::Frame {
+                header,
+                signature,
+                writes,
+            } => Wired::Frame {
+                header: header.clone(),
+                signature: *signature,
+                writes: writes.as_deref().map(|writes| self.cells.named(writes)),
+            }
+            .encode(),
+            other => Wired::Message(other.clone()).encode(),
+        };
+        self.counts.bytes_out += bytes.len() as u64;
+        bytes
+    }
+
+    /// docs/spec/sync/peers.yaml, Signed, Bounded: bytes of `link`'s stream, read as whole
+    /// messages behind what it held; each frame checked at the wire, its header's digest the
+    /// room's, its signature its author's device key's, its body's digest the header's, before
+    /// [`Self::received`] takes it. A message past the bound, bytes that do not decode or a frame
+    /// that does not verify faults the link.
+    pub fn bytes(&mut self, link: u32, bytes: &[u8], lease: &dyn Lease) {
+        self.counts.bytes_in += bytes.len() as u64;
+        let Some(far) = self.links.get_mut(&link) else {
+            return;
+        };
+        far.buffer.extend_from_slice(bytes);
+        let buffer = std::mem::take(&mut far.buffer);
+        let mut at = 0;
+        let mut messages = Vec::new();
+        let mut fault = false;
+        while at < buffer.len() {
+            let mut reader = Reader::new(buffer.get(at..).unwrap_or_default());
+            let Ok(length) = reader.count() else {
+                break;
+            };
+            let start = at + reader.at();
+            if length > BOUND {
+                fault = true;
+                break;
+            }
+            let Some(body) = buffer.get(start..start + length) else {
+                break;
+            };
+            if let Ok(wired) = Wired::decode(body, &self.name) {
+                messages.push(wired);
+            } else {
+                fault = true;
+                break;
+            }
+            at = start + length;
+        }
+        if let Some(far) = self.links.get_mut(&link) {
+            far.buffer = buffer.get(at..).unwrap_or_default().to_vec();
+        }
+        for wired in messages {
+            let message = match wired {
+                Wired::Message(message) => message,
+                Wired::Frame {
+                    header,
+                    signature,
+                    writes,
+                } => {
+                    let bodied = writes
+                        .as_ref()
+                        .is_none_or(|writes| body(&self.name, writes) == header.body);
+                    if !bodied || !self.signed(&header, &signature) {
+                        self.counts.forged += 1;
+                        fault = true;
+                        break;
+                    }
+                    Message::Frame {
+                        writes: writes.map(|writes| self.cells.numbered(&writes)),
+                        header,
+                        signature,
+                    }
+                }
+            };
+            self.received(link, message, lease);
+        }
+        if fault {
+            self.out.push(Out::Fault { link });
+            self.unlinked(link);
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Marker: a frame this end now holds, kept in its wire form
+    /// for the store.
+    fn keep(&mut self, frame: &Frame) {
+        let wired = Wired::Frame {
+            header: frame.header.clone(),
+            signature: frame.signature,
+            writes: Some(self.cells.named(&frame.writes)),
+        };
+        self.unkept.push(wired.encode());
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the frames this end took or wrote since the last
+    /// keep, kept in `store` under the room's id in the order this end took them, so a reopen
+    /// takes them again in that order before any is sent.
+    pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        if self.unkept.is_empty() {
+            return Ok(());
+        }
+        let unkept = std::mem::take(&mut self.unkept);
+        store.rooms().keep(&self.name, self.kept, &unkept)?;
+        self.kept += unkept.len() as u64;
+        Ok(())
+    }
+
+    /// The frames `store` kept of this room, taken again in the order this end first took them:
+    /// the room order, its conviction index and this end's own turns stand as they stood. Answers
+    /// how many it took.
+    pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
+        let kept = store.rooms().read(&self.name)?;
+        for bytes in &kept {
+            let mut reader = Reader::new(bytes);
+            let wired = reader
+                .count()
+                .ok()
+                .and_then(|length| bytes.get(reader.at()..reader.at() + length))
+                .and_then(|body| Wired::decode(body, &self.name).ok());
+            let Some(Wired::Frame {
+                header,
+                signature,
+                writes,
+            }) = wired
+            else {
+                return Err(undecoded());
+            };
+            let writes = self.cells.numbered(&writes.unwrap_or_default());
+            self.room.take(&Frame {
+                header,
+                signature,
+                writes,
+            });
+        }
+        self.kept = kept.len() as u64;
+        Ok(self.kept)
     }
 
     /// docs/spec/sync/peers.yaml, Observed: each author's route.
@@ -551,7 +1259,7 @@ impl Stream {
     pub fn removals(&self) -> Vec<(u32, u32)> {
         self.deletes
             .iter()
-            .map(|(digest, account)| {
+            .map(|(digest, (account, _))| {
                 let holders = self.carriers.get(digest).map_or_default(BTreeSet::len);
                 (*account, u32::try_from(holders).unwrap_or(u32::MAX))
             })
@@ -560,17 +1268,20 @@ impl Stream {
 }
 
 /// docs/spec/sync/peers.yaml, Projected: the cells of one room's rows, each a fold unit's: a row's
-/// plain fields one unit, each collaborative field its own.
+/// plain fields one unit, each collaborative field its own. Each end numbers them in the order it
+/// meets them, so the wire names them and each end maps the names to its own numbers.
 #[derive(Default)]
 pub struct Cells {
     units: BTreeMap<(String, String, Option<String>), u32>,
-    cells: BTreeMap<(String, String, String), (u32, u32)>,
+    numbers: BTreeMap<(String, String, String), (u32, u32)>,
+    /// Each cell's name by its number, and whether its unit is a collaborative field's own.
+    names: Vec<(String, String, String, bool)>,
 }
 
 impl Cells {
     fn cell(&mut self, table: &str, row: &str, field: &str, own: bool) -> (u32, u32) {
         let key = (table.to_owned(), row.to_owned(), field.to_owned());
-        if let Some(held) = self.cells.get(&key) {
+        if let Some(held) = self.numbers.get(&key) {
             return *held;
         }
         let unit = (
@@ -580,9 +1291,44 @@ impl Cells {
         );
         let next = u32::try_from(self.units.len()).unwrap_or(u32::MAX);
         let unit = *self.units.entry(unit).or_insert(next);
-        let cell = u32::try_from(self.cells.len()).unwrap_or(u32::MAX);
-        self.cells.insert(key, (unit, cell));
+        let cell = u32::try_from(self.numbers.len()).unwrap_or(u32::MAX);
+        self.numbers.insert(key, (unit, cell));
+        self.names
+            .push((table.to_owned(), row.to_owned(), field.to_owned(), own));
         (unit, cell)
+    }
+
+    /// `writes` by their cells' names; a write of a cell this end never numbered names nothing.
+    #[must_use]
+    pub fn named(&self, writes: &[Write]) -> Vec<Named> {
+        writes
+            .iter()
+            .filter_map(|write| {
+                let (table, row, field, own) = self.names.get(usize::try_from(write.cell).ok()?)?;
+                Some(Named {
+                    table: table.clone(),
+                    row: row.clone(),
+                    field: field.clone(),
+                    own: *own,
+                    effect: write.effect,
+                })
+            })
+            .collect()
+    }
+
+    /// `named` by this end's numbers, numbering a cell it meets first.
+    pub fn numbered(&mut self, named: &[Named]) -> Vec<Write> {
+        named
+            .iter()
+            .map(|write| {
+                let (unit, cell) = self.cell(&write.table, &write.row, &write.field, write.own);
+                Write {
+                    unit,
+                    cell,
+                    effect: write.effect,
+                }
+            })
+            .collect()
     }
 
     /// A record's room frame writes: its writes to rows `ours` answers are this room's, given the
@@ -593,7 +1339,7 @@ impl Cells {
         &mut self,
         push: &Push,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-    ) -> Vec<Write> {
+    ) -> Vec<Named> {
         let mut writes = Vec::new();
         let mut rows: BTreeSet<(&str, &str)> = BTreeSet::new();
         for image in &push.after_images {
@@ -640,11 +1386,13 @@ impl Cells {
         writes
     }
 
-    fn reset(&mut self, table: &str, row: &str, field: &str, own: bool) -> Write {
-        let (unit, cell) = self.cell(table, row, field, own);
-        Write {
-            unit,
-            cell,
+    fn reset(&mut self, table: &str, row: &str, field: &str, own: bool) -> Named {
+        self.cell(table, row, field, own);
+        Named {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            field: field.to_owned(),
+            own,
             effect: Effect::Reset,
         }
     }

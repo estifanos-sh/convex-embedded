@@ -306,12 +306,18 @@ export interface PeersMember {
   v6: number;
   link?: PeersLink;
 }
+export interface PeersPlace {
+  account: number;
+  device: number;
+}
 export interface PeersRoute {
   author: number;
   link?: number;
   leaving: boolean;
   held: number;
   heard: number;
+  room?: string;
+  member?: PeersPlace;
 }
 export interface PeersRemoval {
   table: string;
@@ -529,8 +535,9 @@ export type CoreInput =
   | { kind: "session"; call: number; open: boolean }
   | { kind: "dialed"; key: Uint8Array; link?: number }
   | { kind: "linked"; link: number; key: Uint8Array; dialed: boolean }
-  | { kind: "received"; link: number; bytes: Uint8Array }
-  | { kind: "writable"; link: number }
+  | { kind: "received"; link: number; channel: number; bytes: Uint8Array }
+  | { kind: "writable"; link: number; channel: number }
+  | { kind: "channeled"; link: number; channel?: number; opened: boolean }
   | { kind: "unlinked"; link: number; ended: string }
   | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
   | { kind: "filled"; op: number; failure?: HostFailure }
@@ -594,7 +601,8 @@ export type CoreEffect =
   | { kind: "listen"; contract: string; schema: string; relay?: string }
   | { kind: "unlisten" }
   | { kind: "dial"; key: Uint8Array; addresses: Uint8Array; relay: boolean }
-  | { kind: "transmit"; link: number; bytes: Uint8Array }
+  | { kind: "transmit"; link: number; channel: number; bytes: Uint8Array }
+  | { kind: "channel"; link: number }
   | { kind: "unlink"; link: number; refusal?: string }
   | { kind: "shared"; open: boolean; links: number; refused?: string }
   | { kind: "advertise"; key: Uint8Array; port: number }
@@ -1506,14 +1514,24 @@ function readPeersMember(input: Reader): PeersMember {
   if ($link !== undefined) result.link = $link;
   return result;
 }
+function readPeersPlace(input: Reader): PeersPlace {
+  const $account = input.u32();
+  const $device = input.u32();
+  const result: PeersPlace = { account: $account, device: $device };
+  return result;
+}
 function readPeersRoute(input: Reader): PeersRoute {
   const $author = input.u32();
   const $link = input.bool() ? input.u32() : undefined;
   const $leaving = input.bool();
   const $held = input.i64();
   const $heard = input.i64();
+  const $room = input.bool() ? input.str() : undefined;
+  const $member = input.bool() ? readPeersPlace(input) : undefined;
   const result: PeersRoute = { author: $author, leaving: $leaving, held: $held, heard: $heard };
   if ($link !== undefined) result.link = $link;
+  if ($room !== undefined) result.room = $room;
+  if ($member !== undefined) result.member = $member;
   return result;
 }
 function readPeersRemoval(input: Reader): PeersRemoval {
@@ -2166,19 +2184,31 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "received":
       out.u32(41);
       out.u32(value.link);
+      out.u32(value.channel);
       out.bytes(value.bytes);
       return;
     case "writable":
       out.u32(42);
       out.u32(value.link);
+      out.u32(value.channel);
+      return;
+    case "channeled":
+      out.u32(43);
+      out.u32(value.link);
+      if (value.channel === undefined || value.channel === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.u32(value.channel);
+      }
+      out.bool(value.opened);
       return;
     case "unlinked":
-      out.u32(43);
+      out.u32(44);
       out.u32(value.link);
       out.str(value.ended);
       return;
     case "slotted":
-      out.u32(44);
+      out.u32(45);
       out.u32(value.op);
       if (value.secret === undefined || value.secret === null) out.byte(0);
       else {
@@ -2192,15 +2222,6 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "filled":
-      out.u32(45);
-      out.u32(value.op);
-      if (value.failure === undefined || value.failure === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeHostFailure(out, value.failure);
-      }
-      return;
-    case "emptied":
       out.u32(46);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
@@ -2209,13 +2230,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeHostFailure(out, value.failure);
       }
       return;
-    case "observe":
+    case "emptied":
       out.u32(47);
+      out.u32(value.op);
+      if (value.failure === undefined || value.failure === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeHostFailure(out, value.failure);
+      }
+      return;
+    case "observe":
+      out.u32(48);
       out.bool(value.peers);
       out.bool(value.keys);
       return;
     case "relay":
-      out.u32(48);
+      out.u32(49);
       if (value.down === undefined || value.down === null) out.byte(0);
       else {
         out.byte(1);
@@ -2223,7 +2253,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "visibility":
-      out.u32(49);
+      out.u32(50);
       out.u32(value.provider);
       out.bool(value.visible);
       return;
@@ -2304,7 +2334,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(39)) {
+  switch (input.tag(40)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2596,22 +2626,29 @@ function readCoreEffect(input: Reader): CoreEffect {
     }
     case 33: {
       const $link = input.u32();
+      const $channel = input.u32();
       const $bytes = input.bytes();
       const result: Extract<CoreEffect, { kind: "transmit" }> = {
         kind: "transmit",
         link: $link,
+        channel: $channel,
         bytes: $bytes,
       };
       return result;
     }
     case 34: {
       const $link = input.u32();
+      const result: Extract<CoreEffect, { kind: "channel" }> = { kind: "channel", link: $link };
+      return result;
+    }
+    case 35: {
+      const $link = input.u32();
       const $refusal = input.bool() ? input.str() : undefined;
       const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: $link };
       if ($refusal !== undefined) result.refusal = $refusal;
       return result;
     }
-    case 35: {
+    case 36: {
       const $open = input.bool();
       const $links = input.u32();
       const $refused = input.bool() ? input.str() : undefined;
@@ -2623,7 +2660,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($refused !== undefined) result.refused = $refused;
       return result;
     }
-    case 36: {
+    case 37: {
       const $key = input.bytes();
       const $port = input.u32();
       const result: Extract<CoreEffect, { kind: "advertise" }> = {
@@ -2633,7 +2670,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 37: {
+    case 38: {
       const $report = readPeersReport(input);
       const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
       return result;

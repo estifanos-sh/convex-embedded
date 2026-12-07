@@ -359,12 +359,13 @@ class DeviceHost implements ThreadHost {
             peered.trace.push(`dial ${short(key)} ${addresses.length} relayed=${String(relayed)}`);
             endpoint.dial(key, addresses, relayed);
           },
-          send: (link, bytes) => {
+          send: (link, channel, bytes) => {
             peered.sent += 1;
             peered.sentBytes += bytes.length;
             peered.trace.push(`send ${link} ${bytes.length} ${named(bytes)}`);
-            endpoint.send(link, bytes);
+            endpoint.send(link, channel, bytes);
           },
+          channel: (link) => endpoint.channel(link),
           closeLink: (link) => {
             peered.trace.push(`close ${link}`);
             endpoint.closeLink(link);

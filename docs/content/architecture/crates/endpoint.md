@@ -6,8 +6,9 @@ description: The iroh-compatible peer endpoint, sans-I/O, which the native loop 
 `crates/endpoint` is iroh 1.6.0's endpoint, vendored and timer-free, compatible with stock iroh
 networks: n0's relays or a self-hosted `iroh-relay`. `Endpoint` is a step function over
 `noq-proto`, sans-I/O QUIC with multipath, n0's NAT traversal and address discovery, under iroh's
-TLS (raw Ed25519 public keys, `tls.rs`); a link is one connection and one bidirectional stream, a
-reliable ordered stream of bytes. It owns no socket, thread or timer: its host hands it datagrams,
+TLS (raw Ed25519 public keys, `tls.rs`); a link is one connection and its bidirectional streams,
+each a reliable ordered stream of bytes: the principal stream, 0, and one for each room both ends
+hold, which `open` starts and `Streamed` reports. It owns no socket, thread or timer: its host hands it datagrams,
 relay bytes and the time, and performs what it owes. Peers are dialed by an explicit address (key,
 direct addresses, the relay), never through pkarr or DNS.
 

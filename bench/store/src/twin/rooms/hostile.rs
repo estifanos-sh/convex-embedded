@@ -48,6 +48,7 @@ fn depth() -> Result<(), String> {
     };
     let frame = Frame {
         header: header(author(1, 1), 0, vec![named], 1),
+        signature: [0; 64],
         writes: Vec::new(),
     };
     match Room::new(author(3, 1)).take(&frame) {
@@ -66,6 +67,7 @@ fn sums() -> Result<(), String> {
             Vec::new(),
             u8::try_from(account).unwrap_or(0),
         ),
+        signature: [0; 64],
         writes: vec![Write {
             unit: 0,
             cell: 0,
@@ -99,6 +101,7 @@ fn tops() -> Result<(), String> {
     for header in [&convicted, &honest] {
         room.take(&Frame {
             header: header.clone(),
+            signature: [0; 64],
             writes: Vec::new(),
         });
     }
@@ -108,12 +111,13 @@ fn tops() -> Result<(), String> {
     };
     if room.take(&Frame {
         header: proof,
+        signature: [0; 64],
         writes: Vec::new(),
     }) != Taken::Convicted
     {
         return Err("an equivocation is not Convicted".to_owned());
     }
-    let frame = room.write(Vec::new(), [0; 32], Vec::new(), &mut |_| [5; 32]);
+    let frame = room.write(Vec::new(), [0; 32], Vec::new(), &mut |_| ([5; 32], [0; 64]));
     let named: Vec<Author> = frame
         .header
         .references
@@ -141,7 +145,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
                 next += 1;
                 let mut digest = [0; 32];
                 digest[..4].copy_from_slice(&next.to_le_bytes());
-                digest
+                (digest, [0; 64])
             })
         })
         .collect();
@@ -155,6 +159,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
         header.digest[31] ^= 1;
         let taken = room.take(&Frame {
             header,
+            signature: [0; 64],
             writes: Vec::new(),
         });
         if taken != Taken::Convicted {
@@ -174,6 +179,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
         stuck.anchor = 1;
         if room.take(&Frame {
             header: stuck,
+            signature: [0; 64],
             writes: Vec::new(),
         }) != Taken::Waits
         {
@@ -189,6 +195,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
     live.log = [6; 32];
     room.take(&Frame {
         header: live,
+        signature: [0; 64],
         writes: Vec::new(),
     });
     let before = work(SCANNED);
@@ -243,6 +250,7 @@ fn buried(size: u32) -> (u64, u64) {
     for account in 1..=size {
         room.take(&Frame {
             header: header(author(account, 1), 0, Vec::new(), 1),
+            signature: [0; 64],
             writes: vec![
                 Write {
                     unit: 0,
@@ -290,6 +298,7 @@ fn wide(size: u32) -> u64 {
     }));
     room.take(&Frame {
         header: header(author(1, 1), 0, Vec::new(), 1),
+        signature: [0; 64],
         writes,
     });
     let before = work(WALKED);
@@ -332,6 +341,7 @@ fn hello() -> Result<(), String> {
     for (account, digest) in [(1, 1), (2, 2)] {
         let frame = Frame {
             header: header(author(account, 1), 0, Vec::new(), digest),
+            signature: [0; 64],
             writes: Vec::new(),
         };
         if room.take(&frame) != Taken::Placed {

@@ -39,10 +39,12 @@ thread_local! {
 struct Exchanged {
     told: Told,
     dialed: Vec<(Key, Option<Link>)>,
-    /// The links whose stream took all the bytes an order handed it, which the worker reports
-    /// writable before any event of the exchange; one a drive's event wrote is reported at that
-    /// event.
-    writable: Vec<Link>,
+    /// The streams that took all the bytes an order handed them, by link and stream, which the
+    /// worker reports writable before any event of the exchange; one a drive's event wrote is
+    /// reported at that event.
+    writable: Vec<(Link, u32)>,
+    /// The room streams an order opened, by link: none where the link took no more.
+    streamed: Vec<(Link, Option<u32>)>,
 }
 
 impl Peer {
@@ -66,7 +68,7 @@ impl Peer {
         let (endpoint, socket, told) = (&mut self.endpoint, &mut self.socket, &mut exchanged.told);
         let unsent = &mut self.unsent;
         let mut input = Reader::new(request);
-        let tag = input.tag(9)?;
+        let tag = input.tag(10)?;
         let mut message = None;
         match tag {
             0 => {
@@ -81,10 +83,15 @@ impl Peer {
             }
             1 => {
                 let link = Link(input.u32()?);
+                let stream = input.u32()?;
                 let bytes = input.slice()?.to_vec();
-                if unsent.send(endpoint, link, bytes) {
-                    exchanged.writable.push(link);
+                if unsent.send(endpoint, link, stream, bytes) {
+                    exchanged.writable.push((link, stream));
                 }
+            }
+            9 => {
+                let link = Link(input.u32()?);
+                exchanged.streamed.push((link, endpoint.open(link)));
             }
             2 => endpoint.close(now, Link(input.u32()?)),
             3 => {
@@ -132,9 +139,9 @@ impl Peer {
             let mut kept = heard;
             for at in heard..events.len() {
                 let keep = match &events[at] {
-                    Event::Writable { link } => {
+                    Event::Writable { link, stream } => {
                         wrote = true;
-                        self.unsent.writable(&mut self.endpoint, *link)
+                        self.unsent.writable(&mut self.endpoint, *link, *stream)
                     }
                     Event::Opened { link, .. } => {
                         self.unsent.opened(*link);
@@ -144,7 +151,7 @@ impl Peer {
                         self.unsent.ended(*link);
                         true
                     }
-                    Event::Received { .. } => true,
+                    Event::Received { .. } | Event::Streamed { .. } => true,
                 };
                 if keep {
                     events.swap(kept, at);
@@ -170,7 +177,10 @@ impl Peer {
                 .dial
                 .as_ref()
                 .map_or_default(|url| url.len() + PROTOCOL.len())
-            + 40 * (events.len() + exchanged.dialed.len() + exchanged.writable.len())
+            + 40 * (events.len()
+                + exchanged.dialed.len()
+                + exchanged.writable.len()
+                + exchanged.streamed.len())
             + 12 * told.downs.len();
         for event in &events {
             if let Event::Received { bytes, .. } = event {
@@ -190,6 +200,7 @@ impl Peer {
             events.len()
                 + exchanged.dialed.len()
                 + exchanged.writable.len()
+                + exchanged.streamed.len()
                 + told.downs.len()
                 + usize::from(newly),
         );
@@ -205,33 +216,19 @@ impl Peer {
         if newly {
             out.byte(5);
         }
-        for link in &exchanged.writable {
+        for (link, stream) in &exchanged.writable {
             out.byte(2);
             out.u32(link.0);
+            out.u32(*stream);
+        }
+        for (link, stream) in &exchanged.streamed {
+            out.byte(7);
+            out.u32(link.0);
+            out.option(stream.as_ref(), &mut |out, stream| out.u32(*stream));
+            out.bool(true);
         }
         for event in &events {
-            match event {
-                Event::Opened { link, peer, dialed } => {
-                    out.byte(0);
-                    out.u32(link.0);
-                    out.raw(&peer.0);
-                    out.bool(*dialed);
-                }
-                Event::Received { link, bytes } => {
-                    out.byte(1);
-                    out.u32(link.0);
-                    out.bytes(bytes);
-                }
-                Event::Writable { link } => {
-                    out.byte(2);
-                    out.u32(link.0);
-                }
-                Event::Ended { link, ended } => {
-                    out.byte(3);
-                    out.u32(link.0);
-                    out.str(ended.name());
-                }
-            }
+            written(&mut out, event);
         }
         events.clear();
         self.events = events;
@@ -253,6 +250,44 @@ impl Peer {
             out.f64(*ms);
         });
         out
+    }
+}
+
+/// One of the endpoint's events as the worker reads it: its tag, then its fields.
+fn written(out: &mut Writer<'static>, event: &Event) {
+    match event {
+        Event::Opened { link, peer, dialed } => {
+            out.byte(0);
+            out.u32(link.0);
+            out.raw(&peer.0);
+            out.bool(*dialed);
+        }
+        Event::Received {
+            link,
+            stream,
+            bytes,
+        } => {
+            out.byte(1);
+            out.u32(link.0);
+            out.u32(*stream);
+            out.bytes(bytes);
+        }
+        Event::Writable { link, stream } => {
+            out.byte(2);
+            out.u32(link.0);
+            out.u32(*stream);
+        }
+        Event::Streamed { link, stream } => {
+            out.byte(7);
+            out.u32(link.0);
+            out.option(Some(stream), &mut |out, stream| out.u32(*stream));
+            out.bool(false);
+        }
+        Event::Ended { link, ended } => {
+            out.byte(3);
+            out.u32(link.0);
+            out.str(ended.name());
+        }
     }
 }
 

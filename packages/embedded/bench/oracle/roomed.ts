@@ -204,9 +204,9 @@ export class Roomed {
       [],
       new Uint8Array(32),
     ).encode();
-    const digest = Room.digest(ROOT, header) ?? new Uint8Array(32);
+    const digest = Room.digest(ROOM, header);
     const signature = await crypto.subtle.sign(ED25519, device.keys.privateKey, digest.slice());
-    return { room: ROOT, header: header.slice().buffer, signature };
+    return { room: ROOM, header: header.slice().buffer, signature };
   }
 
   async #act(args: Record<string, unknown>): Promise<string> {
