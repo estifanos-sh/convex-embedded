@@ -1489,6 +1489,28 @@ fn print(formed: &Formed) {
     );
 }
 
+const ROWS: [&str; 11] = [
+    "form", "stream", "waiting", "lost", "fresh", "placed", "behind", "slots", "spent", "hostile",
+    "declared",
+];
+
+fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
+    Some(match name {
+        "form" => forms(dir),
+        "stream" => stream(dir),
+        "waiting" => waiting(dir),
+        "lost" => lost(dir),
+        "fresh" => fresh(dir),
+        "placed" => placed(dir),
+        "behind" => behind(dir),
+        "slots" => slots(),
+        "spent" => spent(),
+        "hostile" => hostile(dir),
+        "declared" => declared(dir),
+        _ => return None,
+    })
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = |at: usize| {
         args.get(at).map_or_else(
@@ -1496,43 +1518,43 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             std::path::PathBuf::from,
         )
     };
-    let outcome = match args.first().map(String::as_str) {
-        Some("form") => {
-            if let Some(Ok(m)) = args.get(1).map(|m| m.parse::<usize>()) {
-                form(&dir(2), m).map(|formed| {
-                    print(&formed);
-                    true
-                })
-            } else {
-                forms(&dir(1))
+    let name = args.first().map(String::as_str);
+    let rows: Vec<(&str, Result<bool, StorageError>)> = match name {
+        Some("all") => ROWS
+            .into_iter()
+            .filter_map(|name| row(name, &dir(1)).map(|outcome| (name, outcome)))
+            .collect(),
+        Some(name) => ROWS
+            .into_iter()
+            .find(|row| *row == name)
+            .and_then(|found| row(found, &dir(1)).map(|outcome| (found, outcome)))
+            .into_iter()
+            .collect(),
+        None => Vec::new(),
+    };
+    if rows.is_empty() {
+        eprintln!(
+            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | all [dir]"
+        );
+        return ExitCode::FAILURE;
+    }
+    let mut green = true;
+    for (name, outcome) in rows {
+        match outcome {
+            Ok(true) => println!("link {name}: held"),
+            Ok(false) => {
+                println!("link {name}: RED a gate is not held");
+                green = false;
+            }
+            Err(error) => {
+                println!("link {name}: RED {error}");
+                green = false;
             }
         }
-        Some("stream") => stream(&dir(1)),
-        Some("waiting") => waiting(&dir(1)),
-        Some("lost") => lost(&dir(1)),
-        Some("fresh") => fresh(&dir(1)),
-        Some("placed") => placed(&dir(1)),
-        Some("behind") => behind(&dir(1)),
-        Some("slots") => slots(),
-        Some("spent") => spent(),
-        Some("hostile") => hostile(&dir(1)),
-        Some("declared") => declared(&dir(1)),
-        _ => {
-            eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir]"
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    match outcome {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!("link: a gate is not held");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("link: {error}");
-            ExitCode::FAILURE
-        }
+    }
+    if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

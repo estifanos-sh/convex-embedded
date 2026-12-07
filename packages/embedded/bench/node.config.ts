@@ -31,14 +31,13 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The checks `run.ts --race product` runs, the S1 slot gate, the lease gate, the native build's profile training, and the store
+      // The checks `run.ts --race product` runs, the S1 slot gate, the native build's profile training, and the store
       // thread each of them runs its device on.
       input: {
         "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
         slot: fileURLToPath(new URL("./slot/node.ts", import.meta.url)),
-        lease: fileURLToPath(new URL("./lease/node.ts", import.meta.url)),
         pgo: fileURLToPath(new URL("./pgo.ts", import.meta.url)),
       },
       // The browser devices' driver, which launches its browsers from its own install.

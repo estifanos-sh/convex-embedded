@@ -33,7 +33,7 @@ import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race merge|scale|nearby|slot|lease|trace|oracle|product
+  --race merge|scale|nearby|slot|trace|oracle|product
                             the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
@@ -43,8 +43,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             module's allocations a relayed frame (bench/runner/nearby.ts),
                             or the device key's secret slot on --host node, bun or browser
                             (bench/slot: an open, a clear, a reopen, a second principal
-                            and two deployments), or the store's owner lease on --host node:
-                            a second process's open waits for the first's close (bench/lease),
+                            and two deployments),
                             or one domain's trace: the Lean oracle draws it, its ports print
                             their lines for it at --n and 10x, line for line against the oracle's,
                             or the whole-field oracle: --n generated histories from --seed run
@@ -54,7 +53,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             and reopened, held to the Lean token model (bench-store twin),
                             and two principals' real cores sharing a room over that deployment
                             (bench-core scale paired), one room's streams over real keys and
-                            a store and its overlay (bench-peer rooms all, fingers), and the
+                            a store and its overlay (bench-peer rooms all, link all, fingers), and the
                             sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
@@ -1545,17 +1544,15 @@ const main = async (): Promise<void> => {
     const side = values.side ?? "both";
     if (side !== "both" && side !== "deployment" && side !== "device")
       throw new Error(`--side is deployment or device, not ${side}`);
+    await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
+      cwd: workspace.package,
+    });
+    const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
     if (side !== "device") {
-      await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
-        cwd: workspace.package,
-      });
-      const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
       const code = await workspace.run(
         "node",
         ["--no-warnings", oracle, String(n), String(seed), "all"],
-        {
-          cwd: workspace.package,
-        },
+        { cwd: workspace.package },
       );
       if (code !== 0) process.exitCode = code;
     }
@@ -1572,20 +1569,9 @@ const main = async (): Promise<void> => {
       await workspace.must(harness, ["twin", "rooms", "parity", parity, String(seed), String(n)], {
         cwd: workspace.root,
       });
-      if (side === "device")
-        await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
-          cwd: workspace.package,
-        });
-      const parted = await workspace.run(
-        "node",
-        [
-          "--no-warnings",
-          join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs"),
-          "rooms",
-          parity,
-        ],
-        { cwd: workspace.package },
-      );
+      const parted = await workspace.run("node", ["--no-warnings", oracle, "rooms", parity], {
+        cwd: workspace.package,
+      });
       if (parted !== 0) process.exitCode = parted;
       // One room's streams as bytes between real device keys and a real store
       // (`bench/peer/src/rooms.rs`), and its overlay's degree, heads and routes (`fingers.rs`).
@@ -1593,6 +1579,7 @@ const main = async (): Promise<void> => {
       const peer = join(workspace.target, "trace/bench-peer");
       for (const args of [
         ["rooms", "all", mkdtempSync(join(workspace.scratch, "rooms-"))],
+        ["link", "all", mkdtempSync(join(workspace.scratch, "link-"))],
         ["fingers"],
       ]) {
         const code = await workspace.run(peer, args, { cwd: workspace.root });
@@ -1632,17 +1619,6 @@ const main = async (): Promise<void> => {
     }
     return;
   }
-  if (values.race === "lease") {
-    const addon = await nodeBuild();
-    await workspace.must("node", [join(nodeRunners(), "lease.mjs")], {
-      cwd: workspace.package,
-      env: workspace.environment({
-        CONVEX_EMBEDDED_NATIVE: addon,
-        EMBEDDED_LEASE_OUT: out("lease.json"),
-      }),
-    });
-    return;
-  }
   if (values.race === "slot") {
     await slotRace(out("slot"));
     return;
@@ -1667,7 +1643,7 @@ const main = async (): Promise<void> => {
   }
   if (values.race !== "product")
     throw new Error(
-      `--race is merge, scale, trace, oracle, nearby, slot, lease or product, not ${values.race}`,
+      `--race is merge, scale, trace, oracle, nearby, slot or product, not ${values.race}`,
     );
   if (values.host === "node" || values.host === "bun") {
     if (values.venue === "backend") {

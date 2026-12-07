@@ -2155,70 +2155,73 @@ fn reused() -> Result<String, String> {
     Ok(said)
 }
 
+const ROWS: [&str; 22] = [
+    "exchange",
+    "forged",
+    "principal",
+    "restart",
+    "removed",
+    "deleted",
+    "dial",
+    "early",
+    "anchored",
+    "parked",
+    "restored",
+    "claimed",
+    "bounded",
+    "once",
+    "declared",
+    "senders",
+    "forked",
+    "observed",
+    "lagged",
+    "convicted",
+    "verdict",
+    "cut",
+];
+
+fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
+    match name {
+        "exchange" => vec![("exchange", exchange())],
+        "forged" => vec![("forged", forged())],
+        "principal" => vec![("principal", principal())],
+        "restart" => vec![("restart", restart(dir))],
+        "removed" => vec![("removed", removed())],
+        "deleted" => vec![("deleted", deleted())],
+        "dial" => vec![("dial", dial(dir))],
+        "early" => vec![("early", early(dir))],
+        "anchored" => vec![("anchored", anchored(dir)), ("succeeded", succeeded(dir))],
+        "parked" => vec![("parked", parked(dir))],
+        "restored" => vec![("restored", restored())],
+        "claimed" => vec![("claimed", claimed(dir))],
+        "bounded" => vec![("bounded", bounded(dir))],
+        "once" => vec![("once", once(dir))],
+        "declared" => vec![("declared", declared(dir)), ("chunked", chunked())],
+        "senders" => vec![("senders", senders()), ("reused", reused())],
+        "forked" => vec![("forked", forked()), ("chained", chained())],
+        "observed" => vec![("observed", observed(dir))],
+        "lagged" => vec![("lagged", lagged(dir))],
+        "convicted" => vec![("convicted", convicted(dir))],
+        "verdict" => vec![("verdict", verdict(dir)), ("relinked", relinked())],
+        "cut" => vec![("cut", cut(dir))],
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
         std::path::PathBuf::from,
     );
     let rows: Vec<(&str, Result<String, String>)> = match args.first().map(String::as_str) {
-        Some("exchange") => vec![("exchange", exchange())],
-        Some("forged") => vec![("forged", forged())],
-        Some("principal") => vec![("principal", principal())],
-        Some("restart") => vec![("restart", restart(&dir))],
-        Some("removed") => vec![("removed", removed())],
-        Some("deleted") => vec![("deleted", deleted())],
-        Some("dial") => vec![("dial", dial(&dir))],
-        Some("early") => vec![("early", early(&dir))],
-        Some("anchored") => vec![("anchored", anchored(&dir)), ("succeeded", succeeded(&dir))],
-        Some("parked") => vec![("parked", parked(&dir))],
-        Some("restored") => vec![("restored", restored())],
-        Some("claimed") => vec![("claimed", claimed(&dir))],
-        Some("bounded") => vec![("bounded", bounded(&dir))],
-        Some("once") => vec![("once", once(&dir))],
-        Some("declared") => vec![("declared", declared(&dir)), ("chunked", chunked())],
-        Some("senders") => vec![("senders", senders()), ("reused", reused())],
-        Some("forked") => vec![("forked", forked()), ("chained", chained())],
-        Some("observed") => vec![("observed", observed(&dir))],
-        Some("lagged") => vec![("lagged", lagged(&dir))],
-        Some("convicted") => vec![("convicted", convicted(&dir))],
-        Some("verdict") => vec![("verdict", verdict(&dir)), ("relinked", relinked())],
-        Some("cut") => vec![("cut", cut(&dir))],
-        Some("all") => vec![
-            ("exchange", exchange()),
-            ("forged", forged()),
-            ("principal", principal()),
-            ("restart", restart(&dir)),
-            ("removed", removed()),
-            ("deleted", deleted()),
-            ("dial", dial(&dir)),
-            ("early", early(&dir)),
-            ("anchored", anchored(&dir)),
-            ("succeeded", succeeded(&dir)),
-            ("parked", parked(&dir)),
-            ("restored", restored()),
-            ("claimed", claimed(&dir)),
-            ("bounded", bounded(&dir)),
-            ("once", once(&dir)),
-            ("declared", declared(&dir)),
-            ("chunked", chunked()),
-            ("senders", senders()),
-            ("reused", reused()),
-            ("forked", forked()),
-            ("chained", chained()),
-            ("observed", observed(&dir)),
-            ("lagged", lagged(&dir)),
-            ("convicted", convicted(&dir)),
-            ("verdict", verdict(&dir)),
-            ("relinked", relinked()),
-            ("cut", cut(&dir)),
-        ],
-        _ => {
-            eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | bounded [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | verdict [dir] | cut [dir] | all [dir]"
-            );
-            return ExitCode::FAILURE;
-        }
+        Some("all") => ROWS.into_iter().flat_map(|name| row(name, &dir)).collect(),
+        Some(name) => row(name, &dir),
+        None => Vec::new(),
     };
+    if rows.is_empty() {
+        eprintln!("usage: bench-peer rooms {} | all [dir]", ROWS.join(" | "));
+        return ExitCode::FAILURE;
+    }
     let mut green = true;
     for (name, outcome) in rows {
         match outcome {

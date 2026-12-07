@@ -1,4 +1,4 @@
-//! `bench-store twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`, and every seed of
+//! `bench-store twin rooms [from] [count]`, `twin rooms probes [probe]`, and every seed of
 //! `twin [count] [from] all`: the whole-system oracle's world of principals sharing one audience
 //! (`arch/rooms.md`, revision 6, §9: R0).
 //!
@@ -14,10 +14,8 @@
 //! nothing, and the row is the serial application of what committed; it serves a deferred record's
 //! effect only from the settle that renders it.
 //!
-//! An end is a device's rendering rule ([`ends::End`]): `main` (the device's principal session,
-//! which places its own principal's frames and no other's), `rev6` or `rev7` (revision 6's and
-//! revision 7's rules, models in the harness), or `product` (the device's own room rule,
-//! `storage::room` over `sequence::room`). The world also seeds a succession, a split log and a
+//! An end is a device's rendering rule ([`ends::End`]): the device's own room rule,
+//! `storage::room` over `sequence::room`. The world also seeds a succession, a split log and a
 //! removed member's frames anchored before its removal (the probes). The checks read only what an
 //! end shows, never how it decided it, after every step:
 //!
@@ -58,10 +56,9 @@ mod session;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use serde_json::Value as Json;
-
+use super::Classes;
 use super::history::Random;
-use ends::{Design, End, Product, shown};
+use ends::{End, Product, shown};
 
 pub(super) const CELLS: usize = 3;
 pub(super) const ROWS: usize = 2;
@@ -151,20 +148,18 @@ pub(super) struct Ref {
     pub succ: u32,
     pub rem: u32,
     pub d: u64,
-    /// The named frame's header digest where a product end signed it; none in the other designs
-    /// and for a synthesized source.
+    /// The named frame's header digest; none for a synthesized source.
     pub digest: Option<[u8; 32]>,
 }
 
-/// A record's frame as it travels: the record, its principal and room author, and what a design
-/// reads of its header (`stamp` main's, the rest revision 6's).
+/// A record's frame as it travels: the record, its principal and room author, and what an end
+/// reads of its header.
 #[derive(Clone, Debug)]
 pub(super) struct Frame {
     pub record: Record,
     pub principal: u32,
     pub author: u32,
     pub turn: u32,
-    pub stamp: u64,
     pub id: u64,
     pub succ: u32,
     pub rem: u32,
@@ -172,8 +167,8 @@ pub(super) struct Frame {
     /// The audience log's chain digest at the anchor, as the author held it.
     pub log: u64,
     pub refs: Vec<Ref>,
-    /// The author's room chain before the frame, as a product end's header states it; zero in
-    /// the designs that keep none (docs/spec/sync/peers.yaml, Forked).
+    /// The author's room chain before the frame, as the end's header states it
+    /// (docs/spec/sync/peers.yaml, Forked).
     pub chain: [u8; 32],
     /// A product end's header and its device key's signature as written: what an end taking the
     /// frame holds byte for byte, so its store's copy reads back under the same digest.
@@ -188,8 +183,6 @@ pub(super) const fn log(successions: u32, removals: u32) -> u64 {
 pub(super) struct Commit {
     pub record: usize,
     pub version: u32,
-    /// The stamp the push's mutation computed as it began (review 6, F3).
-    pub stamp: u64,
     pub refused: bool,
     /// The version whose row first holds the record's effect.
     pub rendered: Option<u32>,
@@ -215,22 +208,6 @@ pub(super) struct Answer<'a> {
 }
 
 impl Answer<'_> {
-    /// The records the row's served cells hold: main's status of each record folded.
-    pub(super) fn folded(&self) -> BTreeSet<usize> {
-        self.commits
-            .iter()
-            .filter(|commit| commit.rendered.is_some_and(|at| at <= self.version))
-            .map(|commit| commit.record)
-            .collect()
-    }
-
-    pub(super) fn refused(&self) -> impl Iterator<Item = usize> + '_ {
-        self.commits
-            .iter()
-            .filter(|commit| commit.refused)
-            .map(|commit| commit.record)
-    }
-
     /// Revision 7's Ranked: the row's fold unit's mark a room author, one past the greatest turn of
     /// a framed record writing the unit that its render took in, written by the transaction that
     /// renders it.
@@ -252,29 +229,11 @@ impl Answer<'_> {
         }
         marks
     }
-
-    /// revision 6's peers Ranked: one decided-through row a room author with a committed
-    /// room frame, advanced at the frame's admission, with the stamp of the push that last moved it.
-    pub(super) fn thru_rows(&self) -> Vec<(u32, u32, u64)> {
-        let mut rows: BTreeMap<u32, (u32, u64)> = BTreeMap::new();
-        for commit in self.commits {
-            if let Some(header) = &commit.header {
-                let row = rows.entry(header.author).or_insert((0, 0));
-                if header.turn + 1 > row.0 {
-                    *row = (header.turn + 1, commit.stamp);
-                }
-            }
-        }
-        rows.into_iter()
-            .map(|(author, (thru, stamp))| (author, thru, stamp))
-            .collect()
-    }
 }
 
 #[derive(Default)]
 struct Deployment {
     version: u32,
-    clock: u64,
     commits: Vec<Commit>,
     /// The audience log's `Remove`s: the version each was ordered at, and the principal.
     removes: Vec<(u32, u32)>,
@@ -328,7 +287,6 @@ impl Deployment {
         &mut self,
         records: &[Record],
         (record, principal): (usize, u32),
-        stamp: u64,
         header: Option<Frame>,
     ) -> bool {
         self.version += 1;
@@ -366,7 +324,6 @@ impl Deployment {
         self.commits.push(Commit {
             record,
             version: self.version,
-            stamp,
             refused,
             rendered: (!written.deferred).then_some(self.version),
             header,
@@ -421,22 +378,19 @@ struct Device {
     principal: u32,
     online: bool,
     outbox: Vec<usize>,
-    flight: Vec<(usize, u64)>,
+    flight: Vec<usize>,
     outcomes: BTreeMap<usize, (Outcome, &'static str)>,
     /// Every record the device holds: its own and every frame that reached it.
     held: BTreeSet<usize>,
     landed: [u32; ROWS],
-    /// Records the device holds a refusal of: its own push's answer, a landing where its design
-    /// takes refusals from landings, or else a `rejected` verdict a link brought.
+    /// Records the device holds a refusal of: its own push's answer, a landing's refusals under a
+    /// mark, or a `rejected` verdict a link brought.
     refusals: BTreeSet<usize>,
     /// The `rejected` verdicts the device can send on: its own account's records its deployment
     /// refused, and those links brought (docs/spec/sync/peers.yaml, Released).
     verdicts: BTreeSet<usize>,
     /// Principals a landing showed removed.
     removed: BTreeSet<u32>,
-    /// Queued records a restore took the room author of: they push with their frames dropped
-    /// (sync/keys.yaml, Slot).
-    unframed: BTreeSet<usize>,
     restores: u32,
 }
 
@@ -644,11 +598,6 @@ impl Counted {
 }
 
 struct World {
-    /// A restore drops its queued records' room frames (revision 6).
-    drops: bool,
-    /// The design takes a co-member's refusal from its author's signed verdict alone, which links
-    /// carry after the frame and exchange as they heal, never from a landing (the product).
-    told: bool,
     /// Each link's verdicts in flight, by record.
     told_links: BTreeMap<(usize, usize), Vec<usize>>,
     /// Each refused record's verdict as its author's device signed it.
@@ -692,7 +641,7 @@ fn pick(len: usize, at: f64) -> usize {
 }
 
 impl World {
-    fn new(design: Design, history: &History, log: bool) -> Self {
+    fn new(history: &History, log: bool) -> Self {
         let count = history.principals.len();
         let seated: Vec<u32> = (0..count)
             .flat_map(|e| {
@@ -708,8 +657,8 @@ impl World {
             .principals
             .iter()
             .enumerate()
-            .map(|(e, principal)| {
-                design.open(*principal, author(e, 0), &history.principals, &seated)
+            .map(|(e, _)| -> Box<dyn End> {
+                Box::new(Product::new(author(e, 0), &history.principals, &seated))
             })
             .collect();
         let devices = history
@@ -726,7 +675,6 @@ impl World {
                 refusals: BTreeSet::new(),
                 verdicts: BTreeSet::new(),
                 removed: BTreeSet::new(),
-                unframed: BTreeSet::new(),
                 restores: 0,
             })
             .collect();
@@ -739,8 +687,6 @@ impl World {
             }
         }
         let mut world = Self {
-            drops: design.drops(),
-            told: design == Design::Product,
             told_links: BTreeMap::new(),
             signatures: BTreeMap::new(),
             records: Vec::new(),
@@ -927,10 +873,7 @@ impl World {
         if !device.online {
             return;
         }
-        for id in std::mem::take(&mut device.outbox) {
-            self.deployment.clock += 1;
-            device.flight.push((id, self.deployment.clock));
-        }
+        device.flight.append(&mut device.outbox);
     }
 
     fn commit(&mut self, e: usize) {
@@ -941,15 +884,11 @@ impl World {
             return;
         }
         let mut signed = Vec::new();
-        for (id, stamp) in std::mem::take(&mut device.flight) {
-            let header = if device.unframed.contains(&id) {
-                None
-            } else {
-                self.frames.get(&id).cloned()
-            };
-            let refused =
-                self.deployment
-                    .commit(&self.records, (id, device.principal), stamp, header);
+        for id in std::mem::take(&mut device.flight) {
+            let header = self.frames.get(&id).cloned();
+            let refused = self
+                .deployment
+                .commit(&self.records, (id, device.principal), header);
             self.counted.commits += 1;
             device.outcomes.insert(
                 id,
@@ -966,7 +905,7 @@ impl World {
                 .ends
                 .get_mut(e)
                 .and_then(|end| end.verdict(id, refused));
-            if refused && self.told {
+            if refused {
                 // An end holding no frame of its record signs no verdict, and sends none.
                 if let Some(signature) = said {
                     self.signatures.insert(id, signature);
@@ -996,11 +935,9 @@ impl World {
     /// Whether device `from` relays no frame of `id`: it holds its author's `rejected`, and a
     /// stream relays no rejected frame (docs/spec/sync/peers.yaml, Room).
     fn unrelayed(&self, from: usize, id: usize) -> bool {
-        self.told
-            && self
-                .devices
-                .get(from)
-                .is_some_and(|device| device.verdicts.contains(&id))
+        self.devices
+            .get(from)
+            .is_some_and(|device| device.verdicts.contains(&id))
     }
 
     /// The verdicts in flight from `from` reach `to`, after the frames sent before them: each of a
@@ -1069,28 +1006,24 @@ impl World {
         if let Some(slot) = device.landed.get_mut(at) {
             *slot = answer.version;
         }
-        if self.told {
-            // Ranked: a landing's marks decide every turn of an author below its mark at the
-            // row, a refused record's among them.
-            let marks = answer.marks();
-            device.refusals.extend(
-                answer
-                    .commits
-                    .iter()
-                    .filter(|commit| commit.refused)
-                    .filter_map(|commit| {
-                        let frame = self.frames.get(&commit.record)?;
-                        let writes = frame.record.writes.iter().any(|(cell, _)| row(*cell) == at);
-                        (writes
-                            && marks
-                                .get(&frame.author)
-                                .is_some_and(|mark| frame.turn < *mark))
-                        .then_some(commit.record)
-                    }),
-            );
-        } else {
-            device.refusals.extend(answer.refused());
-        }
+        // Ranked: a landing's marks decide every turn of an author below its mark at the
+        // row, a refused record's among them.
+        let marks = answer.marks();
+        device.refusals.extend(
+            answer
+                .commits
+                .iter()
+                .filter(|commit| commit.refused)
+                .filter_map(|commit| {
+                    let frame = self.frames.get(&commit.record)?;
+                    let writes = frame.record.writes.iter().any(|(cell, _)| row(*cell) == at);
+                    (writes
+                        && marks
+                            .get(&frame.author)
+                            .is_some_and(|mark| frame.turn < *mark))
+                    .then_some(commit.record)
+                }),
+        );
         device.removed.extend(answer.removed.iter().copied());
     }
 
@@ -1143,12 +1076,6 @@ impl World {
             Step::Restore { e } => {
                 if let (Some(device), Some(end)) = (self.devices.get_mut(e), self.ends.get_mut(e)) {
                     device.restores += 1;
-                    if self.drops {
-                        device.unframed.extend(device.outbox.iter().copied());
-                        device
-                            .unframed
-                            .extend(device.flight.iter().map(|(id, _)| *id));
-                    }
                     end.restore(author(e, device.restores));
                 }
             }
@@ -1584,8 +1511,8 @@ fn author(e: usize, restores: u32) -> u32 {
     u32::try_from(e).unwrap_or(0) + 1 + restores * 100
 }
 
-fn ran(design: Design, history: &History, log: bool) -> (Option<Failure>, Counted, Vec<String>) {
-    let mut world = World::new(design, history, log);
+fn ran(history: &History, log: bool) -> (Option<Failure>, Counted, Vec<String>) {
+    let mut world = World::new(history, log);
     let failure = world.run(history);
     (failure, world.counted, world.log.unwrap_or_default())
 }
@@ -1662,9 +1589,9 @@ fn draw(seed: u32, two: bool) -> History {
 }
 
 /// The shortest history failing with the same class: steps deleted by halves.
-fn shrink(design: Design, history: &History, class: &str) -> History {
+fn shrink(history: &History, class: &str) -> History {
     let fails = |candidate: &History| {
-        ran(design, candidate, false)
+        ran(candidate, false)
             .0
             .is_some_and(|failure| failure.shape() == class)
     };
@@ -1700,17 +1627,16 @@ fn shrink(design: Design, history: &History, class: &str) -> History {
     held
 }
 
-fn report(design: Design, history: &History, failure: &Failure, shrunk: bool) {
+fn report(history: &History, failure: &Failure, shrunk: bool) {
     let history = if shrunk {
-        shrink(design, history, &failure.shape())
+        shrink(history, &failure.shape())
     } else {
         history.clone()
     };
-    let (again, _, lines) = ran(design, &history, true);
+    let (again, _, lines) = ran(&history, true);
     let failure = again.unwrap_or_else(|| failure.clone());
     println!(
-        "rooms {} {}: {} at step {}/{}: {}",
-        design.name(),
+        "rooms product {}: {} at step {}/{}: {}",
         history.name,
         failure.check,
         failure.step,
@@ -1729,83 +1655,51 @@ fn report(design: Design, history: &History, failure: &Failure, shrunk: bool) {
     }
 }
 
-/// The rooms rows `reds.json` lists: a class reported, not failed, and failed once its seed runs
-/// without it.
-fn listed() -> Vec<(String, u32, String)> {
-    let Ok(rows) = serde_json::from_str::<Json>(super::growth::REDS) else {
-        return Vec::new();
-    };
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let class = row.get("class")?.as_str()?;
-            class.starts_with("rooms ").then_some(())?;
-            Some((
-                class.to_owned(),
-                u32::try_from(row.get("seed")?.as_u64()?).ok()?,
-                row.get("owner")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect()
-}
-
-/// Each seed's histories of one and two principals under `designs`, then every probe; classes
-/// printed once with their seeds, the first of each shrunk. Whether nothing unlisted failed and no
-/// listed class went stale.
-fn rooms(from: u32, count: u32, designs: &[Design], shrunk: bool) -> bool {
+/// Each seed's histories of one and two principals under the device's own room rule, then every
+/// probe; classes printed once with their seeds, the first of each shrunk. Whether nothing
+/// unlisted failed and no listed class went stale.
+fn rooms(from: u32, count: u32, shrunk: bool) -> bool {
     let began = Instant::now();
-    let listed = listed();
+    let listed =
+        Classes::decode(super::growth::REDS, true).map_or_else(Vec::new, |classes| classes.rows);
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let mut counted = Counted::default();
-    for design in designs {
-        for two in [false, true] {
-            for seed in from..from.saturating_add(count) {
-                let history = draw(seed, two);
-                let (failure, ran, _) = ran(*design, &history, false);
-                counted.add(ran);
-                let Some(failure) = failure else {
-                    continue;
-                };
-                let key = format!(
-                    "rooms {} {} | {}",
-                    design.name(),
-                    if two { "two" } else { "one" },
-                    failure.shape()
-                );
-                if let Some((_, seeds)) = classes.iter_mut().find(|(held, _)| *held == key) {
-                    seeds.push(seed);
-                    continue;
-                }
-                if !listed.iter().any(|(held, _, _)| *held == key) {
-                    report(*design, &history, &failure, shrunk);
-                }
-                classes.push((key, vec![seed]));
-            }
-        }
-        for history in probes::all() {
-            let (failure, ran, _) = ran(*design, &history, false);
+    for two in [false, true] {
+        for seed in from..from.saturating_add(count) {
+            let history = draw(seed, two);
+            let (failure, ran, _) = ran(&history, false);
             counted.add(ran);
             let Some(failure) = failure else {
-                println!("rooms {} {}: green", design.name(), history.name);
                 continue;
             };
             let key = format!(
-                "rooms {} {} | {}",
-                design.name(),
-                history.name,
+                "rooms product {} | {}",
+                if two { "two" } else { "one" },
                 failure.shape()
             );
-            println!(
-                "rooms {} {}: RED {} at step {}: {}",
-                design.name(),
-                history.name,
-                failure.check,
-                failure.step,
-                failure.message
-            );
-            classes.push((key, vec![0]));
+            if let Some((_, seeds)) = classes.iter_mut().find(|(held, _)| *held == key) {
+                seeds.push(seed);
+                continue;
+            }
+            if !listed.iter().any(|(held, _, _)| *held == key) {
+                report(&history, &failure, shrunk);
+            }
+            classes.push((key, vec![seed]));
         }
+    }
+    for history in probes::all() {
+        let (failure, ran, _) = ran(&history, false);
+        counted.add(ran);
+        let Some(failure) = failure else {
+            println!("rooms product {}: green", history.name);
+            continue;
+        };
+        let key = format!("rooms product {} | {}", history.name, failure.shape());
+        println!(
+            "rooms product {}: RED {} at step {}: {}",
+            history.name, failure.check, failure.step, failure.message
+        );
+        classes.push((key, vec![0]));
     }
     let mut unlisted = 0;
     for (key, seeds) in &classes {
@@ -1825,10 +1719,7 @@ fn rooms(from: u32, count: u32, designs: &[Design], shrunk: bool) -> bool {
     let mut stale = 0;
     let range = from..from.saturating_add(count);
     for (key, seed, owner) in &listed {
-        let designed = designs
-            .iter()
-            .any(|design| key.starts_with(&format!("rooms {} ", design.name())));
-        if designed
+        if key.starts_with("rooms product ")
             && (*seed == 0 || range.contains(seed))
             && !classes.iter().any(|(held, _)| held == key)
         {
@@ -1847,39 +1738,31 @@ fn rooms(from: u32, count: u32, designs: &[Design], shrunk: bool) -> bool {
     unlisted == 0 && stale == 0
 }
 
-/// `twin rooms probes [design]`: every probe under each design with its log.
-fn logged(designs: &[Design], only: Option<&str>) -> bool {
+/// `twin rooms probes [probe]`: every probe with its log.
+fn logged(only: Option<&str>) -> bool {
     let mut green = true;
-    for design in designs {
-        for history in probes::all() {
-            if only.is_some_and(|name| !history.name.starts_with(name)) {
-                continue;
-            }
-            let (failure, _, lines) = ran(*design, &history, true);
-            println!(
-                "rooms {} {}: {}",
-                design.name(),
-                history.name,
-                failure.as_ref().map_or_else(
-                    || "green".to_owned(),
-                    |failure| format!(
-                        "RED {} at step {}: {}",
-                        failure.check, failure.step, failure.message
-                    )
+    for history in probes::all() {
+        if only.is_some_and(|name| !history.name.starts_with(name)) {
+            continue;
+        }
+        let (failure, _, lines) = ran(&history, true);
+        println!(
+            "rooms product {}: {}",
+            history.name,
+            failure.as_ref().map_or_else(
+                || "green".to_owned(),
+                |failure| format!(
+                    "RED {} at step {}: {}",
+                    failure.check, failure.step, failure.message
                 )
-            );
-            green &= failure.is_none();
-            for line in lines {
-                println!("{line}");
-            }
+            )
+        );
+        green &= failure.is_none();
+        for line in lines {
+            println!("{line}");
         }
     }
     green
-}
-
-fn designs(name: Option<&str>) -> Vec<Design> {
-    name.and_then(Design::decode)
-        .map_or_else(|| Design::ALL.to_vec(), |design| vec![design])
 }
 
 /// `twin rooms parity <path> [from] [count]`: every seed and probe under the device's own room
@@ -1891,7 +1774,7 @@ fn parity(path: &str, from: u32, count: u32) -> bool {
         .flat_map(|seed| [draw(seed, false), draw(seed, true)])
         .chain(probes::all());
     for history in histories {
-        let mut world = World::new(Design::Product, &history, false);
+        let mut world = World::new(&history, false);
         world.parity = Some(Vec::new());
         world.run(&history);
         lines.extend(world.parity.unwrap_or_default());
@@ -1971,7 +1854,7 @@ fn growth(writes: usize) -> bool {
                 .iter()
                 .map(|counter| counter.load(Ordering::Relaxed))
                 .collect();
-            let mut world = World::new(Design::Product, &history, false);
+            let mut world = World::new(&history, false);
             let failure = world.run(&history);
             let counted: Vec<u64> = storage::room::WORK
                 .iter()
@@ -2060,7 +1943,7 @@ fn growth(writes: usize) -> bool {
     true
 }
 
-/// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`,
+/// `twin rooms [from] [count]`, `twin rooms probes [probe]`,
 /// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`,
 /// `twin rooms session`, `twin rooms moves`.
 pub(super) fn command(args: &[String]) -> bool {
@@ -2073,7 +1956,7 @@ fn commanded(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
     let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
     if text(0) == Some("probes") {
-        return logged(&designs(text(1)), text(2));
+        return logged(text(1));
     }
     if text(0) == Some("hostile") {
         return hostile::run();
@@ -2100,7 +1983,7 @@ fn commanded(args: &[String]) -> bool {
             number(3, 300),
         );
     }
-    rooms(number(0, 1), number(1, 300), &designs(text(2)), true)
+    rooms(number(0, 1), number(1, 300), true)
 }
 
 /// `twin [count] [from] all`: each seed under the device's own room rule, the probes after.
@@ -2109,7 +1992,7 @@ pub(super) fn seeded(from: u32, count: u32) -> bool {
     let session = session::run();
     let moves = moves::run();
     let queried = queried::run();
-    let rooms = rooms(from, count, &[Design::Product], false);
+    let rooms = rooms(from, count, false);
     Product::close();
     rooms && hostile && session && moves && queried
 }
