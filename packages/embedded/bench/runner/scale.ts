@@ -18,7 +18,7 @@ interface Gate {
   readonly atM: Count;
   readonly bound: string;
   readonly pass: boolean;
-  /** The listed row a red stands within (`bench/core/reds.json`): its owner and listed growth. */
+  /** The listed row a red stands within (`bench/oracle/reds.json`): its owner and listed growth. */
   readonly listed: string | undefined;
 }
 

@@ -272,7 +272,7 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
         None => held,
         Some(row) if held => {
             println!(
-                "bounded: {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/core/reds.json",
+                "bounded: {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds.json",
                 row.owner, row.growth
             );
             false

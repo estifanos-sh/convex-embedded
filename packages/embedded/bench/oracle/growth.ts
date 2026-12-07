@@ -189,6 +189,15 @@ interface Stepped {
   readonly cause: string;
 }
 
+/** A scale gate listed in `reds.json` (`bench-core scale` reads it): not a growth row. */
+interface Scaled {
+  readonly side: string;
+  readonly item: string;
+  readonly gate: string;
+  readonly growth: number;
+  readonly owner: string;
+}
+
 /** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
  * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
  * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
@@ -197,9 +206,9 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Stepped)[] = reds;
+    const rows: readonly (Listed | Classed | Stepped | Scaled)[] = reds;
     this.#listed = rows.flatMap((row) =>
-      "class" in row || "step" in row || row.side !== side ? [] : [row],
+      "class" in row || "step" in row || "item" in row || row.side !== side ? [] : [row],
     );
   }
 

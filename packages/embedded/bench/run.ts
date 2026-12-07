@@ -53,7 +53,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             and reopened, held to the Lean token model (bench-store twin),
                             and two principals' real cores sharing a room over that deployment
                             (bench-core scale paired), one room's streams over real keys and
-                            a store and its overlay (bench-peer rooms all, link all, fingers), and the
+                            a store and its overlay (bench-peer rooms all, fingers), and the
                             sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
@@ -1323,6 +1323,8 @@ const scaleRace = async (prefix: string): Promise<void> => {
     "bench-merge",
     "-p",
     "bench-core",
+    "-p",
+    "bench-peer",
     "--profile",
     "trace",
   );
@@ -1366,6 +1368,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["tick scale", core, ["scale", "tick"]],
     ["host scale", core, ["scale", "host"]],
     ["core replay fields", core, ["scale", "fielded"]],
+    ["core sealer", core, ["scale", "sealer"]],
     ["core scale", core, ["scale", "device", pack, join(stores, "core")]],
     ["core bounded", core, ["scale", "bounded", pack, join(stores, "bounded")]],
     ["core auth switch", core, ["scale", "auth", pack, join(stores, "auth")]],
@@ -1499,12 +1502,24 @@ const scaleRace = async (prefix: string): Promise<void> => {
     console.log(`scale: ${harness}`);
     return { harness, ...workspace.outcome(program, args, { TMPDIR: temporary }) };
   });
+  console.log("scale: link rows");
+  const linked = workspace.outcome(
+    join(workspace.target, "trace/bench-peer"),
+    ["link", "all", join(stores, "link")],
+    {
+      TMPDIR: temporary,
+    },
+  );
+  console.log(linked.output);
   rmSync(stores, { recursive: true, force: true });
   const scale = new Scale(ran);
   writeFileSync(at(prefix, "scale.txt"), scale.table.text);
   console.log(scale.table.text);
   quiet(before);
-  fail("scale gates are red", scale.failures);
+  fail("scale gates are red", [
+    ...scale.failures,
+    ...(linked.code === 0 ? [] : [`bench-peer link all exited ${linked.code}`]),
+  ]);
 };
 
 const main = async (): Promise<void> => {
@@ -1579,7 +1594,6 @@ const main = async (): Promise<void> => {
       const peer = join(workspace.target, "trace/bench-peer");
       for (const args of [
         ["rooms", "all", mkdtempSync(join(workspace.scratch, "rooms-"))],
-        ["link", "all", mkdtempSync(join(workspace.scratch, "link-"))],
         ["fingers"],
       ]) {
         const code = await workspace.run(peer, args, { cwd: workspace.root });
