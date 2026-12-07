@@ -115,6 +115,9 @@ pub(super) struct Driven {
     pub(super) heard: Option<Vec<CoreEffect>>,
     /// The slot reads and browses the core answered with, kept only for a gate that reads them.
     pub(super) peered: Option<Vec<CoreEffect>>,
+    /// Every other effect the core answered with (the endpoint's, the links', shares, reports),
+    /// kept only for a gate that plays the host for them.
+    pub(super) others: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
@@ -228,6 +231,22 @@ impl Driven {
         Ok(())
     }
 
+    /// As [`Self::relaunch`], the fresh core's host effects kept from its first turn, as a host
+    /// that answers its slots, tokens and links hears them.
+    pub(super) fn relaunch_heard(&mut self, online: bool) -> Result<(), String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        self.core
+            .close(now(self.step + 1))
+            .map_err(|error| error.to_string())?;
+        let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
+        fresh.heard = Some(Vec::new());
+        fresh.peered = Some(Vec::new());
+        fresh.others = Some(Vec::new());
+        fresh.published = Some(Vec::new());
+        *self = fresh.begun(root, Vec::new(), online)?;
+        Ok(())
+    }
+
     /// A core over `pack` at `path` keeping its sockets, its store laid out and its core opened on
     /// entropies no other open drew: a device of its own beside others on one deployment, online.
     pub(super) fn apart(pack: &str, path: &Path) -> Result<Self, String> {
@@ -330,6 +349,7 @@ impl Driven {
             published: None,
             heard: None,
             peered: None,
+            others: None,
             held: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
@@ -393,6 +413,7 @@ impl Driven {
         let published = &mut self.published;
         let heard = &mut self.heard;
         let peered = &mut self.peered;
+        let others = &mut self.others;
         let held = &mut self.held;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
@@ -477,7 +498,11 @@ impl Driven {
                             });
                         }
                     }
-                    _ => {}
+                    effect => {
+                        if let Some(others) = others.as_mut() {
+                            others.push(effect);
+                        }
+                    }
                 }
             }
             Ok(busy)

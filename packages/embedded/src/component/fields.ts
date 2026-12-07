@@ -772,7 +772,8 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
  */
 const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void> => {
   const pushed = record.room;
-  if (pushed === undefined || (record.outcome !== "merge" && record.outcome !== "head")) return;
+  if (pushed === undefined || record.outcome === "rejected" || record.outcome === "limitExceeded")
+    return;
   const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),

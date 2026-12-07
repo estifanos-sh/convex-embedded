@@ -152,6 +152,12 @@ pub(crate) struct Rooms {
     /// The keys the streams asked dialed that no link reaches yet, and those a dial is out for.
     wanted: BTreeSet<[u8; 32]>,
     dialing: BTreeSet<[u8; 32]>,
+    /// docs/spec/sync/peers.yaml, Dialed: the keys whose end refused this device's link
+    /// `identity`, its logs not seating this device, and what the rooms' logs held then: such a
+    /// key is dialed again once they move, never on the link's end alone, which would dial it
+    /// again at once.
+    refused: BTreeSet<[u8; 32]>,
+    standing: Vec<(Audience, usize, usize, usize, usize)>,
     /// An event that can make a member reachable came since the streams last asked their dials
     /// (docs/spec/sync/peers.yaml, Dialed).
     redial: bool,
@@ -181,6 +187,7 @@ impl Rooms {
         secret: &[u8; 32],
     ) -> Result<(), StorageError> {
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
+        self.restand(&seated);
         let mut kept = BTreeMap::new();
         for seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
@@ -483,9 +490,34 @@ impl Rooms {
         }
     }
 
-    /// The link ended: every room stream on it with it.
-    pub(crate) fn unlinked(&mut self, link: u32) {
-        if self.links.remove(&link).is_some() {
+    /// docs/spec/sync/peers.yaml, Dialed: the keys a far end refused are dialed again once the
+    /// logs the rooms are seated from move.
+    fn restand(&mut self, seated: &[Seated]) {
+        let standing: Vec<(Audience, usize, usize, usize, usize)> = seated
+            .iter()
+            .map(|seat| {
+                (
+                    seat.audience.clone(),
+                    seat.members.len(),
+                    seat.log.len(),
+                    seat.removed.len(),
+                    seat.deleted.len(),
+                )
+            })
+            .collect();
+        if standing != self.standing {
+            self.standing = standing;
+            self.refused.clear();
+        }
+    }
+
+    /// The link ended, `ended` its endpoint's name for why: every room stream on it with it. A
+    /// link the far end refused `identity` leaves its key undialed until the logs move.
+    pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
+        if let Some((key, _)) = self.links.remove(&link) {
+            if ended == "identity" {
+                self.refused.insert(key);
+            }
             self.redial = true;
         }
         self.opening.remove(&link);
@@ -577,15 +609,22 @@ impl Rooms {
     /// offline view in the turn the row stands. A row the store holds no image of yet, or no held
     /// room names, keeps its units until the event that can place them: the row landing
     /// ([`Self::place`]) or a room seated ([`Self::replace`]). Units that do not decode land
-    /// nothing.
+    /// nothing and are traced, for the deployment wrote them and no answer of it is malformed.
     pub(crate) fn land(
         &mut self,
         bytes: &[u8],
         image: Image<'_>,
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
-        let Ok(rows) = units(bytes) else {
-            return Ok(());
+        let rows = match units(bytes) {
+            Ok(rows) => rows,
+            Err(refusal) => {
+                self.effects.push(CoreEffect::Trace {
+                    span: "rooms.units".to_owned(),
+                    error: refusal.to_string(),
+                });
+                return Ok(());
+            }
         };
         for (table, row, units) in rows {
             let kept = self
@@ -819,7 +858,10 @@ impl Rooms {
         let linked: BTreeSet<[u8; 32]> = self.links.values().map(|(key, _)| *key).collect();
         self.wanted.retain(|key| !linked.contains(key));
         for key in &self.wanted {
-            if self.dialing.contains(key) || principal.contains_key(key) {
+            if self.dialing.contains(key)
+                || principal.contains_key(key)
+                || self.refused.contains(key)
+            {
                 continue;
             }
             let addresses = store.book().read(key)?;

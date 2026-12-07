@@ -4,7 +4,7 @@
  * backend. SPEC.md specifies them; each report lands under `target/bench`.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -51,7 +51,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             on the chunked component, held to a plain-Convex model, each failure
                             class shrunk and printed with its replay (bench/oracle), and the
                             same histories on the device's real held state, its store crashed
-                            and reopened, held to the Lean token model (bench-store twin);
+                            and reopened, held to the Lean token model (bench-store twin),
+                            and two principals' real cores sharing a room over that deployment
+                            (bench-core scale paired);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
                             unit grows more than twofold (bench/oracle/growth.ts),
@@ -1583,6 +1585,30 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       if (parted !== 0) process.exitCode = parted;
+      // Two principals' real cores sharing a room over the deployment's own code in process
+      // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket.
+      await deviceArtifacts();
+      // The build stamps the signed pack's key into the generated contract, which
+      // `tools/generate.ts` writes without one: the tree is left as generate leaves it.
+      const contract = join(workspace.package, "bench/linear/convex/_embedded/contract.ts");
+      const generated = readFileSync(contract, "utf8");
+      await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
+        cwd: workspace.package,
+      });
+      writeFileSync(contract, generated);
+      await workspace.cargo("-p", "bench-core", "--profile", "trace");
+      const paired = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "paired",
+          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          mkdtempSync(join(workspace.scratch, "paired-")),
+        ],
+        { cwd: workspace.package },
+      );
+      if (paired !== 0) process.exitCode = paired;
     }
     return;
   }

@@ -490,12 +490,15 @@ impl HeldPage {
             .collect()
     }
 
-    /// Whether `answer` carries nothing and names the rows the page holds, its part standing.
+    /// Whether `answer` carries nothing and names the rows the page holds, its part standing. An
+    /// answer carrying room units carries something: a mark moves where the rows do not
+    /// (docs/spec/sync/peers.yaml, Ranked).
     fn holds(&self, answer: &PageAnswer) -> bool {
         matches!(answer, PageAnswer::Rows { page, .. }
         if answer.stands()
             && page.changes.is_empty()
             && page.tails.is_empty()
+            && page.roomed.as_ref().is_none_or(|roomed| roomed.units.is_none())
             && page.prints.as_deref().is_some_and(|prints| {
                 prints.len() == self.prints.len() * 8
                     && prints.as_chunks::<8>().0.iter().all(|print| {

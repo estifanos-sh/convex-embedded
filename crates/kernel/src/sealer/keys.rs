@@ -259,6 +259,11 @@ impl Ring {
             {
                 self.named.insert(member.key);
             }
+            // docs/spec/sync/keys.yaml, Invited: the joiner's account log is read through the
+            // audience as an added account's is, or no member verifies its `Invited`.
+            Op::Invited { member, .. } => {
+                self.named.insert(*member);
+            }
             _ => {}
         }
         for recipient in &stored.recipients {

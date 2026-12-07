@@ -5,27 +5,30 @@
 
 use value::{Reader, Refusal};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const SIGNATURE: usize = 64;
 
-/// A paginated range the handler read: its table, its bounds and order, and whether the handler
-/// left its array untouched.
+/// A paginated range the handler read: its table, its index (empty for a nested query's), its
+/// bounds and order, whether the handler left its array untouched, and each filter as convex-js
+/// serializes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Range {
     pub table: String,
+    pub index: String,
     pub lo: Vec<u8>,
     pub hi: Vec<u8>,
     pub descending: bool,
     pub untouched: bool,
+    pub filters: Vec<String>,
 }
 
-/// One signed lease: the deployment's lease key, the snapshot it answered at, the query and its
-/// arguments' digest, the rows read outside every range by version, the ranges, and each row
-/// returned whole with the top fields its handler read.
+/// One signed lease: the deployment's lease key, the digest of the room units its answer carried
+/// in place of a snapshot time, the query and its arguments' digest, the rows read outside every
+/// range by version, the ranges, and each row returned whole with the top fields its handler read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leased {
     pub key: [u8; 32],
-    pub snapshot: i64,
+    pub units: [u8; 32],
     pub query: String,
     pub args: [u8; 32],
     pub reads: Vec<(String, String, [u8; 8])>,
@@ -48,10 +51,10 @@ impl Leased {
     fn body(body: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(body);
         if input.byte()? != VERSION {
-            return Err(input.refusal_at(0, "lease version 1"));
+            return Err(input.refusal_at(0, "lease version 2"));
         }
         let key = input.array::<32>()?;
-        let snapshot = input.i64()?;
+        let units = input.array::<32>()?;
         let query = input.str()?;
         let args = input.array::<32>()?;
         let reads =
@@ -59,10 +62,12 @@ impl Leased {
         let ranges = input.list(&mut |input| {
             Ok(Range {
                 table: input.str()?,
+                index: input.str()?,
                 lo: input.bytes()?,
                 hi: input.bytes()?,
                 descending: input.byte()? == 1,
                 untouched: input.byte()? == 1,
+                filters: input.list(&mut |input| input.str())?,
             })
         })?;
         let returned = input.list(&mut |input| {
@@ -75,7 +80,7 @@ impl Leased {
         input.finish()?;
         Ok(Self {
             key,
-            snapshot,
+            units,
             query,
             args,
             reads,

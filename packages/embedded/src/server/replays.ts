@@ -11,6 +11,7 @@ import type {
 
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
+import { Reader } from "../lib/reader";
 import type { Beyond } from "../component/pushed";
 import { type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
@@ -95,6 +96,9 @@ import type {
   Runs,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
+
+/** The bytes of an envelope's sender handle (fields/sealed.yaml, Envelope). */
+const HANDLE = 8;
 
 /** {@link Respelled}: a run's hosted ids spelled as their devices minted them, and those minted ids. */
 interface Unspelled {
@@ -825,10 +829,18 @@ export class Replays {
     };
   }
 
-  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation
-   * (fields/sealed.yaml, Envelope); none for a value too short to be one. */
+  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation,
+   * each a varint (fields/sealed.yaml, Envelope); none for a value too short to be one. */
   static #sender(this: void, envelope: ArrayBuffer): string | undefined {
-    return envelope.byteLength < 16 ? undefined : Hex.encode(new Uint8Array(envelope, 8, 8));
+    const input = new Reader(new Uint8Array(envelope));
+    try {
+      input.u32();
+      input.u32();
+      return Hex.encode(input.take(HANDLE));
+    } catch {
+      // A value too short to spell a header and a handle names no sender.
+      return undefined;
+    }
   }
 
   /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with

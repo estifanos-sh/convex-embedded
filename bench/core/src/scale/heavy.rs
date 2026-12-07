@@ -214,6 +214,12 @@ impl Socket {
             .ok_or_else(|| format!("the socket counted no documents of {table}"))
     }
 
+    /// The documents the deployment's `table` holds, as Convex's JSON spells them.
+    pub(super) fn rows(&mut self, table: &str) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(&serde_json::json!({ "rows": table }).to_string())?;
+        Ok(answer["rows"].as_array().cloned().unwrap_or_default())
+    }
+
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
         let answer = self.line(line)?;
         self.closed = answer["closed"]["code"]

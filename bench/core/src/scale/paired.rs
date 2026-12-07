@@ -1,0 +1,1075 @@
+//! `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end
+//! (docs/spec/sync/peers.yaml, Room, Homes, Ranked, Projected; docs/spec/sync/keys.yaml, Invited;
+//! docs/spec/fields/sealed.yaml, Audience): real kernel cores over the bench application's pack,
+//! each signed in to the bench application's deployment in process (`heavy.rs`,
+//! `packages/embedded/bench/oracle/socket.ts`), whose `embedded:push`, `embedded:pull` and
+//! `_embedded/keyrings` are the component's and the server's own code, and whose links are played
+//! in process: a dial of a key reaches the device whose endpoint listens under it, and every byte
+//! a stream transmits is received at its far end.
+//!
+//! Steps, each judged as it ends:
+//!
+//! - `alice`: Alice signs in; her keys root her account, she creates a vault (`vaults:create`)
+//!   and invites to it (`_embedded/keys:invite`), the share carrying the link.
+//! - `bob`: Bob signs in, unlocks the link's text (`_embedded/keys:unlock`), holds the vault and
+//!   runs the application's join (`vaults:forge`, his own membership row): his join is admitted and
+//!   his `Invited` appended, so both devices' keys trust the vault and seat its room.
+//! - `dialed`: each room asks the directory for its co-member's home (`homes`), and a link between
+//!   the two devices carries the room's stream.
+//! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
+//!   on its own device, and its frame's header crosses the link (an insert's body crosses under no
+//!   lease, docs/spec/sync/peers.yaml, Projected).
+//! - `online`: both return. Each push carries its frame (`y`), named by the room's id, which the
+//!   component's signature check admits and renders; no record is rejected, both devices and the
+//!   deployment hold the same rows, and every answer's room units decode where they land.
+//! - `deployed`: the deployment's own write of the last row's audience field, a second source in
+//!   its unit (`paired.ts`): the answers carrying it land, the last cell naming that source.
+//! - `restarted`: Bob's core ends and a fresh one opens his store offline: every row stands.
+//! - `removed`: Alice removes Bob (`vaults:remove`) and writes offline: no byte crosses to Bob,
+//!   whose view lacks the row, and Bob, refused, does not dial Alice again until his logs move.
+//! - `traced`: no core traced a failure to its host in all.
+//!
+//! Judged throughout: no write lost (each written row reaches every device and the deployment, or
+//! the step is red), online truth (each device online shows the deployment's rows), no push failed
+//! or rejected, and every step quiet (a world that never quiets is a stall, red).
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a row's `n` is a small whole number the harness wrote"
+)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use value::{Object, Value};
+
+use super::device::{Driven, request};
+use super::driver::base64;
+use super::heavy::Socket;
+
+const RUN: &str = "paired";
+const URL: &str = "https://notes.example/join";
+/// Convex Auth's core under the socket's deployment: its tokens' issuer (`socket.ts`).
+const ISSUER: &str = "https://oracle.convex.cloud/components/auth";
+/// The rounds of every device's turn the world takes before it calls a step stalled.
+const ROUNDS: usize = 400;
+const LIST: u32 = 1;
+/// The vault row itself, which a device holds before it seals into its audience.
+const AUDIENCE: u32 = 2;
+/// The vault's membership rows, which a device holds before its call deletes one.
+const MEMBERS: u32 = 3;
+
+/// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
+/// subject the session, which Convex Auth's `getSession` answers is `user`'s.
+fn token(user: &str) -> String {
+    let payload = base64(format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}"}}"#).as_bytes())
+        .replace('+', "-")
+        .replace('/', "_");
+    format!("e30.{}.c2ln", payload.trim_end_matches('='))
+}
+
+fn object(entries: &[(&str, Value)]) -> Value {
+    let mut object = Object::new();
+    for (key, value) in entries {
+        object.insert(*key, value.clone());
+    }
+    Value::Object(object)
+}
+
+/// One device: its core, the host's slots and endpoint, and what the host saw.
+struct Peer {
+    user: &'static str,
+    session: u32,
+    driven: Driven,
+    provider: u32,
+    slots: BTreeMap<String, Vec<u8>>,
+    online: bool,
+    socket: Option<u32>,
+    endpoint: bool,
+    key: Option<[u8; 32]>,
+    shares: Vec<String>,
+    state: String,
+    rings: Vec<String>,
+    reach: String,
+    /// Every failure the core traced to its host.
+    traces: Vec<String>,
+    frames: Option<binding::PeersFrames>,
+    inbox: Vec<CoreInput<'static>>,
+}
+
+impl Peer {
+    fn new(user: &'static str, session: u32, driven: Driven) -> Self {
+        Self {
+            user,
+            session,
+            driven,
+            provider: 0,
+            slots: BTreeMap::new(),
+            online: true,
+            socket: None,
+            endpoint: false,
+            key: None,
+            shares: Vec::new(),
+            state: String::new(),
+            rings: Vec::new(),
+            reach: String::new(),
+            traces: Vec::new(),
+            frames: None,
+            inbox: Vec::new(),
+        }
+    }
+
+    /// The host's own opening of a fresh core: its network, its reports observed, the client and
+    /// its provider signed in, and the application's peer session held.
+    fn boot(&mut self) -> Result<(), String> {
+        self.driven.heard.get_or_insert_with(Vec::new);
+        self.driven.peered.get_or_insert_with(Vec::new);
+        self.driven.others.get_or_insert_with(Vec::new);
+        self.driven.published.get_or_insert_with(Vec::new);
+        self.socket = None;
+        self.endpoint = false;
+        let arrive = self.driven.next_call();
+        let handle = self.driven.next_call();
+        self.driven.drive(vec![
+            CoreInput::Network {
+                online: self.online,
+            },
+            CoreInput::Observe {
+                peers: true,
+                keys: true,
+            },
+            CoreInput::Arrive {
+                call: arrive,
+                hosted: true,
+            },
+            CoreInput::Session {
+                call: handle,
+                open: true,
+            },
+        ])?;
+        let Some(CoreAnswer::Provider { provider }) = self.driven.settled(arrive) else {
+            return Err(format!("{}: arrive numbered no provider", self.user));
+        };
+        self.provider = provider;
+        let call = self.driven.next_call();
+        self.driven.drive(vec![CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        }])
+    }
+
+    /// The rows of the vault the device's list shows, by `n`, each its owner's name.
+    fn shown(&self) -> Option<BTreeMap<u64, String>> {
+        let Value::Array(rows) = Value::decode(self.driven.shown(LIST)?).ok()? else {
+            return None;
+        };
+        Some(
+            rows.iter()
+                .filter_map(|row| {
+                    let n = match row.get("n") {
+                        Some(Value::Float64(n)) => *n as u64,
+                        _ => return None,
+                    };
+                    let owner = row
+                        .get("pay")
+                        .and_then(|pay| pay.get("owner"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                        .to_owned();
+                    Some((n, owner))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The devices, the deployment, and the links between the devices' endpoints.
+struct World {
+    socket: Socket,
+    peers: Vec<Peer>,
+    /// Each link's far end, by the device and its own id for the link.
+    links: BTreeMap<(usize, u32), (usize, u32)>,
+    next: u32,
+    dials: u64,
+    transmitted: u64,
+    /// The bytes each device's streams carried to each other device.
+    sent: BTreeMap<(usize, usize), u64>,
+}
+
+impl World {
+    /// Every device's turn until none asks anything: its socket answered while online, its host
+    /// effects performed, each other online device handed the commits that moved its queries.
+    fn settle(&mut self) -> Result<(), String> {
+        for _ in 0..ROUNDS {
+            let mut busy = false;
+            for at in 0..self.peers.len() {
+                busy |= self.serve(at)?;
+            }
+            for at in 0..self.peers.len() {
+                let Some(peer) = self.peers.get_mut(at) else {
+                    continue;
+                };
+                if !peer.online {
+                    continue;
+                }
+                self.socket.seat(peer.session);
+                self.socket.moved(&mut peer.driven)?;
+                busy |= !peer.driven.wire.is_empty()
+                    || peer.driven.others.as_ref().is_some_and(|others| {
+                        others.iter().any(|effect| {
+                            matches!(
+                                effect,
+                                CoreEffect::Listen { .. }
+                                    | CoreEffect::Unlisten
+                                    | CoreEffect::Dial { .. }
+                                    | CoreEffect::Channel { .. }
+                                    | CoreEffect::Transmit { .. }
+                                    | CoreEffect::Unlink { .. }
+                                    | CoreEffect::Share { .. }
+                            )
+                        })
+                    });
+            }
+            if !busy {
+                return Ok(());
+            }
+        }
+        Err(format!("the world never quieted in {ROUNDS} rounds"))
+    }
+
+    /// Device `at`'s socket and host effects answered once: whether it asked for anything.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one host: the socket, the slots, the token, the endpoint and the links"
+    )]
+    fn serve(&mut self, at: usize) -> Result<bool, String> {
+        let mut far: Vec<(usize, CoreInput<'static>)> = Vec::new();
+        let keys: Vec<(Option<[u8; 32]>, bool)> = self
+            .peers
+            .iter()
+            .map(|peer| (peer.key, peer.endpoint))
+            .collect();
+        let Some(peer) = self.peers.get_mut(at) else {
+            return Ok(false);
+        };
+        let mut busy = false;
+        let mut inputs = std::mem::take(&mut peer.inbox);
+        let wire = std::mem::take(&mut peer.driven.wire);
+        if !wire.is_empty() {
+            busy = true;
+            if peer.online {
+                for effect in &wire {
+                    if let CoreEffect::Connect { socket, .. } = effect {
+                        peer.socket = Some(*socket);
+                    }
+                }
+                peer.driven.wire = wire;
+                self.socket.seat(peer.session);
+                self.socket.answer(&mut peer.driven)?;
+            }
+        }
+        let token = token(peer.user);
+        for effect in peer
+            .driven
+            .heard
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take)
+        {
+            match effect {
+                CoreEffect::Auth { op, .. } => inputs.push(CoreInput::Token {
+                    op,
+                    token: Some(token.clone()),
+                    failure: None,
+                }),
+                CoreEffect::Close { socket } => {
+                    if peer.socket == Some(socket) {
+                        peer.socket = None;
+                    }
+                    inputs.push(CoreInput::Closed {
+                        socket,
+                        reason: "the host closed it".to_owned(),
+                        code: None,
+                    });
+                }
+                CoreEffect::Trace { span, error } => peer.traces.push(format!("{span}: {error}")),
+                CoreEffect::Ended { failure } => {
+                    eprintln!("ended {}: {}", peer.user, failure.message);
+                }
+                CoreEffect::Keys { report } => {
+                    peer.state = report.state;
+                    peer.rings = report
+                        .keyrings
+                        .iter()
+                        .map(|ring| {
+                            format!(
+                                "{}:{} len {} members {} gens {} newest {}",
+                                ring.table.as_deref().unwrap_or("account"),
+                                ring.principal.chars().take(12).collect::<String>(),
+                                ring.length,
+                                ring.members,
+                                ring.generations,
+                                ring.newest
+                            )
+                        })
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        for effect in peer
+            .driven
+            .peered
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take)
+        {
+            match effect {
+                CoreEffect::Slot { op, name, .. } => {
+                    inputs.push(CoreInput::Slotted {
+                        op,
+                        secret: peer.slots.get(&name).cloned(),
+                        failure: None,
+                    });
+                }
+                CoreEffect::Fill {
+                    op,
+                    name,
+                    secret,
+                    synced,
+                } => {
+                    if !synced {
+                        peer.key = seal::Seed::take(secret.clone()).map(|seed| seed.key());
+                    }
+                    peer.slots.insert(name, secret);
+                    inputs.push(CoreInput::Filled { op, failure: None });
+                }
+                CoreEffect::Empty { op, name, .. } => {
+                    peer.slots.remove(&name);
+                    inputs.push(CoreInput::Emptied { op, failure: None });
+                }
+                _ => {}
+            }
+        }
+        for effect in peer
+            .driven
+            .others
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take)
+        {
+            match effect {
+                CoreEffect::Listen { relay, .. } => {
+                    peer.endpoint = true;
+                    inputs.push(CoreInput::Endpoint { open: true, relay });
+                }
+                CoreEffect::Unlisten => {
+                    peer.endpoint = false;
+                    inputs.push(CoreInput::Endpoint {
+                        open: false,
+                        relay: None,
+                    });
+                    let ended: Vec<(u32, (usize, u32))> = self
+                        .links
+                        .iter()
+                        .filter(|((near, _), _)| *near == at)
+                        .map(|((_, link), far)| (*link, *far))
+                        .collect();
+                    for (link, (other, theirs)) in ended {
+                        self.links.remove(&(at, link));
+                        self.links.remove(&(other, theirs));
+                        inputs.push(CoreInput::Unlinked {
+                            link,
+                            ended: "closed".to_owned(),
+                        });
+                        far.push((
+                            other,
+                            CoreInput::Unlinked {
+                                link: theirs,
+                                ended: "closed".to_owned(),
+                            },
+                        ));
+                    }
+                }
+                CoreEffect::Dial { key, .. } => {
+                    self.dials += 1;
+                    let reached = <[u8; 32]>::try_from(key.as_slice()).ok().and_then(|key| {
+                        keys.iter()
+                            .position(|(held, open)| *open && *held == Some(key))
+                    });
+                    match (reached, peer.key) {
+                        (Some(other), Some(mine)) if other != at => {
+                            let (near, theirs) = (self.next, self.next + 1);
+                            self.next += 2;
+                            self.links.insert((at, near), (other, theirs));
+                            self.links.insert((other, theirs), (at, near));
+                            inputs.push(CoreInput::Dialed {
+                                key: key.clone(),
+                                link: Some(near),
+                            });
+                            inputs.push(CoreInput::Linked {
+                                link: near,
+                                key,
+                                dialed: true,
+                            });
+                            far.push((
+                                other,
+                                CoreInput::Linked {
+                                    link: theirs,
+                                    key: mine.to_vec(),
+                                    dialed: false,
+                                },
+                            ));
+                        }
+                        _ => inputs.push(CoreInput::Dialed { key, link: None }),
+                    }
+                }
+                CoreEffect::Channel { link } => {
+                    let stream = self.next;
+                    self.next += 1;
+                    inputs.push(CoreInput::Channeled {
+                        link,
+                        channel: Some(stream),
+                        opened: true,
+                    });
+                    if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
+                        far.push((
+                            other,
+                            CoreInput::Channeled {
+                                link: theirs,
+                                channel: Some(stream),
+                                opened: false,
+                            },
+                        ));
+                    }
+                }
+                CoreEffect::Transmit {
+                    link,
+                    channel,
+                    bytes,
+                } => {
+                    self.transmitted += bytes.len() as u64;
+                    inputs.push(CoreInput::Writable { link, channel });
+                    if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
+                        *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
+                        far.push((
+                            other,
+                            CoreInput::Received {
+                                link: theirs,
+                                channel,
+                                bytes,
+                            },
+                        ));
+                    }
+                }
+                CoreEffect::Unlink { link, refusal } => {
+                    // A refusal ends the link at both ends under its reason, as the endpoint
+                    // reports `Ended::Refused`.
+                    let ended = refusal.unwrap_or_else(|| "closed".to_owned());
+                    if let Some((other, theirs)) = self.links.remove(&(at, link)) {
+                        self.links.remove(&(other, theirs));
+                        far.push((
+                            other,
+                            CoreInput::Unlinked {
+                                link: theirs,
+                                ended: ended.clone(),
+                            },
+                        ));
+                    }
+                    inputs.push(CoreInput::Unlinked { link, ended });
+                }
+                CoreEffect::Share { link, .. } => peer.shares.push(link),
+                CoreEffect::Peers { report } => {
+                    peer.reach = format!(
+                        "endpoint {} relay {:?} relayed {} links {} members {} routes {} down {:?} refused {:?}",
+                        report.endpoint,
+                        report.relay,
+                        report.relayed,
+                        report.links,
+                        report.members.len(),
+                        report.routes.len(),
+                        report.down,
+                        report.refused
+                    );
+                    peer.frames = report.frames;
+                }
+                _ => {}
+            }
+        }
+        if !inputs.is_empty() {
+            busy = true;
+            peer.driven.drive(inputs)?;
+        }
+        for (other, input) in far {
+            if let Some(peer) = self.peers.get_mut(other) {
+                peer.inbox.push(input);
+            }
+        }
+        Ok(busy)
+    }
+
+    /// Calls `name` on device `at` and settles the world until the call settles: what it returned.
+    fn call(
+        &mut self,
+        at: usize,
+        kind: CallKind,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(kind, name, args),
+        }])?;
+        self.settle()?;
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        match peer.driven.settled(call) {
+            Some(CoreAnswer::Returned { value }) => Value::decode(&value)
+                .map_err(|_| format!("{name} returned bytes that are not a value")),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => Err(format!(
+                "{} {name}: {} {}",
+                peer.user,
+                failure.code.unwrap_or_default(),
+                failure.message
+            )),
+            Some(_) => Err(format!("{} {name}: no value", peer.user)),
+            None => Err(format!("{} {name}: never settled", peer.user)),
+        }
+    }
+
+    /// Device `at`'s list of the vault's rows, the vault and its members, watched as an application
+    /// does: the deployment's copy online, the store's offline.
+    fn watch(&mut self, at: usize, vault: &Value) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        let args = object(&[("vault", vault.clone())]);
+        peer.driven.drive(vec![
+            CoreInput::Watch {
+                watch: LIST,
+                provider,
+                request: request(CallKind::Query, "vaults:list", &args),
+                hosted: true,
+            },
+            CoreInput::Watch {
+                watch: AUDIENCE,
+                provider,
+                request: request(CallKind::Query, "vaults:vault", &args),
+                hosted: true,
+            },
+            CoreInput::Watch {
+                watch: MEMBERS,
+                provider,
+                request: request(CallKind::Query, "vaults:members", &args),
+                hosted: true,
+            },
+        ])?;
+        self.settle()
+    }
+
+    /// Device `at`'s core ends and a fresh one opens its store, `online` or not: its endpoint went
+    /// with it, so every link it held ends at the far end.
+    fn restart(&mut self, at: usize, online: bool) -> Result<(), String> {
+        let ended: Vec<((usize, u32), (usize, u32))> = self
+            .links
+            .iter()
+            .filter(|((near, _), _)| *near == at)
+            .map(|(near, far)| (*near, *far))
+            .collect();
+        for (near, (other, theirs)) in ended {
+            self.links.remove(&near);
+            self.links.remove(&(other, theirs));
+            if let Some(peer) = self.peers.get_mut(other) {
+                peer.inbox.push(CoreInput::Unlinked {
+                    link: theirs,
+                    ended: "closed".to_owned(),
+                });
+            }
+        }
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.relaunch_heard(true)?;
+        peer.online = online;
+        peer.boot()?;
+        self.settle()
+    }
+
+    /// Device `at` leaves the deployment or returns to it, as its network does.
+    fn network(&mut self, at: usize, online: bool) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        peer.online = online;
+        peer.driven.drive(vec![CoreInput::Network { online }])?;
+        self.settle()
+    }
+
+    /// The `n` of each deployment's row of the vault, as its own run of `vaults:list` answers
+    /// another client, whose pay is sealed.
+    fn deployed(&mut self, vault: &Value) -> Result<std::collections::BTreeSet<u64>, String> {
+        let Value::String(vault) = vault else {
+            return Err("the vault's id is no string".to_owned());
+        };
+        let frame = serde_json::json!({
+            "type": "ModifyQuerySet",
+            "baseVersion": 0,
+            "newVersion": 1,
+            "modifications": [{
+                "type": "Add",
+                "queryId": 0,
+                "udfPath": "vaults:list",
+                "args": [{ "vault": vault }],
+            }],
+        });
+        let frames = self.socket.read(&frame.to_string())?;
+        let transition: serde_json::Value = frames
+            .first()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        let value = &transition["modifications"][0]["value"];
+        Ok(value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some(row["n"].as_f64()? as u64))
+            .collect())
+    }
+}
+
+/// What the steps saw: each step's line and every failed check.
+#[derive(Default)]
+struct Judged {
+    lines: Vec<String>,
+    failures: Vec<(String, String)>,
+}
+
+impl Judged {
+    fn check(&mut self, step: &str, held: bool, said: String) {
+        self.lines.push(format!(
+            "paired {step}: {} {said}",
+            if held { "held" } else { "RED" }
+        ));
+        if !held {
+            self.failures.push((step.to_owned(), said));
+        }
+    }
+}
+
+fn shows(peer: &Peer) -> String {
+    peer.shown().map_or_else(
+        || "loading".to_owned(),
+        |rows| {
+            rows.iter()
+                .map(|(n, owner)| format!("{n}:{owner}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: each step and its checks in order"
+)]
+fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Result<(), String> {
+    let mut world = World {
+        socket: Socket::open(program)?,
+        peers: Vec::new(),
+        links: BTreeMap::new(),
+        next: 1,
+        dials: 0,
+        transmitted: 0,
+        sent: BTreeMap::new(),
+    };
+    world.socket.heard = Some(Vec::new());
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(RUN.to_owned()))]),
+    )?;
+    // The vault as every device names it once the deployment holds it: its hosted id, which a
+    // member learns from the deployment, never another device's local spelling.
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .first()
+        .and_then(|row| row["_id"].as_str())
+        .map(|id| Value::String(id.to_owned()))
+        .ok_or("the deployment holds no vault")?;
+    let invited = world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[
+            ("audience", vault.clone()),
+            ("url", Value::String(URL.to_owned())),
+        ]),
+    );
+    let link = world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last().cloned());
+    judged.check(
+        "alice",
+        invited.is_ok() && link.is_some(),
+        format!(
+            "keys {}, invite {}, share {}",
+            world.peers.first().map_or("", |peer| peer.state.as_str()),
+            invited
+                .as_ref()
+                .map_or_else(Clone::clone, |_| "answered".to_owned()),
+            link.as_deref().unwrap_or("none")
+        ),
+    );
+    let text = link
+        .as_deref()
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or("no invite link")?;
+    let unlocked = world.call(
+        1,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(text))]),
+    );
+    for at in 0..2 {
+        world.watch(at, &vault)?;
+    }
+    let joined = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:forge",
+        &object(&[
+            ("vault", vault.clone()),
+            ("user", Value::String("bob".to_owned())),
+        ]),
+    );
+    let rings: Vec<String> = world
+        .peers
+        .iter()
+        .map(|peer| {
+            format!(
+                "{} keys {} [{}]",
+                peer.user,
+                peer.state,
+                peer.rings.join("; ")
+            )
+        })
+        .collect();
+    judged.check(
+        "bob",
+        unlocked.is_ok() && joined.is_ok(),
+        format!(
+            "unlock {}, join {}; {}",
+            unlocked
+                .as_ref()
+                .map_or_else(Clone::clone, |_| "answered".to_owned()),
+            joined
+                .as_ref()
+                .map_or_else(Clone::clone, |_| "answered".to_owned()),
+            rings.join(", ")
+        ),
+    );
+    let linked = world.links.len() / 2;
+    let mut tables = Vec::new();
+    tables.push(format!("failed pushes {:?}", world.socket.failed));
+    for table in [
+        "entries",
+        "directory",
+        "seats",
+        "invites",
+        "keyrings",
+        "vaultMembers",
+        "stagings",
+    ] {
+        tables.push(format!("{table} {}", world.socket.documents(table)?));
+    }
+    judged.check(
+        "dialed",
+        linked > 0,
+        format!(
+            "{} dial(s), {linked} link(s), {} byte(s) transmitted; deployment {}; {}",
+            world.dials,
+            world.transmitted,
+            tables.join(", "),
+            world
+                .peers
+                .iter()
+                .map(|peer| format!("{} {}", peer.user, peer.reach))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    );
+    for at in 0..2 {
+        world.network(at, false)?;
+    }
+    let before = world.transmitted;
+    let mut written = BTreeMap::new();
+    let mut refused = Vec::new();
+    for (at, (n, owner)) in [(0, (1.0, "alice")), (1, (2.0, "bob"))] {
+        let wrote = world.call(
+            at,
+            CallKind::Mutation,
+            "vaults:write",
+            &object(&[
+                ("vault", vault.clone()),
+                ("n", Value::Float64(n)),
+                (
+                    "pay",
+                    object(&[
+                        ("owner", Value::String(owner.to_owned())),
+                        ("salary", Value::Float64(n)),
+                    ]),
+                ),
+            ]),
+        );
+        match wrote {
+            Ok(_) => {
+                written.insert(n as u64, owner.to_owned());
+            }
+            Err(error) => refused.push(error),
+        }
+    }
+    let both = |peer: &Peer| peer.shown().is_some_and(|rows| rows == written);
+    let own = |peer: &Peer| {
+        peer.shown().is_some_and(|rows| {
+            written
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == peer.user)
+                .all(|(n, owner)| rows.get(n) == Some(owner))
+        })
+    };
+    let crossed = world.transmitted - before;
+    judged.check(
+        "offline",
+        refused.is_empty() && world.peers.iter().all(own) && crossed > 0,
+        format!(
+            "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link",
+            world.peers.first().map_or_else(String::new, shows),
+            world.peers.get(1).map_or_else(String::new, shows),
+        ),
+    );
+    let failed_before = world.socket.failed.len();
+    for at in 0..2 {
+        world.network(at, true)?;
+    }
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let framed = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+        .map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|record| record["y"].as_array().map_or(0, Vec::len))
+                .sum::<usize>()
+        })
+        .sum::<usize>();
+    let rejected: Vec<String> = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "MutationResponse")
+        .flat_map(|frame| {
+            frame["result"]["answers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|answer| answer["outcome"] == "rejected")
+        .map(|answer| {
+            format!(
+                "{} {}",
+                answer["error"]["code"].as_str().unwrap_or("uncoded"),
+                answer["error"]["data"]["message"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let records = world.socket.documents("roomRecords")?;
+    let units = world.socket.documents("roomUnits")?;
+    let failed: Vec<String> = world.socket.failed[failed_before..].to_vec();
+    let deployed = world.deployed(&vault)?;
+    let agree = world.peers.iter().all(both);
+    let traced: Vec<String> = world
+        .peers
+        .iter()
+        .flat_map(|peer| {
+            peer.traces
+                .iter()
+                .map(move |trace| format!("{} {trace}", peer.user))
+        })
+        .collect();
+    judged.check(
+        "online",
+        framed >= written.len() && records >= written.len() as u64 && failed.is_empty() && rejected.is_empty() && agree && deployed.iter().eq(written.keys()) && traced.is_empty(),
+        format!(
+            "{framed} frame(s) pushed as y, {records} room record(s) admitted, {units} unit(s), failed pushes {failed:?}, rejected {rejected:?}, traced {traced:?}; deployment {deployed:?}; alice shows {}, bob shows {}; frames {:?}",
+            world.peers.first().map_or_else(String::new, shows),
+            world.peers.get(1).map_or_else(String::new, shows),
+            world
+                .peers
+                .iter()
+                .map(|peer| peer.frames.as_ref().map(|frames| (frames.frames, frames.pending, frames.refused)))
+                .collect::<Vec<_>>()
+        ),
+    );
+    let secret = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"].as_f64() == Some(2.0))
+        .and_then(|row| row["_id"].as_str().map(str::to_owned));
+    let touched = match secret {
+        Some(secret) => world
+            .socket
+            .write("paired:touch", &serde_json::json!({ "id": secret }))
+            .map(drop)
+            .and_then(|()| world.settle()),
+        None => Err("the deployment holds no secret 2".to_owned()),
+    };
+    let units_after = world.socket.documents("roomUnits")?;
+    let traced: Vec<String> = world
+        .peers
+        .iter()
+        .flat_map(|peer| {
+            peer.traces
+                .iter()
+                .map(move |trace| format!("{} {trace}", peer.user))
+        })
+        .collect();
+    judged.check(
+        "deployed",
+        touched.is_ok() && traced.is_empty() && world.peers.iter().all(both),
+        format!(
+            "the deployment's own write of the last secret's vault {}: {units_after} unit(s), traced {traced:?}; alice shows {}, bob shows {}",
+            touched.as_ref().map_or_else(Clone::clone, |()| "committed".to_owned()),
+            world.peers.first().map_or_else(String::new, shows),
+            world.peers.get(1).map_or_else(String::new, shows),
+        ),
+    );
+    let restarted = world
+        .restart(1, false)
+        .and_then(|()| world.watch(1, &vault));
+    judged.check(
+        "restarted",
+        restarted.is_ok() && world.peers.get(1).is_some_and(both),
+        format!(
+            "bob shows {} after his core ended and reopened offline (keys {}){}",
+            world.peers.get(1).map_or_else(String::new, shows),
+            world.peers.get(1).map_or("", |bob| bob.state.as_str()),
+            restarted.err().map_or_else(String::new, |error| format!(
+                "; {error}: {} dial(s) in all",
+                world.dials
+            ))
+        ),
+    );
+    let removal = world
+        .network(1, true)
+        .and_then(|()| {
+            world.call(
+                0,
+                CallKind::Mutation,
+                "vaults:remove",
+                &object(&[
+                    ("vault", vault.clone()),
+                    ("user", Value::String("bob".to_owned())),
+                ]),
+            )
+        })
+        .and_then(|_| world.network(0, false))
+        .and_then(|()| world.network(1, false));
+    let before = world.sent.get(&(0, 1)).copied().unwrap_or(0);
+    let after_removal = removal.and_then(|()| {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:write",
+            &object(&[
+                ("vault", vault.clone()),
+                ("n", Value::Float64(3.0)),
+                (
+                    "pay",
+                    object(&[
+                        ("owner", Value::String("alice".to_owned())),
+                        ("salary", Value::Float64(3.0)),
+                    ]),
+                ),
+            ]),
+        )
+    });
+    let crossed = world.sent.get(&(0, 1)).copied().unwrap_or(0) - before;
+    let withheld = world
+        .peers
+        .get(1)
+        .and_then(Peer::shown)
+        .is_some_and(|rows| !rows.contains_key(&3));
+    judged.check(
+        "removed",
+        after_removal.is_ok() && crossed == 0 && withheld,
+        format!(
+            "alice removed bob, then wrote 3 offline: {}; {crossed} byte(s) crossed to bob; alice shows {}, bob shows {}; {} dial(s) in all; {}",
+            after_removal.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            world.peers.first().map_or_else(String::new, shows),
+            world.peers.get(1).map_or_else(String::new, shows),
+            world.dials,
+            world
+                .peers
+                .iter()
+                .map(|peer| format!("{} keys [{}]", peer.user, peer.rings.join("; ")))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    );
+    let traced: Vec<String> = world
+        .peers
+        .iter()
+        .flat_map(|peer| {
+            peer.traces
+                .iter()
+                .map(move |trace| format!("{} {trace}", peer.user))
+        })
+        .collect();
+    judged.check(
+        "traced",
+        traced.is_empty(),
+        format!("{} failure(s) traced in all: {traced:?}", traced.len()),
+    );
+    world.socket.close();
+    Ok(())
+}
+
+pub(super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale paired <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness").join("paired"),
+        PathBuf::from,
+    );
+    let mut judged = Judged::default();
+    let ran = scenario(pack, program, &dir, &mut judged);
+    for line in &judged.lines {
+        println!("{line}");
+    }
+    match ran {
+        Err(error) => {
+            eprintln!("paired: {error}");
+            ExitCode::FAILURE
+        }
+        Ok(()) if judged.failures.is_empty() => ExitCode::SUCCESS,
+        Ok(()) => {
+            for (step, said) in &judged.failures {
+                eprintln!("paired red: {step}: {said}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -295,8 +295,11 @@ export class Pull {
       };
     }
     if (args.kind === "homes") {
-      const principal = (await Principal.open(ctx))?.key;
-      if (principal === undefined) return { homes: [] };
+      // The keyrings name an account by its user, or its token's identifier, as
+      // `_embedded/keyrings` names its caller: never by the partition's key.
+      const caller = await Principal.open(ctx);
+      if (caller === undefined) return { homes: [] };
+      const principal = caller.user ?? caller.identity.tokenIdentifier;
       return {
         homes: await ctx.runQuery(component.directory.homes, {
           principal,

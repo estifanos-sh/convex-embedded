@@ -186,7 +186,8 @@ export class Queried {
         roomed: (table) => installation.audiences[table] !== undefined,
       },
     ).sign(caps);
-    return { ...answered, lease, rooms: rooms.buffer };
+    // The encoding's own bytes: `Writer.encode` answers a view of a buffer with room to spare.
+    return { ...answered, lease, rooms: rooms.slice().buffer };
   }
 }
 

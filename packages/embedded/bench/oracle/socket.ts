@@ -2,14 +2,17 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
- * `papers`, `parts`, `settled`, `spreads`, `structured` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push` and
- * `embedded:pull`) and the `straddle` stage's component calls (`straddle.ts`), each run by its registered handler over a
+ * `papers`, `parts`, `settled`, `spreads`, `structured`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
+ * `embedded:pull` and `_embedded/keyrings`), the `straddle` stage's component calls (`straddle.ts`) and the
+ * `paired` stage's deployment write (`paired.ts`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
  * query set's change with a transition holding each added query's value, a mutation with its
  * response at its commit's timestamp and a transition to that commit, then each job it scheduled
  * run in a mutation of its own and a transition to its commit, each holding every subscribed query
- * whose value it moved.
+ * whose value it moved. A session's `Authenticate` sets the identity every function it calls
+ * reads, from its token's `iss` and `sub` claims, Convex Auth's `getSession` answering a session
+ * `session-<user>` as `<user>`'s, so its principal is that user.
  *
  * Each line may name the device core it speaks for (`"session": n`, 0 when absent): every core
  * holds a session of its own on the one deployment, its query set and version apart, and is handed
@@ -42,6 +45,7 @@
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
  * invalidated, diverged}}}`, `diverged` the runs that answered it);
+ * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
@@ -62,6 +66,7 @@
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import type { UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { Contexts } from "../../src/bundler/contexts";
@@ -83,6 +88,7 @@ import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
+import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
@@ -96,7 +102,9 @@ import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
 import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
 import * as structuredTransport from "../linear/convex/_embedded/transport/structured";
+import * as vaultsTransport from "../linear/convex/_embedded/transport/vaults";
 import * as watchTransport from "../linear/convex/_embedded/transport/watch";
+import * as keyrings from "../linear/convex/_embedded/keyrings";
 import * as settledTransport from "../linear/convex/_embedded/transport/settled";
 import * as parented from "../linear/convex/settled";
 import * as settledJobs from "../linear/convex/settledJobs";
@@ -106,17 +114,24 @@ import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
 import { Registry } from "./registry";
+import * as paired from "./paired";
 import * as straddle from "./straddle";
 import { type Read, type Tables, Versions } from "./store";
+
+/** The prefix of a Convex Auth session's id, the rest its user's. */
+const SESSION = "session-";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
 const JOBS = 4_000;
 
-/** One sync session: its query set, the version it stands at, and its subscribed queries. */
+/** One sync session: its query set, the version it stands at, its subscribed queries, and the
+ * identity its last `Authenticate` set, with that identity's version. */
 interface Session {
   readonly queries: Map<number, Subscribed>;
   set: number;
   ts: number;
+  identity: number;
+  user: UserIdentity | null;
 }
 
 interface Subscribed {
@@ -210,6 +225,7 @@ class Socket {
       ["settled", parented, settledTransport],
       ["spreads", spreads, spreadsTransport],
       ["structured", structured, structuredTransport],
+      ["vaults", vaults, vaultsTransport],
       ["watch", watch, watchTransport],
     ] as const) {
       for (const [name, registration] of Object.entries(app))
@@ -225,6 +241,23 @@ class Socket {
       this.#registry.add(`settledJobs:${name}`, registration);
     for (const [name, registration] of Object.entries(straddle))
       this.#registry.add(`straddle:${name}`, registration);
+    for (const [name, registration] of Object.entries(paired))
+      this.#registry.add(`paired:${name}`, registration);
+    for (const [name, registration] of Object.entries(keyrings))
+      this.#registry.add(`_embedded/keyrings:${name}`, registration);
+    this.#registry.define("auth/public:getSession", async (args) => Socket.#user(args));
+  }
+
+  /**
+   * Convex Auth's session of `sessionId`: the oracle's sessions are named `session-<user>`
+   * (`bench/core/src/scale/paired.rs`), each its user's, so `getAuthUserId` and the principal
+   * read that user as Convex Auth's core answers them.
+   */
+  static #user(this: void, args: unknown): { userId: string } | null {
+    const session: unknown = Reflect.get(Object(args), "sessionId");
+    return typeof session === "string" && session.startsWith(SESSION)
+      ? { userId: session.slice(SESSION.length) }
+      : null;
   }
 
   static #stamp(this: void, ts: number): string {
@@ -233,18 +266,25 @@ class Socket {
     return Buffer.from(bytes).toString("base64");
   }
 
-  #version(set: number, ts: number): Record<string, JSONValue> {
-    return { querySet: set, identity: 0, ts: Socket.#stamp(ts) };
+  #version(set: number, ts: number, identity = this.#session.identity): Record<string, JSONValue> {
+    return { querySet: set, identity, ts: Socket.#stamp(ts) };
   }
 
   /** The core's session every later line speaks for: `n` names a device core of its own, so two
    * devices share the one deployment, each handed only its own session's transitions. */
   seat(n: number): void {
     this.#session = this.#seated(n);
+    this.#registry.identity = this.#session.user;
   }
 
   #seated(n: number): Session {
-    const held = this.#sessions.get(n) ?? { queries: new Map(), set: 0, ts: 0 };
+    const held = this.#sessions.get(n) ?? {
+      queries: new Map(),
+      set: 0,
+      ts: 0,
+      identity: 0,
+      user: null,
+    };
     this.#sessions.set(n, held);
     return held;
   }
@@ -254,6 +294,9 @@ class Socket {
     this.#session.queries.clear();
     this.#session.set = 0;
     this.#session.ts = 0;
+    this.#session.identity = 0;
+    this.#session.user = null;
+    this.#registry.identity = null;
     return [];
   }
 
@@ -492,6 +535,43 @@ class Socket {
     return [await this.#transition()];
   }
 
+  /**
+   * The session's identity set by `frame`'s token, as Convex's sync worker validates it: a JWT's
+   * `iss` and `sub` claims, its `tokenIdentifier` the two joined, the oracle verifying no
+   * signature. Answered with a transition to the next identity version, every query run again.
+   */
+  async #authenticated(frame: Record<string, unknown>): Promise<string[]> {
+    const token = frame.tokenType === "User" ? String(frame.value) : "";
+    const payload = token.split(".")[1];
+    const claims: unknown =
+      payload === undefined ? null : JSON.parse(Buffer.from(payload, "base64url").toString());
+    const issuer: unknown = Reflect.get(Object(claims), "iss");
+    const subject: unknown = Reflect.get(Object(claims), "sub");
+    const from = this.#session.identity;
+    this.#session.identity = from + 1;
+    this.#session.user =
+      typeof issuer === "string" && typeof subject === "string"
+        ? { tokenIdentifier: `${issuer}|${subject}`, issuer, subject }
+        : null;
+    this.#registry.identity = this.#session.user;
+    const start = this.#session.ts;
+    this.#session.ts = Math.max(this.#store.now, this.#session.ts);
+    const modifications: JSONValue[] = [];
+    for (const [queryId, query] of this.#session.queries) {
+      const was = query.value;
+      const ran = await this.#run(query);
+      if (query.value !== was) modifications.push({ queryId, ...ran });
+    }
+    return [
+      JSON.stringify({
+        type: "Transition",
+        startVersion: this.#version(this.#session.set, start, from),
+        endVersion: this.#version(this.#session.set, this.#session.ts),
+        modifications,
+      }),
+    ];
+  }
+
   /** A transition to the newest commit, holding each subscribed query whose value it moved. */
   async #transition(): Promise<string> {
     const start = this.#session.ts;
@@ -518,6 +598,8 @@ class Socket {
         return await this.#modified(record);
       case "Mutation":
         return await this.#mutation(record, true);
+      case "Authenticate":
+        return await this.#authenticated(record);
       default:
         return [];
     }
@@ -643,12 +725,23 @@ class Socket {
     return Object.fromEntries(this.#store.written);
   }
 
+  /** The documents `table` holds. */
+  rows(table: string): readonly unknown[] {
+    return this.#store.docs(table);
+  }
+
   /** How many documents `table` holds. */
   documents(table: string): number {
     return this.#store.docs(table).length;
   }
 }
 
+// Convex Auth's tokens name its core's mount under the deployment as their issuer
+// (`server/session.ts`, `Session.decode`).
+process.env.CONVEX_CLOUD_URL ??= "https://oracle.convex.cloud";
+// The one relay the directory lists, through which devices of two principals dial each other
+// (docs/spec/sync/peers.yaml, Homes).
+process.env.CONVEX_EMBEDDED_RELAYS ??= "https://relay.oracle.test/";
 // The built `socket.mjs` lives in the package's `node_modules/.cache/oracle-build`.
 const convexDir = fileURLToPath(new URL("../../../bench/linear/convex", import.meta.url));
 const contexts = await Contexts.open(convexDir, `${convexDir}/_embedded/transport`, new Set());
@@ -716,6 +809,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "written") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
+    continue;
+  }
+  const listed: unknown = Reflect.get(Object(asked), "rows");
+  if (typeof listed === "string") {
+    process.stdout.write(
+      `${JSON.stringify({ frames: [], rows: socket.rows(listed).map((doc) => convexToJson(Registry.value(doc))) })}\n`,
+    );
     continue;
   }
   const counted: unknown = Reflect.get(Object(asked), "documents");

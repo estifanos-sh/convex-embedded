@@ -184,7 +184,7 @@ impl Peers {
                 self.rooms.streamed(*link, *channel, *opened);
                 return Ok(());
             }
-            CoreInput::Unlinked { link, .. } => self.rooms.unlinked(*link),
+            CoreInput::Unlinked { link, ended } => self.rooms.unlinked(*link, ended),
             _ => {}
         }
         if let CoreInput::Dialed { key, link } = &input

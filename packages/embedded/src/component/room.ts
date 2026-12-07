@@ -353,11 +353,11 @@ export class Room {
       table,
       rowId,
       unit,
-      marks: Writer.encode((out) => marks.encode(out)).buffer,
+      marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
       sources: Writer.encode((out) => {
         out.count(kept.length);
         for (const source of kept) out.raw(source);
-      }).buffer,
+      }).slice().buffer,
       cells: cellsOut,
     };
     if (held === null) await this.ctx.db.insert("roomUnits", row);
@@ -485,7 +485,7 @@ export class Room {
       header: decoded,
       digest: Hex.encode(digest),
       reference,
-      bytes: Writer.encode((out) => reference.encode(out), REFERENCE).buffer,
+      bytes: Writer.encode((out) => reference.encode(out), REFERENCE).slice().buffer,
     };
   }
 

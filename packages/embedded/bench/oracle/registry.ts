@@ -11,6 +11,7 @@
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
  * in a mutation of its own, as Convex's scheduler does once the caller commits.
  */
+import type { UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import * as chunks from "../../src/component/chunks";
@@ -32,7 +33,8 @@ import { type Ctx, type Doc, type Used, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
-const COMPONENT = "_reference/childComponent/embedded/";
+const CHILD = "_reference/childComponent/";
+const COMPONENT = `${CHILD}embedded/`;
 const JOBS = "_scheduled_functions";
 /** Where an application's transports are, and its embedded component's modules, as the build
  * names each module's context (`src/bundler/contexts.ts`). */
@@ -50,9 +52,10 @@ const named = (reference: unknown): string => {
   const name: unknown = Reflect.get(Object(reference), Symbol.for("functionName"));
   if (typeof name === "string") return name;
   const path: unknown = Reflect.get(Object(reference), Symbol.for("toReferencePath"));
-  if (typeof path !== "string" || !path.startsWith(COMPONENT))
+  if (typeof path !== "string" || !path.startsWith(CHILD))
     throw new EmbeddedInvariantError(`oracle: a reference to no function (${String(path)})`);
-  const rest = path.slice(COMPONENT.length);
+  // Another component's function keeps its mount in its name: `auth/public:getSession`.
+  const rest = path.startsWith(COMPONENT) ? path.slice(COMPONENT.length) : path.slice(CHILD.length);
   const at = rest.lastIndexOf("/");
   return `${rest.slice(0, at)}:${rest.slice(at + 1)}`;
 };
@@ -79,6 +82,10 @@ export class Registry {
   jobBytes = 0;
 
   readonly #components = new Set<string>();
+
+  /** The caller's identity every function run from here on reads, `null` signed out; a scheduled
+   * job reads none, as Convex runs it with no auth. */
+  identity: UserIdentity | null = null;
 
   /** `contexts`: the index ranges each module's reused context adds to a call, as the build counts
    * them into a pack (`src/bundler/contexts.ts`); a module it counted none for adds a call's load
@@ -121,6 +128,11 @@ export class Registry {
   static value(this: void, value: unknown): Value {
     const held: Value = Reflect.apply((input: Value) => input, undefined, [value]);
     return held;
+  }
+
+  /** `handler` under `name`, as a function another component mounts registers it. */
+  define(name: string, handler: (args: unknown) => Promise<unknown>): void {
+    this.#handlers.set(name, async (_, args) => await handler(args));
   }
 
   /** `registration` under `name`, where it is a registered Convex function. */
@@ -177,7 +189,7 @@ export class Registry {
           scheduledFunctionId: job,
         }),
       },
-      auth: { getUserIdentity: async () => null },
+      auth: { getUserIdentity: async () => (job === null ? this.identity : null) },
       storage: {
         getUrl: async () => null,
         generateUploadUrl: async () => "oracle:upload",
