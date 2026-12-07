@@ -49,6 +49,10 @@
 //! - `learns`: Bob returns; his log read is refused naming the `Remove`, which his keys verify
 //!   (docs/spec/sync/keys.yaml, Appended): his room leaves, he dials Alice no more, his write
 //!   stands or is kept `rejected`, and his list answers as the deployment's.
+//! - `relocated`: Alice, online, opens a second vault and moves her secret 1 into it: her device
+//!   seals its pay again to the second vault (`j`), the deployment swaps it in after its replay,
+//!   and the deployment's copy opens on her device under the second vault's keyring
+//!   (docs/spec/sync/peers.yaml, Departed).
 //! - `traced`: no core traced a failure to its host in all.
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
@@ -1348,6 +1352,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         ),
     );
     learns(&mut world, &vault, &unsent.map(drop), judged)?;
+    relocated(&mut world, &vault, judged)?;
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -1484,6 +1489,112 @@ fn learns(
             bob.vault,
             bob.rooms,
             shows(bob),
+        ),
+    );
+    Ok(())
+}
+
+/// `relocated`: Alice, online, opens a second vault and moves her secret 1 into it
+/// (`vaults:relocate`, which writes the row's `vault` alone): her device seals its pay again to the
+/// second vault's newest generation, and the deployment swaps that envelope in after its replay
+/// (docs/spec/sync/peers.yaml, Departed; docs/spec/fields/sealed.yaml, Audience), so her own
+/// device and the deployment's copy open the pay under the second vault's keyring, the first
+/// vault's list no longer holds the row, and no record is rejected.
+fn relocated(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let failed = world.socket.failed.len();
+    world.socket.heard = Some(Vec::new());
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(format!("{RUN}-second")))]),
+    );
+    let second = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(&format!("{RUN}-second")))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
+    let secret = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"].as_f64() == Some(1.0))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
+    let (Some(second), Some(secret)) = (second, secret) else {
+        judged.check(
+            "relocated",
+            false,
+            format!(
+                "the deployment holds no second vault or no secret 1; alice's create {}",
+                created
+                    .as_ref()
+                    .map_or_else(Clone::clone, |_| "answered".to_owned()),
+            ),
+        );
+        return Ok(());
+    };
+    let moved = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:relocate",
+        &object(&[("secret", secret), ("vault", second.clone())]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let swapped = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+        .flat_map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|record| record["j"].as_array().map_or(0, Vec::len))
+        .sum::<usize>();
+    let failed: Vec<String> = world.socket.failed[failed..].to_vec();
+    let left = world.deployed(vault)?;
+    let arrived = world.deployed(&second)?;
+    let opened = world.call(
+        0,
+        CallKind::Query,
+        "vaults:list",
+        &object(&[("vault", second.clone())]),
+    );
+    let owner = opened.as_ref().ok().and_then(|rows| match rows {
+        Value::Array(rows) => rows
+            .iter()
+            .find(|row| row.get("n") == Some(&Value::Float64(1.0)))
+            .and_then(|row| row.get("pay"))
+            .and_then(|pay| pay.get("owner"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    });
+    judged.check(
+        "relocated",
+        created.is_ok()
+            && moved.is_ok()
+            && settled.is_ok()
+            && swapped == 1
+            && rejected.is_empty()
+            && failed.is_empty()
+            && !left.contains(&1)
+            && arrived.contains(&1)
+            && owner.as_deref() == Some("alice"),
+        format!(
+            "alice opened a second vault: {}; moved secret 1 into it: {}; {swapped} swap(s) pushed as j; rejected {rejected:?}, failed pushes {failed:?}; the first vault's deployment rows {left:?}, the second's {arrived:?}; alice's list of the second vault, the deployment's copy opened on her device: {}",
+            created.as_ref().map_or_else(Clone::clone, |_| "created".to_owned()),
+            moved.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            match (&opened, &owner) {
+                (Err(error), _) => error.clone(),
+                (Ok(_), Some(owner)) => format!("secret 1's pay names {owner}"),
+                (Ok(rows), None) => format!("no secret 1 opened in {rows:?}"),
+            },
         ),
     );
     Ok(())

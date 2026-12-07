@@ -401,6 +401,10 @@ pub(crate) struct State {
     /// Each membership row the run patched or replaced and did not delete, by table and id, as it
     /// was before the run first wrote it.
     pub(crate) moved: Vec<(String, String, Value)>,
+    /// docs/spec/sync/peers.yaml, Departed: each row of a table with sealed fields the run wrote an
+    /// audience field of, by table and id, as it was before the run first wrote it, and whether
+    /// the application's own scope wrote it.
+    pub(crate) audienced: Vec<(String, String, Value, bool)>,
     /// The run is a device-only function's.
     pub(crate) device: bool,
     /// The run's `_embedded/keys` act waits on an answer, which runs it again once it lands.
@@ -459,6 +463,7 @@ impl State {
             members: false,
             removed: Vec::new(),
             moved: Vec::new(),
+            audienced: Vec::new(),
             device: placement == Placement::Local,
             keyed: false,
             meter: Meter::new(placement == Placement::Replicated),
@@ -502,6 +507,7 @@ impl State {
         let pushed = RunPushed {
             checkpoints: replay.checkpoints,
             files,
+            swaps: Vec::new(),
         };
         (Some(replay.mutation_id), Some(Box::new(pushed)))
     }

@@ -102,6 +102,9 @@ pub struct PushEnvelope {
     /// docs/spec/sync/peers.yaml, Ranked: the room frames its commit built, one a room it wrote
     /// rows of, each its keyring root, signed header and signature.
     pub frames: Vec<storage::room::Pushed>,
+    /// docs/spec/sync/peers.yaml, Departed: the sealed fields its run sealed again to a moved row's
+    /// new audience, each row by its hosted id once the store maps it, which binding rewrites.
+    pub swaps: Vec<storage::Swap>,
 }
 
 /// docs/spec/fields/log.yaml, Prepared: `unfolded` past the fields the record's own held writes
@@ -203,6 +206,7 @@ impl PushEnvelope {
             reads: queued.reads,
             unfolded,
             frames: queued.frames,
+            swaps: queued.swaps,
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -275,6 +279,7 @@ impl PushEnvelope {
         if let Some(inserts) = self.inserted() {
             entry.push(("i", inserts));
         }
+        self.swapped(&mut entry);
         self.named(&mut entry, true);
         if let Some(read) = self.read() {
             entry.push(("q", read));
@@ -297,6 +302,27 @@ impl PushEnvelope {
         );
         self.rooms(&mut entry);
         Json::Object(entry)
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: the envelopes its run sealed again (`j`), each the row,
+    /// the field, the digest of the envelope it replaces and the envelope.
+    fn swapped<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
+        listed(
+            entry,
+            "j",
+            self.swaps
+                .iter()
+                .map(|swap| {
+                    Json::Object(vec![
+                        ("digest", Json::Owned(Value::Bytes(swap.digest.to_vec()))),
+                        ("envelope", Json::Owned(Value::Bytes(swap.envelope.clone()))),
+                        ("field", Json::Text(&swap.field)),
+                        ("rowId", Json::Text(&swap.row)),
+                        ("table", Json::Text(&swap.table)),
+                    ])
+                })
+                .collect(),
+        );
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames its commit built (`y`), each

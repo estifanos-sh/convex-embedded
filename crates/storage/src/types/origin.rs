@@ -67,6 +67,8 @@ pub(crate) enum Origin {
     PushFrames(Vec<crate::room::Pushed>),
     /// What a queued push's run wrote.
     PushWritten(super::Writes),
+    /// The sealed fields a queued push's run sealed again.
+    PushSwaps(Vec<super::Swap>),
 }
 
 impl Origin {
@@ -81,6 +83,7 @@ impl Origin {
             Self::PushReads(_) => OriginKind::PushReads,
             Self::PushFrames(_) => OriginKind::PushFrames,
             Self::PushWritten(_) => OriginKind::PushWritten,
+            Self::PushSwaps(_) => OriginKind::PushSwaps,
         }
     }
 
@@ -94,6 +97,18 @@ impl Origin {
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushWritten(written) => record.bytes(&written.encode()),
+            Self::PushSwaps(swaps) => {
+                swaps
+                    .iter()
+                    .fold(record.count(swaps.len()), |record, swap| {
+                        record
+                            .text(&swap.table)
+                            .text(&swap.row)
+                            .text(&swap.field)
+                            .bytes(&swap.digest)
+                            .bytes(&swap.envelope)
+                    })
+            }
             Self::PushReads(rows) => rows
                 .iter()
                 .fold(record.count(rows.len()), |record, (table, id)| {
@@ -213,6 +228,20 @@ impl Origin {
             OriginKind::PushAuthor => Self::PushAuthor(values.text()?),
             OriginKind::PushWritten => {
                 Self::PushWritten(super::Writes::decode(values.bytes()?).map_err(|_| unwritten())?)
+            }
+            OriginKind::PushSwaps => {
+                let count = values.count()?;
+                let mut swaps = Vec::with_capacity(count.min(values.remaining()));
+                for _ in 0..count {
+                    swaps.push(super::Swap {
+                        table: values.text()?,
+                        row: values.text()?,
+                        field: values.text()?,
+                        digest: <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?,
+                        envelope: values.bytes()?.to_vec(),
+                    });
+                }
+                Self::PushSwaps(swaps)
             }
             OriginKind::PushReads => {
                 let count = values.count()?;

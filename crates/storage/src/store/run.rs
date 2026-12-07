@@ -699,6 +699,7 @@ impl Run {
         let RunPushed {
             checkpoints: revision_checkpoints,
             files,
+            swaps,
         } = effects
             .pushed
             .take()
@@ -741,6 +742,7 @@ impl Run {
             framed: None,
             reads: Vec::new(),
             written: crate::types::Writes::default(),
+            swaps,
         })
     }
 }

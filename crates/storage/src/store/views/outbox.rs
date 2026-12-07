@@ -225,6 +225,7 @@ impl Outbox<'_> {
                         framed: None,
                         reads: Vec::new(),
                         written,
+                        swaps: Vec::new(),
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

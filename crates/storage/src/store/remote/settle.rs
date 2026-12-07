@@ -476,6 +476,7 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushFrames, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushSwaps, op_id.as_bytes())?;
         self.queued_drain()
     }
 

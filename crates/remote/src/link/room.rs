@@ -2152,10 +2152,11 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, where its writes carry held
-    /// records: the records every other device's writes standing placed there carry, this
-    /// device's own account's other devices' among them, for a room row's writes place from room
-    /// frames alone, each with its frame's room rank; and the records of the writes its last
-    /// render offered that left since: those a landing's marks decided or held out of a row an
+    /// records: the records every other device's writes standing placed there carry since its last
+    /// render, this device's own account's other devices' among them, for a room row's writes place
+    /// from room frames alone, each with its frame's room rank, the store keeping those it took
+    /// before in the field it reopens them with; and the records of the writes its last render
+    /// offered that left since: those a landing's marks decided or held out of a row an
     /// answer `switched`, which folds only this device's own (Released), apart from those a
     /// verdict, a removal or a cut took back, which no chunks will hold. A record carries its
     /// writer's dictionary index where its author's view held one (Indexed). None for any other
@@ -2202,7 +2203,7 @@ impl Stream {
             return None;
         }
         let placed = now
-            .iter()
+            .difference(before)
             .filter_map(|key| {
                 let (writer, counter, rows, index) = held(key)?;
                 Some(storage::room::Placed {
@@ -2263,6 +2264,21 @@ impl Stream {
                 let own = self.cells.names.get(usize::try_from(*cell).ok()?)?.3;
                 Some((field.clone(), *cell, own))
             })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the render [`Self::shown`] gave the row `(table, row)`
+    /// reached no store, which files no such row: its next render offers its cells' writes again.
+    pub fn unshown(&mut self, table: &str, row: &str) {
+        let cells: Vec<u32> = self
+            .cells
+            .numbers
+            .range((table.to_owned(), row.to_owned(), String::new(), None)..)
+            .take_while(|((at, id, _, _), _)| at == table && id == row)
+            .map(|(_, (_, cell))| *cell)
+            .collect();
+        for cell in cells {
+            self.logged.remove(&cell);
+        }
     }
 
     /// The room's id: its audience row's.

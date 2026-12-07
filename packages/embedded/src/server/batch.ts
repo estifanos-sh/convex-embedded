@@ -49,6 +49,7 @@ import type {
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type {
+  Departed,
   Indexed,
   Moved,
   Ranked,
@@ -210,7 +211,22 @@ export type HeldCall = Infer<ReturnType<typeof heldCallValidator>>;
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 
-/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw} */
+/**
+ * {@link Departed}: a sealed field of a row the record moved to another audience, sealed again by
+ * its device to the destination's newest generation: the row, the field, the digest under
+ * `Domain.VALUE` of the envelope the run met, and the envelope that replaces it.
+ */
+export const swapValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    digest: v.bytes(),
+    envelope: v.bytes(),
+  });
+export type Swap = Infer<ReturnType<typeof swapValidator>>;
+
+/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw}, {@link Departed} */
 export const pushedValidator = () =>
   v.object({
     functionName: v.string(),
@@ -262,6 +278,8 @@ export const pushedValidator = () =>
     frames: v.optional(v.array(roomFrameValidator())),
     /** {@link SupersededLaw}: the foreign room records it overwrote blindly. */
     claims: v.optional(v.array(roomClaimValidator())),
+    /** {@link Departed}: the sealed fields its device sealed again to a moved row's audience. */
+    swaps: v.optional(v.array(swapValidator())),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
@@ -274,7 +292,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
  * revision checkpoints, `g` its author's chain, `o` and `x` a
- * stub's size and failure, `y` its room frames and `z` its claims of foreign room records. A list it holds nothing in is absent.
+ * stub's size and failure, `y` its room frames, `z` its claims of foreign room records and `j` its
+ * sealed fields sealed again to a moved row's audience ({@link Departed}). A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -309,6 +328,7 @@ export const sentValidator = () => {
     x: pushed.failed,
     y: pushed.frames,
     z: pushed.claims,
+    j: pushed.swaps,
   });
 };
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
@@ -354,6 +374,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(sent.x === undefined ? {} : { failed: sent.x }),
     ...(sent.y === undefined ? {} : { frames: sent.y }),
     ...(sent.z === undefined ? {} : { claims: sent.z }),
+    ...(sent.j === undefined ? {} : { swaps: sent.j }),
   };
 }
 

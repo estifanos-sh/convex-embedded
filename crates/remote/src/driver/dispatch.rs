@@ -2129,6 +2129,11 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
             *row_id = hosted;
         }
     }
+    for swap in &mut envelope.swaps {
+        if let Some(hosted) = hosted_id_of(store, &swap.table, &swap.row)? {
+            swap.row = hosted;
+        }
+    }
     for file in &mut envelope.files {
         if let Some(hosted) = named(store, &file.storage_id)?.and_then(Filing::hosted) {
             file.storage_id = hosted;

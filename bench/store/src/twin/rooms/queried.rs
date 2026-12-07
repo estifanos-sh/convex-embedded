@@ -323,6 +323,8 @@ struct Room {
     principals: u64,
     /// The rows whose answer landed online, which show the reading end's own writes alone.
     switched: BTreeSet<String>,
+    /// The held records the reading end's renders offered its store, over every render.
+    offered: usize,
 }
 
 impl Room {
@@ -353,6 +355,7 @@ impl Room {
             counter: 0,
             principals: 0,
             switched: BTreeSet::new(),
+            offered: 0,
         }
     }
 
@@ -486,6 +489,13 @@ impl Room {
         for (table, id, shown) in end.shown(again, &|_, id| switched.contains(id)) {
             rows += 1;
             cells += shown.len();
+            self.offered += shown
+                .iter()
+                .map(|(_, cell)| match cell {
+                    storage::room::Shown::Held { placed, .. } => placed.len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
             store.rooms().show(&table, &id, &shown).map_err(held)?;
         }
         Ok((rows, cells))
@@ -2670,6 +2680,7 @@ fn held_store(dir: &Path, file: &str) -> Ran<(EmbeddedStore, String)> {
 /// insert and move, a set's add and remove, a map's put, a list's insert and a count's sum; its
 /// rejection departs it. Then two co-members' concurrent moves of one tree, one under the other's,
 /// placed in both orders at two reading fields: one view, no cycle (fields/merge.yaml, Last).
+#[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
 fn held_rows(dir: &Path) -> Ran<Vec<String>> {
     let (store, x) = held_store(dir, "held.db")?;
     let mut room = Room::new(3);
@@ -2751,6 +2762,16 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
         matches!(summed, Some(Value::Float64(sum)) if (sum - 3.0).abs() < f64::EPSILON)
             || summed == Some(Value::Int64(3)),
         &format!("read {summed:?}, want 3"),
+    );
+
+    expect_true(
+        &mut failed,
+        "held offered once",
+        room.offered == 7,
+        &format!(
+            "{} held records offered over 7 renders, each placing one more (7 expected, each once: Released)",
+            room.offered
+        ),
     );
 
     room.reject(1, 6);

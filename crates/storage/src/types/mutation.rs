@@ -14,6 +14,23 @@ pub struct QueuedPush {
     pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Ranked: the room frames built in its commit.
     pub frames: Vec<crate::room::Pushed>,
+    /// docs/spec/sync/peers.yaml, Departed: the envelopes its run sealed again to a moved row's
+    /// new audience.
+    pub swaps: Vec<Swap>,
+}
+
+/// docs/spec/sync/peers.yaml, Departed: a sealed field of a row a record moved to another audience,
+/// sealed again by the mover's device to the destination's newest generation: the row's table and
+/// its id in the store, the field, the digest under `Domain::VALUE` of the envelope it held as the
+/// run met it, and the envelope that replaces it, which the deployment swaps in after the handler's
+/// replay only while the row still holds the envelope that digest names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Swap {
+    pub table: String,
+    pub row: String,
+    pub field: String,
+    pub digest: [u8; 32],
+    pub envelope: Vec<u8>,
 }
 
 /// docs/spec/sync/peers.yaml, Effects: what a record's run wrote, by row. Each image holds the
@@ -104,6 +121,8 @@ pub struct CommitPush {
     pub(crate) reads: Vec<(String, String)>,
     /// What its run wrote, which the store keeps beside the push until it settles.
     pub(crate) written: Writes,
+    /// docs/spec/sync/peers.yaml, Departed
+    pub(crate) swaps: Vec<Swap>,
 }
 
 /// A record's frame, and what each row its images write held before the run of the fields it

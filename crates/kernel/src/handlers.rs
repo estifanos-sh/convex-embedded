@@ -70,7 +70,7 @@ use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
 use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPush,
-    RunStart, ScheduledFunctionKind, StorageError,
+    RunRoom, RunStart, RunWrite, ScheduledFunctionKind, StorageError,
 };
 use value::{Entropy, Hex, Limits, Object, Time, Value};
 
@@ -1358,6 +1358,63 @@ impl Handlers {
         Ok(decoded)
     }
 
+    /// docs/spec/sync/peers.yaml, Departed: each sealed field of a row the pushed run moved to another
+    /// audience, from the one it met the row in to the one it left it in, sealed again to the
+    /// destination and staged over the envelope the run met once its handler returned, as the
+    /// deployment swaps it in after its replay.
+    #[inline(never)]
+    fn swapped(
+        cx: &mut Context<'_>,
+        state: &mut State,
+    ) -> Result<Vec<storage::Swap>, crate::sealer::Unsealed> {
+        let audienced = std::mem::take(&mut state.audienced);
+        if state.replay.is_none() || audienced.is_empty() {
+            return Ok(Vec::new());
+        }
+        let staged = |error: StorageError| crate::sealer::Unsealed::from(*typed(error));
+        let mut swaps = Vec::new();
+        for (table, id, before, root) in audienced {
+            let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
+                continue;
+            };
+            let Ok(after) = Value::decode(&row.row) else {
+                continue;
+            };
+            for (field, met, sealed) in cx
+                .sealer
+                .reseal(cx.store, cx.sealing, &table, &before, &after)?
+            {
+                let mut patch = Object::with_capacity(1);
+                patch.insert(field.as_str(), Value::Bytes(sealed.clone()));
+                cx.store
+                    .run()
+                    .write(
+                        &RunWrite::Patch {
+                            table: table.clone(),
+                            id: id.clone(),
+                            unset: Vec::new(),
+                            time: None,
+                            root,
+                        },
+                        RunRoom {
+                            read: usize::MAX,
+                            written: usize::MAX,
+                        },
+                        &Value::Object(patch).encode(),
+                    )
+                    .map_err(staged)?;
+                swaps.push(storage::Swap {
+                    table: table.clone(),
+                    row: id.clone(),
+                    field,
+                    digest: value::Domain::VALUE.hash(&met),
+                    envelope: sealed,
+                });
+            }
+        }
+        Ok(swaps)
+    }
+
     /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
     #[expect(
         clippy::unused_result_ok,
@@ -1422,8 +1479,21 @@ impl Handlers {
                 return Ran::done(other);
             }
         };
+        let swaps = match Self::swapped(cx, &mut state) {
+            Ok(swaps) => swaps,
+            Err(unsealed) => {
+                failure(cx);
+                return Ran {
+                    loading: unsealed.loading,
+                    ..Ran::threw(unsealed.failure, state.members)
+                };
+            }
+        };
         let now_ms = cx.now.now_ms();
-        let (pushed, carried) = state.pushed();
+        let (pushed, mut carried) = state.pushed();
+        if let Some(carried) = carried.as_mut() {
+            carried.swaps = swaps;
+        }
         let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {
             schedules: state.effects.schedules.take(),

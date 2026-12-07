@@ -17,9 +17,9 @@
 //! - **concurrent**: two members move one row at once; an end holding both arrivals renders the row
 //!   in neither, every end of the old room picks one departure, the loser withdraws its arrival,
 //!   and the end renders the winner's;
-//! - **sealed**: a move of a row with a sealed field re-seals it to the new room's newest
-//!   generation, and the deployment swaps the envelope in after the handler's replay, a swap naming
-//!   an envelope the row no longer holds refused `moved`.
+//! - **sealed**: a move of a row whose sealed field the mover's run sealed again to the new room
+//!   carries that envelope in the arrival alone, no byte of the old one in either frame; the
+//!   sealing again and the deployment's swap are `bench-core scale paired`'s `relocated`.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +28,7 @@ use remote::link::room::{
     statement,
 };
 use storage::push::{Image, Push, Runtime};
-use storage::room::{Effect, Frame};
+use storage::room::{Effect, Frame, Shown};
 use value::{Object, Value};
 
 const TABLE: &str = "notes";
@@ -531,27 +531,114 @@ fn concurrent() -> Result<String, String> {
     ))
 }
 
-/// Red by absence: no device path re-seals a moved row's sealed fields to the new room's newest
-/// generation, no push carries an envelope swap, and the replicated wrapper applies none, so the
-/// moved row keeps the old room's envelopes, which the new room's members cannot open.
-fn sealed() -> Result<String, String> {
-    Err("not built: a move of a sealed row frames its arrival with the old room's envelopes; no re-seal to the new room's newest generation, no swap in the push, no swap at the deployment".to_owned())
+/// A record committing the row into `room` with its sealed field `pay` holding `envelope`, as the
+/// device's run leaves it: the move's swap staged over the envelope the run met.
+fn sealed_push(counter: u64, room: &str, envelope: &[u8]) -> Push {
+    let mut record = push(counter, room);
+    if let Some(Image::Value {
+        value: Value::Object(object),
+        ..
+    }) = record.after_images.first_mut()
+    {
+        object.insert("pay", Value::Bytes(envelope.to_vec()));
+    }
+    record
 }
 
-/// Every seed; `sealed` too where `all`, which `twin rooms moves` runs and the oracle's seeded run
-/// does not until the swap is built.
-pub(super) fn run(all: bool) -> bool {
+/// Whether `bytes` hold `envelope` anywhere.
+fn carries(bytes: &[u8], envelope: &[u8]) -> bool {
+    bytes
+        .windows(envelope.len())
+        .any(|window| window == envelope)
+}
+
+/// The room half of a sealed move (Departed; fields/sealed.yaml, Audience): the mover's run swapped
+/// the row's envelope for one sealed again to `sB`, so the arrival carries that envelope and no
+/// byte of the one sealed to `sA`, the departure carries neither, `sB`'s end shows the swapped
+/// envelope and `sA`'s withholds the row. The device's sealing again and the deployment's swap are
+/// judged end to end by `bench-core scale paired` (`relocated`).
+fn sealed() -> Result<String, String> {
+    let met = [0xa5; 48];
+    let swapped = [0x5b; 48];
+    let mut world = World::new(&[("sA", &[1, 2]), ("sB", &[1, 3])]);
+    let first = commit(&mut world, 1, &sealed_push(1, "sA", &met))?;
+    let inserted = first
+        .iter()
+        .find(|(room, _)| room == "sA")
+        .map(|(_, frame)| frame.clone())
+        .ok_or("no frame of sA")?;
+    world.carry(1, 2, "sA", &inserted)?;
+    let moved = commit(&mut world, 1, &sealed_push(2, "sB", &swapped))?;
+    let framed = |room: &str| {
+        moved
+            .iter()
+            .find(|(named, _)| named == room)
+            .map(|(_, frame)| frame.clone())
+            .ok_or_else(|| format!("the move framed nothing into {room}"))
+    };
+    let (departure, arrival) = (framed("sA")?, framed("sB")?);
+    let wire = |world: &mut World, room: &str, frame: &Frame| -> Result<Vec<u8>, String> {
+        let message = Message::Frame {
+            header: frame.header.clone(),
+            signature: frame.signature,
+            writes: Some(frame.writes.clone()),
+        };
+        Ok(world.stream(1, room)?.encode(&message))
+    };
+    let (left, arrived) = (
+        wire(&mut world, "sA", &departure)?,
+        wire(&mut world, "sB", &arrival)?,
+    );
+    let carried = [
+        carries(&left, &met),
+        carries(&left, &swapped),
+        carries(&arrived, &met),
+        carries(&arrived, &swapped),
+    ];
+    if carried != [false, false, false, true] {
+        return Err(format!(
+            "the departure carries the envelope met {}, the one sealed again {}; the arrival carries the envelope met {}, the one sealed again {} (only the arrival's sealed-again one expected)",
+            carried[0], carried[1], carried[2], carried[3]
+        ));
+    }
+    world.carry(1, 3, "sB", &arrival)?;
+    world.carry(1, 2, "sA", &departure)?;
+    let shown = world
+        .stream(3, "sB")?
+        .shown(
+            &std::iter::once((TABLE.to_owned(), ROW.to_owned())).collect(),
+            &|_, _| false,
+        )
+        .into_iter()
+        .flat_map(|(_, _, cells)| cells)
+        .find(|(field, _)| field == "pay")
+        .map(|(_, shown)| shown);
+    let withheld = world.presence(2, "sA")?;
+    if shown != Some(Shown::Value(Some(Value::Bytes(swapped.to_vec()))))
+        || withheld != Presence::Departed
+    {
+        return Err(format!(
+            "sB's end shows pay {shown:?} (the envelope sealed again expected); sA's end holds the row {withheld:?} (Departed expected)"
+        ));
+    }
+    Ok(format!(
+        "the arrival ({} B) carried the envelope sealed again to sB and no byte of the one sealed to sA; the departure ({} B) carried neither; sB's end shows the swapped envelope, sA's withholds the row",
+        arrived.len(),
+        left.len()
+    ))
+}
+
+/// Every seed.
+pub(super) fn run() -> bool {
     let mut green = true;
-    let mut seeds = vec![
+    let seeds = [
         ("committed", committed()),
         ("departed", departed()),
         ("edited", edited()),
         ("epoch", epoch()),
         ("concurrent", concurrent()),
+        ("sealed", sealed()),
     ];
-    if all {
-        seeds.push(("sealed", sealed()));
-    }
     for (name, outcome) in seeds {
         match outcome {
             Ok(said) => println!("rooms moves {name}: green, {said}"),

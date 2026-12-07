@@ -527,7 +527,9 @@ Released:
     moves (a row of the same render filing, the cell's next render, or a feed of the field), and a
     row offered while its application row does not show kept until a render shows it; a row a
     verdict took back leaves what is kept and is asked of the deployment's log (fields/log.yaml,
-    Spent), and a count's cell adds over the landed copy's value the sums every record stands
+    Spent); a held field's cell offers the held records placed there since its last render, the
+    store keeping each it took among the field's own records, which its reopen reads back, and a
+    render whose row the store files nowhere offering them again at the next; and a count's cell adds over the landed copy's value the sums every record stands
     placed with above its standing reset (Ranked; fields/conflicts.yaml, Exact); a render reads
     and writes the store for the cells its event moved, the rows placed or taken back at them
     since their last render and the kept rows those wake, never every undecided row again, and
@@ -1731,14 +1733,15 @@ Projected:
     writes a field the lease read there, its row withheld or returned with that field read: a write
     that may have revoked the member's access, a field its query read, keeps every later body on
     the row from crossing, header alone, until a newer answer, a verdict, a `Remove` or a cut
-    decides it. Bodies travel along certified links; an entitled end behind an uncertified
-    relayer asks for a body, and a holder that certifies it answers with an HPKE box the relayer
-    forwards blind. A member presents each room's leases on that room's stream at link open,
-    where the room is seated after its answers came, and when a lane is lost. A frame held
-    as a header alone places nothing and waits for its boxed body, and a record's parts whose bodies
+    decides it. A body crosses a link only to an end whose lease covers it: a body outside a
+    member's lease, whichever relayer holds it, reaches that member through the deployment alone,
+    in the next answer that discloses its rows, never boxed or forwarded around the lease, so one
+    path carries every body a lease withholds. A member presents each room's leases on that room's
+    stream at link open, where the room is seated after its answers came, and when a lane is lost.
+    A frame held as a header alone places nothing and waits for the next answer that lands for its
+    rows, or its author's removal or conviction, which drops it, and a record's parts whose bodies
     this end holds place without it (Placed), so no covered part waits offline on one no event
-    brings, the next answer that lands for its rows, or its author's removal or conviction, which
-    drops it; a void lease waits for a newer answer, a `Remove` or a contract's rotation. A take on
+    brings; a void lease waits for a newer answer, a `Remove` or a contract's rotation. A take on
     a room stream streams the frames the far end's vector lacks that this end holds undecided and
     the signed headers of decided frames those name (Forked), the deployment's answer carrying the
     rest to whoever its queries disclose them to, so a member that joins receives the room's
@@ -1766,6 +1769,7 @@ Projected:
       fields/disclosure.Accessors,
       fields/disclosure.Capability,
       principles.Authorization,
+      principles.OnePath,
     ]
   checked: [sealedpeer]
 
@@ -1830,8 +1834,9 @@ Departed:
     A row moves between rooms as a departure and an arrival. A record that changes a row's audience
     from room A to room B frames into A the row's id alone, ranked in A (Ranked), and into B the row
     whole as its author holds it, its field-log rows among them and its sealed fields sealed again
-    to B by the mover's device, the component swapping the envelopes in after the handler's replay,
-    each swap naming the digest of the A-envelope it sealed again, so a move whose row holds another
+    to B by the mover's device once its handler returned, the replicated wrapper swapping the
+    envelopes in after the handler's replay (the record's `j`), each
+    swap naming the digest of the A-envelope it sealed again, so a move whose row holds another
     envelope at its admission, an A-sealed edit committed after the mover read the row, is refused
     `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, and kept as a `rejected`
     revision, never reverting that edit by a blind swap (fields/sealed.yaml, Audience): an arrival,

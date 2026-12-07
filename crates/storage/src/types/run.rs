@@ -135,12 +135,15 @@ pub struct RunEffects {
     pub read: std::collections::BTreeMap<String, std::collections::BTreeSet<std::sync::Arc<str>>>,
 }
 
-/// The revision checkpoints a pushed run takes, and the files its push names: each its handler
-/// stored and kept.
+/// The revision checkpoints a pushed run takes, the files its push names, each its handler stored
+/// and kept, and the sealed fields it swaps.
 #[derive(Debug, Clone, Default)]
 pub struct RunPushed {
     pub checkpoints: Vec<crate::push::Checkpoint>,
     pub files: Vec<crate::push::File>,
+    /// docs/spec/sync/peers.yaml, Departed: the envelopes the run sealed again to a moved row's new
+    /// audience.
+    pub swaps: Vec<super::Swap>,
 }
 
 /// How a run's handler ended.

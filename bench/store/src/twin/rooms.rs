@@ -2024,7 +2024,7 @@ pub(super) fn command(args: &[String]) -> bool {
         return queried::run();
     }
     if text(0) == Some("moves") {
-        return moves::run(true);
+        return moves::run();
     }
     if text(0) == Some("growth") {
         return growth(usize::try_from(number(1, 100)).unwrap_or(100));
@@ -2043,7 +2043,7 @@ pub(super) fn command(args: &[String]) -> bool {
 pub(super) fn seeded(from: u32, count: u32) -> bool {
     let hostile = hostile::run();
     let session = session::run();
-    let moves = moves::run(false);
+    let moves = moves::run();
     let queried = queried::run();
     rooms(from, count, &[Design::Product], false) && hostile && session && moves && queried
 }

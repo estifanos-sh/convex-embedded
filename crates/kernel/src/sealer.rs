@@ -88,6 +88,10 @@ impl From<Failure> for Unsealed {
     }
 }
 
+/// A sealed field a move sealed again (docs/spec/sync/peers.yaml, Departed): its name, the
+/// envelope the run met and the one sealed again.
+pub(crate) type Resealed = (String, Vec<u8>, Vec<u8>);
+
 /// A delivery whose sealed values wait on a key the deployment has not answered yet.
 pub(crate) enum Waiting {
     Publish {
@@ -967,6 +971,105 @@ impl Sealer {
         self.readers
             .get(table)
             .map(|readers| [readers.field.clone(), readers.audience.clone()])
+    }
+
+    /// The fields of `table` that name the audience a sealed field of it seals to.
+    pub(crate) fn audienced(&self, table: &str) -> Vec<&str> {
+        self.fields.get(table).map_or_else(Vec::new, |fields| {
+            fields.iter().map(|field| field.audience.as_str()).collect()
+        })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed: each sealed
+    /// field of `table`'s row that a run moved from the audience row `before` names to the one
+    /// `after` names, still holding the envelope the run met, opened and sealed again to the
+    /// destination's newest generation, as `(field, envelope met, envelope sealed again)`. A
+    /// destination this device holds no generation of refuses the move
+    /// `EMBEDDED_INVALID_ARGUMENT`; a key still to be answered while a session runs loads.
+    #[inline(never)]
+    pub(crate) fn reseal(
+        &mut self,
+        store: &EmbeddedStore,
+        entropy: &mut Entropy,
+        table: &str,
+        before: &Value,
+        after: &Value,
+    ) -> Result<Vec<Resealed>, Unsealed> {
+        let moved: Vec<(String, String, String, String, Vec<u8>)> = self
+            .fields
+            .get(table)
+            .into_iter()
+            .flatten()
+            .filter(|field| !field.file)
+            .filter_map(|field| {
+                let from = before.get(&field.audience).and_then(Value::as_str)?;
+                let to = after.get(&field.audience).and_then(Value::as_str)?;
+                let Some(Value::Bytes(envelope)) = after.get(&field.name) else {
+                    return None;
+                };
+                (from != to && before.get(&field.name) == after.get(&field.name)).then(|| {
+                    (
+                        field.name.clone(),
+                        field.table.clone(),
+                        from.to_owned(),
+                        to.to_owned(),
+                        envelope.clone(),
+                    )
+                })
+            })
+            .collect();
+        if moved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asking = self.online;
+        let Some(keys) = self.keys.as_mut() else {
+            return Err(match self.unloaded() {
+                Ok(()) => Unsealed {
+                    failure: Box::new(pending(
+                        "this device holds no key of the signed-in user's account",
+                    )),
+                    loading: true,
+                },
+                Err(failure) => failure.into(),
+            });
+        };
+        let mut swaps = Vec::with_capacity(moved.len());
+        for (field, audience, from, to, envelope) in moved {
+            let (Some(from), Some(to)) = (
+                hosted(store, &audience, &from),
+                hosted(store, &audience, &to),
+            ) else {
+                return Err(Unsealed {
+                    failure: Box::new(pending(&format!(
+                        "a move of {table}.{field} names an audience row of {audience} the deployment has not filed"
+                    ))),
+                    loading: asking,
+                });
+            };
+            let plain = keys
+                .open((&audience, &from), (table, &field), &envelope, asking)
+                .map_err(|unopened| unsealed_of(&unopened, &audience, &from))?;
+            let sealed = keys
+                .seal(
+                    entropy,
+                    (&audience, &to),
+                    (table, &field),
+                    &plain,
+                    &|table, row| hosted(store, table, row),
+                    asking,
+                )
+                .map_err(|unopened| match unopened {
+                    Unopened::Loading => unsealed_of(&unopened, &audience, &to),
+                    Unopened::Pending(_) | Unopened::Forged => Unsealed::from(refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!(
+                            "a move of {table}.{field} to audience {audience}.{to}, which this device holds no generation of to seal it again under"
+                        ),
+                    )),
+                })?;
+            swaps.push((field, envelope, sealed));
+        }
+        Ok(swaps)
     }
 
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to

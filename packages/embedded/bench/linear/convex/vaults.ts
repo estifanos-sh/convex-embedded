@@ -93,6 +93,16 @@ export const write = replicated.mutation({
   handler: async (ctx, { vault, n, pay }) => await ctx.db.insert("secrets", { vault, n, pay }),
 });
 
+/** Moves `secret` into `vault`, writing its `vault` alone: its device seals the pay again to that
+ * vault's members (docs/spec/sync/peers.yaml, Departed). */
+export const relocate = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults") },
+  handler: async (ctx, { secret, vault }) => {
+    await ctx.db.patch("secrets", secret, { vault });
+    return null;
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

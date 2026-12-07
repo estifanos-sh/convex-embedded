@@ -63,6 +63,7 @@ import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
+import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
@@ -466,6 +467,7 @@ export class Replays {
       await run.settle();
       marks?.add("settle", settling);
     });
+    await new Swaps(run.capture).apply(pushed.swaps ?? []);
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;

@@ -1161,6 +1161,7 @@ impl Rooms {
                 .collect();
             for (table, row, cells) in room.stream.shown(&rows, &mine) {
                 let Some(id) = filed(store, &table, &row) else {
+                    room.stream.unshown(&table, &row);
                     continue;
                 };
                 if store.rooms().show(&table, &id, &cells)? {

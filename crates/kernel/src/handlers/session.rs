@@ -878,6 +878,46 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Departed: the row `id` of `def` as it stood before the run first
+    /// wrote an audience field of a sealed field of it, by a replace or a patch setting or unsetting
+    /// one, which the run's commit seals again to where it moved.
+    fn audienced(
+        &mut self,
+        def: &TableDef,
+        id: &str,
+        patched: Option<(&Document<'_>, &[String])>,
+    ) -> Result<(), Fault> {
+        if !self.state.mutation
+            || self
+                .state
+                .audienced
+                .iter()
+                .any(|(table, row, _, _)| *table == def.name && row == id)
+        {
+            return Ok(());
+        }
+        let audiences = self.env.sealer.audienced(&def.name);
+        let writes = match patched {
+            None => !audiences.is_empty(),
+            Some((fields, unset)) => audiences.iter().any(|audience| {
+                fields.fields.iter().any(|(field, _)| field == audience)
+                    || unset.iter().any(|field| field == audience)
+            }),
+        };
+        if !writes {
+            return Ok(());
+        }
+        let Some(read) = self.env.store.run().read(&def.name, id).map_err(typed)? else {
+            return Ok(());
+        };
+        let before = Value::decode(&read.row).map_err(|refusal| page_fault(&refusal))?;
+        let root = self.root();
+        self.state
+            .audienced
+            .push((def.name.clone(), id.to_owned(), before, root));
+        Ok(())
+    }
+
     /// The row `id` of `def` as a mutation reads it, through what it staged, with every
     /// collaborative field built, charged, in the value encoding.
     fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
@@ -1505,6 +1545,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 });
         self.state.meter.point(&def.name, &id).map_err(typed)?;
         self.moving(&def, &id, &fields, Some(&unset))?;
+        self.audienced(&def, &id, Some((&fields, &unset)))?;
         let deferred = fields
             .fields
             .iter()
@@ -1554,6 +1595,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         self.state.meter.point(&def.name, &id).map_err(typed)?;
         self.moving(&def, &id, &fields, None)?;
+        self.audienced(&def, &id, None)?;
         let write = RunWrite::Replace {
             table: def.name.clone(),
             id,
