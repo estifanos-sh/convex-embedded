@@ -79,8 +79,10 @@ pub enum Motion {
 /// alike: its table and row, the field (none for the row itself), whether the field is a
 /// collaborative field's own fold unit, its effect, the row's epoch its author held it in (none
 /// for a row that never arrived, and for the arrival's own writes, which are in the epoch it
-/// opens), its motion, and the value a plain field's reset writes (none for an unset, a row's own
-/// cell and a collaborative field's), which a member's reads show (Released).
+/// opens), its motion, and what it writes that a member's reads show (Released): the value a plain
+/// field's reset writes (none for an unset), the image an insert writes at its row's own cell (none
+/// for a delete or a move), and the field-log row a collaborative field's reset carries (Projected),
+/// as bytes; none for a sum, which its effect carries, and for a held field's record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
     pub table: String,
@@ -733,6 +735,9 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Released: the value each held frame's write sets, by its author,
     /// turn and op index, which a render shows and a relay sends on.
     values: BTreeMap<(Author, u32), Vec<Option<Value>>>,
+    /// The writes each collaborative cell's last render offered the store, so one a verdict takes
+    /// back since is asked of the deployment's log (fields/log.yaml, Spent).
+    logged: BTreeMap<u32, BTreeSet<(Author, u32, u32)>>,
 }
 
 fn packed(author: Author) -> u64 {
@@ -787,6 +792,7 @@ impl Stream {
             counts: Counts::default(),
             moved: Moved::default(),
             values: BTreeMap::new(),
+            logged: BTreeMap::new(),
         };
         stream.seat(me, members);
         stream
@@ -1396,19 +1402,19 @@ impl Stream {
         self.moved.admit(&mut self.cells, self.me, header, named)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Departed: what this room shows at the plain cells of
-    /// each row whose render moved since this was last asked, and of each row of `again`, by the
-    /// id each frame names it by: the row withheld where a departure stands in its epoch or two
-    /// arrivals hold it out; else its own cell another account's delete, or nothing, and each plain
-    /// field another account's standing reset, its own account's (the store already holds that),
-    /// or none. A collaborative field's cells show nothing here: their fold is the field's.
+    /// docs/spec/sync/peers.yaml, Released, Departed: what this room shows at the cells of each
+    /// row whose render moved since this was last asked, and of each row of `again`, by the id
+    /// each frame names it by: the row withheld where a departure stands in its epoch or two
+    /// arrivals hold it out; else its own cell another account's insert or delete, or nothing;
+    /// each plain field another account's standing reset, its own account's (the store already
+    /// holds that), or none; and each collaborative field the field-log rows other accounts'
+    /// records stand placed with there, or a count the sum they add (Ranked).
     pub fn shown(&mut self, again: &BTreeSet<(String, String)>) -> Vec<Rendered> {
         let mut rows: BTreeSet<(String, String)> = again.clone();
         for cell in self.room.changed() {
-            if let Some((table, row, _, own, _)) = usize::try_from(cell)
+            if let Some((table, row, ..)) = usize::try_from(cell)
                 .ok()
                 .and_then(|cell| self.cells.names.get(cell))
-                && !own
             {
                 rows.insert((table.clone(), row.clone()));
             }
@@ -1421,14 +1427,20 @@ impl Stream {
             .collect()
     }
 
-    fn row_shown(&self, table: &str, row: &str) -> Vec<(String, storage::room::Shown)> {
+    fn row_shown(&mut self, table: &str, row: &str) -> Vec<(String, storage::room::Shown)> {
         use storage::room::Shown;
         let (presence, epoch) = self.stands(table, row);
         if !matches!(presence, Presence::Here(_)) {
             return vec![(String::new(), Shown::Withheld)];
         }
         let mut shown = Vec::new();
-        for (field, cell) in self.plain(table, row, epoch) {
+        let cells: Vec<(String, u32, bool)> = self.named_cells(table, row, epoch).collect();
+        for (field, cell, own) in cells {
+            if own {
+                let at = self.field_shown(cell);
+                shown.push((field, at));
+                continue;
+            }
             let rendered = self.room.render(cell);
             let standing = rendered.standing.map(|(author, turn, op)| {
                 let foreign = author.account != self.me.account;
@@ -1437,18 +1449,13 @@ impl Stream {
                     .motions
                     .get(&(author, turn, cell))
                     .is_some_and(|motion| *motion != Motion::Stay);
-                let value = self
-                    .values
-                    .get(&(author, turn))
-                    .and_then(|values| values.get(usize::try_from(op).ok()?))
-                    .cloned()
-                    .flatten();
-                (foreign, moved, value)
+                (foreign, moved, self.payload(author, turn, op).cloned())
             });
             let at = match (field.is_empty(), standing) {
                 (_, None) => Shown::Base,
                 (_, Some((false, ..))) | (true, Some((true, true, _))) => Shown::Kept,
-                (true, Some((true, false, _))) => Shown::Deleted,
+                (true, Some((true, false, Some(image)))) => Shown::Value(Some(image)),
+                (true, Some((true, false, None))) => Shown::Deleted,
                 (false, Some((true, _, value))) => Shown::Value(value),
             };
             shown.push((field, at));
@@ -1456,27 +1463,66 @@ impl Stream {
         shown
     }
 
-    /// The plain cells of the row `(table, row)` this end numbered in `epoch`, its own cell among
-    /// them, each by its field.
-    fn plain(
+    /// A collaborative field's cell: the field-log rows of other accounts' writes standing placed
+    /// there, folded together whatever their rank (fields/conflicts.yaml, Siblings), with the rows
+    /// its last render offered that a verdict, a `Remove` or a conviction took back since; or,
+    /// where none carries a row, the sum other accounts' writes add (a count's, Exact). A write of
+    /// this end's own account is the store's already.
+    fn field_shown(&mut self, cell: u32) -> storage::room::Shown {
+        let me = self.me.account;
+        let now: BTreeSet<(Author, u32, u32)> = self
+            .room
+            .writes(cell)
+            .filter(|(author, ..)| author.account != me)
+            .collect();
+        let before = self.logged.remove(&cell).unwrap_or_default();
+        let row = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
+            Some(Value::Bytes(row)) => Some(row.clone()),
+            _ => None,
+        };
+        let rows: Vec<Vec<u8>> = now.iter().filter_map(row).collect();
+        let taken: Vec<Vec<u8>> = before
+            .difference(&now)
+            .filter(|(author, turn, _)| !self.room.live(*author, *turn))
+            .filter_map(row)
+            .collect();
+        if rows.is_empty() && taken.is_empty() {
+            return storage::room::Shown::Summed(
+                self.room.summed(cell, &|author| author.account != me),
+            );
+        }
+        if !now.is_empty() {
+            self.logged.insert(cell, now);
+        }
+        storage::room::Shown::Logged { rows, taken }
+    }
+
+    /// What `author`'s frame at `turn` writes at its op `op`, where this end holds it.
+    fn payload(&self, author: Author, turn: u32, op: u32) -> Option<&Value> {
+        self.values
+            .get(&(author, turn))
+            .and_then(|values| values.get(usize::try_from(op).ok()?))
+            .and_then(Option::as_ref)
+    }
+
+    /// The cells of the row `(table, row)` this end numbered in `epoch`, its own cell among them,
+    /// each by its field and whether it is a collaborative field's own.
+    fn named_cells(
         &self,
         table: &str,
         row: &str,
         epoch: Option<Epoch>,
-    ) -> impl Iterator<Item = (String, u32)> + '_ {
+    ) -> impl Iterator<Item = (String, u32, bool)> + '_ {
         let (table, row) = (table.to_owned(), row.to_owned());
         self.cells
             .numbers
             .range((table.clone(), row.clone(), String::new(), None)..)
             .take_while(move |((at, id, _, _), _)| *at == table && *id == row)
-            .filter(move |((_, _, _, at), (_, cell))| {
-                *at == epoch
-                    && usize::try_from(*cell)
-                        .ok()
-                        .and_then(|cell| self.cells.names.get(cell))
-                        .is_some_and(|name| !name.3)
+            .filter(move |((_, _, _, at), _)| *at == epoch)
+            .filter_map(|((_, _, field, _), (_, cell))| {
+                let own = self.cells.names.get(usize::try_from(*cell).ok()?)?.3;
+                Some((field.clone(), *cell, own))
             })
-            .map(|((_, _, field, _), (_, cell))| (field.clone(), *cell))
     }
 
     /// The room's id: its audience row's.
@@ -2257,8 +2303,8 @@ impl Cells {
 
     /// A record's room frame writes: its writes to rows `ours` answers are this room's, given the
     /// row's value where the record holds it, and nothing of another table or room. A row's plain
-    /// fields reset their cells, a deleted row its row cell, and a collaborative field's rows its
-    /// field's cell.
+    /// fields reset their cells, an inserted row its row cell with its image, a deleted row its row
+    /// cell, and a collaborative field's rows its field's cell, each carrying its field-log row.
     pub fn project(
         &self,
         push: &Push,
@@ -2279,6 +2325,15 @@ impl Cells {
                     let Value::Object(object) = value else {
                         continue;
                     };
+                    if push
+                        .inserts
+                        .iter()
+                        .any(|insert| insert.table == *table && insert.local_id == *row_id)
+                    {
+                        let mut insert = Self::reset(table, row_id, "", false);
+                        insert.value = Some(value.clone());
+                        writes.push(insert);
+                    }
                     for (field, held) in object.iter() {
                         if field.starts_with('_') || collaborative.iter().any(|held| held == field)
                         {
@@ -2304,14 +2359,15 @@ impl Cells {
                     &field.row_id,
                     &field.field,
                     Self::sum(&field.row),
+                    Some(&field.row),
                 )
             })
             .chain(
                 push.held
                     .iter()
-                    .map(|held| (&held.table, &held.row_id, &held.field, None)),
+                    .map(|held| (&held.table, &held.row_id, &held.field, None, None)),
             );
-        for (table, row, field, sum) in fielded {
+        for (table, row, field, sum, logged) in fielded {
             if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None) {
                 writes.push(Named {
                     table: table.clone(),
@@ -2321,7 +2377,9 @@ impl Cells {
                     effect: sum.map_or(Effect::Reset, Effect::Sum),
                     epoch: None,
                     motion: Motion::Stay,
-                    value: None,
+                    value: logged
+                        .filter(|_| sum.is_none())
+                        .map(|row| Value::Bytes(row.clone())),
                 });
             }
         }

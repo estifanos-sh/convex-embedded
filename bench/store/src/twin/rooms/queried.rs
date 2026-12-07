@@ -28,7 +28,18 @@
 //!   row rendered again at the reopen, and the co-member's frame then rejected: the row shows that
 //!   answer, never what it held before it;
 //!
-//! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members.
+//! - **inserted**: a co-member's insert of a row the reading end lacks shows the row whole, its
+//!   later edit overlays it, and its delete takes it away;
+//! - **summed**: a co-member's count adds its sum over what the row holds, and its rejection takes
+//!   it back (fields/conflicts.yaml, Exact);
+//! - **logged** (rich text and a list): a co-member's field-log row files as its writer's pending
+//!   row and renders with the field (Placed); two co-members' concurrent rows reaching two reading
+//!   ends in opposite orders render one value holding both (fields/conflicts.yaml, Siblings); a
+//!   rejected frame's row is asked of the deployment's log (fields/log.yaml, Spent);
+//!
+//! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members, and the
+//! store reads, writes and scans one co-member's one-character text edit costs at 1x and 10x the
+//! document's length.
 //!
 //! `main` reads the row with the render step skipped, as main's core did: the co-member's edit
 //! never reaches the read.
@@ -38,7 +49,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, Stream, frames};
-use storage::push::{Image, Push, Runtime};
+use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
     AuthoritativeRow, EmbeddedStore, Membership, RemoteMember, RemotePageWrite, StoreSchema,
     TableDef, TablePlacement,
@@ -47,6 +58,7 @@ use value::{Object, Value};
 
 use super::super::Out as Ran;
 use super::super::deployment::held;
+use super::super::shown::{Note, Shape, rich, texted};
 
 const ROOM: [u8; 32] = [7; 32];
 const NAME: &str = "s1";
@@ -256,6 +268,11 @@ impl Room {
     fn write(&mut self, end: usize, images: Vec<Image>) {
         self.counter += 1;
         let record = push(images, self.counter);
+        self.framed(end, &record);
+    }
+
+    /// `end`'s record `record`, framed and delivered as [`Self::write`] does.
+    fn framed(&mut self, end: usize, record: &Push) {
         let account = u8::try_from(end + 1).unwrap_or(0);
         let left = self.left.get(end).cloned().unwrap_or_default();
         if let Some(stream) = self.ends.get_mut(end)
@@ -263,7 +280,7 @@ impl Room {
         {
             frames(
                 &mut [stream],
-                &record,
+                record,
                 &|_, table, id, _| table == NOTES && !left.contains(id),
                 &mut |_, stream, named| {
                     stream
@@ -474,7 +491,261 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
     read(&mut room, true, "reopened", &crashed, "a8")?;
     room.reject(1, 9);
     read(&mut room, false, "crash rejected", &crashed, "u1")?;
+    inserted(&store, &mut room, &mut failed)?;
+    summed(&store, &mut room, &mut failed, &x)?;
     Ok(failed)
+}
+
+/// A co-member's insert of a row this end lacks, its edit and its delete.
+fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) -> Ran<()> {
+    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+    let w = row(7);
+    room.counter += 1;
+    let mut record = push(vec![edit(&w, "n1")], room.counter);
+    record.inserts.push(Insert {
+        table: NOTES.to_owned(),
+        local_id: w.clone(),
+    });
+    room.framed(1, &record);
+    room.show(store, &none, &switched)?;
+    expect(failed, "inserted", title(store, &w)?.as_deref(), Some("n1"));
+    room.write(1, vec![edit(&w, "n2")]);
+    room.show(store, &none, &switched)?;
+    expect(
+        failed,
+        "inserted edited",
+        title(store, &w)?.as_deref(),
+        Some("n2"),
+    );
+    room.write(
+        1,
+        vec![Image::Deleted {
+            table: NOTES.to_owned(),
+            row_id: w.clone(),
+        }],
+    );
+    room.show(store, &none, &switched)?;
+    expect(
+        failed,
+        "inserted deleted",
+        title(store, &w)?.as_deref(),
+        None,
+    );
+    Ok(())
+}
+
+/// The count `n` of row `id` as the reading end's query reads it.
+fn count(store: &EmbeddedStore, id: &str) -> Ran<Option<String>> {
+    Ok(store
+        .doc()
+        .image(NOTES, id)
+        .map_err(held)?
+        .and_then(|row| match row {
+            Value::Object(fields) => fields.get("n").map(|n| format!("{n:?}")),
+            _ => None,
+        }))
+}
+
+/// A co-member's `+2` to the count `n` of row `id`, framed as the sum of its differences, then
+/// rejected.
+fn summed(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>, id: &str) -> Ran<()> {
+    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+    let add = sequence::fold::Row {
+        writer: sequence::Writer([9; sequence::WRITER]),
+        counter: 1,
+        stamp: 0,
+        frontier: sequence::fold::Frontier::default(),
+        ops: vec![sequence::fold::Op {
+            path: Vec::new(),
+            form: sequence::fold::Form::Count { diff: 2 },
+        }],
+    };
+    room.counter += 1;
+    let mut record = push(Vec::new(), room.counter);
+    record.fields.push(FieldRow {
+        table: NOTES.to_owned(),
+        row_id: id.to_owned(),
+        field: "n".to_owned(),
+        row: add.encode(),
+        digest: String::new(),
+        argument: None,
+        expected: None,
+    });
+    room.framed(1, &record);
+    room.show(store, &none, &switched)?;
+    let want = format!("{:?}", Value::Float64(2.0));
+    expect(failed, "summed", count(store, id)?.as_deref(), Some(&want));
+    room.reject(1, 13);
+    room.show(store, &none, &switched)?;
+    expect(
+        failed,
+        "summed rejected",
+        count(store, id)?.as_deref(),
+        None,
+    );
+    Ok(())
+}
+
+/// The reading end (account 1) and two co-members (accounts 2 and 3), each a note's store whose
+/// row holds none of `shape`'s field, each co-member a writer of its own; the field is optional, so
+/// a co-member's first row of it files with no landing (docs/spec/fields/disclosure.yaml, Absent).
+fn notes(dir: &Path, tag: &str, shape: Shape) -> Ran<Vec<Note>> {
+    let mut notes = Vec::new();
+    for end in 0..3_u8 {
+        let at = dir.join(format!("{tag}-{end}"));
+        std::fs::create_dir_all(&at).map_err(|error| error.to_string())?;
+        let mut note = Note::new(&at, u32::from(end), shape)?;
+        for _ in 0..end {
+            note = note.cut()?;
+        }
+        notes.push(note);
+    }
+    Ok(notes)
+}
+
+/// A record of `note`'s field-log row `row`, as its commit pushes it.
+fn fielded(note: &Note, row: &sequence::fold::Row, counter: u64) -> Push {
+    let (table, row_id, field) = note.place();
+    let mut record = push(Vec::new(), counter);
+    record.fields.push(FieldRow {
+        table,
+        row_id,
+        field,
+        row: row.encode(),
+        digest: String::new(),
+        argument: None,
+        expected: None,
+    });
+    record
+}
+
+/// The reading end of `notes` holding the rows `rows`, account 2's at index 0 and account 3's at
+/// 1, framed in `order`: its room.
+fn render(
+    notes: &[Note],
+    rows: &[sequence::fold::Row],
+    order: [usize; 2],
+    main: bool,
+) -> Ran<Room> {
+    let mut room = Room::new(3);
+    for end in order {
+        let (Some(note), Some(row)) = (notes.get(end + 1), rows.get(end)) else {
+            continue;
+        };
+        room.counter += 1;
+        let record = fielded(note, row, room.counter);
+        room.framed(end + 1, &record);
+    }
+    if !main && let Some(reader) = notes.first() {
+        room.show(&reader.store, &BTreeSet::new(), &BTreeSet::new())?;
+    }
+    Ok(room)
+}
+
+/// What [`logged`] read: the first reading end's value, the second's, and the rows the first
+/// asked once account 2's frame was rejected.
+struct Logged {
+    first: Value,
+    second: Value,
+    asked: usize,
+}
+
+/// `shape`'s field: account 2's write of `edits[0]` and account 3's of `edits[1]`, concurrent,
+/// reaching one reading end in that order and another in the opposite; then account 2's frame
+/// rejected at the first.
+fn logged(dir: &Path, main: bool, shape: Shape, edits: [Value; 2]) -> Ran<Logged> {
+    let tag = shape.field();
+    let mut first = notes(dir, &format!("{tag}-a"), shape)?;
+    let second = notes(dir, &format!("{tag}-b"), shape)?;
+    let mut rows = Vec::new();
+    for (end, edit) in edits.into_iter().enumerate() {
+        let note = first
+            .get_mut(end + 1)
+            .ok_or_else(|| "queried: no co-member".to_owned())?;
+        let sent = note.put(edit)?;
+        rows.push(
+            sent.row
+                .ok_or_else(|| "queried: an edit carried no row".to_owned())?,
+        );
+    }
+    let mut room = render(&first, &rows, [0, 1], main)?;
+    let one = first
+        .first()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    let read = one.value()?;
+    room.reject(1, 0);
+    if !main {
+        room.show(&one.store, &BTreeSet::new(), &BTreeSet::new())?;
+    }
+    let asked = one.store.fields().asking(16).map_err(held)?.len();
+    render(&second, &rows, [1, 0], main)?;
+    let two = second
+        .first()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    Ok(Logged {
+        first: read,
+        second: two.value()?,
+        asked,
+    })
+}
+
+/// The logged checks for rich text and a list.
+fn fields(dir: &Path, main: bool, failed: &mut Vec<String>) -> Ran<()> {
+    let item = |text: &str| {
+        Value::Object(Object::from([(
+            "text".to_owned(),
+            Value::String(text.to_owned()),
+        )]))
+    };
+    let cases = [
+        (
+            Shape::Rich,
+            [rich("world"), rich("say")],
+            ["worldsay", "sayworld"],
+        ),
+        (
+            Shape::Items,
+            [Value::Array(vec![item("a")]), Value::Array(vec![item("b")])],
+            ["a,b", "b,a"],
+        ),
+    ];
+    for (shape, edits, both) in cases {
+        let name = shape.field();
+        let logged = logged(dir, main, shape, edits)?;
+        let spelled = |value: &Value| match value {
+            Value::Array(items) => items.iter().map(texted).collect::<Vec<_>>().join(","),
+            _ => texted(value),
+        };
+        let (first, second) = (spelled(&logged.first), spelled(&logged.second));
+        let want = both
+            .iter()
+            .find(|want| **want == first)
+            .or_else(|| both.first())
+            .copied();
+        expect(
+            failed,
+            &format!("logged {name}"),
+            Some(first.as_str()),
+            want,
+        );
+        expect(
+            failed,
+            &format!("logged {name} order-free"),
+            Some(second.as_str()),
+            Some(first.as_str()),
+        );
+        expect(
+            failed,
+            &format!("logged {name} asked"),
+            Some(if logged.asked > 0 {
+                "asked"
+            } else {
+                "not asked"
+            }),
+            Some("asked"),
+        );
+    }
+    Ok(())
 }
 
 /// A co-member's delete of `y` and move of `z` out of the room, each hiding the row; the delete's
@@ -624,6 +895,70 @@ fn cost(dir: &Path, members: u8) -> Ran<(usize, usize)> {
     room.show(&store, &none, &BTreeSet::new())
 }
 
+/// The store's reads, writes and scans the reading end's render of one co-member's
+/// one-character edit to a rich text of `length` characters costs, summed over every keyspace, and
+/// the keyspace that took the most: the text's first row rendered before, the edit's measured.
+fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
+    let mut notes = notes(dir, &format!("cost-{length}"), Shape::Rich)?;
+    let mut text = "x".repeat(length);
+    let mut room = Room::new(3);
+    let mut rendered = Vec::new();
+    for edit in 0..2 {
+        if edit == 1 {
+            text.push('y');
+        }
+        let note = notes
+            .get_mut(1)
+            .ok_or_else(|| "queried: no co-member".to_owned())?;
+        let sent = note.put(rich(&text))?;
+        let row = sent
+            .row
+            .ok_or_else(|| "queried: an edit carried no row".to_owned())?;
+        room.counter += 1;
+        let record = fielded(note, &row, room.counter);
+        room.framed(1, &record);
+        let reader = notes
+            .first()
+            .ok_or_else(|| "queried: no reading end".to_owned())?;
+        rendered = room
+            .ends
+            .first_mut()
+            .map_or_default(|end| end.shown(&BTreeSet::new()));
+        if edit == 0 {
+            for (table, id, shown) in &rendered {
+                reader.store.rooms().show(table, id, shown).map_err(held)?;
+            }
+        }
+    }
+    let reader = notes
+        .first()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    let counted = storage::operated(&mut || {
+        for (table, id, shown) in &rendered {
+            reader.store.rooms().show(table, id, shown)?;
+        }
+        Ok(())
+    })
+    .map_err(held)?;
+    if texted(&reader.value()?) != text {
+        return Err(format!(
+            "queried cost: the {length}-character edit did not show"
+        ));
+    }
+    let mut total = [0; 3];
+    let mut most = (0, String::new());
+    for (label, counts) in counted {
+        for (slot, count) in total.iter_mut().zip(counts) {
+            *slot += count;
+        }
+        let sum = counts.iter().sum::<u64>();
+        if sum > most.0 {
+            most = (sum, format!("{label} {counts:?}"));
+        }
+    }
+    Ok((total, most.1))
+}
+
 pub(super) fn run() -> bool {
     let dir = std::env::temp_dir()
         .join("device-harness")
@@ -646,7 +981,32 @@ pub(super) fn run() -> bool {
             }
         );
     }
-    let ran = history(&dir, false);
+    let main_fields = std::fs::create_dir_all(dir.join("main-fields"))
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            let mut failed = Vec::new();
+            fields(&dir.join("main-fields"), true, &mut failed).map(|()| failed)
+        });
+    if let Ok(failed) = &main_fields {
+        println!(
+            "queried main fields (no render step): {} of 6 red",
+            failed.len()
+        );
+    }
+    let ran = history(&dir, false).and_then(|mut failed| {
+        fields(&dir, false, &mut failed)?;
+        Ok(failed)
+    });
+    let edits = [1_000, 10_000].map(|length| edited(&dir, length));
+    for (length, edit) in [1_000, 10_000].iter().zip(&edits) {
+        match edit {
+            Ok((total, most)) => println!(
+                "queried cost of a co-member's text edit at {length} characters: reads {}, writes {}, scans {}; most {most}",
+                total[0], total[1], total[2]
+            ),
+            Err(error) => println!("queried cost at {length} characters: threw {error}"),
+        }
+    }
     let costs = [2, 20].map(|members| cost(&dir, members));
     std::fs::remove_dir_all(&dir).ok();
     for (members, cost) in [2, 20].iter().zip(&costs) {
@@ -660,7 +1020,7 @@ pub(super) fn run() -> bool {
     match ran {
         Ok(failed) if failed.is_empty() => {
             println!("queried: green");
-            costs.iter().all(Result::is_ok)
+            costs.iter().all(Result::is_ok) && edits.iter().all(Result::is_ok)
         }
         Ok(failed) => {
             println!("queried: {} red: {}", failed.len(), failed.join(", "));

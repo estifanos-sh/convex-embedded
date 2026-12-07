@@ -29,13 +29,18 @@ pub struct Rendered {
     pub sum: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row the store holds,
-/// as the device's reads see it. A field's cell shows another account's standing reset (`Value`,
-/// none for an unset), its own account's (`Kept`: the store's row holds it), or none (`Base`);
-/// under either of the last two, a field the overlay wrote goes back to what it held before,
-/// which an own write under the foreign one is (docs/spec/sync/peers.yaml, Superseded). The row's
-/// own cell (the field `""`) shows another account's delete (`Deleted`), a departure standing in
-/// the row's epoch (`Withheld`: fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`).
+/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row, as the device's
+/// reads see it. A plain field's cell shows another account's standing reset (`Value`, none for an
+/// unset), its own account's (`Kept`: the store's row holds it), or none (`Base`); under either of
+/// the last two, a field the overlay wrote goes back to what it held before, which an own write
+/// under the foreign one is (docs/spec/sync/peers.yaml, Superseded). The row's own cell (the field
+/// `""`) shows another account's insert (`Value`, the row's image: the row appears whole where the
+/// store holds none), its delete (`Deleted`), a departure standing in the row's epoch (`Withheld`:
+/// fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`). A collaborative field's cell
+/// shows the field-log rows other accounts' records stand placed with there (`Logged`), each filed
+/// as its writer's pending row and folded with the field (Placed), with the rows a verdict took
+/// back since its last render; or, for a count, the sum other accounts' records add there over
+/// what the store holds (`Summed`, 0 where none stands; Ranked).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Base,
@@ -43,6 +48,11 @@ pub enum Shown {
     Value(Option<value::Value>),
     Deleted,
     Withheld,
+    Logged {
+        rows: Vec<Vec<u8>>,
+        taken: Vec<Vec<u8>>,
+    },
+    Summed(i64),
 }
 
 /// One write of a frame: the fold unit it is in (a row's plain fields, or one collaborative
@@ -301,6 +311,37 @@ impl Room {
             .collect();
         placed.dedup();
         placed
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: the writes standing placed and undecided at `cell`,
+    /// each by its record and op index, every one whatever its rank: a collaborative field's rows
+    /// fold together (fields/conflicts.yaml, Siblings, Exact).
+    pub fn writes(&self, cell: u32) -> impl Iterator<Item = (Author, u32, u32)> + '_ {
+        self.cells
+            .get(&cell)
+            .into_iter()
+            .flat_map(|held| held.authored.keys().copied())
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: what the sums of the authors `counted` answers add at
+    /// `cell`: those ranked above its standing reset, every placed one where none stands.
+    #[must_use]
+    pub fn summed(&self, cell: u32, counted: &dyn Fn(Author) -> bool) -> i64 {
+        let Some(held) = self.cells.get(&cell) else {
+            return 0;
+        };
+        let above = held.floor.map_or(Unbounded, Excluded);
+        let standing = room::stand(
+            &mut held.live.range((above, Unbounded)).rev().copied(),
+            &mut |_| false,
+        );
+        let from = standing.map_or(Unbounded, Excluded);
+        let sum = held
+            .sums
+            .range((from, Unbounded))
+            .filter(|(rank, _)| counted(rank.author))
+            .fold(0, |sum: i128, (_, amount)| sum + i128::from(*amount));
+        i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
     }
 
     /// The newest root's audience log length this end verified.

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod placed;
 
-pub(in crate::store) use placed::Woken;
 pub(super) use placed::authored;
+pub(in crate::store) use placed::{Roomed, Woken};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, PENDING, Reading, Row};

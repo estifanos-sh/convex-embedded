@@ -8,7 +8,8 @@
 //! `[RoomCells][identity][table][row][field]` → what the overlay wrote to the field (`shown`) and
 //! what the field held before its first write (`base`), so a cell no foreign write stands at any
 //! longer goes back to it; the field `""` is the row's own cell, a row the overlay hid as deleted or
-//! withheld, its `base` the row's fields and creation time.
+//! withheld, its `base` the row's fields and creation time, or a row another account's insert
+//! brought, its `shown` the insert's image and no `base`.
 
 use std::ops::{Bound, ControlFlow};
 
@@ -79,6 +80,11 @@ pub(crate) struct Overlaid {
 }
 
 impl Overlaid {
+    /// The row's own cell of a row another account's insert brought: no row stood before it.
+    pub(crate) const fn inserted(&self) -> bool {
+        self.base.is_none() && self.shown.is_some()
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         Record::default()
             .flag(self.withheld)

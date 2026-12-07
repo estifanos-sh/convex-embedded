@@ -53,6 +53,10 @@ pub(in crate::store) struct Woken {
     pub(in crate::store) parts: VecDeque<((u32, Turn), (String, String))>,
 }
 
+/// A collaborative field's rows a room offers ([`Txn::fields_logged`]): its field, the rows to
+/// file, and the rows a verdict took back.
+pub(in crate::store) type Roomed<'a> = (&'a str, &'a [Vec<u8>], &'a [Vec<u8>]);
+
 impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Placed: files the field rows each of `frames` writes to the rows
     /// its placement placed now, then everything the rows filed woke, and renders each field
@@ -208,15 +212,95 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let (writer, dot) = (row.writer, row.counter);
+        self.fields_hold(place, &mut meta, row)?;
+        self.driver
+            .keys(&mut |keys| keys.session_unasked_write(at, &writer, dot))?;
+        Ok(Offered::Filed { writer, started })
+    }
+
+    /// Files `row` in `place` as its writer's pending row over `meta`, which a judge found it may
+    /// file over (docs/spec/fields/merge.yaml, Pending, Ready).
+    fn fields_hold(
+        &self,
+        place: &FieldPlace,
+        meta: &mut Meta,
+        row: Row,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let (writer, dot) = (row.writer, row.counter);
         let kind = self.fields_kind(&place.0, &place.2)?;
         // docs/spec/sync/peers.yaml, Placed: it shows only when the application row renders.
         meta.rendered.get_or_insert_with(|| meta.known.clone());
-        self.fields_file(place, &kind, &mut meta, &Logged::Held(row), writer, dot)?;
-        self.driver.keys(&mut |keys| {
-            keys.field_meta_write(at, &meta)?;
-            keys.session_unasked_write(at, &writer, dot)
-        })?;
-        Ok(Offered::Filed { writer, started })
+        self.fields_file(place, &kind, meta, &Logged::Held(row), writer, dot)?;
+        self.driver
+            .keys(&mut |keys| keys.field_meta_write(at, meta))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed, Released: the field-log rows other accounts' room frames
+    /// stand placed with at the collaborative fields of the row `(table, row)`, each `(field,
+    /// rows, taken)`, filed as a member's frame's rows are, as its writer's pending rows, once the
+    /// field knows every row its frontier names; a row that cannot file yet waits in its room and
+    /// is offered again when its cell next moves, a row already held is known and skipped. A row
+    /// a verdict took back is asked of the deployment's log (fields/log.yaml, Spent). A pass
+    /// that files rows offers those still waiting once more, so a row standing on another
+    /// writer's row offered after it files with it. Answers whether the row rendered.
+    pub(in crate::store) fn fields_logged(
+        &self,
+        (table, row): (&str, &str),
+        fields: &[Roomed<'_>],
+        inserted: bool,
+    ) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        let mut filed = false;
+        for (field, rows, taken) in fields {
+            let place = (table.to_owned(), row.to_owned(), (*field).to_owned());
+            let mut waiting: Vec<Row> = rows
+                .iter()
+                .map(|bytes| Row::decode(bytes).map_err(|_| corrupt("a room frame's field row")))
+                .collect::<Result<_, _>>()?;
+            loop {
+                let before = waiting.len();
+                let mut left = Vec::with_capacity(before);
+                for decoded in waiting {
+                    match self.fields_judge(&place, &decoded, inserted)? {
+                        Judged::Files(mut meta, _) => {
+                            self.fields_hold(&place, &mut meta, decoded)?;
+                            filed = true;
+                        }
+                        Judged::Waits(_) => left.push(decoded),
+                        Judged::Known => {}
+                    }
+                }
+                waiting = left;
+                if waiting.is_empty() || waiting.len() == before {
+                    break;
+                }
+            }
+            let at = at_place(&identity, &place);
+            for bytes in *taken {
+                let decoded =
+                    Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
+                self.driver.keys(&mut |keys| {
+                    if keys
+                        .field_own_read(at, &decoded.writer, decoded.counter)?
+                        .is_some()
+                    {
+                        keys.session_ask_write(at, &decoded.writer, decoded.counter)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        if !filed {
+            return Ok(false);
+        }
+        let mut moved = false;
+        for (_, committed) in self.fields_row((table, row), Vec::new())? {
+            moved |= !committed.is_empty();
+        }
+        self.fields_settled();
+        Ok(moved)
     }
 
     pub(in crate::store) fn fields_waits(

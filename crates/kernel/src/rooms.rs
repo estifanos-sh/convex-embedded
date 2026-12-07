@@ -728,7 +728,7 @@ impl Rooms {
                 } else {
                     cells
                 };
-                if store.rooms().show(&table, &id, &cells)?.is_some() {
+                if store.rooms().show(&table, &id, &cells)? {
                     moved.push((table, id));
                 }
             }
