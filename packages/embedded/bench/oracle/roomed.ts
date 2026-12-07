@@ -6,8 +6,10 @@
  * deferred stays undecided at the unit until its fold takes it, and a cell's source is its
  * renderer's reference. A record every write of which is a standing claimed cell is refused
  * `EMBEDDED_REJECTED` `superseded`; a mixed one commits, and a claimant that read the row claims
- * nothing; one that read only another field of the row claims the cell; a claim goes at its record's
- * refusal and at its replica's retirement. A held field's fold takes its framed records' marks and
+ * nothing; one that read only another field of the row claims the cell; a claim that stands for no
+ * record, its claimant having read a claimed cell or been refused, passes to its writer's next
+ * record that overwrites the cell blind; a claim goes at its record's refusal and at its replica's
+ * retirement. A held field's fold takes its framed records' marks and
  * its last record's source, and every cell no frame made, a device's record or the deployment's own
  * mutation, takes a synthesized source of the reserved author one depth above what it replaced,
  * moving no mark. A frame the key the room's logs give its author did not sign, or naming
@@ -73,6 +75,8 @@ const act = internalMutation({
       v.literal("render"),
       v.literal("admit"),
       v.literal("claim"),
+      v.literal("blind"),
+      v.literal("pass"),
       v.literal("supersede"),
       v.literal("moved"),
       v.literal("audience"),
@@ -236,6 +240,19 @@ const act = internalMutation({
           new Set(args.cells.map((cell) => Room.cell(cell))),
           new Set(args.read),
         );
+      }
+      case "blind":
+        return await room.claim(
+          { writer: args.writer, counter: args.counter },
+          [],
+          new Set(args.cells.map((cell) => Room.cell(cell))),
+          new Set(args.read),
+        );
+      case "pass": {
+        const [frame] = args.frames;
+        if (frame === undefined || args.claimed === undefined) return 0;
+        await room.pass(args.writer, [{ ...args.claimed, frame, cells: args.cells }]);
+        return 0;
       }
       case "supersede": {
         const frames = await room.admit(args.writer, args.counter, args.frames);
@@ -704,7 +721,7 @@ export class Roomed {
       "a claimant that read the claimed cell claims nothing",
       await this.#act({
         op: "claim",
-        writer: r.writer,
+        writer: z.writer,
         counter: 2,
         frames: [late],
         claimed: { writer: a.writer, counter: 4 },
@@ -761,6 +778,74 @@ export class Roomed {
         writer: a.writer,
         counter: 5,
         frames: [later],
+        cells: [title],
+      }),
+      "EMBEDDED_REJECTED superseded",
+    );
+
+    const passing = await this.#frame(a, 11, 7);
+    this.#expect(
+      "a claimant that read the claimed cell passes its claim on",
+      await this.#act({
+        op: "claim",
+        writer: r.writer,
+        counter: 8,
+        frames: [passing],
+        claimed: { writer: a.writer, counter: 7 },
+        cells: [title],
+        read: [`${row.table}\u0000${row.rowId}\u0000title`],
+      }),
+      "ok 0",
+    );
+    this.#expect(
+      "its writer's next record that overwrites the cell blind takes the claim",
+      await this.#act({ op: "blind", writer: r.writer, counter: 9, cells: [title] }),
+      "ok 1",
+    );
+    this.#cost("claim passed");
+    this.#expect(
+      "the record that claim names, every write a standing claimed cell",
+      await this.#act({
+        op: "supersede",
+        writer: a.writer,
+        counter: 7,
+        frames: [passing],
+        cells: [title],
+      }),
+      "EMBEDDED_REJECTED superseded",
+    );
+    const refused = await this.#frame(a, 12, 8);
+    await this.#act({
+      op: "pass",
+      writer: r.writer,
+      counter: 10,
+      frames: [refused],
+      claimed: { writer: a.writer, counter: 8 },
+      cells: [title],
+    });
+    this.#expect(
+      "a record that read the cell takes no claim its writer's refused record passed on",
+      await this.#act({
+        op: "blind",
+        writer: r.writer,
+        counter: 11,
+        cells: [title],
+        read: [`${row.table}\u0000${row.rowId}\u0000`],
+      }),
+      "ok 0",
+    );
+    this.#expect(
+      "the next that overwrites it blind does",
+      await this.#act({ op: "blind", writer: r.writer, counter: 12, cells: [title] }),
+      "ok 1",
+    );
+    this.#expect(
+      "the refused claimant's claimed record, every write a standing claimed cell",
+      await this.#act({
+        op: "supersede",
+        writer: a.writer,
+        counter: 8,
+        frames: [refused],
         cells: [title],
       }),
       "EMBEDDED_REJECTED superseded",

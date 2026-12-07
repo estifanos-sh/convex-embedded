@@ -1302,6 +1302,7 @@ export class Call {
         ...(await this.#claimed(pushed, lookup)),
         error,
         gone,
+        ...(pushed.claims === undefined ? {} : { claims: pushed.claims }),
         ...(held === undefined ? {} : { held: Judged.encode(held) }),
         ...(this.#admission === undefined ? {} : { admission: this.#admission }),
       },

@@ -65,7 +65,7 @@ import { Render } from "./sequenced/render";
 import { Admissions } from "./sequenced/admissions";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
-import { type Rendered, Room as Rooms } from "./room";
+import { type Rendered, Room as Rooms, roomClaimValidator } from "./room";
 import { Reader } from "../lib/reader";
 import { Reference } from "../sequence/room/reference";
 import { Secret } from "./sequenced/secret";
@@ -772,8 +772,12 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
  */
 const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void> => {
   const pushed = record.room;
-  if (pushed === undefined || record.outcome === "rejected" || record.outcome === "limitExceeded")
+  if (pushed === undefined) return;
+  const writer = new Writer(Bytes.of(record.writer)).hex;
+  if (record.outcome === "rejected" || record.outcome === "limitExceeded") {
+    await room.pass(writer, pushed.claims ?? []);
     return;
+  }
   const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
@@ -785,15 +789,14 @@ const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void
         )
       : []),
   ];
-  const writer = new Writer(Bytes.of(record.writer)).hex;
   const counter = record.envelope.mutationId;
-  if ((pushed.claims ?? []).length > 0) {
+  if (pushed.read !== undefined) {
     const wrote = new Set(
       units.flatMap(({ table, rowId, cells }) =>
         cells.map((cell) => Rooms.cell({ table, rowId, cell })),
       ),
     );
-    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, new Set(pushed.read ?? []));
+    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, new Set(pushed.read));
   }
   for (const unit of units) {
     const bytes = at(unit.table, unit.rowId);
@@ -1042,12 +1045,14 @@ export const refuse = mutation({
       gone: v.array(droppedValidator()),
       held: v.optional(judgedValidator()),
       admission: v.optional(admissionValidator()),
+      /** {@link SupersededLaw}: the claims the refused record carried, which pass on. */
+      claims: v.optional(v.array(roomClaimValidator())),
     };
   },
   get returns() {
     return admittedValidator();
   },
-  handler: async (ctx, { gone, held, admission, ...args }) => {
+  handler: async (ctx, { gone, held, admission, claims, ...args }) => {
     await new Collect(ctx).start(new Pass(ctx), gone);
     const admissions = new Admissions(ctx, admission);
     const replicas = await admissions.next(args);
@@ -1056,7 +1061,10 @@ export const refuse = mutation({
       return { ...answered, admitted: false, admission: admissions.admission };
     const outcome = Outcome.ran(Outcome.thrown(args.error));
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
-    await new Rooms(ctx).release(new Writer(Bytes.of(args.writer)).hex, args.envelope.mutationId);
+    const rooms = new Rooms(ctx);
+    const writer = new Writer(Bytes.of(args.writer)).hex;
+    await rooms.release(writer, args.envelope.mutationId);
+    await rooms.pass(writer, claims ?? []);
     await admissions.close();
     return { ...settled, admitted: true, admission: admissions.admission };
   },

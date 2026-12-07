@@ -161,11 +161,13 @@ export class Room {
   }
 
   /**
-   * {@link SupersededLaw}: each claim of the applied record `by` that stands, one `superseded` row a
+   * {@link SupersededLaw}: the claims the applied record `by` carries and those its writer's earlier
+   * records passed on, each standing for it at a cell it overwrote blind, one `superseded` row a
    * cell: the claimed header verifies under the key the room's logs give its author and states the
    * claimed writer and counter, its record is above its writer's `readyThrough`, and the claimant
    * wrote the cell and read none of the claimed cells, nor listed their row's keys (the empty
-   * field).
+   * field). A carried claim that does not stand at a cell passes on to the next record of `by`'s
+   * writer that overwrites the cell blind.
    */
   async claim(
     by: { writer: string; counter: number },
@@ -173,36 +175,99 @@ export class Room {
     wrote: ReadonlySet<string>,
     read: ReadonlySet<string>,
   ): Promise<number> {
-    let standing = 0;
-    for (const { writer, counter, frame, cells } of claims) {
-      if (
-        cells.some(
-          (cell) => read.has(Room.cell(cell)) || read.has(Room.cell({ ...cell, cell: "" })),
-        )
-      )
-        continue;
-      const verified = await this.#verify(frame);
-      if (
-        verified === undefined ||
-        Hex.encode(verified.header.writer) !== writer ||
-        verified.header.counter !== BigInt(counter)
-      )
-        continue;
-      const admission = await Replicas.row(this.ctx.db, writer);
-      if (admission !== null && counter <= admission.readyThrough) continue;
-      for (const cell of cells) {
-        if (!wrote.has(Room.cell(cell))) continue;
-        await this.ctx.db.insert("superseded", {
-          digest: verified.digest,
-          ...cell,
-          ...by,
-          claimed: writer,
-          at: counter,
-        });
-        standing += 1;
+    const blind = (cell: Cell) =>
+      !read.has(Room.cell(cell)) && !read.has(Room.cell({ ...cell, cell: "" }));
+    let standing = await this.#taken(by, wrote, blind);
+    for (const claim of claims) {
+      const digest = await this.#claimed(claim);
+      if (digest === undefined) continue;
+      const stands = claim.cells.every(blind);
+      for (const cell of claim.cells) {
+        const row = { digest, ...cell, claimed: claim.writer, at: claim.counter };
+        if (stands && wrote.has(Room.cell(cell))) standing += await this.#stand(row, by);
+        else await this.ctx.db.insert("passed", { ...row, writer: by.writer });
       }
     }
     return standing;
+  }
+
+  /**
+   * {@link SupersededLaw}: the claims of `writer`'s refused record pass on whole, each to the next
+   * record of `writer` that overwrites its cell blind.
+   */
+  async pass(writer: string, claims: readonly RoomClaim[]): Promise<void> {
+    for (const claim of claims) {
+      const digest = await this.#claimed(claim);
+      if (digest === undefined) continue;
+      for (const cell of claim.cells)
+        await this.ctx.db.insert("passed", {
+          digest,
+          ...cell,
+          writer,
+          claimed: claim.writer,
+          at: claim.counter,
+        });
+    }
+  }
+
+  /** The digest of the claimed record's header, where it verifies under the key the room's logs
+   * give its author, states the claimed writer and counter, and its record is still to be
+   * admitted. */
+  async #claimed({ writer, counter, frame }: RoomClaim): Promise<string | undefined> {
+    const verified = await this.#verify(frame);
+    if (
+      verified === undefined ||
+      Hex.encode(verified.header.writer) !== writer ||
+      verified.header.counter !== BigInt(counter)
+    )
+      return undefined;
+    const admission = await Replicas.row(this.ctx.db, writer);
+    if (admission !== null && counter <= admission.readyThrough) return undefined;
+    return verified.digest;
+  }
+
+  /** The claims `by`'s writer's earlier records passed on at the cells `by` overwrote blind, each
+   * standing for it now; one indexed read where none was passed. */
+  async #taken(
+    by: { writer: string; counter: number },
+    wrote: ReadonlySet<string>,
+    blind: (cell: Cell) => boolean,
+  ): Promise<number> {
+    const passed = await this.ctx.db
+      .query("passed")
+      .withIndex("by_writer", (q) => q.eq("writer", by.writer))
+      .first();
+    if (passed === null) return 0;
+    let standing = 0;
+    for (const key of wrote) {
+      const [table = "", rowId = "", cell = ""] = key.split("\u0000");
+      if (!blind({ table, rowId, cell })) continue;
+      const rows = await this.ctx.db
+        .query("passed")
+        .withIndex("by_writer", (q) =>
+          q.eq("writer", by.writer).eq("table", table).eq("rowId", rowId).eq("cell", cell),
+        )
+        .collect();
+      for (const { _id, digest, claimed, at } of rows) {
+        standing += await this.#stand({ digest, table, rowId, cell, claimed, at }, by);
+        await this.ctx.db.delete("passed", _id);
+      }
+    }
+    return standing;
+  }
+
+  /** A claim standing for `by` at its cell, one `superseded` row however many records claim it. */
+  async #stand(
+    row: Cell & { digest: string; claimed: string; at: number },
+    by: { writer: string; counter: number },
+  ): Promise<number> {
+    const held = await this.ctx.db
+      .query("superseded")
+      .withIndex("by_digest", (q) => q.eq("digest", row.digest))
+      .collect();
+    if (held.some((each) => Room.cell(each) === Room.cell(row))) return 0;
+    await this.ctx.db.insert("superseded", { ...row, ...by });
+    return 1;
   }
 
   /**
@@ -237,12 +302,19 @@ export class Room {
         message: "A later record of another member overwrote every cell this room record writes.",
       });
     for (const id of rows) await this.ctx.db.delete("superseded", id);
+    for (const { digest } of frames)
+      for (const { _id } of await this.ctx.db
+        .query("passed")
+        .withIndex("by_digest", (q) => q.eq("digest", digest))
+        .collect())
+        await this.ctx.db.delete("passed", _id);
   }
 
   /**
    * {@link SupersededLaw}: the claims of `writer`'s record `counter` go at its verdict, a refusal
    * whose run rolled back its admission with it; the claims of each of its records at once at its
-   * replica's retirement, `counter` none, for no push of it follows.
+   * replica's retirement, `counter` none, for no push of it follows, with the claims its records
+   * passed on, which no record of it takes now.
    */
   async release(writer: string, counter?: number): Promise<number> {
     const rows = await this.ctx.db
@@ -252,6 +324,20 @@ export class Room {
       )
       .collect();
     for (const { _id } of rows) await this.ctx.db.delete("superseded", _id);
+    const passed = await this.ctx.db
+      .query("passed")
+      .withIndex("by_claimed", (q) =>
+        counter === undefined ? q.eq("claimed", writer) : q.eq("claimed", writer).eq("at", counter),
+      )
+      .collect();
+    if (counter === undefined)
+      passed.push(
+        ...(await this.ctx.db
+          .query("passed")
+          .withIndex("by_writer", (q) => q.eq("writer", writer))
+          .collect()),
+      );
+    for (const id of new Set(passed.map(({ _id }) => _id))) await this.ctx.db.delete("passed", id);
     return rows.length;
   }
 

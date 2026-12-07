@@ -609,6 +609,24 @@ export default defineSchema({
     .index("by_digest", ["digest"])
     .index("by_claimed", ["claimed", "at"]),
   /**
+   * A claim that stood for none of its claimant's records yet ({@link SupersededLaw}): its claimant
+   * read a claimed cell, wrote no write to this one, or was refused. It passes to the next record of
+   * the claimant's writer that overwrites the cell blind, and goes as a `superseded` row does: the
+   * claimed header's digest, the cell, the claimant's writer, and the claimed writer and counter.
+   */
+  passed: defineTable({
+    digest: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    cell: v.string(),
+    writer: v.string(),
+    claimed: v.string(),
+    at: v.number(),
+  })
+    .index("by_digest", ["digest"])
+    .index("by_writer", ["writer", "table", "rowId", "cell"])
+    .index("by_claimed", ["claimed", "at"]),
+  /**
    * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory
    * row named when it had one. Neither lists again, and no reset clears it.
    */

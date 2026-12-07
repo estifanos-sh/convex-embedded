@@ -822,7 +822,8 @@ export class Replays {
     return {
       room: {
         ...(frames === undefined ? {} : { frames }),
-        ...(claims === undefined ? {} : { claims, read: [...capture.fields] }),
+        ...(claims === undefined ? {} : { claims }),
+        ...(frames === undefined && claims === undefined ? {} : { read: [...capture.fields] }),
         ...(units.length === 0 ? {} : { units }),
         ...(sealed.length === 0 ? {} : { sealed }),
         ...(plain ? { plain: true as const } : {}),
