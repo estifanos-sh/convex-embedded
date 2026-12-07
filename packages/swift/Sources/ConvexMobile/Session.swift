@@ -19,14 +19,31 @@ public enum SessionState: Equatable, Hashable, Sendable {
 
 /// A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id,
 /// and each member account but this device alone, by the user id its verified keyring log names,
-/// never the deployment's word.
+/// never the deployment's word; `deepest`, the device the room's unheld reference of greatest
+/// depth blames (Checked), evidence and never proof, nil while none is held; and `convicted`, each
+/// device a fork proof this device holds convicts (Forked).
 public struct PeerRoom: Equatable, Hashable, Sendable {
+  /// A device the report names: its user and its key, as `keys.devices()` lists it.
+  public struct Device: Equatable, Hashable, Sendable {
+    public let user: String
+    public let device: String
+
+    init(_ device: Wire.PeersDevice) {
+      user = device.user
+      self.device = device.device
+    }
+  }
+
   public let audience: String
   public let members: [PeerMember]
+  public let deepest: Device?
+  public let convicted: [Device]
 
   init(_ room: Wire.PeersRoom) {
     audience = room.audience
     members = room.members.map(PeerMember.init)
+    deepest = room.deepest.map(Device.init)
+    convicted = room.convicted.map(Device.init)
   }
 }
 

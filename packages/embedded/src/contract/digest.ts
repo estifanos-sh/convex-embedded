@@ -207,6 +207,11 @@ export const DIGEST_DECLARATION = {
     about:
       "What a device key signs for each room frame it authors: the room and the frame's header.",
   },
+  roomChain: {
+    path: "sync/room-chain",
+    hash: "sha256",
+    about: "A room author's chain through its frames: the chain before a frame, then its digest.",
+  },
   roomBody: {
     path: "sync/room-body",
     hash: "sha256",

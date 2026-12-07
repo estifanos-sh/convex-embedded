@@ -1,7 +1,10 @@
 //! The removals this device owes ahead of everything after them (docs/spec/sync/keys.yaml, Added,
-//! Slot): each `Remove` it owes of a membership delete it holds goes before any record it queued
-//! after taking the delete; a restore's predecessor is removed before any other append; and a
-//! direct pin of a user heals each audience where this account's own add used another root.
+//! Slot, Leave): each `Remove` it owes of a membership delete it holds goes before any record it
+//! queued after taking the delete; a restore's predecessor, and a device of its account a room's
+//! proof convicts, are removed before any other append; and a direct pin of a user heals each
+//! audience where this account's own add used another root.
+
+use std::collections::BTreeSet;
 
 use seal::Entropy;
 use seal::layout::{Kind, Name};
@@ -86,6 +89,36 @@ impl Keys {
         }
         let device = owed.first()?;
         Some(self.revoke(entropy, device).unwrap_or(false))
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a proof a room of this
+    /// device holds convicts, as the rooms hold them now; whether they moved. A room's proofs are
+    /// kept with its frames, so a reopen hands them over again.
+    pub(crate) fn convict(&mut self, devices: BTreeSet<[u8; 32]>) -> bool {
+        if self.convicted == devices {
+            return false;
+        }
+        self.convicted = devices;
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the `Remove` of a convicted device of this account its log
+    /// still names, one at a time once this device unlocked, with no call; whether this turn
+    /// appended one.
+    pub(super) fn unconvict(&mut self, entropy: &mut Entropy) -> bool {
+        if self.convicted.is_empty() || !self.unlocked() {
+            return false;
+        }
+        let Some(root) = self.account.as_ref().map(|account| account.root) else {
+            return false;
+        };
+        let owed = self.convicted.iter().copied().find(|device| {
+            self.holdings.accounts.get(&root).is_some_and(|log| {
+                log.members()
+                    .any(|member| member.kind == Kind::Device && member.key == *device)
+            })
+        });
+        owed.is_some_and(|device| self.revoke(entropy, &device).unwrap_or(false))
     }
 
     /// What the store keeps beside the logs at an open: the link pins, the owed anchors, the

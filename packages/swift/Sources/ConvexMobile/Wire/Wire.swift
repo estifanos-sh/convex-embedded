@@ -672,13 +672,27 @@ extension Wire {
     }
   }
 
+  struct PeersDevice {
+    var user: String
+    var device: String
+
+    init(user: String, device: String) {
+      self.user = user
+      self.device = device
+    }
+  }
+
   struct PeersRoom {
     var audience: String
     var members: [PeersUser]
+    var deepest: PeersDevice?
+    var convicted: [PeersDevice]
 
-    init(audience: String, members: [PeersUser]) {
+    init(audience: String, members: [PeersUser], deepest: PeersDevice? = nil, convicted: [PeersDevice]) {
       self.audience = audience
       self.members = members
+      self.deepest = deepest
+      self.convicted = convicted
     }
   }
 
@@ -2297,15 +2311,30 @@ extension Wire {
     return PeersUser(user: f_user, held: f_held, heard: f_heard, via: f_via)
   }
 
+  static func writePeersDevice(_ out: Writer, _ value: PeersDevice) throws {
+    out.str(value.user)
+    out.str(value.device)
+  }
+
+  static func readPeersDevice(_ input: Reader) throws -> PeersDevice {
+    let f_user = try input.str()
+    let f_device = try input.str()
+    return PeersDevice(user: f_user, device: f_device)
+  }
+
   static func writePeersRoom(_ out: Writer, _ value: PeersRoom) throws {
     out.str(value.audience)
     try out.list(value.members) { v0 in try Wire.writePeersUser(out, v0) }
+    try out.option(value.deepest) { o0 in try Wire.writePeersDevice(out, o0) }
+    try out.list(value.convicted) { v0 in try Wire.writePeersDevice(out, v0) }
   }
 
   static func readPeersRoom(_ input: Reader) throws -> PeersRoom {
     let f_audience = try input.str()
     let f_members = try input.list { try Wire.readPeersUser(input) }
-    return PeersRoom(audience: f_audience, members: f_members)
+    let f_deepest = try input.option { try Wire.readPeersDevice(input) }
+    let f_convicted = try input.list { try Wire.readPeersDevice(input) }
+    return PeersRoom(audience: f_audience, members: f_members, deepest: f_deepest, convicted: f_convicted)
   }
 
   static func writePeersFrames(_ out: Writer, _ value: PeersFrames) throws {

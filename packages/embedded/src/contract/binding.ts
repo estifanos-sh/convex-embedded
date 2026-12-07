@@ -392,7 +392,16 @@ export const BINDING_DECLARATION = {
     },
     PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
     PeersUser: { fields: { user: "str", held: "i64", heard: "i64", via: "str?" } },
-    PeersRoom: { fields: { audience: "str", members: "PeersUser[]" } },
+    // A device a room's \`peers\` report names: the user its verified account log roots and its key.
+    PeersDevice: { fields: { user: "str", device: "str" } },
+    PeersRoom: {
+      fields: {
+        audience: "str",
+        members: "PeersUser[]",
+        deepest: "PeersDevice?",
+        convicted: "PeersDevice[]",
+      },
+    },
     PeersFrames: {
       fields: {
         frames: "i64",

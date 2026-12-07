@@ -279,11 +279,39 @@ pub struct Claimed {
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 
+/// docs/spec/sync/peers.yaml, Forked: two signed headers of one room author that its chain cannot
+/// hold both of, each with its signature: two at one turn, or one and the next whose stated chain
+/// is not the chain through the first. It proves itself to any end that verifies the signatures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    pub first: (Header, [u8; 64]),
+    pub second: (Header, [u8; 64]),
+}
+
+impl Proof {
+    /// The author it convicts and the turn its chain is cut from, none for two headers that prove
+    /// nothing.
+    #[must_use]
+    pub fn cut(&self) -> Option<(Author, u32)> {
+        let (first, second) = (&self.first.0, &self.second.0);
+        let forked = first.author == second.author
+            && if first.turn == second.turn {
+                first.digest != second.digest
+            } else {
+                first.turn.checked_add(1) == Some(second.turn) && second.chain != first.chained()
+            };
+        forked.then_some((first.author, first.turn))
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Room: one room at this end.
 pub struct Room {
     me: Author,
     turn: u32,
     prev: Option<Reference>,
+    /// docs/spec/sync/peers.yaml, Forked: the chain through this end's own last frame, which its
+    /// next frame states.
+    chain: [u8; 32],
     /// Each root's audience log as far as this end verified it, a succession starting the next
     /// (docs/spec/sync/keys.yaml, Succeeded): its chain digest and era at each length, from 0.
     logs: Vec<Vec<([u8; 32], Era)>>,
@@ -319,6 +347,10 @@ pub struct Room {
     left: Vec<(Author, u32)>,
     removed: BTreeSet<u32>,
     cuts: BTreeMap<Author, u32>,
+    /// docs/spec/sync/peers.yaml, Forked: the proof of least cut this end holds of each author it
+    /// convicted by a fork, and the authors whose proof is new since [`Room::proved`] took them.
+    proofs: BTreeMap<Author, Proof>,
+    proved: BTreeSet<Author>,
     tops: BTreeMap<Era, Tops>,
     /// Each cell's landed source, by digest, and how many cells it is the source of.
     sources: BTreeMap<[u8; 32], u32>,
@@ -339,6 +371,7 @@ impl Room {
             me,
             turn: 0,
             prev: None,
+            chain: [0; 32],
             logs: vec![vec![([0; 32], Era::default())]],
             frames: BTreeMap::new(),
             digests: BTreeMap::new(),
@@ -356,6 +389,8 @@ impl Room {
             left: Vec::new(),
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
+            proofs: BTreeMap::new(),
+            proved: BTreeSet::new(),
             tops: BTreeMap::new(),
             sources: BTreeMap::new(),
             unsettled: BTreeSet::new(),
@@ -490,6 +525,7 @@ impl Room {
             body,
             writer: principal.0,
             counter: principal.1,
+            chain: self.chain,
             deletes,
             references,
             digest: [0; 32],
@@ -498,6 +534,7 @@ impl Room {
         header.digest = digest;
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
+        self.chain = header.chained();
         let frame = Frame {
             writes: writes(&header),
             header,
@@ -553,7 +590,11 @@ impl Room {
         count(LOOKED, 1 + header.references.len());
         if let Some(held) = self.frames.get(&key) {
             if held.header.digest != header.digest {
-                self.convict(header.author, header.turn);
+                let proof = Proof {
+                    first: (held.header.clone(), held.signature),
+                    second: (header.clone(), frame.signature),
+                };
+                self.prove(proof);
                 return Taken::Convicted;
             }
             if held.bodied || !bodied {
@@ -566,6 +607,7 @@ impl Room {
             // turns resume past it, and it went before (docs/spec/storage/durability.md, Marker).
             self.turn = header.turn.saturating_add(1);
             self.prev = Some(header.reference());
+            self.chain = header.chained();
             self.fenced = self.turn;
         }
         let entry = self.entry(header);
@@ -603,9 +645,14 @@ impl Room {
                 })
             })
             .collect();
+        let split = self.split(header, frame.signature);
         self.hold(frame, bodied);
         for (author, turn) in refuted {
             self.convict(author, turn);
+        }
+        if let Some(split) = split {
+            self.prove(split);
+            return Taken::Convicted;
         }
         if proof {
             self.convict(header.author, header.turn);
@@ -909,10 +956,106 @@ impl Room {
         self.decides(unit, author, turn)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: two headers `author` signed at `turn`, which another end
-    /// held and this one may not: the chain is cut from that turn on.
-    pub fn prove(&mut self, author: Author, turn: u32) {
-        self.convict(author, turn);
+    /// docs/spec/sync/peers.yaml, Forked: `proof`, its signatures verified, convicts its author and
+    /// cuts its chain from its turn on; it is kept where its cut is below the one this end holds,
+    /// and named to [`Room::proved`]. Whether it was kept.
+    pub fn prove(&mut self, proof: Proof) -> bool {
+        let Some((author, cut)) = proof.cut() else {
+            return false;
+        };
+        let held = self
+            .proofs
+            .get(&author)
+            .and_then(Proof::cut)
+            .is_some_and(|(_, held)| held <= cut);
+        if held {
+            return false;
+        }
+        self.proofs.insert(author, proof);
+        self.proved.insert(author);
+        self.convict(author, cut);
+        true
+    }
+
+    /// The proof `header` and the frames this end holds of its author at its turn and the turns
+    /// beside it make, where they make one (docs/spec/sync/peers.yaml, Forked).
+    fn split(&self, header: &Header, signature: [u8; 64]) -> Option<Proof> {
+        let held = |turn: Option<u32>| {
+            turn.and_then(|turn| self.frames.get(&(header.author, turn)))
+                .map(|held| (held.header.clone(), held.signature))
+        };
+        let signed = (header.clone(), signature);
+        [
+            held(Some(header.turn)).map(|first| Proof {
+                first,
+                second: signed.clone(),
+            }),
+            held(header.turn.checked_sub(1)).map(|first| Proof {
+                first,
+                second: signed.clone(),
+            }),
+            held(header.turn.checked_add(1)).map(|second| Proof {
+                first: signed.clone(),
+                second,
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|proof| proof.cut().is_some())
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: a signed header a link's chain exchange brought, checked
+    /// against the frames this end holds at its turn and beside it, and never held. Whether it
+    /// proved a fork this end did not hold.
+    pub fn check(&mut self, header: &Header, signature: [u8; 64]) -> bool {
+        self.split(header, signature)
+            .is_some_and(|proof| self.prove(proof))
+    }
+
+    /// The proof this end holds against `author`.
+    #[must_use]
+    pub fn proof(&self, author: Author) -> Option<&Proof> {
+        self.proofs.get(&author)
+    }
+
+    /// The authors whose proof this end took since this was last asked.
+    pub fn proved(&mut self) -> BTreeSet<Author> {
+        std::mem::take(&mut self.proved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: the proofs of authors the logs no longer seat are let go;
+    /// their cuts stand.
+    pub fn unprove(&mut self, seated: &BTreeSet<Author>) {
+        self.proofs.retain(|author, _| seated.contains(author));
+    }
+
+    /// Whether a proof convicted `author` here.
+    #[must_use]
+    pub fn convicts(&self, author: Author) -> bool {
+        self.cuts.contains_key(&author)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: `author`'s chain before `turn`, as the frame this end
+    /// holds there states it, or as the chain through the frame it holds just before; none where it
+    /// holds neither.
+    #[must_use]
+    pub fn chained(&self, author: Author, turn: u32) -> Option<[u8; 32]> {
+        if let Some(held) = self.frames.get(&(author, turn)) {
+            return Some(held.header.chain);
+        }
+        let before = turn.checked_sub(1)?;
+        self.frames
+            .get(&(author, before))
+            .map(|held| held.header.chained())
+    }
+
+    /// `author`'s signed headers this end holds below `turn`, in turn order.
+    #[must_use]
+    pub fn headers(&self, author: Author, turn: u32) -> Vec<(Header, [u8; 64])> {
+        self.frames
+            .range((author, 0)..(author, turn))
+            .map(|(_, held)| (held.header.clone(), held.signature))
+            .collect()
     }
 
     /// The author, turn and cells, in op order, of the frame `reference` names, where this end
@@ -1335,6 +1478,7 @@ impl Room {
     pub fn restore(&mut self, author: Author) {
         self.me = author;
         self.turn = 0;
+        self.chain = [0; 32];
         self.fenced = 0;
         self.principals.clear();
         for (key, held) in &self.frames {

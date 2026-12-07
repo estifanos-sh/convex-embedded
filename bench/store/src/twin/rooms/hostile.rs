@@ -29,6 +29,7 @@ fn header(by: Author, turn: u32, references: Vec<Reference>, digest: u8) -> Head
         body: [0; 32],
         writer: [0; 17],
         counter: 0,
+        chain: [0; 32],
         deletes: Vec::new(),
         references,
         digest: [digest; 32],

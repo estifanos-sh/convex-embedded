@@ -46,8 +46,9 @@ const TABLE: &str = "rooms";
 pub(super) type Key = (u32, u64, u32, u32, u32);
 
 pub(super) trait End {
-    /// The frame of this end's own write, built and signed in the commit of the write.
-    fn write(&mut self, record: &Record, principal: u32) -> Frame;
+    /// The frame of this end's own write, built and signed in the commit of the write; none where
+    /// a proof convicted the end (docs/spec/sync/peers.yaml, Forked).
+    fn write(&mut self, record: &Record, principal: u32) -> Option<Frame>;
     /// A frame another end sent or relayed.
     fn receive(&mut self, frame: &Frame);
     /// This end sends `frame` on a link: its burst's fence (docs/spec/storage/durability.md, Marker).
@@ -151,7 +152,7 @@ impl Main {
 }
 
 impl End for Main {
-    fn write(&mut self, record: &Record, principal: u32) -> Frame {
+    fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
         self.clock += 1;
         let frame = Frame {
             record: record.clone(),
@@ -165,10 +166,11 @@ impl End for Main {
             anchor: 0,
             log: 0,
             refs: Vec::new(),
+            chain: [0; 32],
         };
         self.turn += 1;
         self.frames.push(frame.clone());
-        frame
+        Some(frame)
     }
 
     fn receive(&mut self, frame: &Frame) {
@@ -434,7 +436,7 @@ impl Rev6 {
 }
 
 impl End for Rev6 {
-    fn write(&mut self, record: &Record, principal: u32) -> Frame {
+    fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
         let mut refs: Vec<Ref> = self.prev.iter().cloned().collect();
         if let Some(top) = self.top() {
             refs.push(top);
@@ -451,11 +453,12 @@ impl End for Rev6 {
             anchor: self.removals,
             log: super::log(0, self.removals),
             refs,
+            chain: [0; 32],
         };
         self.turn += 1;
         self.prev = Some(frame.reference());
         self.frames.push(frame.clone());
-        frame
+        Some(frame)
     }
 
     fn receive(&mut self, frame: &Frame) {
@@ -769,6 +772,7 @@ impl Product {
             body: Self::digest(frame.id),
             writer: [0; 17],
             counter: Self::principal(frame.record.id).counter,
+            chain: frame.chain,
             deletes: Vec::new(),
             references: frame
                 .refs
@@ -781,7 +785,7 @@ impl Product {
 }
 
 impl End for Product {
-    fn write(&mut self, record: &Record, principal: u32) -> Frame {
+    fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
         let digest = Self::digest(Frame::digest(record.id));
         let written = self.room.write(
             Self::writes(record),
@@ -789,12 +793,12 @@ impl End for Product {
             Self::principal(record.id),
             &mut |_| (digest, [0; 64]),
             &Delivered,
-        );
+        )?;
         let header = &written.header;
         self.records
             .insert((header.author, header.turn), record.clone());
         self.taken.push(header.clone());
-        Frame {
+        Some(Frame {
             record: record.clone(),
             principal,
             author: header.author.device,
@@ -817,7 +821,8 @@ impl End for Product {
                     d: reference.depth,
                 })
                 .collect(),
-        }
+            chain: header.chain,
+        })
     }
 
     fn receive(&mut self, frame: &Frame) {

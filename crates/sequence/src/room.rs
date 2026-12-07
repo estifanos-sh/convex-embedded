@@ -4,7 +4,7 @@
 //! floor.
 //! `packages/embedded/src/sequence/room.ts` is the same rule in TypeScript.
 
-use value::{Reader, Refusal, Writer};
+use value::{Domain, Hasher, Reader, Refusal, Writer};
 
 /// docs/spec/sync/peers.yaml, Ranked: an honest end names no frame of its own era at or past this
 /// depth, so honest depth never passes it (`honest_bounded`).
@@ -103,9 +103,9 @@ pub struct Rank {
 
 /// What a room frame's header states of its order (docs/spec/sync/peers.yaml, Ranked): its author
 /// and turn, its anchor and the audience log's chain digest there, its era, its body's digest,
-/// its principal record (its writer, as its replica derives it, and its counter), the membership
-/// deletes it carries by digest, and its references. `digest` is the signed header's own, which
-/// its namers copy.
+/// its principal record (its writer, as its replica derives it, and its counter), the chain of its
+/// author's frames before it (Forked), the membership deletes it carries by digest, and its
+/// references. `digest` is the signed header's own, which its namers copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub author: Author,
@@ -116,6 +116,7 @@ pub struct Header {
     pub body: [u8; 32],
     pub writer: [u8; 17],
     pub counter: u64,
+    pub chain: [u8; 32],
     pub deletes: Vec<[u8; 32]>,
     pub references: Vec<Reference>,
     pub digest: [u8; 32],
@@ -133,6 +134,15 @@ impl Header {
             .max()
             .unwrap_or(0)
             .saturating_add(1)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: the chain through this frame, `sync/room-chain` over the
+    /// chain before it and its digest, which its author's next frame states.
+    #[must_use]
+    pub fn chained(&self) -> [u8; 32] {
+        let mut hasher = Hasher::new(Domain::ROOM_CHAIN);
+        hasher.bytes(&self.chain).bytes(&self.digest);
+        hasher.finish()
     }
 
     #[must_use]
@@ -184,6 +194,7 @@ impl Header {
         out.raw(&self.body);
         out.raw(&self.writer);
         out.raw(&self.counter.to_le_bytes());
+        out.raw(&self.chain);
         out.count(self.deletes.len());
         for delete in &self.deletes {
             out.raw(delete);
@@ -212,6 +223,7 @@ impl Header {
         let body = input.array()?;
         let writer = input.array()?;
         let counter = u64::from_le_bytes(input.array()?);
+        let chain = input.array()?;
         let count = input.count()?;
         let mut deletes = input.reserve(count);
         for _ in 0..count {
@@ -232,6 +244,7 @@ impl Header {
             body,
             writer,
             counter,
+            chain,
             deletes,
             references,
             digest,

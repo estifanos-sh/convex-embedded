@@ -166,6 +166,9 @@ pub(super) struct Frame {
     /// The audience log's chain digest at the anchor, as the author held it.
     pub log: u64,
     pub refs: Vec<Ref>,
+    /// The author's room chain before the frame, as a product end's header states it; zero in
+    /// the designs that keep none (docs/spec/sync/peers.yaml, Forked).
+    pub chain: [u8; 32],
 }
 
 /// The audience log's chain digest after `removals` entries of the root `successions` names.
@@ -790,7 +793,7 @@ impl World {
             deferred,
             refused,
         };
-        let frame = self.ends.get_mut(e)?.write(&record, principal);
+        let frame = self.ends.get_mut(e)?.write(&record, principal)?;
         self.records.push(record);
         self.frames.insert(id, frame);
         let device = self.devices.get_mut(e)?;
@@ -1979,6 +1982,7 @@ fn growth(writes: usize) -> bool {
             body: [0; 32],
             writer: [0; 17],
             counter: 0,
+            chain: [0; 32],
             deletes: vec![[0; 32]; deletes],
             references: vec![reference; 2],
             digest: [0; 32],

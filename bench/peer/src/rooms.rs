@@ -61,6 +61,16 @@
 //!   arrives before the store holds its row: the marks are kept by the row's name and land when
 //!   the row does, so the frame leaves the offline view then and is never counted twice
 //!   (docs/spec/sync/peers.yaml, Ranked).
+//! - `forked`: account 1's device and a copy a restore resumed at an older turn each write that
+//!   turn to different members; once linked, those members compare chain digests at `hello`,
+//!   convict the device from that turn, and the proof reaches a member that held one branch alone
+//!   and both copies, which write no room frame after it (docs/spec/sync/peers.yaml, Forked).
+//!   `chained` beside it: the copy's next turn, relayed to a member holding the other branch over
+//!   a link opened before the fork, states a chain that is not the held one, which convicts.
+//! - `observed`: the `peers` report's room names the device its deepest unheld reference blames
+//!   and the device a fork proof convicts, each by user and key; a convicted device of this
+//!   device's own account is handed to its keys to remove (docs/spec/sync/peers.yaml, Observed;
+//!   docs/spec/sync/keys.yaml, Leave).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -70,7 +80,7 @@ use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
 use remote::link::room::{
-    Author, Device, Era, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
+    Author, Device, Era, Lease, Member, Message, Motion, Named, Out, Principal, Proof, Stream,
 };
 use remote::link::senders::Senders;
 use remote::link::wire::{Records, Tip};
@@ -179,17 +189,55 @@ impl World {
     }
 
     fn link(&mut self, a: usize, b: usize) {
+        let account = |at: usize| u8::try_from(at + 1).unwrap_or(0);
+        self.join(a, b, &key(account(a)), &key(account(b)));
+    }
+
+    /// Links the ends `a` and `b`, whose device keys are `at_a` and `at_b`.
+    fn join(&mut self, a: usize, b: usize, key_a: &[u8; 32], key_b: &[u8; 32]) {
         let (at_a, at_b) = (self.next, self.next + 1);
         self.next += 2;
         self.far.insert((a, at_a), (b, at_b));
         self.far.insert((b, at_b), (a, at_a));
-        let account = |at: usize| u8::try_from(at + 1).unwrap_or(0);
         if let Some(end) = self.ends.get_mut(a) {
-            end.linked(at_a, &key(account(b)));
+            end.linked(at_a, key_b);
         }
         if let Some(end) = self.ends.get_mut(b) {
-            end.linked(at_b, &key(account(a)));
+            end.linked(at_b, key_a);
         }
+    }
+
+    /// Ends every link between `a` and `b`.
+    fn cut(&mut self, a: usize, b: usize) {
+        let links: Vec<((usize, u32), (usize, u32))> = self
+            .far
+            .iter()
+            .filter(|((near, _), (far, _))| (*near, *far) == (a, b) || (*near, *far) == (b, a))
+            .map(|(near, far)| (*near, *far))
+            .collect();
+        for ((near, link), _) in links {
+            self.far.remove(&(near, link));
+            if let Some(end) = self.ends.get_mut(near) {
+                end.unlinked(link);
+            }
+        }
+    }
+
+    fn writes(&mut self, at: usize, account: u8, row: &str) {
+        if let Some(end) = self.ends.get_mut(at) {
+            end.frame(
+                &[named(row, "title")],
+                Principal::default(),
+                &mut sign(account),
+                &All,
+            );
+        }
+    }
+
+    fn convicts(&self, at: usize, by: Author) -> bool {
+        self.ends
+            .get(at)
+            .is_some_and(|end| end.room().convicted().any(|author| author == by))
     }
 
     /// Carries every message any end sends, as bytes, until none sends more.
@@ -255,6 +303,259 @@ impl World {
     }
 }
 
+/// A copy of account 1's device a restore resumed under its key at an older turn.
+fn copy(accounts: u8) -> Stream {
+    Stream::new(NAME, RING, key(1), author(1), &[1; 32], &members(accounts))
+}
+
+/// docs/spec/sync/peers.yaml, Forked: account 1's device and a copy a restore resumed at turn 1
+/// each write turn 1, one reaching account 2 (relaying to account 4), the other account 3. Linked
+/// afterwards, accounts 2 and 3 compare their chains at `hello`, find the fork, and convict
+/// account 1's device from turn 1; the proof reaches account 4, which never held the other branch,
+/// and both copies, which write no room frame after it. Turn 0, below the cut, stays.
+fn forked() -> Result<String, String> {
+    let mut world = World::new(4);
+    world.ends.push(copy(4));
+    world.link(0, 1);
+    world.link(0, 2);
+    world.link(1, 3);
+    world.pump();
+    world.writes(0, 1, "n0");
+    world.pump();
+    world.join(4, 2, &key(1), &key(3));
+    world.pump();
+    world.cut(0, 2);
+    world.pump();
+    world.writes(0, 1, "n1");
+    world.writes(4, 1, "n1'");
+    world.pump();
+    let before = [1, 2, 3].map(|at| world.convicts(at, author(1)));
+    world.link(1, 2);
+    world.pump();
+    world.writes(0, 1, "n2");
+    world.writes(4, 1, "n2'");
+    world.pump();
+    let convicted = [1, 2, 3].map(|at| world.convicts(at, author(1)));
+    let kept = [1, 2, 3].map(|at| world.shows(at, "n0", "title"));
+    let cut = [1, 2, 3].map(|at| world.shows(at, "n1", "title") || world.shows(at, "n1'", "title"));
+    let silenced = [1, 2, 3].map(|at| world.holds(at, author(1)));
+    let copies = [0, 4].map(|at| {
+        world.convicts(at, author(1))
+            && world.ends.get_mut(at).is_some_and(|end| {
+                end.frame(
+                    &[named("n3", "title")],
+                    Principal::default(),
+                    &mut sign(1),
+                    &All,
+                )
+                .is_none()
+            })
+    });
+    if before.iter().any(|held| *held)
+        || !copies.iter().all(|held| *held)
+        || !convicted.iter().all(|held| *held)
+        || !kept.iter().all(|held| *held)
+        || cut.iter().any(|held| *held)
+        || silenced.iter().any(|held| *held > 2)
+        || !world.faults.is_empty()
+    {
+        return Err(format!(
+            "before the link convicted {before:?}; after: convicted {convicted:?}, turn 0 shown {kept:?}, a turn-1 write shown {cut:?}, account 1 held through {silenced:?}, copies holding the proof and silent {copies:?}, faults {:?}",
+            world.faults
+        ));
+    }
+    let proofs: Vec<u64> = world.ends.iter().map(|end| end.counts.proofs).collect();
+    Ok(format!(
+        "accounts 2, 3 and 4 convict account 1's device from turn 1 (proofs taken by end {proofs:?}); turn 0 stays, both copies write no frame after"
+    ))
+}
+
+/// docs/spec/sync/peers.yaml, Forked: account 2 holds account 1's turns 0 and 1; a copy a restore
+/// resumed at turn 1 writes turns 1 and 2, and turn 2's header reaches account 2 relayed by account
+/// 3, over a link opened before the fork. Its chain digest is not the chain account 2 holds
+/// through turn 1, which proves the fork: account 2 convicts from turn 1, and so does account 3,
+/// which the proof reaches.
+fn chained() -> Result<String, String> {
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(1, 2);
+    world.pump();
+    world.writes(0, 1, "n0");
+    world.pump();
+    let mut copy = copy(3);
+    let Some((header, signature)) = world
+        .ends
+        .first()
+        .and_then(|end| end.room().header(author(1), 0))
+        .map(|(header, signature)| (header.clone(), *signature))
+    else {
+        return Err("account 1 holds no turn 0".to_owned());
+    };
+    copy.order().take_header(&header, signature);
+    world.writes(0, 1, "n1");
+    world.pump();
+    for row in ["n1'", "n2'"] {
+        copy.frame(
+            &[named(row, "title")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        );
+    }
+    let Some((header, signature)) = copy
+        .room()
+        .header(author(1), 2)
+        .map(|(header, signature)| (header.clone(), *signature))
+    else {
+        return Err("the copy wrote no turn 2".to_owned());
+    };
+    let bytes = copy.encode(&Message::Frame {
+        header,
+        signature,
+        writes: None,
+    });
+    world.inject(2, 1, &bytes);
+    world.pump();
+    let convicted = [1, 2].map(|at| world.convicts(at, author(1)));
+    let kept = [1, 2].map(|at| world.shows(at, "n0", "title"));
+    let cut = [1, 2].map(|at| world.shows(at, "n1", "title"));
+    if !convicted.iter().all(|held| *held)
+        || !kept.iter().all(|held| *held)
+        || cut.iter().any(|held| *held)
+        || !world.faults.is_empty()
+    {
+        return Err(format!(
+            "convicted {convicted:?}, turn 0 shown {kept:?}, turn 1 shown {cut:?}, faults {:?}",
+            world.faults
+        ));
+    }
+    Ok("a relayed turn 2 whose chain is not the held turn 1's convicts account 1's device from turn 1 at accounts 2 and 3".to_owned())
+}
+
+/// A header of `by` at `turn` naming `references`, signed by the device key `account`'s seed, its
+/// body the room's empty writes.
+fn headed(
+    by: Author,
+    turn: u32,
+    body: u8,
+    references: Vec<sequence::room::Reference>,
+    account: u8,
+) -> (sequence::room::Header, [u8; 64]) {
+    let mut header = sequence::room::Header {
+        author: by,
+        turn,
+        anchor: 0,
+        log: [0; 32],
+        era: sequence::room::Era::default(),
+        body: if body == 0 {
+            remote::link::room::body(NAME, &[])
+        } else {
+            [body; 32]
+        },
+        writer: [0; 17],
+        counter: 0,
+        chain: [0; 32],
+        deletes: Vec::new(),
+        references,
+        digest: [0; 32],
+    };
+    let mut out = value::Writer::new();
+    header.encode(&mut out);
+    header.digest = remote::link::room::digest(NAME, &out.finish());
+    let signature = sign(account)(&header.digest);
+    (header, signature)
+}
+
+/// docs/spec/sync/peers.yaml, Observed: account 1's device, beside a second device of its own
+/// account, holds a frame of account 2's naming an unheld reference in the capped window, then a
+/// fork proof against its sibling: the `peers` report's room names account 2's device as
+/// `deepest` and the sibling as `convicted`, each by its user and key, and the sibling is the one
+/// device of its own account the turn hands the keys to remove (docs/spec/sync/keys.yaml, Leave).
+fn observed(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-observed");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let sibling = Author {
+        account: 1,
+        device: 2,
+    };
+    let mut seated = members(2);
+    if let Some(first) = seated.first_mut() {
+        first.devices.push(Device {
+            key: key(3),
+            author: sibling,
+        });
+    }
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        seated,
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    device.user(root(1), "user 1");
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let mut naming = true;
+    let mut sent = Vec::new();
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let unheld = sequence::room::Reference {
+        author: author(1),
+        turn: 0,
+        digest: [9; 32],
+        era: sequence::room::Era::default(),
+        depth: (sequence::room::BOUND >> 1) + 1,
+    };
+    let (header, signature) = headed(author(2), 0, 0, vec![unheld], 2);
+    device.received(
+        7,
+        4,
+        &peer.encode(&Message::Frame {
+            header,
+            signature,
+            writes: Some(Vec::new()),
+        }),
+    );
+    let proof = Proof {
+        first: headed(sibling, 4, 1, Vec::new(), 3),
+        second: headed(sibling, 4, 2, Vec::new(), 3),
+    };
+    device.received(
+        7,
+        4,
+        &peer.encode(&Message::Proof {
+            proof: Box::new(proof),
+        }),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let rooms = device.rooms();
+    let room = rooms.first().ok_or("no room reported")?;
+    let blamed = room
+        .deepest
+        .as_ref()
+        .map(|device| (device.user.as_str(), device.device.clone()));
+    let convicted: Vec<(&str, String)> = room
+        .convicted
+        .iter()
+        .map(|device| (device.user.as_str(), device.device.clone()))
+        .collect();
+    let removed = device.convicted();
+    if blamed != Some(("user 2", Hex::encode(&key(2))))
+        || convicted != [("user 1", Hex::encode(&key(3)))]
+        || removed.into_iter().collect::<Vec<_>>() != [key(3)]
+    {
+        return Err(format!(
+            "deepest {blamed:?}, convicted {convicted:?}, handed to the keys {:?}",
+            device.convicted().len()
+        ));
+    }
+    Ok("the report names account 2's device deepest and the sibling convicted, by user and key; the sibling is handed to the keys to remove".to_owned())
+}
+
 fn failed(said: &str) -> StorageError {
     StorageError::Invariant(said.to_owned())
 }
@@ -312,12 +613,14 @@ fn forged() -> Result<String, String> {
     world.pump();
     // Account 3 signs a frame as account 1's author: its own key, not the one the logs give it.
     let mut liar = end(1, 3);
-    let frame = liar.frame(
+    let Some(frame) = liar.frame(
         &[named("n1", "title")],
         Principal::default(),
         &mut sign(3),
         &All,
-    );
+    ) else {
+        return Err("an unconvicted end wrote no frame".to_owned());
+    };
     let message = Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -336,12 +639,14 @@ fn forged() -> Result<String, String> {
     }
     // Account 1's own frame, its body altered after signing.
     let mut honest = end(1, 3);
-    let frame = honest.frame(
+    let Some(frame) = honest.frame(
         &[named("n2", "title")],
         Principal::default(),
         &mut sign(1),
         &All,
-    );
+    ) else {
+        return Err("an unconvicted end wrote no frame".to_owned());
+    };
     let message = Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -414,12 +719,14 @@ fn restart(dir: &Path) -> Result<String, String> {
     let shown = reopened
         .render("notes", "n1", "title")
         .is_some_and(|shown| shown.standing.is_some());
-    let next = reopened.frame(
+    let Some(next) = reopened.frame(
         &[named("n4", "title")],
         Principal::default(),
         &mut sign(2),
         &All,
-    );
+    ) else {
+        return Err("the reopened end wrote no frame".to_owned());
+    };
     if after != before || next.header.turn != 2 || !shown {
         return Err(format!(
             "reopened: {taken} frame(s) taken again, vector {after:?} against {before:?}, the next own turn {}",
@@ -992,7 +1299,9 @@ fn principal() -> Result<String, String> {
     altered.link(0, 1);
     altered.pump();
     let mut writer = end(1, 2);
-    let frame = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All);
+    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All) else {
+        return Err("an unconvicted end wrote no frame".to_owned());
+    };
     let message = Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -1048,7 +1357,9 @@ fn restored() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     let mut writer = end(1, 2);
-    let frame = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All);
+    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All) else {
+        return Err("an unconvicted end wrote no frame".to_owned());
+    };
     let honest = writer.encode(&Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -1699,6 +2010,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("replayed") => vec![("replayed", replayed(&dir))],
         Some("declared") => vec![("declared", declared(&dir)), ("chunked", chunked())],
         Some("senders") => vec![("senders", senders()), ("reused", reused())],
+        Some("forked") => vec![("forked", forked()), ("chained", chained())],
+        Some("observed") => vec![("observed", observed(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
@@ -1720,10 +2033,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("chunked", chunked()),
             ("senders", senders()),
             ("reused", reused()),
+            ("forked", forked()),
+            ("chained", chained()),
+            ("observed", observed(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | forked | observed [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

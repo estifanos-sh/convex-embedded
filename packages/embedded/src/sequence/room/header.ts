@@ -1,8 +1,9 @@
 /**
  * What a room frame's header states of its order (docs/spec/sync/peers.yaml, Ranked, Checked): its
  * author and turn, its anchor and the audience log's chain digest there, its era, its body's
- * digest, its principal record (its writer and counter), the membership deletes it carries by
- * digest, and its references; `digest` is the signed header's own. `crates/sequence/src/room.rs`
+ * digest, its principal record (its writer and counter), the room chain before it (Forked), the
+ * membership deletes it carries by digest, and its references; `digest` is the signed header's
+ * own. `crates/sequence/src/room.rs`
  * is the same rule in Rust.
  */
 import { Reader } from "../../lib/reader";
@@ -32,6 +33,7 @@ export class Header {
     readonly body: Uint8Array,
     readonly writer: Uint8Array,
     readonly counter: bigint,
+    readonly chain: Uint8Array,
     readonly deletes: readonly Uint8Array[],
     readonly references: readonly Reference[],
     readonly digest: Uint8Array,
@@ -49,6 +51,7 @@ export class Header {
     const body = input.take(32).slice();
     const writer = input.take(WRITER).slice();
     const counter = new DataView(input.take(8).slice().buffer).getBigUint64(0, true);
+    const chain = input.take(32).slice();
     const deletes = Array.from({ length: input.count() }, () => input.take(32).slice());
     const references = Array.from({ length: input.count() }, () => Reference.decode(input));
     input.finish();
@@ -61,6 +64,7 @@ export class Header {
       body,
       writer,
       counter,
+      chain,
       deletes,
       references,
       digest,
@@ -98,7 +102,7 @@ export class Header {
 
   /** The header's order fields and principal record as they travel and are signed. */
   encode(): Uint8Array {
-    const fixed = new Uint8Array(88 + WRITER + 8);
+    const fixed = new Uint8Array(88 + WRITER + 8 + 32);
     const view = new DataView(fixed.buffer);
     view.setUint32(0, this.author.account, true);
     view.setUint32(4, this.author.device, true);
@@ -110,6 +114,7 @@ export class Header {
     fixed.set(this.body.subarray(0, 32), 56);
     fixed.set(this.writer.subarray(0, WRITER), 88);
     view.setBigUint64(88 + WRITER, this.counter, true);
+    fixed.set(this.chain.subarray(0, 32), 88 + WRITER + 8);
     const out = new Writer(
       fixed.length + 2 + 32 * this.deletes.length + 60 * this.references.length,
     );

@@ -2387,9 +2387,31 @@ impl PeersUser {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PeersDevice {
+    pub user: String,
+    pub device: String,
+}
+
+impl PeersDevice {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.user);
+        out.str(&self.device);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            user: input.str()?,
+            device: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PeersRoom {
     pub audience: String,
     pub members: Vec<PeersUser>,
+    pub deepest: Option<PeersDevice>,
+    pub convicted: Vec<PeersDevice>,
 }
 
 impl PeersRoom {
@@ -2398,12 +2420,20 @@ impl PeersRoom {
         out.list(&self.members, &mut |out, v0| {
             v0.encode(out);
         });
+        out.option(self.deepest.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.convicted, &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             audience: input.str()?,
             members: input.list(&mut |input| PeersUser::decode(input))?,
+            deepest: input.option(&mut |input| PeersDevice::decode(input))?,
+            convicted: input.list(&mut |input| PeersDevice::decode(input))?,
         })
     }
 }
@@ -6459,11 +6489,25 @@ impl PeersUser {
     }
 }
 
+impl PeersDevice {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        Ok(())
+    }
+}
+
 impl PeersRoom {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.slice()?;
         for _ in 0..input.count()? {
             PeersUser::skip(input)?;
+        }
+        if input.bool()? {
+            PeersDevice::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            PeersDevice::skip(input)?;
         }
         Ok(())
     }

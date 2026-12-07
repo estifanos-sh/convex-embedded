@@ -1478,6 +1478,16 @@ impl Sealer {
         Ok(())
     }
 
+    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a room's proof convicts,
+    /// as the rooms hold them this turn; a set that moved keys a turn, which removes them.
+    pub(crate) fn convicted(&mut self, devices: BTreeSet<[u8; 32]>) {
+        if let Some(keys) = self.keys.as_mut()
+            && keys.convict(devices)
+        {
+            self.keyed = true;
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed.
     pub(crate) fn remove(&mut self, entropy: &mut Entropy, device: &str) -> Moved {
         if std::mem::take(&mut self.left) {

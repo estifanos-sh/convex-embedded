@@ -384,6 +384,7 @@ export class Roomed {
       new Uint8Array(32).fill(turn),
       Hex.decode(named.writer ?? device.writer) ?? new Uint8Array(17),
       BigInt(counter),
+      new Uint8Array(32),
       [],
       [],
       new Uint8Array(32),

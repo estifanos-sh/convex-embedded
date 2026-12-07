@@ -534,6 +534,7 @@ impl Peers {
             Endpoint::Closed => Reach::Closed,
         };
         self.rooms.drain(store, endpoint, &self.wanted, outbox)?;
+        outbox.sealer.convicted(self.rooms.convicted());
         if let Some(session) = &mut self.session {
             session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint

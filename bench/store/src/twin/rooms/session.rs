@@ -490,13 +490,17 @@ fn reseated() -> Result<String, String> {
             &All,
         )
     };
-    let first = write(&mut stream, 1);
+    let Some(first) = write(&mut stream, 1) else {
+        return Err("the device wrote no frame".to_owned());
+    };
     let renamed = Author {
         account: 1,
         device: 2,
     };
     stream.seat(renamed, &members);
-    let second = write(&mut stream, 2);
+    let Some(second) = write(&mut stream, 2) else {
+        return Err("the re-seated device wrote no frame".to_owned());
+    };
     if second.header.author != renamed || second.header.turn != 0 {
         return Err(format!(
             "the re-seated device wrote as {:?} at turn {}, not {renamed:?} at 0",

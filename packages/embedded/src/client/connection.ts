@@ -8,7 +8,7 @@ import {
 } from "../lib/error";
 import type { KeysReport, Logged, Status } from "../storage/call";
 import type { Peers, Shared } from "../storage/peer";
-import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Checked, Forked, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Facts, Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
@@ -59,11 +59,16 @@ export type ProtocolState = "current" | "mismatched";
 /**
  * A room this device is seated in ({@link Observed}): its audience row's id, and each member
  * account but this device alone, by the user id its verified keyring log names, never the
- * deployment's word.
+ * deployment's word; `deepest`, the device the room's unheld reference of greatest depth blames
+ * ({@link Checked}), evidence and never proof, `null` while none is held; and `convicted`, each
+ * device a fork proof this device holds convicts ({@link Forked}). A device is named by its user
+ * and its key, as `keys.devices()` lists it.
  */
 export interface PeerRoom {
   readonly audience: string;
   readonly members: readonly PeerMember[];
+  readonly deepest: { readonly user: string; readonly device: string } | null;
+  readonly convicted: readonly { readonly user: string; readonly device: string }[];
 }
 
 /**
@@ -81,7 +86,7 @@ export interface PeerMember {
 /** The public rooms of the core's `peers` report. */
 export function peerRooms(report: Peers): readonly PeerRoom[] {
   return Object.freeze(
-    report.rooms.map(({ audience, members }) =>
+    report.rooms.map(({ audience, members, deepest, convicted }) =>
       Object.freeze({
         audience,
         members: Object.freeze(
@@ -89,6 +94,8 @@ export function peerRooms(report: Peers): readonly PeerRoom[] {
             Object.freeze({ user, held, heard, via: via ?? null }),
           ),
         ),
+        deepest: deepest === undefined ? null : Object.freeze({ ...deepest }),
+        convicted: Object.freeze(convicted.map((device) => Object.freeze({ ...device }))),
       }),
     ),
   );

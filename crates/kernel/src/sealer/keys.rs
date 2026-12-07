@@ -850,6 +850,9 @@ pub(crate) struct Keys {
     /// sequence the queue held at the open that found it, 0 until that open's queue is read: their
     /// `Remove`s go before any other append and every record queued past that sequence.
     predecessors: BTreeMap<[u8; 32], u64>,
+    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a proof a room of this
+    /// device holds convicts, whose `Remove`s this device owes while its account's log names them.
+    convicted: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/keys.yaml, Ordered: the newest commit sequence a record may hold and still
     /// be pushed while a sender record of this device's is unanswered, so its append is ordered
     /// before any push that seals under it: the sequence before the first commit after it was
@@ -1130,6 +1133,7 @@ impl Keys {
             anchors: BTreeSet::new(),
             joined: BTreeMap::new(),
             predecessors: BTreeMap::new(),
+            convicted: BTreeSet::new(),
             sealing: None,
             unbound: false,
             healing: BTreeMap::new(),
@@ -6119,6 +6123,13 @@ impl Keys {
             }
             return Ok(appended);
         }
+        // docs/spec/sync/keys.yaml, Leave: a convicted device of this account is removed before
+        // any other append.
+        if self.unconvict(entropy) {
+            self.keep(store)?;
+            self.restate();
+            return Ok(true);
+        }
         moved |= self.heal(entropy);
         moved |= self.add(store, entropy);
         moved |= self.rekey_stale(entropy);
@@ -7076,6 +7087,12 @@ impl Bench {
     /// The open found the queue's newest commit sequence at `queued`, as the core's open does.
     pub fn restored(&mut self, queued: u64) {
         self.keys.restored(queued);
+    }
+
+    /// The other devices of this account a room's proof convicts, as the rooms hand them over each
+    /// turn (docs/spec/sync/keys.yaml, Leave); whether they moved.
+    pub fn convicted(&mut self, devices: &[[u8; 32]]) -> bool {
+        self.keys.convict(devices.iter().copied().collect())
     }
 
     /// The keyless audiences an `Anchor{}` is owed in (docs/spec/sync/keys.yaml, Anchored).

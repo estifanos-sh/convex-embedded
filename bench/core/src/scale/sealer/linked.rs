@@ -1,7 +1,8 @@
 //! The `sealer` row's links: the account root a first device appends, its link shown from its log
 //! and its label opened; the link a device owes when its log holds none it shows; and the link a
 //! device's removal replaces, each counted by what the device signed and appended
-//! (docs/spec/sync/keys.yaml, Linked, Labeled).
+//! (docs/spec/sync/keys.yaml, Linked, Labeled); and the `Remove` a device of the account a room's
+//! proof convicts is owed, appended with no call, once (Leave).
 
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
 use seal::{Code, Device, Entropy, Held, KEY_ID, Log, Recipient};
@@ -60,6 +61,10 @@ struct Linked {
     /// A removal's record: its ops in order, the removed link no member after it, and the next
     /// link sealed under the generation the removal made.
     ordered: u64,
+    /// The `Remove`s of a convicted device of the account a turn appended with no call, and those
+    /// the next turn appended while the first was unanswered.
+    convicted: u64,
+    reconvicted: u64,
 }
 
 pub(super) fn entries(append: &remote::KeyringAppend) -> Result<Vec<Entry>, String> {
@@ -318,6 +323,42 @@ fn removal(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     Ok(())
 }
 
+/// docs/spec/sync/keys.yaml, Leave: a room's proof convicts the account's other device; the
+/// rooms hand it to the keys, and the next turn appends its `Remove` with no call, once.
+fn convicted(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
+    let account = Account::with(entropy, "owner", 1).map_err(fail)?;
+    let [(_, gone)] = account.others.as_slice() else {
+        return Err("an account of two devices".to_owned());
+    };
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, true, &mut held).map_err(fail)?;
+    let mut keys = Sealing::load(&account.seed, "owner", held)?;
+    let dir = std::env::temp_dir().join("device-harness");
+    let store = super::blank(&dir, "scale-sealer-convicted").map_err(|error| error.to_string())?;
+    let removes = |appends: &[remote::KeyringAppend]| -> Result<u64, String> {
+        let mut count = 0;
+        for append in appends {
+            count += u64::try_from(
+                entries(append)?
+                    .iter()
+                    .filter(|entry| {
+                        matches!(&entry.body.op, Op::Remove { member } if member.kind == Kind::Device && member.key == gone.key())
+                    })
+                    .count(),
+            )
+            .unwrap_or(u64::MAX);
+        }
+        Ok(count)
+    };
+    keys.convicted(&[gone.key()]);
+    keys.turn(&store)?;
+    linked.convicted = removes(&keys.appends())?;
+    keys.convicted(&[gone.key()]);
+    keys.turn(&store)?;
+    linked.reconvicted = removes(&keys.appends())?;
+    Ok(())
+}
+
 /// The links' gates and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let mut entropy = Entropy::new([16; 32]);
@@ -326,6 +367,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     owing(&mut entropy, &mut linked)?;
     removal(&mut entropy, &mut linked)?;
     spent(&mut entropy, &mut linked)?;
+    convicted(&mut entropy, &mut linked)?;
     let mut pass = true;
     for (item, unit, at, bound, held) in [
         (
@@ -363,6 +405,13 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "= 1: remove, remove the link, key, the next link under that key",
             linked.ordered == 1,
         ),
+        (
+            "sealer: a device of the account a room's proof convicts",
+            "removes",
+            linked.convicted + linked.reconvicted,
+            "= 1: its Remove appended with no call, once while unanswered",
+            linked.convicted == 1 && linked.reconvicted == 0,
+        ),
     ] {
         pass &= held;
         lines.push(super::super::gate(
@@ -376,7 +425,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}, recovery members and their wraps {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}, with a spent link {}, after an unkeyed Reset {}; a Linked after that Reset taken {}; a removal ordered {}",
+        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}, recovery members and their wraps {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}, with a spent link {}, after an unkeyed Reset {}; a Linked after that Reset taken {}; a removal ordered {}; a convicted device's Remove appended {}, again while unanswered {}",
         linked.entries,
         linked.wraps,
         linked.bytes,
@@ -390,6 +439,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         linked.unkeyed,
         linked.relinked,
         linked.ordered,
+        linked.convicted,
+        linked.reconvicted,
     ));
     Ok(pass)
 }

@@ -331,9 +331,15 @@ export interface PeersUser {
   heard: number;
   via?: string;
 }
+export interface PeersDevice {
+  user: string;
+  device: string;
+}
 export interface PeersRoom {
   audience: string;
   members: PeersUser[];
+  deepest?: PeersDevice;
+  convicted: PeersDevice[];
 }
 export interface PeersFrames {
   frames: number;
@@ -1562,10 +1568,19 @@ function readPeersUser(input: Reader): PeersUser {
   if ($via !== undefined) result.via = $via;
   return result;
 }
+function readPeersDevice(input: Reader): PeersDevice {
+  const $user = input.str();
+  const $device = input.str();
+  const result: PeersDevice = { user: $user, device: $device };
+  return result;
+}
 function readPeersRoom(input: Reader): PeersRoom {
   const $audience = input.str();
   const $members = input.list(() => readPeersUser(input));
-  const result: PeersRoom = { audience: $audience, members: $members };
+  const $deepest = input.bool() ? readPeersDevice(input) : undefined;
+  const $convicted = input.list(() => readPeersDevice(input));
+  const result: PeersRoom = { audience: $audience, members: $members, convicted: $convicted };
+  if ($deepest !== undefined) result.deepest = $deepest;
   return result;
 }
 function readPeersFrames(input: Reader): PeersFrames {

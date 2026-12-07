@@ -243,7 +243,9 @@ data class PeersRemoval(val table: String, val row: String, val account: Long, v
 
 data class PeersUser(val user: String, val held: Long, val heard: Long, val via: String? = null)
 
-data class PeersRoom(val audience: String, val members: List<dev.convex.embedded.wire.PeersUser>)
+data class PeersDevice(val user: String, val device: String)
+
+data class PeersRoom(val audience: String, val members: List<dev.convex.embedded.wire.PeersUser>, val convicted: List<dev.convex.embedded.wire.PeersDevice>, val deepest: dev.convex.embedded.wire.PeersDevice? = null)
 
 data class PeersFrames(val frames: Long, val frameBytes: Long, val duplicates: Long, val coalesced: Long, val carried: Long, val carriedBytes: Long, val verdicts: Long, val unheld: Long, val pending: Long, val refused: Long, val forged: Long, val exiled: Long, val strangers: Long, val tips: Long, val keys: Long, val waiting: Long, val held: Long)
 
@@ -1643,15 +1645,30 @@ internal fun readPeersUser(input: Reader): PeersUser {
   return PeersUser(user = f_user, held = f_held, heard = f_heard, via = f_via)
 }
 
+internal fun writePeersDevice(out: Writer, value: PeersDevice) {
+  out.str(value.user)
+  out.str(value.device)
+}
+
+internal fun readPeersDevice(input: Reader): PeersDevice {
+  val f_user = input.str()
+  val f_device = input.str()
+  return PeersDevice(user = f_user, device = f_device)
+}
+
 internal fun writePeersRoom(out: Writer, value: PeersRoom) {
   out.str(value.audience)
   out.list(value.members) { v0 -> writePeersUser(out, v0) }
+  out.option(value.deepest) { o0 -> writePeersDevice(out, o0) }
+  out.list(value.convicted) { v0 -> writePeersDevice(out, v0) }
 }
 
 internal fun readPeersRoom(input: Reader): PeersRoom {
   val f_audience = input.str()
   val f_members = input.list { readPeersUser(input) }
-  return PeersRoom(audience = f_audience, members = f_members)
+  val f_deepest = input.option { readPeersDevice(input) }
+  val f_convicted = input.list { readPeersDevice(input) }
+  return PeersRoom(audience = f_audience, members = f_members, deepest = f_deepest, convicted = f_convicted)
 }
 
 internal fun writePeersFrames(out: Writer, value: PeersFrames) {

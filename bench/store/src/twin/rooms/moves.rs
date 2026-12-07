@@ -134,12 +134,14 @@ impl World {
     fn frame(&mut self, account: u8, room: &str, named: &[Named]) -> Result<Frame, String> {
         let signer = seed(account).ok_or("no seed")?;
         let stream = self.stream(account, room)?;
-        let frame = stream.frame(
-            named,
-            Principal::default(),
-            &mut |digest| signer.roomed(digest),
-            &All,
-        );
+        let frame = stream
+            .frame(
+                named,
+                Principal::default(),
+                &mut |digest| signer.roomed(digest),
+                &All,
+            )
+            .ok_or("the end wrote no frame")?;
         stream.effects().for_each(drop);
         Ok(frame)
     }
@@ -296,11 +298,11 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
                 Principal::default(),
                 &mut |digest| signer.roomed(digest),
                 &All,
-            );
+            )?;
             stream.effects().for_each(drop);
             let digest = frame.header.digest;
             framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
-            digest
+            Some(digest)
         },
     );
     Ok(framed)

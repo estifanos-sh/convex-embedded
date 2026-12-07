@@ -20,7 +20,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser};
+use binding::{
+    CoreEffect, PeersDevice, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
+};
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::key::IndexKey;
@@ -316,6 +318,23 @@ struct Room {
     /// The user each member account's verified log roots, by its root.
     users: BTreeMap<Digest, String>,
     stream: Stream,
+}
+
+impl Room {
+    /// docs/spec/sync/peers.yaml, Observed: the room author `author` as the report names a device,
+    /// its user and its key, where the logs seat it.
+    fn device(&self, author: Author) -> Option<PeersDevice> {
+        self.members.iter().find_map(|member| {
+            let device = member
+                .devices
+                .iter()
+                .find(|device| device.author == author)?;
+            Some(PeersDevice {
+                user: self.users.get(&member.root)?.clone(),
+                device: Hex::encode(&device.key),
+            })
+        })
+    }
 }
 
 /// A room's stream on a link: the link, its stream, and the room.
@@ -984,9 +1003,7 @@ impl Rooms {
         let mut ranked = Vec::new();
         let mut moved: BTreeMap<String, Dropped> = BTreeMap::new();
         frames(&mut streams, record, &ours, &mut |at, stream, named| {
-            let Some(audience) = audiences.get(at) else {
-                return [0; 32];
-            };
+            let audience = audiences.get(at).filter(|_| !stream.silenced())?;
             let roomed: Vec<storage::push::HeldRow> = push
                 .held
                 .iter()
@@ -1023,7 +1040,8 @@ impl Rooms {
                 leases: leases.get(audience),
                 deployment,
             };
-            let frame = stream.frame(named, principal, &mut |digest| seed.roomed(digest), &lease);
+            let frame =
+                stream.frame(named, principal, &mut |digest| seed.roomed(digest), &lease)?;
             if !roomed.is_empty() {
                 ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
             }
@@ -1035,7 +1053,7 @@ impl Rooms {
                 signature: frame.signature,
                 claims,
             });
-            frame.header.digest
+            Some(frame.header.digest)
         });
         for (held, room, rank) in &ranked {
             self.ranked.extend(store.rooms().ranked(held, room, *rank)?);
@@ -1553,7 +1571,39 @@ impl Rooms {
                 PeersRoom {
                     audience: row.clone(),
                     members,
+                    deepest: room
+                        .stream
+                        .room()
+                        .deepest()
+                        .and_then(|author| room.device(author)),
+                    convicted: room
+                        .stream
+                        .room()
+                        .convicted()
+                        .filter_map(|author| room.device(author))
+                        .collect(),
                 }
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the devices of this device's own account, other than
+    /// itself, that a proof one of its rooms holds convicts, by key.
+    pub(crate) fn convicted(&self) -> BTreeSet<[u8; 32]> {
+        self.held
+            .values()
+            .flat_map(|room| {
+                room.stream
+                    .room()
+                    .convicted()
+                    .filter(|author| author.account == room.me.account && *author != room.me)
+                    .filter_map(|author| {
+                        room.members
+                            .iter()
+                            .flat_map(|member| member.devices.iter())
+                            .find(|device| device.author == author)
+                            .map(|device| device.key)
+                    })
             })
             .collect()
     }
@@ -1799,6 +1849,19 @@ impl Bench {
         for room in self.rooms.held.values_mut() {
             room.users.insert(root, user.to_owned());
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: the rooms as the `peers` report names them.
+    #[must_use]
+    pub fn rooms(&self) -> Vec<PeersRoom> {
+        self.rooms.rooms()
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the devices of this device's account the rooms' proofs
+    /// convict, which each turn hands the keys to remove.
+    #[must_use]
+    pub fn convicted(&self) -> BTreeSet<[u8; 32]> {
+        self.rooms.convicted()
     }
 
     /// The most leases the rooms hold of any one member account.

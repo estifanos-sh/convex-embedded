@@ -783,8 +783,9 @@ Leave:
     fresh generation and the next link (Linked), with the keyless audiences' anchors that removal
     owes (Anchored), and waits until the log no longer names it. A device a proof on a room's stream
     convicts (sync/peers.yaml, Checked, Forked) is removed so by a device of its own account that
-    holds the proof, through its account's own session, with no call, and this procedure then runs
-    on it as on any removed device; the convicted device holding the proof against itself writes no
+    holds the proof, through its account's own session, with no call, its `Remove` appended before
+    any other append as a restore's predecessor's is (Slot), once while the log names it, and this
+    procedure then runs on it as on any removed device; the convicted device holding the proof against itself writes no
     room frame after it and appends nothing for it. Since a room frame goes only once durable, two
     stores never share a device key, a store restored under its key resumes past its sent turns
     where its host keeps a marker (Slot), and every reference is copied whole, an honest device is

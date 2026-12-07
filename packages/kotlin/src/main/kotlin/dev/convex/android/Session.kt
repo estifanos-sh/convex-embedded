@@ -1,6 +1,7 @@
 package dev.convex.android
 
 import dev.convex.embedded.Device
+import dev.convex.embedded.wire.PeersDevice
 import dev.convex.embedded.wire.PeersRoom
 import dev.convex.embedded.wire.PeersUser
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,10 +35,27 @@ sealed class SessionState {
 /**
  * A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id, and
  * each member account but this device alone, by the user id its verified keyring log names, never
- * the deployment's word.
+ * the deployment's word; [deepest], the device the room's unheld reference of greatest depth blames
+ * (Checked), evidence and never proof, null while none is held; and [convicted], each device a fork
+ * proof this device holds convicts (Forked).
  */
-data class PeerRoom(val audience: String, val members: List<PeerMember>) {
-    internal constructor(room: PeersRoom) : this(room.audience, room.members.map(::PeerMember))
+data class PeerRoom(
+    val audience: String,
+    val members: List<PeerMember>,
+    val deepest: Device?,
+    val convicted: List<Device>,
+) {
+    internal constructor(room: PeersRoom) : this(
+        room.audience,
+        room.members.map(::PeerMember),
+        room.deepest?.let(::Device),
+        room.convicted.map(::Device),
+    )
+
+    /** A device the report names: its user and its key, as `keys.devices()` lists it. */
+    data class Device(val user: String, val device: String) {
+        internal constructor(device: PeersDevice) : this(device.user, device.device)
+    }
 }
 
 /**

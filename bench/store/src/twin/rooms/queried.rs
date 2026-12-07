@@ -440,8 +440,7 @@ impl Room {
                     framed += named.len();
                     stream
                         .frame(named, principal, &mut |digest| signer.roomed(digest), &All)
-                        .header
-                        .digest
+                        .map(|frame| frame.header.digest)
                 },
             );
         }
@@ -2307,8 +2306,7 @@ fn claimed_once() -> Vec<String> {
                                 &mut |digest| signer.roomed(digest),
                                 &All,
                             )
-                            .header
-                            .digest
+                            .map(|frame| frame.header.digest)
                     },
                 );
             }

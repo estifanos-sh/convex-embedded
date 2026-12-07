@@ -1527,11 +1527,11 @@ Checked:
     proof cuts it (`placed_stays`); the one wait is for the audience log to reach its anchor (Room).
     Wherever an end holds a header a reference names by digest, the reference is checked against it
     (Ranked). Each of these is a proof against the frame's chain that needs no one's word: a
-    reference that is not its named held header's own; two headers of one room author at one turn
-    (Forked); and a header that refutes itself, a depth past 2^62, more than two references, a
-    reference to its own author other than the previous turn's, a reference of a later era than its
-    own, or an era the audience log refutes at the frame's anchor where that log's chain digest
-    there is the header's (`lie_convicts`, `malformed_convicts`, `honest_count_unrefuted`); a digest
+    reference that is not its named held header's own; two headers of one room author at one turn,
+    or one and the author's next whose stated chain the first does not continue (Forked); and a
+    header that refutes itself, a depth past 2^62, more than two references, a reference to its own
+    author other than the previous turn's, a reference of a later era than its own, or an era the
+    audience log refutes at the frame's anchor where that log's chain digest there is the header's (`lie_convicts`, `malformed_convicts`, `honest_count_unrefuted`); a digest
     that differs is a split (sync/keys.yaml, Split), the deployment's word against the author's,
     raised and never a proof (`proof_not_split`), the frame refused, its author unconvicted
     (Room): so a frame naming its own later turn to win (`fabricated_refused`), one
@@ -1583,26 +1583,31 @@ Forked:
   rule: >-
     A room chain is one room author's frames: each frame states its room turn, one past its
     author's previous frame's,
-    and the 32-byte chain before it, `sha256(previous chain, header)` under the domain
-    `sync/room-chain`, which its signature covers (`sync/room-frame`, Room). A relayer streams a
+    and the 32-byte chain before it, `sha256(previous chain, previous digest)` under the domain
+    `sync/room-chain` over the previous frame's stated chain and its header's digest, zero before
+    an author's first frame, which its signature covers (`sync/room-frame`, Room). A relayer streams a
     frame only after every frame it names that the far end's vector does not show held, named before
     namer (Link), a frame the far end's vector shows decided as its signed header alone; a room
     frame is never coalesced, and goes only once the fence of its send burst holds it
     (storage/durability.md, Marker), so a store's cut never takes back a room frame another end
     holds and its author's turns continue across its writers. A fork is two room frames, or signed
-    headers, of one room author validly signed at one turn: it
+    headers, of one room author validly signed at one turn, or a frame and its author's next whose
+    stated chain is not the chain through the first: it
     proves itself to any end, needing no word of the relayer or the deployment. An end detects one
-    as a frame arrives at a turn it holds another at; at `hello`, where each end's vector names, for
+    as a frame arrives at a turn it holds another at, or beside a turn it holds whose chain the
+    arrival's does not continue; at `hello`, where each end's vector names, for
     each author it holds, its turn with its chain digest, so a vector grows with the room's authors
     and never with a store's writers or opens, the end holding the far end's turn comparing its
     chain there and answering a
     difference with its header at that turn; and as a reference names a digest at a turn the end
     holds another frame of that chain at, the end asking the link that brought it for the named
     header, which, signed, is the proof; nothing waits on the answer, and an unsigned or absent one
-    is the namer's word (Checked). The two ends of a link that found a fork then exchange, in one
-    message, the chain's undecided headers up to the compared turn, and each finds the first turn at
-    which the two signed chains split: the cut is the least such turn among the proofs an end holds
-    (Checked). An end holding a proof convicts the device whose chain it is, for the room's life, a
+    is the namer's word (Checked). The two ends of a link whose chains differ at `hello` each send
+    the other the chain's signed headers it holds below the compared turn, a page of Convex's array
+    bound a message, and each checks every one against the frames it holds at that turn and beside
+    it, so each finds the first turn at which the two signed chains split, holding none of the
+    headers it takes so: the cut is the least such turn among the proofs an end holds, and the
+    proof an end keeps of an author the one of least cut (Checked). An end holding a proof convicts the device whose chain it is, for the room's life, a
     device of its own account that holds the proof removing it from that account
     with no call (sync/keys.yaml, Leave), and the convicted device's own end, holding a proof
     against itself, writes no room frame after it and leaves its removal to that act; since a room
@@ -1611,9 +1616,10 @@ Forked:
     Slot), and every reference is copied whole, no honest device is convicted (Checked), so the
     removal reaches only a memory clone resumed twice, a copy that carried its key store, a store a
     restore resumed at an older turn on a host whose backups carry its key (Node, Bun, a browser),
-    or a lying device (sync/reclaim.yaml, Copies), and sends the proof once on each room link and in answer to a
-    `hello` whose vector
-    names the chain: its frames below the cut are one copy at every end and stay; the membership
+    or a lying device (sync/reclaim.yaml, Copies), and keeps the proof with its frames and sends it
+    once on each room link, the convicted device's own among them before that link is refused, and
+    in answer to a `hello` whose vector names the chain, a proof of a lower cut going again: its
+    frames below the cut are one copy at every end and stay; the membership
     deletes its frames at or past the cut carried stay held, fail-closed, for each stands on its
     remover's own signature, and every device holding one owes its `Remove` (sync/keys.yaml, Added),
     so a remover convicted before it appended strands none (`lean/Embedded/RoomRemove.lean`,
@@ -1973,7 +1979,9 @@ Observed:
     room by its audience row's id with each member account but this device alone, named by the user
     its verified account log roots, never the deployment's word: the turns `held` and `heard` of its
     devices this end has, summed, and `via`, the user whose device it takes them from, the member
-    itself where a device of its own is that link, none while no link carries one; an application
+    itself where a device of its own is that link, none while no link carries one; and the room's
+    `deepest` and `convicted`, each device named by the user its account log roots and its key, as
+    `keys.devices()` lists it, a device the logs no longer seat named by neither; an application
     reads `rooms` as `client.peers()`, observing it while subscribed) is read from the
     structures that hold each part, sent whole when it moved at the end of a turn, and neither read
     nor sent while no reader observes it, so a host with no reader pays no walk and no byte; the
