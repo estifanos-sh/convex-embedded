@@ -185,6 +185,23 @@ fn row(at: usize) -> String {
     bench_trace::fixture::minted(NOTES, at)
 }
 
+/// What the world's schema lets its room's frames write: `spaces`, the audience, and `notes`, each
+/// collaborative field a record of it writes declared there.
+fn tables() -> remote::link::room::Tables {
+    let merged: BTreeSet<String> = HELD
+        .iter()
+        .map(|(field, ..)| *field)
+        .chain(["n", "body", "card", "items"])
+        .map(str::to_owned)
+        .collect();
+    [
+        (NOTES.to_owned(), merged),
+        (SPACES.to_owned(), BTreeSet::new()),
+    ]
+    .into_iter()
+    .collect()
+}
+
 fn image(title: &str) -> Value {
     Value::Object(Object::from([
         (TITLE.to_owned(), Value::String(title.to_owned())),
@@ -351,7 +368,7 @@ impl Room {
 
     fn stream(author: Author, members: &[Member]) -> Stream {
         let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
-        Stream::new(NAME, ROOM, key(author), author, &secret, members)
+        Stream::new(NAME, ROOM, key(author), author, &secret, members, tables())
     }
 
     /// The reading end as an open after a crash finds it: its stream new, the frames the store
@@ -1892,6 +1909,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         remote::link::room::Message::Hello {
             vector: Vec::new(),
             log: (end.room().successions(), end.room().length()),
+            first: 0,
         },
     );
     let (mut bodies, mut hello) = (0, 0);
@@ -2261,6 +2279,7 @@ pub(super) fn run() -> bool {
         failed.extend(partial(&dir)?);
         failed.extend(restarted(&dir)?);
         failed.extend(grown(&dir)?);
+        failed.extend(firstclaim()?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -2601,6 +2620,7 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
         Message::Hello {
             vector: Vec::new(),
             log,
+            first: 0,
         },
     );
     let (mut bodies, mut hello) = (0, 0);
@@ -3470,4 +3490,55 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         .max_by_key(|(_, counts)| counts.iter().sum::<u64>())
         .map_or_default(|(label, counts)| format!("{label} {counts:?}"));
     Ok((total(&measured), most))
+}
+
+/// One own record over the title of `id`, framed and claimed at the reading end as its commit
+/// does: its push's mutation id and how many claims it made.
+fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(String, usize)> {
+    let record = push(vec![edit(id, &format!("r{at}"))], 1_000 + at);
+    let written = Writes {
+        images: record.after_images.clone(),
+        unset: Vec::new(),
+    };
+    let mut made = 0;
+    let stream = room.ends.get_mut(0).ok_or("no end")?;
+    frames(
+        &mut [stream],
+        (&record, &written, &[]),
+        &|_, table, _, _| table == NOTES,
+        &mut |_, stream, named| {
+            made += stream.claims(named, &record.mutation_id).len();
+            stream
+                .frame(named, Principal::default(), &mut |digest| {
+                    signer.roomed(digest)
+                })
+                .map(|frame| frame.header.digest)
+        },
+    );
+    room.pump();
+    Ok((record.mutation_id, made))
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: a foreign write A of a title stands placed; own records
+/// R1, R2, R3 overwrite it in turn. R1's push carries the one claim of A, R2's none while R1 is
+/// queued, for the deployment passes a claim that stands for no record on to the next that
+/// overwrites the cell blind; R1 refused, the end frees its claim and R3 carries it again, so the
+/// pushes queued hold each foreign cell once while its claimant waits.
+fn firstclaim() -> Ran<Vec<String>> {
+    let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
+    let id = row(0);
+    let mut room = Room::new(2);
+    room.write(1, vec![edit(&id, "A")]);
+    let (first, one) = claim_one(&mut room, 1, &id, &signer)?;
+    let (_, two) = claim_one(&mut room, 2, &id, &signer)?;
+    room.ends.get_mut(0).ok_or("no end")?.settled(&first, true);
+    let (_, three) = claim_one(&mut room, 3, &id, &signer)?;
+    println!(
+        "queried firstclaim: R1 claims {one}, R2 claims {two} while R1 is queued, R1 refused, R3 claims {three}"
+    );
+    Ok(if [one, two, three] == [1, 0, 1] {
+        Vec::new()
+    } else {
+        vec!["firstclaim".to_owned()]
+    })
 }

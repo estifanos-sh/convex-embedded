@@ -1,6 +1,6 @@
 //! The stream's byte edge: whole messages out, and a link's bytes read into messages in.
 
-use super::types::Message;
+use super::types::{Message, Named};
 use super::wired::{Wired, body};
 use super::{BOUND, Next, Out, Stream};
 
@@ -28,11 +28,12 @@ impl Stream {
         bytes
     }
 
-    /// docs/spec/sync/peers.yaml, Signed, Bounded: bytes of `link`'s stream, read as whole
+    /// docs/spec/sync/peers.yaml, Signed, Bounded, Checked: bytes of `link`'s stream, read as whole
     /// messages behind what it held; each frame checked at the wire, its header's digest the
-    /// room's, its signature its author's device key's, its body's digest the header's, before
-    /// [`Self::received`] takes it. A message past the bound, bytes that do not decode or a frame
-    /// that does not verify faults the link.
+    /// room's, its signature its author's device key's, its body's digest the header's, and each
+    /// write naming a table the device's schema gives the room with its field's kind as that schema
+    /// declares it, before [`Self::received`] takes it. A message past the bound, bytes that do not
+    /// decode, a frame that does not verify or one malformed against the schema faults the link.
     pub fn bytes(&mut self, link: u32, bytes: &[u8]) {
         self.counts.bytes_in += bytes.len() as u64;
         let Some(far) = self.links.get_mut(&link) else {
@@ -74,6 +75,11 @@ impl Stream {
                         fault = true;
                         break;
                     }
+                    if writes.as_deref().is_some_and(|writes| !self.fits(writes)) {
+                        self.counts.refused += 1;
+                        fault = true;
+                        break;
+                    }
                     let writes = writes.map(|writes| self.admit(&header, &writes));
                     Message::Frame {
                         writes,
@@ -88,5 +94,17 @@ impl Stream {
             self.out.push(Out::Fault { link });
             self.unlinked(link);
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Checked, Projected: whether every write names a table whose rows
+    /// the room may hold and is a collaborative field's own exactly where the device's schema
+    /// declares its field collaborative, so no frame decides a cell's kind or carries a row of a
+    /// table naming no audience.
+    fn fits(&self, writes: &[Named]) -> bool {
+        writes.iter().all(|write| {
+            self.tables
+                .get(&write.table)
+                .is_some_and(|merged| merged.contains(&write.field) == write.own)
+        })
     }
 }

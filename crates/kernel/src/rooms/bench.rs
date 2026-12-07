@@ -4,40 +4,41 @@ use super::{
     Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member, Outbox,
     PeersRoom, Push, Reach, Reader, Rooms, Seated, StorageError, Value,
 };
+use crate::sealer::Sealer;
 
 /// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
 /// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
-/// and streams ask, decoded.
+/// and streams ask, decoded. Which rows are the room's, and what its frames may write, is the
+/// device's own rule (`Sealer::owns`, `Sealer::tables`) over the harness's schema, every id the
+/// harness names standing for its hosted id.
 #[cfg(feature = "counters")]
 pub struct Bench {
     rooms: Rooms,
     outbox: Outbox,
-    /// The rows the harness's store holds, by table and hosted id: each one held is the room's.
+    /// The rows the harness's store holds, by table and hosted id.
     rows: BTreeMap<(String, String), Value>,
 }
 
 #[cfg(feature = "counters")]
 impl Bench {
     /// The room of the audience row `audience` under its keyring `root`, seating `me` among
-    /// `members`, at the device whose key is `key` and seed `secret`.
+    /// `members`, at the device whose key is `key` and seed `secret`, under `schema`.
     ///
     /// # Errors
     /// The store's.
     pub fn open(
         store: &EmbeddedStore,
-        audience: (String, String),
-        root: Digest,
-        me: Author,
-        members: Vec<Member>,
+        schema: &binding::Schema,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
         key: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<Self, StorageError> {
         Self::logged(
             store,
+            schema,
             (audience, root, me, members),
             (key, secret),
-            Vec::new(),
-            false,
+            (Vec::new(), false),
         )
     }
 
@@ -50,13 +51,16 @@ impl Bench {
     /// The store's.
     pub fn logged(
         store: &EmbeddedStore,
+        schema: &binding::Schema,
         (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
         (key, secret): (&[u8; 32], &[u8; 32]),
-        mut logs: Vec<Vec<(Digest, Era)>>,
-        read: bool,
+        (mut logs, read): (Vec<Vec<(Digest, Era)>>, bool),
     ) -> Result<Self, StorageError> {
         let mut rooms = Rooms::default();
+        let mut outbox = Outbox::default();
+        outbox.sealer = Sealer::new(Some(schema));
         let log = logs.pop().unwrap_or_default();
+        let tables = outbox.sealer.tables(&audience.0);
         let seated = Seated {
             audience,
             root,
@@ -69,17 +73,17 @@ impl Bench {
             before: logs,
             read,
             deleted: Vec::new(),
+            tables,
         };
         rooms.stand(store, vec![seated], key, secret)?;
         Ok(Self {
             rooms,
-            outbox: Outbox::default(),
+            outbox,
             rows: BTreeMap::new(),
         })
     }
 
-    /// The commit of `push`, whose run wrote `written`, written by the replica `replica`, every
-    /// row it wrote the room's.
+    /// The commit of `push`, whose run wrote `written`, written by the replica `replica`.
     ///
     /// # Errors
     /// The store's.
@@ -89,8 +93,32 @@ impl Bench {
         (push, written): (&Push, &storage::Writes),
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
+        let sealer = &self.outbox.sealer;
+        self.rooms.committed(
+            store,
+            (push, written),
+            replica,
+            &|audience, table, row, value| {
+                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+            },
+        )
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Projected: each room's renders that moved, written
+    /// into the rows of `store` the room's rule answers are the room's; the rows that moved.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn show(
+        &mut self,
+        store: &EmbeddedStore,
+        online: bool,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let sealer = &self.outbox.sealer;
         self.rooms
-            .committed(store, (push, written), replica, &|_, _, _, _| true)
+            .show(store, online, &|audience, table, row, value| {
+                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+            })
     }
 
     /// Bytes of the room stream `channel` on `link`.
@@ -103,11 +131,13 @@ impl Bench {
     /// # Errors
     /// The store's.
     pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
-        let rows = &self.rows;
+        let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.land(
             units,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
-            &|_, _, _, value| value.is_some(),
+            &|audience, table, row, value| {
+                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+            },
         )
     }
 
@@ -117,12 +147,14 @@ impl Bench {
     /// The store's.
     pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
         self.rows.insert((table.to_owned(), row.to_owned()), value);
-        let rows = &self.rows;
+        let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.place(
             table,
             row,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
-            &|_, _, _, value| value.is_some(),
+            &|audience, table, row, value| {
+                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+            },
         )
     }
 

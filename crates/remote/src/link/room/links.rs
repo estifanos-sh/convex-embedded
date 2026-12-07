@@ -62,6 +62,7 @@ impl Stream {
             link,
             Far {
                 author,
+                first: 0,
                 takes: BTreeSet::new(),
                 vector: BTreeMap::new(),
                 proved: BTreeMap::new(),
@@ -99,6 +100,7 @@ impl Stream {
                     })
                     .collect(),
                 log: (self.room.successions(), self.room.length()),
+                first: self.room.first(),
             }),
         });
         let me = self.me;
@@ -191,15 +193,16 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room: a link's tips of the room's audience keyring, which show
-    /// how far the far end's log reaches, releasing the frames held back from it there.
+    /// how far the far end's log reaches at the successions its `hello` stated, releasing the
+    /// frames held back from it there.
     pub(super) fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool) {
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.ring)
             .collect();
-        let successions = self.room.successions();
         if let Some(length) = tips.iter().map(|tip| tip.length).max()
             && let Some(far) = self.links.get_mut(&link)
+            && let Some((successions, _)) = far.log
         {
             let length = u32::try_from(length).unwrap_or(u32::MAX);
             far.log = far.log.max(Some((successions, length)));

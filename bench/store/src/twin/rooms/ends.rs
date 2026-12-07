@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use remote::link::room::{Device, Member, Message, Motion, Named, Principal, Stream};
+use remote::link::room::{Device, Member, Message, Motion, Named, Out, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
 use storage::{EmbeddedStore, StoreSchema};
@@ -109,8 +109,8 @@ impl Frame {
     }
 }
 
-/// A link id no world link takes: the one a verdict arrives on, opened to the device that relays
-/// it and closed once it is heard.
+/// A link id no world link takes: the one a verdict arrives on as bytes, opened to the device that
+/// relays it and closed once its answer is read.
 const RELAYED: u32 = u32::MAX;
 
 /// The stores the product ends keep, numbered in the process.
@@ -270,7 +270,8 @@ impl Product {
     fn stream(me: Author, members: &[Member], seed: Option<&seal::Seed>) -> Stream {
         let secret = seed.map_or([0; 32], |seed| *seed.bytes());
         let key = seed.map_or([0; 32], seal::Seed::key);
-        let mut room = Stream::new(NAME, [0; 32], key, me, &secret, members);
+        let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
+        let mut room = Stream::new(NAME, [0; 32], key, me, &secret, members, tables);
         // Names every cell in the world's numbering, so frames written and taken by number and
         // answers landed by name meet at the same cells and units.
         let named: Vec<Named> = (0..CELLS)
@@ -612,24 +613,32 @@ impl End for Product {
         };
         let (before, forged) = (self.room.counts.verdicts, self.room.counts.forged);
         self.room.linked(RELAYED, &Self::key(from));
-        self.room.received(
-            RELAYED,
-            Message::Rejected {
-                author,
-                turn,
-                signature,
-            },
-        );
-        self.room.unlinked(RELAYED);
         self.room.effects().for_each(drop);
+        let bytes = self.room.encode(&Message::Rejected {
+            author,
+            turn,
+            signature,
+        });
+        self.room.bytes(RELAYED, &bytes);
+        let acknowledged = self.room.effects().any(|out| {
+            matches!(out, Out::Send { link: RELAYED, message } if matches!(*message, Message::Holds { .. }))
+        });
+        self.room.unlinked(RELAYED);
+        let taken = self.room.counts.verdicts > before;
         if self.room.counts.forged > forged && self.fault.is_none() {
             self.fault = Some(format!(
                 "the verdict of {}'s turn {turn}, signed by its account's device, faulted its link",
                 author.device
             ));
         }
+        if taken && !acknowledged && self.fault.is_none() {
+            self.fault = Some(format!(
+                "the verdict of {}'s turn {turn} was taken but not acknowledged on its link",
+                author.device
+            ));
+        }
         self.kept();
-        self.room.counts.verdicts > before
+        taken
     }
 
     /// As `kernel::Rooms::stand` opens a room the keys seat: a new stream, the audience logs as

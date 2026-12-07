@@ -98,7 +98,7 @@ use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
 use remote::link::room::{
-    Author, Device, Era, Member, Message, Motion, Named, Out, Principal, Proof, Stream,
+    Author, Device, Era, Member, Message, Motion, Named, Out, Principal, Proof, Stream, Tables,
 };
 use remote::link::senders::Senders;
 use remote::link::wire::{Records, Tip};
@@ -149,7 +149,48 @@ fn end(account: u8, accounts: u8) -> Stream {
         author(account),
         &[account; 32],
         &members(accounts),
+        tables(),
     )
+}
+
+/// What the harness's schema lets the room's frames write: its audience table `teams` and
+/// `notes`, a sealed field of which names it, neither with a collaborative field.
+fn tables() -> Tables {
+    ["teams", "notes"]
+        .into_iter()
+        .map(|table| (table.to_owned(), std::collections::BTreeSet::new()))
+        .collect()
+}
+
+/// The harness's schema as the device's core reads it: `notes`, whose sealed `secret` names its
+/// audience row of `teams` by `team`.
+fn schema() -> binding::Schema {
+    let table = |name: &str, sealed: Option<Vec<binding::SealedFieldDef>>| binding::TableDef {
+        name: name.to_owned(),
+        placement: binding::Placement::Replicated,
+        columns: Vec::new(),
+        merge_fields: None,
+        sealed_fields: sealed,
+        readers: None,
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: None,
+    };
+    binding::Schema {
+        hash: "0".repeat(64),
+        tables: vec![
+            table("teams", None),
+            table(
+                "notes",
+                Some(vec![binding::SealedFieldDef {
+                    field: "secret".to_owned(),
+                    audience: "team".to_owned(),
+                    table: "teams".to_owned(),
+                    validator: "{\"type\":\"string\"}".to_owned(),
+                }]),
+            ),
+        ],
+    }
 }
 
 fn named(row: &str, field: &str) -> Named {
@@ -277,6 +318,45 @@ impl World {
         }
     }
 
+    /// As [`Self::pump`], but every `Rejected` the end `from` sends is lost in transit, as the bytes
+    /// of a link closing right after the send never arrive; how many were lost.
+    fn pump_dropping(&mut self, from: usize) -> usize {
+        let mut lost = 0;
+        loop {
+            let mut moved = false;
+            for near in 0..self.ends.len() {
+                let Some(at) = self.ends.get_mut(near) else {
+                    continue;
+                };
+                let effects: Vec<Out> = at.effects().collect();
+                let mut sends = Vec::new();
+                for effect in effects {
+                    match effect {
+                        Out::Send { message, .. }
+                            if near == from && matches!(*message, Message::Rejected { .. }) =>
+                        {
+                            lost += 1;
+                        }
+                        Out::Send { link, message } => sends.push((link, at.encode(&message))),
+                        Out::Fault { link } => self.faults.push((near, link)),
+                        Out::Fence | Out::Dial { .. } | Out::Refuse { .. } => {}
+                    }
+                }
+                for (link, bytes) in sends {
+                    moved = true;
+                    if let Some((far, at)) = self.far.get(&(near, link)).copied()
+                        && let Some(end) = self.ends.get_mut(far)
+                    {
+                        end.bytes(at, &bytes);
+                    }
+                }
+            }
+            if !moved {
+                return lost;
+            }
+        }
+    }
+
     /// Sends `bytes` to `to` as if over its link from `from`.
     fn inject(&mut self, from: usize, to: usize, bytes: &[u8]) {
         let link = self
@@ -309,7 +389,15 @@ impl World {
 
 /// A copy of account 1's device a restore resumed under its key at an older turn.
 fn copy(accounts: u8) -> Stream {
-    Stream::new(NAME, RING, key(1), author(1), &[1; 32], &members(accounts))
+    Stream::new(
+        NAME,
+        RING,
+        key(1),
+        author(1),
+        &[1; 32],
+        &members(accounts),
+        tables(),
+    )
 }
 
 /// docs/spec/sync/peers.yaml, Forked: account 1's device and a copy a restore resumed at turn 1
@@ -480,16 +568,7 @@ fn observed(dir: &Path) -> Result<String, String> {
             author: sibling,
         });
     }
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        seated,
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, seated)?;
     device.user(root(1), "user 1");
     device.user(root(2), "user 2");
     let mut peer = end(2, 2);
@@ -950,16 +1029,7 @@ fn dial(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-dial");
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
     let root = value::Hex::encode(&RING);
     let asked: Vec<(String, Vec<[u8; 32]>)> = device
         .asks()
@@ -1053,16 +1123,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-claimed");
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
     let mut peer = end(2, 2);
     let open = kernel::Reach::Open(None);
     device.linked(7, key(2), true);
@@ -1158,16 +1219,7 @@ fn early(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-early");
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
     let mut peer = end(2, 2);
     let open = kernel::Reach::Open(None);
     device.linked(7, key(2), true);
@@ -1234,7 +1286,7 @@ fn early(dir: &Path) -> Result<String, String> {
         .map_err(|error| error.to_string())?;
     let before = device.shows("notes", "n1", "title");
     device
-        .write("notes", "n1", value::Value::Null)
+        .write("notes", "n1", teamed())
         .map_err(|error| error.to_string())?;
     let after = device.shows("notes", "n1", "title");
     if !placed || !before || after {
@@ -1262,6 +1314,7 @@ fn anchored_at(
     let store = open(&home).map_err(|error| error.to_string())?;
     let mut device = kernel::Rooms::logged(
         &store,
+        &schema(),
         (
             ("teams".to_owned(), NAME.to_owned()),
             RING,
@@ -1269,8 +1322,7 @@ fn anchored_at(
             members(2),
         ),
         (&key(1), &[1; 32]),
-        logs,
-        read,
+        (logs, read),
     )
     .map_err(|error| error.to_string())?;
     device.user(root(2), "user 2");
@@ -1317,6 +1369,7 @@ fn anchored(dir: &Path) -> Result<String, String> {
     drop(refusing);
     let reopened = kernel::Rooms::logged(
         &read,
+        &schema(),
         (
             ("teams".to_owned(), NAME.to_owned()),
             RING,
@@ -1324,8 +1377,7 @@ fn anchored(dir: &Path) -> Result<String, String> {
             members(2),
         ),
         (&key(1), &[1; 32]),
-        vec![held],
-        false,
+        (vec![held], false),
     )
     .map_err(|error| error.to_string())?;
     let said = format!(
@@ -1486,7 +1538,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
     );
     drop(store);
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut reopened = Stream::new(NAME, RING, key(3), author(3), &[3; 32], &seated);
+    let mut reopened = Stream::new(NAME, RING, key(3), author(3), &[3; 32], &seated, tables());
     let taken = reopened
         .restore(&store)
         .map_err(|error| error.to_string())?;
@@ -1604,16 +1656,7 @@ fn parked(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-parked");
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
     let said = |room: &str, rest: usize| {
         let mut named = value::Writer::new();
         named.str(room);
@@ -1659,7 +1702,8 @@ fn parked(dir: &Path) -> Result<String, String> {
 /// The record `counter` of account 1's device writing `field` of `notes/n1` to `value`, and
 /// what its run wrote.
 fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, storage::Writes) {
-    let mut image = value::Object::with_capacity(1);
+    let mut image = value::Object::with_capacity(2);
+    image.insert("team", value::Value::String(NAME.to_owned()));
     image.insert(field, value::Value::String(value.to_owned()));
     let push = storage::push::Push {
         mutation_id: format!("m{counter}"),
@@ -1699,6 +1743,31 @@ fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, stora
         unset: Vec::new(),
     };
     (push, written)
+}
+
+/// Account 1's device seated among `members` in the room, under the harness's schema.
+fn opened(store: &EmbeddedStore, members: Vec<Member>) -> Result<kernel::Rooms, String> {
+    kernel::Rooms::open(
+        store,
+        &schema(),
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            members,
+        ),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// A row of `notes` whose `team` names the room's audience row.
+fn teamed() -> value::Value {
+    value::Value::Object(value::Object::from([(
+        "team".to_owned(),
+        value::Value::String(NAME.to_owned()),
+    )]))
 }
 
 /// docs/spec/sync/peers.yaml, Projected, Room: see the module's `bounded`.
@@ -1815,16 +1884,7 @@ fn device(dir: &Path, label: &str) -> Result<(EmbeddedStore, kernel::Rooms, Stre
     let home = dir.join(format!("rooms-{label}"));
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
     device.user(root(2), "user 2");
     Ok((store, device, end(2, 2)))
 }
@@ -2155,7 +2215,226 @@ fn reused() -> Result<String, String> {
     Ok(said)
 }
 
-const ROWS: [&str; 22] = [
+/// docs/spec/sync/peers.yaml, Checked, Projected: account 1 names the plain field `title` of n1 as
+/// a collaborative field's own unit, and account 2 writes it as the plain field it is; end 3 meets
+/// account 1's frame first, end 4 account 2's. Account 1's frame is malformed against the schema
+/// every end holds: it faults each link it arrives on, so both ends show account 2's value. Then
+/// account 1 writes `profiles/p1.name`, a table naming no audience: the end it reaches faults the
+/// link and shows nothing of `profiles`.
+fn ownflag() -> Result<String, String> {
+    let mut world = World::new(4);
+    world.link(0, 2);
+    world.link(1, 3);
+    world.pump();
+    let mut hostile = named("n1", "title");
+    hostile.own = true;
+    hostile.value = Some(value::Value::Bytes(b"row".to_vec()));
+    let mut honest = named("n1", "title");
+    honest.value = Some(value::Value::String("v2".to_owned()));
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[hostile], Principal::default(), &mut sign(1));
+    }
+    if let Some(end) = world.ends.get_mut(1) {
+        end.frame(&[honest], Principal::default(), &mut sign(2));
+    }
+    world.pump();
+    world.link(0, 3);
+    world.link(1, 2);
+    world.pump();
+    let again: std::collections::BTreeSet<(String, String)> =
+        std::iter::once(("notes".to_owned(), "n1".to_owned())).collect();
+    let mut seen = Vec::new();
+    for at in [2usize, 3] {
+        let end = world.ends.get_mut(at).ok_or("no end")?;
+        let shown = end.shown(&again, &|_, _| false);
+        seen.push(
+            shown
+                .iter()
+                .flat_map(|(_, _, cells)| cells.iter())
+                .find(|(field, _)| field == "title")
+                .map_or_else(String::new, |(_, shown)| format!("{shown:?}")),
+        );
+    }
+    let malformed = world.faults.len();
+    let mut foreign = World::new(2);
+    foreign.link(0, 1);
+    foreign.pump();
+    let mut write = named("p1", "name");
+    "profiles".clone_into(&mut write.table);
+    write.value = Some(value::Value::String("pwned".to_owned()));
+    if let Some(end) = foreign.ends.get_mut(0) {
+        end.frame(&[write], Principal::default(), &mut sign(1));
+    }
+    foreign.pump();
+    let end = foreign.ends.get_mut(1).ok_or("no end")?;
+    let profiles = end
+        .shown(&std::collections::BTreeSet::new(), &|_, _| false)
+        .iter()
+        .filter(|(table, ..)| table == "profiles")
+        .count();
+    let refused = end.counts.refused;
+    let want = format!(
+        "{:?}",
+        storage::room::Shown::Value(Some(value::Value::String("v2".to_owned())))
+    );
+    let said = format!(
+        "ends 3 and 4 show title {seen:?}; {malformed} link(s) faulted by the frame naming a plain field collaborative; the frame writing profiles faulted {} link(s), refused {refused}, shows {profiles} profiles row(s)",
+        foreign.faults.len()
+    );
+    if seen != [want.clone(), want] || malformed != 2 || foreign.faults.len() != 1 || profiles != 0
+    {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Released: account 1's record (n0, turn 0) reaches account 2; account
+/// 1's deployment rejects it and the `Rejected` account 1 sends is lost in transit. Account 1 then
+/// writes n1 (turn 1, applied) and lands it, which prunes turn 0: its verdict stays, for account
+/// 2 never said it holds it. Relinked, account 1 sends it again, account 2 shows the rejected n0
+/// no more and says it holds the verdict, and account 1 lets it go.
+fn lost(dir: &Path) -> Result<String, String> {
+    let mut world = World::new(2);
+    let home = dir.join("rooms-lost");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    world.link(0, 1);
+    world.pump();
+    let first = Principal {
+        writer: [0; 17],
+        counter: 1,
+    };
+    let applied = Principal {
+        writer: [0; 17],
+        counter: 2,
+    };
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[named("n0", "title")], first, &mut sign(1));
+    }
+    world.pump();
+    let before = world.shows(1, "n0", "title");
+    let signer = seed(1).ok_or("no seed")?;
+    if let Some(end) = world.ends.get_mut(0) {
+        end.rejected(first, &mut |statement| signer.said(statement));
+    }
+    let lost = world.pump_dropping(0);
+    world.cut(0, 1);
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[named("n1", "title")], applied, &mut sign(1));
+        let mut marks = sequence::room::Marks::default();
+        marks.take(author(1), 1);
+        end.land("notes", "n1", "", &[("title".to_owned(), None)], marks);
+        end.answered(applied);
+        end.persist(&store).map_err(|error| error.to_string())?;
+    }
+    let kept = world.ends.first().map_or(usize::MAX, Stream::rejections);
+    let pruned = world
+        .ends
+        .first()
+        .is_some_and(|end| end.room().header(author(1), 0).is_none());
+    world.link(0, 1);
+    world.pump();
+    let after = world.shows(1, "n0", "title");
+    let retired = world.ends.first().map_or(usize::MAX, Stream::rejections);
+    let said = format!(
+        "account 2 shows the rejected n0 before {before}; Rejected lost in transit {lost}; account 1 pruned turn 0 {pruned}, verdicts it keeps {kept}; relinked, account 2 shows the rejected n0 {after}, account 1 keeps {retired} verdict(s)"
+    );
+    if !before || lost != 1 || !pruned || kept != 1 || after || retired != 0 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// The counted work of the `peers` report's `deepest` after each of `frames` frames account 2's
+/// end sends the device, each naming an unheld reference in the capped window, the report read
+/// after each as a turn reads it while `peers` is observed: the work at the last report, and
+/// whom it blames.
+fn reported_at(dir: &Path, frames: u32) -> Result<(u64, Option<String>), String> {
+    use std::sync::atomic::Ordering;
+    let (store, mut device, mut peer) = device(dir, &format!("reported-{frames}"))?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut prev: Option<sequence::room::Header> = None;
+    let mut last = 0;
+    for turn in 0..frames {
+        let unheld = sequence::room::Reference {
+            author: author(1),
+            turn,
+            digest: [u8::try_from(turn % 251).unwrap_or(0); 32],
+            era: Era::default(),
+            depth: (sequence::room::BOUND >> 1) + u64::from(turn),
+        };
+        let mut references = vec![unheld];
+        if let Some(prev) = &prev {
+            references.insert(0, prev.reference());
+        }
+        let mut header = sequence::room::Header {
+            author: author(2),
+            turn,
+            anchor: 0,
+            log: [0; 32],
+            era: Era::default(),
+            body: remote::link::room::body(NAME, &[]),
+            writer: [0; 17],
+            counter: 0,
+            chain: prev
+                .as_ref()
+                .map_or([0; 32], sequence::room::Header::chained),
+            deletes: Vec::new(),
+            references,
+            digest: [0; 32],
+        };
+        let mut out = value::Writer::new();
+        header.encode(&mut out);
+        header.digest = remote::link::room::digest(NAME, &out.finish());
+        let signature = sign(2)(&header.digest);
+        device.received(
+            7,
+            4,
+            &peer.encode(&Message::Frame {
+                header: header.clone(),
+                signature,
+                writes: Some(Vec::new()),
+            }),
+        );
+        prev = Some(header);
+        let before = storage::room::WORK
+            .get(10)
+            .map_or(0, |counter| counter.load(Ordering::Relaxed));
+        let rooms = device.rooms();
+        last = storage::room::WORK
+            .get(10)
+            .map_or(0, |counter| counter.load(Ordering::Relaxed))
+            - before;
+        if turn + 1 == frames {
+            let blamed = rooms
+                .first()
+                .and_then(|room| room.deepest.as_ref())
+                .map(|device| device.user.clone());
+            return Ok((last, blamed));
+        }
+    }
+    Ok((last, None))
+}
+
+/// docs/spec/sync/peers.yaml, Observed: the `peers` report's `deepest`, read at every turn while
+/// observed, does work the frames held do not grow: at 100 and 1,000 held frames each naming an
+/// unheld reference, one report visits as much, and blames account 2's device.
+fn reported(dir: &Path) -> Result<String, String> {
+    let (small, blamed) = reported_at(dir, 100)?;
+    let (large, blamed_large) = reported_at(dir, 1_000)?;
+    let said = format!(
+        "one report's deepest visits {small} unheld reference(s) at 100 held frames, {large} at 1,000; blames {blamed:?} and {blamed_large:?}"
+    );
+    let user = Some("user 2".to_owned());
+    if small == 0 || large > small || blamed != user || blamed_large != user {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+const ROWS: [&str; 25] = [
     "exchange",
     "forged",
     "principal",
@@ -2178,6 +2457,9 @@ const ROWS: [&str; 22] = [
     "convicted",
     "verdict",
     "cut",
+    "ownflag",
+    "lost",
+    "reported",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -2204,6 +2486,9 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "convicted" => vec![("convicted", convicted(dir))],
         "verdict" => vec![("verdict", verdict(dir)), ("relinked", relinked())],
         "cut" => vec![("cut", cut(dir))],
+        "ownflag" => vec![("ownflag", ownflag())],
+        "lost" => vec![("lost", lost(dir))],
+        "reported" => vec![("reported", reported(dir))],
         _ => Vec::new(),
     }
 }

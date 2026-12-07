@@ -219,6 +219,7 @@ impl Keys {
                 before,
                 read,
                 deleted,
+                tables: room::Tables::new(),
             });
         }
         rooms

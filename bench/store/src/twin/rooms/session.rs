@@ -53,6 +53,24 @@ const fn author(account: u8) -> Author {
     }
 }
 
+/// What the session's schema lets its room's frames write: `spaces`, the audience, and `notes`,
+/// whose `body` and `likes` are collaborative.
+fn tables() -> remote::link::room::Tables {
+    [
+        ("spaces", &[][..]),
+        ("teams", &[][..]),
+        ("notes", &["body", "likes"][..]),
+    ]
+    .into_iter()
+    .map(|(table, merged)| {
+        (
+            table.to_owned(),
+            merged.iter().map(|field| (*field).to_owned()).collect(),
+        )
+    })
+    .collect()
+}
+
 fn members(accounts: u8) -> Vec<Member> {
     (1..=accounts)
         .map(|account| Member {
@@ -94,6 +112,7 @@ impl World {
                     author(account),
                     &[account; 32],
                     &members,
+                    tables(),
                 )
             })
             .collect();
@@ -485,7 +504,7 @@ fn relayed() -> Result<String, String> {
 
 fn reseated() -> Result<String, String> {
     let members = members(2);
-    let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
+    let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members, tables());
     let write = |stream: &mut Stream, digest: u8| {
         stream.write(Vec::new(), [0; 32], Principal::default(), &mut |_| {
             ([digest; 32], [0; 64])
@@ -796,8 +815,8 @@ fn summed() -> Result<String, String> {
 
 fn claimed() -> Result<String, String> {
     let members = members(2);
-    let mut ours = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
-    let mut theirs = Stream::new(NAME, ROOM, key(2), author(2), &[2; 32], &members);
+    let mut ours = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members, tables());
+    let mut theirs = Stream::new(NAME, ROOM, key(2), author(2), &[2; 32], &members, tables());
     ours.linked(1, &key(2));
     theirs.linked(2, &key(1));
     let hello: Vec<Out> = ours.effects().collect();

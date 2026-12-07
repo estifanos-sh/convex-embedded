@@ -16,7 +16,7 @@ impl Stream {
 
     pub(super) fn message(&mut self, link: u32, message: Message) {
         match message {
-            Message::Hello { vector, log } => self.hello(link, vector, log),
+            Message::Hello { vector, log, first } => self.hello(link, vector, log, first),
             Message::Chain { headers } => self.compare(link, headers),
             Message::Undecided { records } => self.undecided(link, records),
             Message::Rejected {
@@ -24,6 +24,7 @@ impl Stream {
                 turn,
                 signature,
             } => self.heard(link, author, turn, signature),
+            Message::Holds { author, turn } => self.told_by(link, author, turn),
             Message::Delete { deletion } => {
                 if !self.delete(&deletion) {
                     self.counts.refused += 1;
@@ -107,19 +108,26 @@ impl Stream {
     ///
     /// docs/spec/sync/peers.yaml, Room: the frames anchored past the log the far end holds are held
     /// back until its tips show that log reaching them, so the entries they stand on cross first
-    /// and no honest frame waits there.
+    /// and no honest frame waits there; none anchored on a root before the first it holds a log of
+    /// crosses. A link to an account a delete or `Remove` this end holds removed is answered
+    /// nothing: no frame, verdict, chain or proof.
     pub(super) fn hello(
         &mut self,
         link: u32,
         vector: Vec<(Author, u32, [u8; 32])>,
         log: (u32, u32),
+        first: u32,
     ) {
+        if !self.reaches(link) {
+            return;
+        }
         let held: BTreeMap<Author, u32> = vector
             .iter()
             .map(|(author, turn, _)| (*author, *turn))
             .collect();
         if let Some(far) = self.links.get_mut(&link) {
             far.log = far.log.max(Some(log));
+            far.first = first;
             far.ahead.clear();
         }
         let lacked = self.room.lacks(&held);
@@ -167,9 +175,10 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Forked: the proof this end holds against `author`, sent on `link`
-    /// unless a proof of that cut or a lower one went on it already.
+    /// unless a proof of that cut or a lower one went on it already, or its far end's account is
+    /// one this end withholds from.
     pub(super) fn prove(&mut self, link: u32, author: Author) {
-        if !self.keys.contains_key(&author) {
+        if !self.keys.contains_key(&author) || !self.reaches(link) {
             return;
         }
         let Some(proof) = self.room.proof(author) else {
@@ -241,8 +250,8 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Released: each verdict this end holds of a frame `link`'s far end
-    /// holds, sent once to its device, so a member away while it went round holds it at its next
-    /// link and the verdict can retire.
+    /// holds that its device has not acknowledged, sent, so a member away while it went round holds
+    /// it at its next link and the verdict can retire once it says so.
     pub(super) fn verdicts(&mut self, link: u32) {
         let Some(far) = self.links.get(&link) else {
             return;
@@ -264,18 +273,15 @@ impl Stream {
         }
     }
 
-    /// The verdict of `author`'s frame at `turn` sent on `link`, its far end's device told.
+    /// The verdict of `author`'s frame at `turn` sent on `link`; its far end's device counts told
+    /// only once it says it holds it ([`Message::Holds`]), for a send may never arrive.
     pub(super) fn verdict(&mut self, link: u32, author: Author, turn: u32) {
         let Some(signature) = self.rejections.get(&(author, turn)).copied() else {
             return;
         };
-        let Some(far) = self.links.get(&link) else {
-            return;
-        };
-        if self.withheld.contains(&far.author.account) {
+        if !self.reaches(link) {
             return;
         }
-        let device = far.author;
         self.out.push(Out::Send {
             link,
             message: Box::new(Message::Rejected {
@@ -284,8 +290,6 @@ impl Stream {
                 signature,
             }),
         });
-        self.told.entry((author, turn)).or_default().insert(device);
-        self.retire((author, turn));
     }
 
     /// `link`'s far end holds `author`'s frame at `turn`: it sent it, asked of it, or was sent it.
@@ -364,7 +368,8 @@ impl Stream {
     /// predecessor, its successor's (docs/spec/sync/keys.yaml, Slot); one of a frame this end
     /// does not hold is dropped, and one of this device's own records is not taken, for its own
     /// deployment's answer alone decides it. A signature that does not verify is forged and
-    /// faults the link.
+    /// faults the link. A verdict this end then holds, or of a frame it let go and takes no more,
+    /// is acknowledged on the link that brought it.
     pub(super) fn heard(&mut self, link: u32, author: Author, turn: u32, signature: [u8; 64]) {
         if author == self.me {
             return;
@@ -372,6 +377,9 @@ impl Stream {
         let Some((header, _)) = self.room.header(author, turn) else {
             if self.rejections.contains_key(&(author, turn)) {
                 self.told_by(link, author, turn);
+                self.acknowledge(link, author, turn);
+            } else if self.room.past(author, turn) {
+                self.acknowledge(link, author, turn);
             } else {
                 self.counts.dropped += 1;
             }
@@ -388,13 +396,24 @@ impl Stream {
             return;
         }
         self.decide(Some(link), author, turn, signature);
+        self.acknowledge(link, author, turn);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the verdict of `author`'s frame at `turn` that `link`
+    /// brought is held here, said back to its far end.
+    pub(super) fn acknowledge(&mut self, link: u32, author: Author, turn: u32) {
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(Message::Holds { author, turn }),
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Released: `author`'s `rejected` of its frame at `turn`, which this
     /// end holds (with its body, its header alone, or waiting on its anchor), signed by its device
     /// key: its writes leave every cell, so a decided frame never places again, offline or online;
     /// the verdict is kept beside the frame in the store, and goes round once, to every link but
-    /// `from` this end does not withhold from. Whether it was new here.
+    /// `from` this end does not withhold from, each far device counted told when it says it holds
+    /// it. Whether it was new here.
     pub fn decide(
         &mut self,
         from: Option<u32>,
@@ -402,15 +421,18 @@ impl Stream {
         turn: u32,
         signature: [u8; 64],
     ) -> bool {
-        if let Some(from) = from {
-            self.told_by(from, author, turn);
-        }
         if self.rejections.contains_key(&(author, turn)) || self.room.header(author, turn).is_none()
         {
+            if let Some(from) = from {
+                self.told_by(from, author, turn);
+            }
             return false;
         }
         self.counts.verdicts += 1;
         self.rejections.insert((author, turn), signature);
+        if let Some(from) = from {
+            self.told_by(from, author, turn);
+        }
         self.room.reject(author, turn);
         let message = Message::Rejected {
             author,
@@ -428,15 +450,6 @@ impl Stream {
             .map(|(link, _)| *link)
             .collect();
         for link in links {
-            let device = self.links.get(&link).and_then(|far| {
-                far.vector
-                    .get(&author)
-                    .is_some_and(|held| turn < *held)
-                    .then_some(far.author)
-            });
-            if let Some(device) = device {
-                self.told.entry((author, turn)).or_default().insert(device);
-            }
             self.out.push(Out::Send {
                 link,
                 message: Box::new(message.clone()),
@@ -445,8 +458,12 @@ impl Stream {
         true
     }
 
-    /// `link`'s far end sent the verdict of `author`'s frame at `turn`: its device holds it.
+    /// `link`'s far end sent the verdict of `author`'s frame at `turn`, or said it holds it: its
+    /// device holds it.
     pub(super) fn told_by(&mut self, link: u32, author: Author, turn: u32) {
+        if !self.rejections.contains_key(&(author, turn)) {
+            return;
+        }
         if let Some(far) = self.links.get(&link) {
             let device = far.author;
             self.told.entry((author, turn)).or_default().insert(device);

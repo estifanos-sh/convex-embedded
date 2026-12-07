@@ -110,7 +110,8 @@ impl Stream {
         }
     }
 
-    /// `frame` to `link`'s far end: nothing to an account this end withholds from, held back while
+    /// `frame` to `link`'s far end: nothing to an account this end withholds from, nothing anchored
+    /// on a root before the first the far end holds a log of, which it would refuse, held back while
     /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else
     /// whole, its header alone where this end holds no body of it (Projected); an own frame first
     /// behind the fence of its burst.
@@ -123,6 +124,9 @@ impl Stream {
             return;
         }
         let header = &frame.header;
+        if header.era.successions < far.first {
+            return;
+        }
         let anchor = (header.era.successions, header.anchor);
         if far.log.is_none_or(|log| anchor > log) {
             far.ahead

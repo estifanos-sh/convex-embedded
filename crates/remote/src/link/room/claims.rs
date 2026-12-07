@@ -12,7 +12,8 @@ impl Stream {
     /// record that overwrote it: a later one claims only what was placed there since, so a commit
     /// costs the cells it writes and the foreign writes newly placed there. A collaborative field's
     /// or a count's cell is never claimed, for a record writing an order-free op is never refused.
-    /// The deployment keeps only the claims whose cells the record's run read none of.
+    /// The deployment makes a claim stand only for a record that overwrote its cell blind, passing
+    /// one that stands for none on to the writer's next such record.
     pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
         self.unclaim();
         let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();

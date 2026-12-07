@@ -26,8 +26,9 @@ pub const KEYS: u64 = 9;
 pub(super) const UNDECIDED: u64 = 10;
 pub(super) const REJECTED: u64 = 11;
 pub(super) const CHAIN: u64 = 12;
-/// The tag of a unit's landing the store keeps, past every tag the wire carries.
+/// The tag of a unit's landing the store keeps, one the wire never carries.
 pub(super) const LANDED: u64 = 13;
+pub(super) const HOLDS: u64 = 14;
 
 /// A message as the wire carries it, its frames' writes named.
 pub(super) enum Wired {
@@ -132,7 +133,7 @@ impl Wired {
             Self::Message(message) => message,
         };
         match message {
-            Message::Hello { vector, log } => {
+            Message::Hello { vector, log, first } => {
                 out.u64(HELLO);
                 out.count(vector.len());
                 for (author, turn, chain) in vector {
@@ -142,6 +143,7 @@ impl Wired {
                 }
                 out.u32(log.0);
                 out.u32(log.1);
+                out.u32(*first);
             }
             Message::Delete { deletion } => {
                 out.u64(DELETE);
@@ -194,6 +196,11 @@ impl Wired {
                 out.u32(*turn);
                 out.raw(signature);
             }
+            Message::Holds { author, turn } => {
+                out.u64(HOLDS);
+                author_encode(out, *author);
+                out.u32(*turn);
+            }
             Message::Chain { headers } => {
                 out.u64(CHAIN);
                 out.count(headers.len());
@@ -206,12 +213,13 @@ impl Wired {
 
     pub(super) fn decode(bytes: &[u8], room: &str) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let wired = match input.tag(CHAIN + 1)? {
+        let wired = match input.tag(HOLDS + 1)? {
             HELLO => Self::Message(Message::Hello {
                 vector: input.list(&mut |input| {
                     Ok((author_decode(input)?, input.u32()?, input.array::<32>()?))
                 })?,
                 log: (input.u32()?, input.u32()?),
+                first: input.u32()?,
             }),
             DELETE => Self::Message(Message::Delete {
                 deletion: Deletion::decode(&mut input)?,
@@ -261,6 +269,10 @@ impl Wired {
             }),
             CHAIN => Self::Message(Message::Chain {
                 headers: input.list(&mut |input| signed_decode(input, room))?,
+            }),
+            HOLDS => Self::Message(Message::Holds {
+                author: author_decode(&mut input)?,
+                turn: input.u32()?,
             }),
             _ => return Err(input.refusal_at(0, "a room message's tag")),
         };

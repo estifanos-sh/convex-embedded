@@ -119,6 +119,8 @@ enum Opened {
 )]
 pub(crate) struct Sealer {
     fields: BTreeMap<String, Vec<Field>>,
+    /// Each table's collaborative fields (docs/spec/sync/peers.yaml, Checked).
+    merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
     /// The membership tables of `e.sealers` fields (docs/spec/sync/keys.yaml, Sealer).
     sealers: BTreeSet<String>,
@@ -263,7 +265,25 @@ impl Sealer {
         let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
         let mut readers = BTreeMap::new();
         let mut sealers = BTreeSet::new();
+        let mut merged: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for table in schema.map_or(&[][..], |schema| schema.tables.as_slice()) {
+            merged.insert(
+                table.name.clone(),
+                table
+                    .merge_fields
+                    .iter()
+                    .flatten()
+                    .map(|merged| match merged {
+                        binding::MergeFieldDef::Text { field, .. }
+                        | binding::MergeFieldDef::Rich { field, .. }
+                        | binding::MergeFieldDef::Count { field, .. }
+                        | binding::MergeFieldDef::Object { field, .. }
+                        | binding::MergeFieldDef::List { field, .. }
+                        | binding::MergeFieldDef::Tree { field, .. }
+                        | binding::MergeFieldDef::Set { field, .. } => field.clone(),
+                    })
+                    .collect(),
+            );
             for sealed in table.sealed_fields.iter().flatten() {
                 let Ok(json) = Value::parse(&sealed.validator) else {
                     continue;
@@ -295,6 +315,7 @@ impl Sealer {
         }
         Self {
             fields,
+            merged,
             readers,
             sealers,
             ..Self::default()
@@ -1414,9 +1435,33 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Room: the rooms of this device `device`, from the logs its keys
     /// verified.
     pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
-        self.keys
+        let mut seated = self
+            .keys
             .as_ref()
-            .map_or_default(|keys| keys.seated(device))
+            .map_or_default(|keys| keys.seated(device));
+        for seat in &mut seated {
+            seat.tables = self.tables(&seat.audience.0);
+        }
+        seated
+    }
+
+    /// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room of the audience table
+    /// `audience` may hold, each with its collaborative fields: the audience table and every table
+    /// a sealed field of which names it.
+    pub(crate) fn tables(&self, audience: &str) -> remote::link::room::Tables {
+        self.merged
+            .iter()
+            .filter(|(table, _)| {
+                *table == audience
+                    || self
+                        .fields
+                        .get(*table)
+                        .into_iter()
+                        .flatten()
+                        .any(|field| field.table == audience)
+            })
+            .map(|(table, merged)| (table.clone(), merged.clone()))
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Projected: whether the row `row` of `table`, as `value` holds
@@ -1429,8 +1474,19 @@ impl Sealer {
         row: &str,
         value: Option<&Value>,
     ) -> bool {
-        if table == audience.0 && hosted(store, table, row).as_deref() == Some(audience.1.as_str())
-        {
+        self.owns(audience, (table, row, value), &|table, id| {
+            hosted(store, table, id)
+        })
+    }
+
+    /// [`Self::ours`], `hosted` answering the hosted id of a table's row by any id naming it.
+    pub(crate) fn owns(
+        &self,
+        audience: &(String, String),
+        (table, row, value): (&str, &str, Option<&Value>),
+        hosted: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> bool {
+        if table == audience.0 && hosted(table, row).as_deref() == Some(audience.1.as_str()) {
             return true;
         }
         let Some(Value::Object(object)) = value else {
@@ -1441,7 +1497,7 @@ impl Sealer {
                 && object
                     .get(&field.audience)
                     .and_then(|named| match named {
-                        Value::String(id) => hosted(store, &field.table, id),
+                        Value::String(id) => hosted(&field.table, id),
                         _ => None,
                     })
                     .as_deref()

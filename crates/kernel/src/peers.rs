@@ -260,7 +260,13 @@ impl Peers {
             .session
             .as_mut()
             .map_or_default(|session| session.placed(outbox));
-        placed.extend(self.rooms.show(store, online)?);
+        let sealer = &outbox.sealer;
+        placed.extend(
+            self.rooms
+                .show(store, online, &|audience, table, row, value| {
+                    sealer.ours(store, audience, table, row, value)
+                })?,
+        );
         Ok(placed)
     }
 

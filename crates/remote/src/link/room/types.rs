@@ -238,12 +238,13 @@ impl Deletion {
 )]
 pub enum Message {
     /// The turn past the greatest this end holds of each author, with the author's chain before
-    /// that turn (docs/spec/sync/peers.yaml, Forked), and the successions and newest audience log
-    /// length this end holds, past which no frame is streamed to it (docs/spec/sync/peers.yaml,
-    /// Room).
+    /// that turn (docs/spec/sync/peers.yaml, Forked), the successions and newest audience log
+    /// length this end holds, past which no frame is streamed to it, and the successions of the
+    /// first root it holds a log of, before which none is (docs/spec/sync/peers.yaml, Room).
     Hello {
         vector: Vec<(Author, u32, [u8; 32])>,
         log: (u32, u32),
+        first: u32,
     },
     /// A membership delete this end holds, in its signed form.
     Delete { deletion: Deletion },
@@ -285,6 +286,9 @@ pub enum Message {
         turn: u32,
         signature: [u8; 64],
     },
+    /// docs/spec/sync/peers.yaml, Released: this end holds the verdict of `author`'s frame at
+    /// `turn` that the link brought, so the far end may count this device told.
+    Holds { author: Author, turn: u32 },
 }
 
 /// docs/spec/sync/peers.yaml, Released: what an author's device key signs of its room frame

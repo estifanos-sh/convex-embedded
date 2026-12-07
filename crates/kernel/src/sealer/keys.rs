@@ -668,6 +668,8 @@ pub(crate) struct Seated {
     /// docs/spec/sync/keys.yaml, Added: each membership delete this device's own run made that the
     /// log has not ordered: the removed account's root and the log's length at the delete.
     pub(crate) deleted: Vec<(Digest, u32)>,
+    /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets the room's frames write.
+    pub(crate) tables: room::Tables,
 }
 
 /// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's

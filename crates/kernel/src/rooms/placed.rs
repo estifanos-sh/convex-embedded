@@ -2,7 +2,8 @@
 
 use super::{
     Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Out, Outbox,
-    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, stored,
+    units,
 };
 
 impl Rooms {
@@ -208,11 +209,14 @@ impl Rooms {
     /// row an answer switched shows its room's frames again. A row a landing wrote renders again
     /// over that answer, and after a room opened from its kept frames every row a render stood on
     /// does: the documents are a cache of the landed copies and the frames, so a render a crash cut
-    /// off is made then.
+    /// off is made then. A row renders only in a room `ours` answers it is, given the image its
+    /// frames insert or else the one the store holds, so no member's frame reaches a row of another
+    /// room (docs/spec/sync/peers.yaml, Projected).
     pub(crate) fn show(
         &mut self,
         store: &EmbeddedStore,
         online: bool,
+        ours: Ours<'_>,
     ) -> Result<Vec<(String, String)>, StorageError> {
         let mut again = if self.online && !online {
             std::mem::take(&mut self.switched)
@@ -226,7 +230,7 @@ impl Rooms {
         let mine = |table: &str, row: &str| {
             filed(store, table, row).is_some_and(|id| switched.contains(&(table.to_owned(), id)))
         };
-        for room in self.held.values_mut() {
+        for (audience, room) in &mut self.held {
             let rows: BTreeSet<(String, String)> = again
                 .iter()
                 .filter(|(table, id)| room.stream.holds(table, id))
@@ -237,6 +241,18 @@ impl Rooms {
                     room.stream.unshown(&table, &row);
                     continue;
                 };
+                let inserted = cells.iter().find_map(|(field, shown)| match shown {
+                    storage::room::Shown::Value(Some(image)) if field.is_empty() => Some(image),
+                    _ => None,
+                });
+                let held = match inserted {
+                    Some(_) => None,
+                    None => stored(store, &table, &id)?,
+                };
+                if !ours(audience, &table, &id, inserted.or(held.as_ref())) {
+                    room.stream.unshown(&table, &row);
+                    continue;
+                }
                 if store.rooms().show(&table, &id, &cells)? {
                     moved.push((table, id));
                 }

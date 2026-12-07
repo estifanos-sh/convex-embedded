@@ -189,7 +189,8 @@ impl Rooms {
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
     /// kept of it taken again, its members followed as the logs move them, a delete it holds
     /// withholding at once and each ordered `Remove` deciding its account's frames; a room it is no
-    /// longer seated in closed. `secret` is the device's seed, which signs its frames and keys
+    /// longer seated in closed. A room opened again on a successor root takes the streams its
+    /// links already carry, so a succession keeps every live link (docs/spec/sync/peers.yaml, Room). `secret` is the device's seed, which signs its frames and keys
     /// each room's witness order.
     pub(crate) fn stand(
         &mut self,
@@ -205,7 +206,7 @@ impl Rooms {
         }
         let mut kept = BTreeMap::new();
         let mut opened = false;
-        for seat in seated {
+        for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
                 Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.me != seat.me {
@@ -225,6 +226,7 @@ impl Rooms {
                         seat.me,
                         secret,
                         &seat.members,
+                        std::mem::take(&mut seat.tables),
                     );
                     Self::logged(&mut stream, &seat.before, &seat.log);
                     stream.restore(store)?;
@@ -242,6 +244,13 @@ impl Rooms {
                             for claim in &frame.claims {
                                 stream.reclaim(push, &claim.header, &claim.cells);
                             }
+                        }
+                    }
+                    for (handle, carried) in &self.carried {
+                        if carried.audience == seat.audience
+                            && let Some((far, _)) = self.links.get(&carried.link)
+                        {
+                            stream.linked(*handle, far);
                         }
                     }
                     stream.dial();

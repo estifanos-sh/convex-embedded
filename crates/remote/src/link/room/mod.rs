@@ -51,6 +51,11 @@ pub use self::types::{
     Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, units};
+
+/// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room's frames may write, each with
+/// the collaborative fields this device's schema declares on it: the audience's table and every
+/// table a field of which names that audience.
+pub type Tables = BTreeMap<String, BTreeSet<String>>;
 /// docs/spec/storage/durability.md, Marker: what the store keeps of a room, by place: the entries
 /// written and the places dropped since the store last took them, the next place, and where each
 /// frame's entries, each verdict, each unit's last landing and each delete held stand, so a decided
@@ -239,6 +244,9 @@ pub struct Counts {
 
 struct Far {
     author: Author,
+    /// docs/spec/sync/peers.yaml, Room: the successions of the first root the far end's `hello`
+    /// showed it holds a log of; a frame anchored on a root before it is never streamed to it.
+    first: u32,
     takes: BTreeSet<Author>,
     /// The turn past the greatest the far end's `hello` showed it holds of each author.
     vector: BTreeMap<Author, u32>,
@@ -371,6 +379,8 @@ pub struct Stream {
     me: Author,
     key: Key,
     secret: Key,
+    /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets this room's frames write.
+    tables: Tables,
     members: BTreeMap<Key, Author>,
     /// The device key the room's logs give each author.
     keys: BTreeMap<Author, Key>,
@@ -441,7 +451,7 @@ fn unpacked(author: u64) -> Author {
 impl Stream {
     /// The stream of the room `name`, its audience row's id, whose ring the keyring root `ring`
     /// places, at the device `key`, whose author the verified logs make `me`, among `members`;
-    /// `secret` keys the witness's order.
+    /// `secret` keys the witness's order; `tables` what the device's schema lets its frames write.
     #[must_use]
     pub fn new(
         name: &str,
@@ -450,6 +460,7 @@ impl Stream {
         me: Author,
         secret: &Key,
         members: &[Member],
+        tables: Tables,
     ) -> Self {
         let mut stream = Self {
             room: Room::new(me),
@@ -461,6 +472,7 @@ impl Stream {
             me,
             key,
             secret: *secret,
+            tables,
             members: BTreeMap::new(),
             keys: BTreeMap::new(),
             cells: Cells::default(),
