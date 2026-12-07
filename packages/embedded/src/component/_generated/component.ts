@@ -536,6 +536,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     directory: {
+      homes: FunctionReference<
+        "query",
+        "internal",
+        { keys: Array<string>; principal: string; root: string },
+        Array<{ key: string; relay?: string }>,
+        Name
+      >;
       listed: FunctionReference<
         "query",
         "internal",
