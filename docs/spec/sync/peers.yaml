@@ -1229,8 +1229,13 @@ Room:
     and proofs are signed by the device key under the domain `sync/room-frame` over the room's id,
     and verified against the key the room's logs give their author (Signed). Each room stream keeps
     its own vector, chains, heads and tree (Link, Forked, Fingers, Tree) and carries the keyring
-    tips of its audience at `hello` and as they move (Keyrings), so a `Remove` reaches every end a
-    room stream reaches. The book keeps an entry for each room key, DNS-SD resolving it as a wanted
+    tip of its audience, the root its room is seated from, after `hello` and as it moves, answered
+    as a link's tips are (Keyrings) with that keyring's log entries and sender records alone, never
+    a wrap, which is to the sender's own account, and never to an account a delete or `Remove` it
+    holds removed: so a `Remove` reaches every end a room stream reaches, and a member offline
+    opens a co-member's sealed write by the sender record the room's stream brought, verified by
+    the one verifier as the deployment's answer of the same read and never trusted by transport
+    (Sealed; sync/keys.yaml, Held, Sender). The book keeps an entry for each room key, DNS-SD resolving it as a wanted
     key, and its home relay as the directory answers it to a member (Homes): an address alone,
     never trust (Dialed); a relay admits a room's members as it admits any key the directory lists
     (Admitted). A room needs a first online moment for each member's
@@ -1587,7 +1592,9 @@ Projected:
     lease (Ed25519, under a key derived from Capability's secret by `sync/room-lease`, its bytes
     `packages/embedded/src/server/lease.ts`'s `Lease`; a device verifies a member's lease under
     the key it names and holds it only where that key is the one its own answers' leases name,
-    the deployment's): the reads outside its streams as
+    the deployment's, keeping of each member account the latest lease of each query and arguments,
+    a later answer of the same query and arguments superseding it, so what it holds grows with the
+    member's queries, never with its answers): the reads outside its streams as
     `(table, id, version)`; each stream as `(table, index, range, filter)`, its range the whole keys
     of its index (`packages/embedded/src/server/key.ts`'s `IndexKey`, the equality prefix and then
     the bound), a search's naming no index, untouched where the handler made no `get` and no
@@ -1614,7 +1621,8 @@ Projected:
     record whose causal past holds an overlapping write, matched by tags, that the deciding end
     cannot certify. Bodies travel along certified links; an entitled end behind an uncertified
     relayer asks for a body, and a holder that certifies it answers with an HPKE box the relayer
-    forwards blind. A member presents its leases at link open and when a lane is lost. A frame held
+    forwards blind. A member presents its leases at link open, each room's stream included where
+    the room is seated after its answers came, and when a lane is lost. A frame held
     as a header alone places nothing and waits for its boxed body, and a record's parts whose bodies
     this end holds place without it (Placed), so no covered part waits offline on one no event
     brings, the next answer that lands for its rows, or its author's removal or conviction, which

@@ -506,7 +506,7 @@ impl Message {
     }
 }
 
-fn tips(out: &mut Writer, tips: &[Tip]) {
+pub(super) fn tips(out: &mut Writer, tips: &[Tip]) {
     out.list(tips, &mut |out, tip| {
         out.raw(&tip.root);
         out.u64(tip.length);
@@ -515,7 +515,7 @@ fn tips(out: &mut Writer, tips: &[Tip]) {
     });
 }
 
-fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
+pub(super) fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
     input.list(&mut |input| {
         Ok(Tip {
             root: input.array::<32>()?,
@@ -526,7 +526,7 @@ fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
     })
 }
 
-fn keys(out: &mut Writer, records: &Records) {
+pub(super) fn keys(out: &mut Writer, records: &Records) {
     out.raw(&records.root);
     out.u64(records.from);
     out.list(&records.entries, &mut |out, entry| {
@@ -550,7 +550,7 @@ fn keys(out: &mut Writer, records: &Records) {
     });
 }
 
-fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
+pub(super) fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
     let root = input.array::<32>()?;
     let from = input.u64()?;
     let entries = input.list(&mut |input| {

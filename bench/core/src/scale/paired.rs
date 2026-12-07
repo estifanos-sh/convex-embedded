@@ -216,6 +216,9 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
+    /// and their bytes.
+    keyed: (u64, u64),
 }
 
 impl World {
@@ -474,6 +477,15 @@ impl World {
                     bytes,
                 } => {
                     self.transmitted += bytes.len() as u64;
+                    if channel != 0 {
+                        let mut message = value::Reader::new(&bytes);
+                        if message.count().is_ok()
+                            && message.u64().ok() == Some(remote::link::room::KEYS)
+                        {
+                            self.keyed.0 += 1;
+                            self.keyed.1 += bytes.len() as u64;
+                        }
+                    }
                     inputs.push(CoreInput::Writable { link, channel });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
@@ -763,6 +775,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         dials: 0,
         dialed: BTreeMap::new(),
         transmitted: 0,
+        keyed: (0, 0),
         sent: BTreeMap::new(),
     };
     world.socket.heard = Some(Vec::new());
@@ -895,6 +908,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         world.network(at, false)?;
     }
     let before = world.transmitted;
+    let keyed = world.keyed;
     let mut written = BTreeMap::new();
     let mut refused = Vec::new();
     for (at, (n, owner)) in [(0, (1.0, "alice")), (1, (2.0, "bob"))] {
@@ -935,9 +949,13 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         "offline",
         refused.is_empty() && world.peers.iter().all(own) && world.peers.iter().all(both) && crossed > 0,
         format!(
-            "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link; their lists last refused {:?}",
+            "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link, {} key records message(s) of {} byte(s) among them ({} of {} byte(s) online before); their lists last refused {:?}",
             world.peers.first().map_or_else(String::new, shows),
             world.peers.get(1).map_or_else(String::new, shows),
+            world.keyed.0 - keyed.0,
+            world.keyed.1 - keyed.1,
+            keyed.0,
+            keyed.1,
             world
                 .peers
                 .iter()

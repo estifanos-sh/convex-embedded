@@ -30,6 +30,7 @@ use super::BOUND;
 use super::fingers::{Head, Heads, Overlay, Route, Routes, Seat, Witness};
 use super::lease::Leased;
 use super::tree::Key;
+use super::wire::{self, Records, Tip};
 
 /// docs/spec/sync/peers.yaml, Projected: the deployment's last answer to a member, as the lease it
 /// signed: whether every write of a frame's body, by its cell's name, is an edit the member's
@@ -285,7 +286,17 @@ pub enum Message {
     /// docs/spec/sync/peers.yaml, Forked: two headers one author signed at one turn, each with its
     /// signature.
     Proof { proof: Box<Proof> },
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: what this end holds of the room's audience
+    /// keyring, after `Hello` and again as it moves; `reply` answers the far end's.
+    Tips { tips: Vec<Tip>, reply: bool },
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: the audience's log entries and sender records
+    /// the far end's tips showed it lacks.
+    Keys { records: Vec<Records> },
 }
+
+/// docs/spec/sync/peers.yaml, Keyrings: tips a link told: the link, its tips of the room's
+/// audience keyring, and whether they answer this end's.
+pub type Told = (u32, Vec<Tip>, bool);
 
 /// docs/spec/sync/peers.yaml, Forked: two signed headers of one author at one turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,6 +313,9 @@ const ACKED: u64 = 4;
 const TAKE: u64 = 5;
 const LEASE: u64 = 6;
 const PROOF: u64 = 7;
+const TIPS: u64 = 8;
+/// The tag a `Keys` message's body opens with.
+pub const KEYS: u64 = 9;
 
 /// A message as the wire carries it, its frames' writes named.
 enum Wired {
@@ -439,12 +453,21 @@ impl Wired {
                 signed_encode(out, &proof.first);
                 signed_encode(out, &proof.second);
             }
+            Message::Tips { tips, reply } => {
+                out.u64(TIPS);
+                out.bool(*reply);
+                wire::tips(out, tips);
+            }
+            Message::Keys { records } => {
+                out.u64(KEYS);
+                out.list(records, &mut |out, records| wire::keys(out, records));
+            }
         }
     }
 
     fn decode(bytes: &[u8], room: &str) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let wired = match input.tag(PROOF + 1)? {
+        let wired = match input.tag(KEYS + 1)? {
             HELLO => Self::Message(Message::Hello {
                 vector: input.list(&mut |input| Ok((author_decode(input)?, input.u32()?)))?,
             }),
@@ -476,11 +499,18 @@ impl Wired {
             LEASE => Self::Message(Message::Lease {
                 lease: input.bytes()?,
             }),
-            _ => Self::Message(Message::Proof {
+            PROOF => Self::Message(Message::Proof {
                 proof: Box::new(Proof {
                     first: signed_decode(&mut input, room)?,
                     second: signed_decode(&mut input, room)?,
                 }),
+            }),
+            TIPS => Self::Message(Message::Tips {
+                reply: input.bool()?,
+                tips: wire::decode_tips(&mut input)?,
+            }),
+            _ => Self::Message(Message::Keys {
+                records: input.list(&mut |input| wire::decode_keys(input))?,
             }),
         };
         input.finish()?;
@@ -581,6 +611,11 @@ pub struct Counts {
     /// Bytes the wire carried in and out.
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// docs/spec/sync/peers.yaml, Keyrings: the tips messages and key records sent, and the
+    /// records' bytes.
+    pub tips: u64,
+    pub keys: u64,
+    pub key_bytes: u64,
 }
 
 struct Far {
@@ -698,6 +733,14 @@ pub struct Stream {
     room: Room,
     /// The room's id, its audience row's, which a successor root keeps.
     name: String,
+    /// The root of the audience keyring the room is seated from: the one keyring its links tell
+    /// tips and carry records of (docs/spec/sync/peers.yaml, Room, Keyrings).
+    ring: Key,
+    /// This end's tip of that keyring, as its host last told it; the tips each link told that its
+    /// host has not answered, and the key records links brought that it has not taken.
+    tips: Vec<Tip>,
+    asked: Vec<Told>,
+    brought: Vec<Records>,
     me: Author,
     key: Key,
     secret: Key,
@@ -768,6 +811,10 @@ impl Stream {
         let mut stream = Self {
             room: Room::new(me),
             name: name.to_owned(),
+            ring,
+            tips: Vec::new(),
+            asked: Vec::new(),
+            brought: Vec::new(),
             me,
             key,
             secret: *secret,
@@ -950,6 +997,104 @@ impl Stream {
                 vector: self.room.vector(),
             }),
         });
+        self.tell(link, false);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: of `tips`, what this end holds of each keyring,
+    /// the room's audience's, told to every link where it moved.
+    pub fn keyrings(&mut self, tips: &[Tip]) {
+        let tips: Vec<Tip> = tips
+            .iter()
+            .filter(|tip| tip.root == self.ring)
+            .copied()
+            .collect();
+        if tips == self.tips {
+            return;
+        }
+        self.tips = tips;
+        let links: Vec<u32> = self.links.keys().copied().collect();
+        for link in links {
+            self.tell(link, false);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: this end's tips to `link`, `reply` when they answer
+    /// the far end's, which answers them with records alone. A link to an account a delete or
+    /// `Remove` this end holds removed hears nothing of the keyring.
+    pub fn tell(&mut self, link: u32, reply: bool) {
+        if (self.tips.is_empty() && !reply) || !self.reaches(link) {
+            return;
+        }
+        self.counts.tips += 1;
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(Message::Tips {
+                tips: self.tips.clone(),
+                reply,
+            }),
+        });
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: the audience's key records the far end of `link`
+    /// lacks: its log entries and sender records, never a wrap, which is to this end's own
+    /// account.
+    pub fn keys(&mut self, link: u32, records: Vec<Records>) {
+        let records: Vec<Records> = records
+            .into_iter()
+            .filter(|records| records.root == self.ring)
+            .map(|records| Records {
+                wrap: None,
+                ..records
+            })
+            .filter(|records| !records.entries.is_empty() || !records.senders.is_empty())
+            .collect();
+        if records.is_empty() || !self.reaches(link) {
+            return;
+        }
+        self.counts.keys += records.len() as u64;
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(Message::Keys { records }),
+        });
+    }
+
+    /// The tips links told and the key records they brought since this was last asked, for the
+    /// host's one verifier to answer and take as the deployment's answers of the same reads
+    /// (docs/spec/sync/keys.yaml, Held): never trusted by the link that carried them.
+    pub fn asked(&mut self) -> (Vec<Told>, Vec<Records>) {
+        (
+            std::mem::take(&mut self.asked),
+            std::mem::take(&mut self.brought),
+        )
+    }
+
+    fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool) {
+        let tips: Vec<Tip> = tips
+            .into_iter()
+            .filter(|tip| tip.root == self.ring)
+            .collect();
+        if !tips.is_empty() {
+            self.asked.push((link, tips, reply));
+        }
+    }
+
+    fn brought(&mut self, records: Vec<Records>) {
+        let ring = self.ring;
+        self.brought.extend(
+            records
+                .into_iter()
+                .filter(|records| records.root == ring)
+                .map(|records| Records {
+                    wrap: None,
+                    ..records
+                }),
+        );
+    }
+
+    fn reaches(&self, link: u32) -> bool {
+        self.links
+            .get(&link)
+            .is_some_and(|far| !self.withheld.contains(&far.author.account))
     }
 
     /// The link ended: a witness step over it ends with it.
@@ -1325,6 +1470,8 @@ impl Stream {
                     self.headed(&header, signature, lease);
                 }
             }
+            Message::Tips { tips, reply } => self.told(link, tips, reply),
+            Message::Keys { records } => self.brought(records),
             Message::Lease { lease } => {
                 if let Some(far) = self.links.get(&link) {
                     let account = far.author.account;
@@ -2004,6 +2151,9 @@ impl Stream {
             .encode(),
             other => Wired::Message(other.clone()).encode(),
         };
+        if matches!(message, Message::Keys { .. }) {
+            self.counts.key_bytes += bytes.len() as u64;
+        }
         self.counts.bytes_out += bytes.len() as u64;
         bytes
     }

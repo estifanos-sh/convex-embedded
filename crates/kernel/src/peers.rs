@@ -232,17 +232,19 @@ impl Peers {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought and
-    /// asked; whether a key moved.
+    /// docs/spec/sync/peers.yaml, Keyrings, Room: the key records the session's links and the
+    /// rooms' streams brought and asked; whether a key moved.
     pub(crate) fn keyrings(
         &mut self,
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
     ) -> Result<bool, StorageError> {
-        match &mut self.session {
-            Some(session) => session.keyrings(entropy, outbox),
-            None => Ok(false),
-        }
+        let session = match &mut self.session {
+            Some(session) => session.keyrings(entropy, outbox)?,
+            None => false,
+        };
+        let rooms = self.rooms.keyrings(entropy, outbox)?;
+        Ok(session || rooms)
     }
 
     /// The rows the session's placement wrote since this was last asked.

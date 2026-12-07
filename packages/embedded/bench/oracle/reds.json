@@ -7,11 +7,5 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
-  },
-  {
-    "side": "paired",
-    "step": "offline",
-    "owner": "wroomkeyrings",
-    "cause": "the sender record doesn't cross room streams"
   }
 ]

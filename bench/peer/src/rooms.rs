@@ -33,6 +33,9 @@
 //!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
 //!   nothing is dialed; once the book holds the relay the endpoint shares, the core dials account
 //!   2 through it, and the link that comes up carries the room's stream, its id written first.
+//! - `leases`: account 2's device presents a lease for each answer of two queries over N answers;
+//!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
+//!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
 //! - `early`: account 2's frame placed at account 1 is decided by the marks of an answer that
 //!   arrives before the store holds its row: the marks are kept by the row's name and land when
 //!   the row does, so the frame leaves the offline view then and is never counted twice
@@ -984,6 +987,127 @@ fn parked(dir: &Path) -> Result<String, String> {
     ))
 }
 
+/// A lease of version 3 as `packages/embedded/src/server/lease.ts` writes it, signed whole by the
+/// deployment's lease key `deployment`: an answer of `query` whose room units digest is `units`,
+/// returning the row `notes/n1` whole.
+fn lease(deployment: &ed25519_dalek::SigningKey, query: &str, units: u64) -> Vec<u8> {
+    use ed25519_dalek::Signer as _;
+    let mut body = value::Writer::new();
+    body.byte(3);
+    body.raw(&deployment.verifying_key().to_bytes());
+    let mut digest = [0; 32];
+    digest[..8].copy_from_slice(&units.to_le_bytes());
+    body.raw(&digest);
+    body.str(query);
+    body.raw(&[3; 32]);
+    body.count(0);
+    body.count(0);
+    body.count(1);
+    body.str("notes");
+    body.str("n1");
+    body.count(0);
+    let mut bytes = body.finish();
+    let signature = deployment.sign(&bytes).to_bytes();
+    bytes.extend_from_slice(&signature);
+    bytes
+}
+
+/// The leases account 1 holds of account 2 after `answers` answers, each a new lease of one of two
+/// queries, presented over the room's stream as the client presents its pages' leases.
+fn leased(dir: &Path, answers: u64) -> Result<usize, String> {
+    let home = dir.join(format!("rooms-leases-{answers}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    device.present(&[lease(&deployment, "notes:mine", 0)]);
+    let mut peer = end(2, 2);
+    let open = kernel::Reach::Open(None);
+    device.linked(7, key(2), true);
+    device
+        .turn(&store, open)
+        .map_err(|error| error.to_string())?;
+    device.streamed(7, Some(4), true);
+    peer.linked(9, &key(1));
+    let mut naming = true;
+    let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
+        loop {
+            let effects = device
+                .turn(&store, open)
+                .map_err(|error| error.to_string())?;
+            let mut moved = false;
+            for effect in effects {
+                if let CoreEffect::Transmit { link: 7, bytes, .. } = effect {
+                    if std::mem::take(&mut naming) {
+                        continue;
+                    }
+                    peer.bytes(9, &bytes, &All);
+                    moved = true;
+                }
+            }
+            let sends: Vec<Vec<u8>> = peer
+                .effects()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|out| match out {
+                    Out::Send { link: 9, message } => Some(message),
+                    _ => None,
+                })
+                .map(|message| peer.encode(&message))
+                .collect();
+            for bytes in sends {
+                device.received(7, 4, &bytes);
+                moved = true;
+            }
+            if !moved {
+                return Ok(());
+            }
+        }
+    };
+    pump(&mut device, &mut peer)?;
+    let mut latest = [
+        lease(&deployment, "notes:a", 0),
+        lease(&deployment, "notes:b", 0),
+    ];
+    for answer in 1..=answers {
+        let at = usize::from(answer % 2 == 1);
+        if let Some(slot) = latest.get_mut(at) {
+            *slot = lease(
+                &deployment,
+                if at == 0 { "notes:a" } else { "notes:b" },
+                answer,
+            );
+        }
+        peer.present(latest.to_vec());
+        pump(&mut device, &mut peer)?;
+    }
+    Ok(device.leases())
+}
+
+/// docs/spec/sync/peers.yaml, Projected; principles.Cost: the leases a device holds of a member
+/// over N and 10N answers of two queries.
+fn leases(dir: &Path) -> Result<String, String> {
+    let (small, big) = (leased(dir, 20)?, leased(dir, 200)?);
+    let growth = f64::from(u32::try_from(big).unwrap_or(u32::MAX))
+        / f64::from(u32::try_from(small.max(1)).unwrap_or(u32::MAX));
+    let said = format!(
+        "leases held of account 2 over 20 -> 200 answers of two queries: {small} -> {big} ({growth:.2}x)"
+    );
+    if small != 2 || big != 2 {
+        return Err(said);
+    }
+    Ok(format!("{said}, the latest of each query and arguments"))
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
@@ -1001,6 +1125,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parked") => vec![("parked", parked(&dir))],
         Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
+        Some("leases") => vec![("leases", leases(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
@@ -1013,10 +1138,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("parked", parked(&dir)),
             ("restored", restored()),
             ("claimed", claimed(&dir)),
+            ("leases", leases(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

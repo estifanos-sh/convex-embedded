@@ -188,11 +188,16 @@ impl Placing {
     }
 }
 
+/// A member's leases by the query and arguments digest each answered: a later answer of the same
+/// query and arguments supersedes the earlier, so a member holds one lease a query it holds
+/// (docs/spec/sync/peers.yaml, Projected).
+type Leases = BTreeMap<(String, [u8; 32]), Shown>;
+
 /// docs/spec/sync/peers.yaml, Projected: the leases each member account of one room presented,
 /// each verified under the key it names, and the deployment's lease key, as this device's own
 /// answers' leases name it: a lease under any other key is not the deployment's word.
 struct Covered<'a> {
-    leases: Option<&'a BTreeMap<u32, Vec<Shown>>>,
+    leases: Option<&'a BTreeMap<u32, Leases>>,
     deployment: Option<[u8; 32]>,
 }
 
@@ -209,7 +214,7 @@ impl Lease for Covered<'_> {
             return false;
         };
         let leases: Vec<&Shown> = presented
-            .iter()
+            .values()
             .filter(|lease| self.deployment == Some(lease.leased.key))
             .collect();
         let inserted: Vec<(&str, &str)> = writes
@@ -244,6 +249,14 @@ impl Lease for Covered<'_> {
                         .any(|lease| lease.leased.covers(&write.table, &write.row, &write.field))
             })
     }
+}
+
+/// This device's own leases as its answers last carried them, which a room the keys seat after
+/// they came presents as its stream opens, and the deployment's lease key they name ([`Covered`])
+/// (docs/spec/sync/peers.yaml, Projected).
+struct Own {
+    deployment: Option<[u8; 32]>,
+    leases: Vec<Vec<u8>>,
 }
 
 struct Room {
@@ -288,12 +301,12 @@ pub(crate) struct Rooms {
     /// What each link's parked streams hold, a byte for each stream and its name's and bytes'.
     parking: BTreeMap<u32, usize>,
     effects: Vec<CoreEffect>,
-    /// The leases each room's members presented, by room and account, whatever key they name: one
-    /// that reaches this end before its own answers name the deployment's key is held, and covers
-    /// once they name it.
-    leases: BTreeMap<Audience, BTreeMap<u32, Vec<Shown>>>,
-    /// The deployment's lease key, as this device's own answers' leases name it ([`Covered`]).
-    deployment: Option<[u8; 32]>,
+    /// The leases each room's members presented, by room and account, the latest of each query
+    /// and arguments, whatever key they name: one that reaches this end before its own answers name
+    /// the deployment's key is held, and covers once they name it.
+    leases: BTreeMap<Audience, BTreeMap<u32, Leases>>,
+    /// This device's own leases, none before its answers carried any.
+    own: Option<Box<Own>>,
     seed: Option<seal::Seed>,
     /// Messages and dials the streams asked for that no link or book address carries: a member
     /// no principal link reaches and no directory row homes (docs/spec/sync/peers.yaml, Dialed).
@@ -328,6 +341,9 @@ pub(crate) struct Rooms {
     /// the deployment's copy of since the last, and, once a room opened from its kept frames, every
     /// row a render stood on (docs/spec/sync/peers.yaml, Released).
     landing: BTreeSet<(String, String)>,
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
+    /// the tips of, none since a stream opened.
+    told: Option<u64>,
 }
 
 impl Rooms {
@@ -358,6 +374,7 @@ impl Rooms {
                     room
                 }
                 _ => {
+                    self.told = None;
                     let mut stream = Stream::new(
                         &seat.audience.1,
                         seat.root,
@@ -369,6 +386,7 @@ impl Rooms {
                     for _ in 0..seat.successions {
                         stream.order().succeed([0; 32]);
                     }
+                    stream.present(self.leased());
                     Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
                     stream.dial();
@@ -714,7 +732,7 @@ impl Rooms {
         };
         let lease = Covered {
             leases: self.leases.get(&carried.audience),
-            deployment: self.deployment,
+            deployment: self.deployment(),
         };
         if let Some(room) = self.held.get_mut(&carried.audience) {
             room.stream.bytes(handle, bytes, &lease);
@@ -810,12 +828,13 @@ impl Rooms {
         let mut pushed = Vec::new();
         let principal = Principal::replica(&replica, push.counter);
         let audiences: Vec<Audience> = self.held.keys().cloned().collect();
+        let deployment = self.deployment();
         let mut streams: Vec<&mut Stream> = self
             .held
             .values_mut()
             .map(|room| &mut room.stream)
             .collect();
-        let (leases, deployment) = (&self.leases, self.deployment);
+        let leases = &self.leases;
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             audiences
                 .get(at)
@@ -1002,15 +1021,27 @@ impl Rooms {
         Ok(())
     }
 
+    /// This device's own leases, as its answers last carried them.
+    fn leased(&self) -> Vec<Vec<u8>> {
+        self.own.as_ref().map_or_default(|own| own.leases.clone())
+    }
+
+    /// The deployment's lease key, as this device's own answers' leases name it ([`Covered`]).
+    fn deployment(&self) -> Option<[u8; 32]> {
+        self.own.as_ref().and_then(|own| own.deployment)
+    }
+
     /// docs/spec/sync/peers.yaml, Projected: this device's own leases, as its answers carried
     /// them, presented to every room's links; their key is the deployment's.
     pub(crate) fn present(&mut self, leases: &[Vec<u8>]) {
-        if let Some(key) = leases
+        let named = leases
             .iter()
-            .find_map(|lease| Leased::decode(lease).map(|leased| leased.key))
-        {
-            self.deployment = Some(key);
-        }
+            .find_map(|lease| Leased::decode(lease).map(|leased| leased.key));
+        let deployment = named.or_else(|| self.deployment());
+        self.own = Some(Box::new(Own {
+            deployment,
+            leases: leases.to_vec(),
+        }));
         for room in self.held.values_mut() {
             room.stream.present(leases.to_vec());
         }
@@ -1030,6 +1061,7 @@ impl Rooms {
         principal: &BTreeMap<[u8; 32], Listed>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
+        self.tell(outbox)?;
         for effect in self.effects.drain(..) {
             outbox.effect(&effect);
         }
@@ -1069,8 +1101,9 @@ impl Rooms {
                             .or_default()
                             .entry(account)
                             .or_default();
-                        if !held.iter().any(|shown| shown.leased == *lease) {
-                            held.push(Shown::new(store, *lease));
+                        let query = (lease.query.clone(), lease.args);
+                        if held.get(&query).is_none_or(|shown| shown.leased != *lease) {
+                            held.insert(query, Shown::new(store, *lease));
                         }
                     }
                     Out::Dial { key } => {
@@ -1086,6 +1119,54 @@ impl Rooms {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: tells every room's links its audience's tip when
+    /// a keep moved a keyring since they were last told, or a stream opened.
+    fn tell(&mut self, outbox: &Outbox) -> Result<(), StorageError> {
+        let moves = outbox.sealer.moves();
+        if self.told == Some(moves) {
+            return Ok(());
+        }
+        self.told = Some(moves);
+        let tips = outbox.sealer.tips()?;
+        for room in self.held.values_mut() {
+            room.stream.keyrings(&tips);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records the rooms' links brought, taken
+    /// by the one verifier as the deployment's answers of the same reads, and each link's tips
+    /// answered with what it lacks of the room's audience (and with this end's tips where it holds
+    /// what this end lacks and its tips asked no reply); whether a key moved.
+    pub(crate) fn keyrings(
+        &mut self,
+        entropy: &mut seal::Entropy,
+        outbox: &mut Outbox,
+    ) -> Result<bool, StorageError> {
+        let mut asked = Vec::new();
+        let mut brought = Vec::new();
+        for (audience, room) in &mut self.held {
+            let (tips, records) = room.stream.asked();
+            asked.extend(
+                tips.into_iter()
+                    .map(|(link, tips, reply)| (audience.clone(), link, tips, reply)),
+            );
+            brought.extend(records);
+        }
+        let moved = outbox.sealer.linked(entropy, brought)?;
+        self.tell(outbox)?;
+        for (audience, link, tips, reply) in asked {
+            let (records, more) = outbox.sealer.lacks(&tips)?;
+            if let Some(room) = self.held.get_mut(&audience) {
+                room.stream.keys(link, records);
+                if more && !reply {
+                    room.stream.tell(link, true);
+                }
+            }
+        }
+        Ok(moved)
+    }
+
     /// docs/spec/sync/peers.yaml, Departed: each own departure a room found lost withdraws this
     /// device's arrival naming it, in whichever room holds that arrival.
     fn withdraw(&mut self) {
@@ -1097,11 +1178,12 @@ impl Rooms {
             .values_mut()
             .flat_map(|room| room.stream.lost())
             .collect();
+        let deployment = self.deployment();
         for departure in lost {
             for (audience, room) in &mut self.held {
                 let lease = Covered {
                     leases: self.leases.get(audience),
-                    deployment: self.deployment,
+                    deployment,
                 };
                 room.stream
                     .withdraw(&departure, &mut |digest| seed.roomed(digest), &lease);
@@ -1367,6 +1449,23 @@ impl Bench {
     #[must_use]
     pub const fn unsent(&self) -> u64 {
         self.rooms.unsent
+    }
+
+    /// This device's own leases, as its answers carried them, which name the deployment's key.
+    pub fn present(&mut self, leases: &[Vec<u8>]) {
+        self.rooms.present(leases);
+    }
+
+    /// The most leases the rooms hold of any one member account.
+    #[must_use]
+    pub fn leases(&self) -> usize {
+        self.rooms
+            .leases
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(BTreeMap::len)
+            .max()
+            .unwrap_or_default()
     }
 }
 
