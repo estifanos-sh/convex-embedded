@@ -64,6 +64,7 @@ import type {
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
+import { Room } from "./room";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
@@ -131,6 +132,9 @@ const askedValidator = () => ({
   rest: v.number(),
   entry: v.optional(versionValidator()),
   own: v.optional(v.array(ownedValidator())),
+  /** The row is a room table's: the fold's unit takes its marks and its cell's source
+   * (docs/spec/sync/peers.yaml, Ranked). */
+  room: v.optional(v.literal(true)),
 });
 
 /** {@link Moved}: what a status read of `writer`'s placed record answers of its successor, on the
@@ -390,7 +394,7 @@ export const fold = mutation({
   get returns() {
     return foldedValidator();
   },
-  handler: async (ctx, { refused, ...args }): Promise<Answer> => {
+  handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
     const folding = new Folding(new ConvexStore(ctx));
@@ -401,6 +405,7 @@ export const fold = mutation({
           throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
         throw error;
       });
+    if (room === true) await new Room(ctx).folded(args, folding.taken);
     await Reset.wake(ctx, reset.waits);
     return answer;
   },
@@ -521,6 +526,7 @@ const held = async (
   const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
   const adoptions = new Adoptions(store);
   const holds = new Map<string, { held: boolean; left: boolean }>();
+  const rooms = new Room(ctx);
   for (const {
     stood,
     level,
@@ -530,6 +536,7 @@ const held = async (
     framed,
     logged,
     cuts,
+    room,
     ...field
   } of fields) {
     const cut = through === undefined ? undefined : cuts?.[through - 1];
@@ -561,6 +568,7 @@ const held = async (
     const kind = ensureKind(asked.kind);
     const folding = new Folding(store);
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
+    if (room === true) await rooms.folded(asked, folding.taken);
     const held = folding.held;
     const row = holds.get(asked.rowId) ?? { held: false, left: false };
     holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });

@@ -598,7 +598,7 @@ export class Replays {
         this.installation.named.has(table),
       ),
       ...(admits.length === 0 ? {} : { admits }),
-      ...Replays.#room(this.installation, capture, pushed, {
+      ...Replays.#room(this.installation, capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&
           run.schedules.list().length === 0 &&
@@ -766,22 +766,28 @@ export class Replays {
 
   /**
    * {@link Ranked}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
-   * rooms: its frames and claims, each room row's plain unit with the fields its writes named and
-   * the room its audience field leaves it in, the rows its run read, whether every write it made is
-   * a plain field of an existing row, and each sealed write's audience row as the run left it
-   * beside its envelope's sender handle. None for a record that names no room and seals nothing.
+   * rooms: its frames and claims, each room row it wrote with the plain fields its writes named
+   * (none where it wrote only collaborative fields of it) and the room its audience field leaves it
+   * in, so every unit its push renders takes its marks and its cells' sources, a synthesized one
+   * where no frame made it; the cells its run read; whether every write it made is a plain field
+   * of an existing row; and each sealed write's audience row as the run left it beside its
+   * envelope's sender handle. None for a record that writes no room row.
    */
   static #room(
     this: void,
     installation: Installation,
     capture: Capture,
     pushed: Pick<Pushed, "frames" | "claims">,
+    verdicts: readonly Pick<Entry, "table" | "rowId">[],
     { plain }: { plain: boolean },
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
+    const written = new Map(capture.cells);
+    for (const { table, rowId } of verdicts)
+      if (!written.has(`${table}\u0000${rowId}`)) written.set(`${table}\u0000${rowId}`, new Set());
     const units = [];
     const sealed = [];
-    for (const [key, cells] of capture.cells) {
+    for (const [key, cells] of written) {
       const [table = "", rowId = ""] = key.split("\u0000");
       const field = installation.audiences[table];
       if (field === undefined) continue;
@@ -807,16 +813,12 @@ export class Replays {
         if (handle !== undefined) sealed.push({ table: declared.table, row, handle });
       }
     }
-    if (frames === undefined && claims === undefined && sealed.length === 0) return {};
+    if (frames === undefined && claims === undefined && units.length === 0) return {};
     return {
       room: {
         ...(frames === undefined ? {} : { frames }),
-        ...(claims === undefined ? {} : { claims, read: [...capture.seen] }),
-        ...(frames === undefined && claims === undefined
-          ? {}
-          : units.length === 0
-            ? {}
-            : { units }),
+        ...(claims === undefined ? {} : { claims, read: [...capture.fields] }),
+        ...(units.length === 0 ? {} : { units }),
         ...(sealed.length === 0 ? {} : { sealed }),
         ...(plain ? { plain: true as const } : {}),
       },

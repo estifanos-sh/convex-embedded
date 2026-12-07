@@ -592,7 +592,8 @@ export default defineSchema({
   }).index("by_unit", ["table", "rowId", "unit"]),
   /**
    * A claim a later record of another principal made of a cell it overwrote blindly
-   * ({@link SupersededLaw}): the claimed record's header digest, the cell, and the claimant.
+   * ({@link SupersededLaw}): the claimed record's header digest, the cell, the claimant, and the
+   * claimed record's writer and counter, by which its verdict or its replica's retirement deletes it.
    */
   superseded: defineTable({
     digest: v.string(),
@@ -601,7 +602,11 @@ export default defineSchema({
     cell: v.string(),
     writer: v.string(),
     counter: v.number(),
-  }).index("by_digest", ["digest"]),
+    claimed: v.string(),
+    at: v.number(),
+  })
+    .index("by_digest", ["digest"])
+    .index("by_claimed", ["claimed", "at"]),
   /**
    * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory
    * row named when it had one. Neither lists again, and no reset clears it.

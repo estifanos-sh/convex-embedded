@@ -141,6 +141,12 @@ export class Mutation {
       );
       const handles =
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
+      const rooms = [...run.capture.cells].flatMap(([key, cells]) => {
+        const [table = "", rowId = ""] = key.split("\u0000");
+        return this.installation.audiences[table] === undefined || cells.size === 0
+          ? []
+          : [{ table, rowId, cells: [...cells] }];
+      });
       const renders = await this.hold(ctx, run.capture, writes, handles);
       if (logged.length > 0 || bump.length > 0)
         Meter.held(
@@ -151,12 +157,13 @@ export class Mutation {
           ),
         );
       const appended =
-        logged.length === 0 && bump.length === 0
+        logged.length === 0 && bump.length === 0 && rooms.length === 0
           ? { logged: [], named: [], woken: [] }
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
               ...(handles === undefined ? {} : { handles }),
+              ...(rooms.length === 0 ? {} : { rooms }),
             });
       const held = appended === "reminting" ? null : appended;
       if (held !== null) run.capture.lineages.hand(held.named, []);

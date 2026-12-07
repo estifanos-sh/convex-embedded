@@ -65,7 +65,7 @@ import { Render } from "./sequenced/render";
 import { Admissions } from "./sequenced/admissions";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
-import { Room as Rooms } from "./room";
+import { type Rendered, Room as Rooms } from "./room";
 import { Reader } from "../lib/reader";
 import { Reference } from "../sequence/room/reference";
 import { Secret } from "./sequenced/secret";
@@ -753,51 +753,62 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
         : frames.find((each) => each.room === named);
     return frame?.bytes;
   };
-  if (frames.length > 0 && record.fields.length === 0)
+  if (frames.length > 0)
     await room.supersede(
       frames,
       (pushed.units ?? []).flatMap(({ table, rowId, unit, cells }) =>
         unit === "" ? cells.map((cell) => ({ table, rowId, cell })) : [],
       ),
-      pushed.plain === true,
+      pushed.plain === true && record.fields.length === 0,
     );
   return { frames, at };
 };
 
 /**
  * {@link Ranked}, {@link SupersededLaw}: an applied record's claims, and the marks and sources of
- * each unit its push renders: its plain fields, and each collaborative field it renders here; a
- * deferred field's marks are its fold's.
+ * each unit of a room row its push renders: the plain fields it wrote, and each collaborative field
+ * it renders here; a deferred field's marks are its fold's. A unit no frame of the record covers
+ * takes the record's synthesized source.
  */
-const roomed = async (room: Rooms, record: Pushed, { frames, at }: Framed): Promise<void> => {
+const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined || (record.outcome !== "merge" && record.outcome !== "head")) return;
+  const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
   const units = [
-    ...(pushed.units ?? []),
+    ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
     ...(record.rendering
       ? record.fields.flatMap(({ owner, refused }) =>
-          refused === true ? [] : [{ ...owner, unit: owner.name, cells: [owner.name] }],
+          refused === true || !rows.has(`${owner.table}\u0000${owner.rowId}`)
+            ? []
+            : [{ ...owner, unit: owner.name, cells: [owner.name] }],
         )
       : []),
   ];
+  const writer = new Writer(Bytes.of(record.writer)).hex;
+  const counter = record.envelope.mutationId;
   if ((pushed.claims ?? []).length > 0) {
     const wrote = new Set(
       units.flatMap(({ table, rowId, cells }) =>
         cells.map((cell) => Rooms.cell({ table, rowId, cell })),
       ),
     );
-    await room.claim(
-      { writer: new Writer(Bytes.of(record.writer)).hex, counter: record.envelope.mutationId },
-      pushed.claims ?? [],
-      wrote,
-      new Set(pushed.read ?? []),
-    );
+    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, new Set(pushed.read ?? []));
   }
-  if (frames.length === 0) return;
   for (const unit of units) {
     const bytes = at(unit.table, unit.rowId);
-    if (bytes === undefined) continue;
-    await room.take(unit, Reference.decode(new Reader(new Uint8Array(bytes))), unit.cells);
+    await room.render(
+      unit,
+      [
+        {
+          writer,
+          counter,
+          ...(bytes === undefined
+            ? {}
+            : { reference: Reference.decode(new Reader(new Uint8Array(bytes))) }),
+        },
+      ],
+      unit.cells,
+    );
   }
 };
 
@@ -1044,6 +1055,7 @@ export const refuse = mutation({
       return { ...answered, admitted: false, admission: admissions.admission };
     const outcome = Outcome.ran(Outcome.thrown(args.error));
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
+    await new Rooms(ctx).release(new Writer(Bytes.of(args.writer)).hex, args.envelope.mutationId);
     await admissions.close();
     return { ...settled, admitted: true, admission: admissions.admission };
   },
@@ -1235,6 +1247,11 @@ export const hosted = mutation({
       writes: v.array(hostingValidator()),
       bump: v.array(rowValidator()),
       handles: v.optional(handlesValidator()),
+      /** {@link Ranked}: the plain cells of room rows the run wrote, which no room frame made:
+       * each takes a synthesized source in the run's transaction. */
+      rooms: v.optional(
+        v.array(v.object({ table: v.string(), rowId: v.string(), cells: v.array(v.string()) })),
+      ),
     };
   },
   get returns() {
@@ -1242,8 +1259,11 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { writes, bump, handles },
+    { writes, bump, handles, rooms },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
+    const room = new Rooms(ctx);
+    for (const { table, rowId, cells } of rooms ?? [])
+      await room.render({ table, rowId, unit: "" }, [{}], cells);
     if (!(await Stamp.stands(ctx, handles)))
       return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
     await Secret.open(ctx.db);
@@ -1573,6 +1593,9 @@ type Declared = Infer<ReturnType<typeof declaredValidator>>;
 const foldArgs = () => ({
   table: v.string(),
   rowId: v.string(),
+  /** The row is a room table's ({@link Ranked}): each unit its fold renders takes its marks and
+   * its cells' sources, a synthesized one for a record no frame made. */
+  room: v.optional(v.literal(true)),
   fields: v.array(declaredValidator()),
   /** The row's held fields, whose lines a push logs with no control. */
   holds: v.optional(v.array(holdValidator())),
@@ -1704,14 +1727,16 @@ const tried = (error: unknown, rows: number): unknown => {
  * `Meter.NARROWED` charges once a row) it reads once. */
 const holding = async (
   store: ConvexStore,
-  { table, rowId }: { table: string; rowId: string },
+  { table, rowId, room }: { table: string; rowId: string; room?: true | undefined },
   field: string,
   { name, kind, value, rest, entry }: Handed,
   cut: Key,
   slice?: { rows: readonly Doc<"chunkRows">[]; more: boolean },
   refused?: string,
+  rooms?: Rooms,
 ): Promise<Kept> => {
-  const folded = await new Folding(store).run(
+  const folding = new Folding(store);
+  const folded = await folding.run(
     {
       field,
       table,
@@ -1727,6 +1752,8 @@ const holding = async (
     undefined,
     Folding.flip(refused),
   );
+  if (rooms !== undefined && room === true)
+    await rooms.folded({ table, rowId, name }, folding.taken);
   return folded.kind === "folded"
     ? {
         field,
@@ -1820,12 +1847,12 @@ const settled = async (
     return await answer([], true, await hand(control.through === undefined ? undefined : past));
   }
   const taken = new Map<string, Logged[]>();
-  const references = new Map<string, ArrayBuffer[]>();
+  const references = new Map<string, Rendered[]>();
   let group: {
     key: Key;
     ref: string;
     logged?: Logged;
-    room?: ArrayBuffer;
+    rendered?: Rendered;
     chunk?: { name: string; row: Doc<"chunkRows"> };
   }[] = [];
   const counts = new Map<string, { rows: number; moves: boolean }>();
@@ -1834,7 +1861,7 @@ const settled = async (
   let stopped = false;
   let next: Key | undefined;
   const commit = (): void => {
-    for (const { key, ref, logged, room, chunk } of group) {
+    for (const { key, ref, logged, rendered, chunk } of group) {
       through = key;
       if (chunk !== undefined) {
         held.set(ref, chunk.name);
@@ -1846,7 +1873,7 @@ const settled = async (
       }
       if (logged === undefined) continue;
       taken.set(ref, [...(taken.get(ref) ?? []), logged]);
-      if (room !== undefined) references.set(ref, [...(references.get(ref) ?? []), room]);
+      if (rendered !== undefined) references.set(ref, [...(references.get(ref) ?? []), rendered]);
       rows += 1;
       ops += logged.row.ops.length;
     }
@@ -1901,7 +1928,17 @@ const settled = async (
       key,
       ref: doc.field,
       logged,
-      ...(doc.room === undefined ? {} : { room: doc.room }),
+      ...(doc.room === undefined && args.room !== true
+        ? {}
+        : {
+            rendered: {
+              writer: doc.writer,
+              counter: doc.counter - 1,
+              ...(doc.room === undefined
+                ? {}
+                : { reference: Reference.decode(new Reader(new Uint8Array(doc.room))) }),
+            },
+          }),
     });
   }
   if (!stopped) commit();
@@ -1927,12 +1964,7 @@ const settled = async (
   }
   const rooms = new Rooms(ctx);
   for (const { ref, name } of fields.opened)
-    for (const bytes of references.get(ref) ?? [])
-      await rooms.take(
-        { table, rowId, unit: name },
-        Reference.decode(new Reader(new Uint8Array(bytes))),
-        [name],
-      );
+    await rooms.render({ table, rowId, unit: name }, references.get(ref) ?? [], [name]);
   const more = stopped || upTo < snapshot;
   const folded: Kept[] = [];
   const store = new ConvexStore(ctx);
@@ -1944,9 +1976,11 @@ const settled = async (
       Log.order(Log.past(a), Log.past(b)),
     );
     folded.push(
-      await holding(store, args, ref, hold, cut, { rows: read, more }).catch((error: unknown) => {
-        throw tried(error, rows);
-      }),
+      await holding(store, args, ref, hold, cut, { rows: read, more }, undefined, rooms).catch(
+        (error: unknown) => {
+          throw tried(error, rows);
+        },
+      ),
     );
   }
   const closed = next === undefined || next.ts !== cut.ts;

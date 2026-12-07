@@ -548,7 +548,7 @@ export class Folds {
    * ({@link Replay}). */
   static async hold(
     ctx: Mutation,
-    installation: Pick<Installation, "component">,
+    installation: Pick<Installation, "component" | "audiences">,
     fields: readonly Holds[],
     marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
@@ -561,7 +561,14 @@ export class Folds {
       .runMutation(installation.component.chunks.hold, {
         keep: kept,
         marks,
-        fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
+        fields: Paged.encode(
+          holding.map((each) => ({
+            ...Folds.#asked(each, framed),
+            ...(installation.audiences[each.place.table] === undefined
+              ? {}
+              : { room: true as const }),
+          })),
+        ),
       })
       .catch((error: unknown) => {
         if (Folds.unread(error)) throw error;

@@ -74,6 +74,9 @@ interface Source {
    * unfiltered, to count them as Convex does.
    */
   predicates: readonly ((row: GenericDocument) => boolean)[];
+  /** Each `filter` as convex-js serializes it, and the top fields its expressions read. */
+  filters: readonly JSONValue[];
+  read: readonly string[];
 }
 
 /** Builds the query afresh over its index with `range` in place of the one it was given, unfiltered. */
@@ -95,6 +98,8 @@ export class ProjectedQuery implements HostedQuery {
       range: Range.record(undefined),
       order: "asc",
       predicates: [],
+      filters: [],
+      read: [],
     },
     /** `null` for a search, whose order no index range bounds. */
     private rebuild: Rebuild | null = (range) =>
@@ -131,7 +136,8 @@ export class ProjectedQuery implements HostedQuery {
     this.inner = this.inner.filter(predicate);
     const make = this.make;
     this.make = () => make().filter(predicate);
-    const expression = Expression.decode(Filter.encode(predicate));
+    const encoded = Filter.encode(predicate);
+    const expression = Expression.decode(encoded);
     const test = (row: GenericDocument): boolean => {
       try {
         return expression.passes(row);
@@ -140,7 +146,14 @@ export class ProjectedQuery implements HostedQuery {
       }
     };
     this.source.predicates = [...this.source.predicates, test];
+    this.source.filters = [...this.source.filters, encoded];
+    this.source.read = [...this.source.read, ...expression.fields];
     return this;
+  }
+
+  /** The fields a range of this query meets each row by: its index's and its filters'. */
+  get #met(): string[] {
+    return [...this.capture.indexed(this.table, this.source.index), ...this.source.read];
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
@@ -161,19 +174,22 @@ export class ProjectedQuery implements HostedQuery {
       this.capture.measure = undefined;
       this.capture.measured = await this.measured(page, measure);
     }
-    this.capture.reads?.range(this.table, index, range, {
-      order,
-      rows: page.page,
-      isDone: page.isDone,
-      filtered,
-    });
-    return { ...page, page: await this.capture.projectRows(this.table, page.page) };
+    const stream = this.capture.reads?.range(
+      this.table,
+      index,
+      range,
+      { order, rows: page.page, isDone: page.isDone, filtered },
+      this.source.filters,
+    );
+    const rows = await this.capture.projectRows(this.table, page.page, this.#met);
+    return { ...page, page: stream === undefined ? rows : stream.watch(rows) };
   }
 
   async collect(): Promise<GenericDocument[]> {
     return this.capture.projectRows(
       this.table,
       await this.capture.turn.after(() => this.inner.collect()),
+      this.#met,
     );
   }
 
@@ -181,6 +197,7 @@ export class ProjectedQuery implements HostedQuery {
     return this.capture.projectRows(
       this.table,
       await this.capture.turn.after(() => this.inner.take(n)),
+      this.#met,
     );
   }
 
@@ -188,6 +205,7 @@ export class ProjectedQuery implements HostedQuery {
     return this.capture.project(
       this.table,
       await this.capture.turn.after(() => this.inner.first()),
+      this.#met,
     );
   }
 
@@ -203,7 +221,7 @@ export class ProjectedQuery implements HostedQuery {
  [${ids.join(", ")}, ...]`,
       );
     }
-    return this.capture.project(this.table, first ?? null);
+    return this.capture.project(this.table, first ?? null, this.#met);
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
@@ -215,7 +233,7 @@ export class ProjectedQuery implements HostedQuery {
         const step = await this.capture.turn.after(() => rows.next());
         if (step.done === true) return;
         open = true;
-        const projected = await this.capture.project(this.table, step.value);
+        const projected = await this.capture.project(this.table, step.value, this.#met);
         if (projected !== null) yield projected;
       }
     } finally {

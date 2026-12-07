@@ -53,7 +53,11 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Projected,
+  Ranked,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -132,6 +136,12 @@ export class Capture implements HostedWriter {
   readonly #replaced = new Set<string>();
   /** The top plain fields each row's writes named, by row ({@link Ranked}). */
   readonly #cells = new Map<string, Set<string>>();
+  /** {@link SupersededLaw}, {@link Projected}: each top field of a room row the run read,
+   * `table\0rowId\0field`: accessed, an index or filter field of a range that met the row, or of a
+   * row used whole, every access counted until the run's answer is sealed. */
+  readonly #fields = new Set<string>();
+  /** {@link Projected}: the room rows the run accessed in any way before its answer was sealed. */
+  readonly #accessed = new Set<string>();
   /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
   readonly #restoring = new Set<string>();
   /** {@link Patch}: the held fields a restore wrote last, by row and field. */
@@ -1014,13 +1024,26 @@ export class Capture implements HostedWriter {
     return row === null ? null : ((await this.#projected(table, [row], false))[0] ?? null);
   }
 
-  /** A row a query reached. */
-  async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
-    return row === null ? null : ((await this.projectRows(table, [row]))[0] ?? null);
+  /** A row a query reached; `met`, the index and filter fields of the range that met it. */
+  async project(
+    table: string,
+    row: GenericDocument | null,
+    met: readonly string[] = [],
+  ): Promise<GenericDocument | null> {
+    return row === null ? null : ((await this.projectRows(table, [row], met))[0] ?? null);
   }
 
-  async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
-    return await this.#projected(table, values, true);
+  async projectRows(
+    table: string,
+    values: GenericDocument[],
+    met: readonly string[] = [],
+  ): Promise<GenericDocument[]> {
+    return await this.#projected(table, values, true, met);
+  }
+
+  /** The fields of `table`'s `index`, its key's order. */
+  indexed(table: string, index: string): readonly string[] {
+    return this.installation.indexes.get(table)?.get(index) ?? [];
   }
 
   /** `queried`: whether a query read `values` in the transaction ({@link Snapshot}). */
@@ -1028,7 +1051,9 @@ export class Capture implements HostedWriter {
     table: string,
     values: GenericDocument[],
     queried: boolean,
+    met: readonly string[] = [],
   ): Promise<GenericDocument[]> {
+    const roomed = this.installation.audiences[table] !== undefined;
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return queried ? values : values.map((value) => Value.clone(value));
@@ -1066,7 +1091,8 @@ export class Capture implements HostedWriter {
           this.#snapshot.delete(key);
         }
         this.#read.add(key);
-        out.push(Capture.#unversioned(declared, Value.clone(row)));
+        const handed = Capture.#unversioned(declared, Value.clone(row));
+        out.push(roomed ? this.#watched(table, rowId, handed, met) : handed);
         continue;
       }
       const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
@@ -1080,7 +1106,8 @@ export class Capture implements HostedWriter {
       if (versions !== undefined) captured.embedded = versions;
       this.#members.set(rowId, captured);
       // A handler may change what it reads in place: what it was handed is its own.
-      out.push(this.#tracked(rowId, declared, Value.clone(row)));
+      const tracked = this.#tracked(rowId, declared, Value.clone(row));
+      out.push(roomed ? this.#watched(table, rowId, tracked, met) : tracked);
     }
     return out;
   }
@@ -1118,6 +1145,55 @@ export class Capture implements HostedWriter {
   /** {@link SupersededLaw}: the rows a mutation's handler read, by row. */
   get seen(): ReadonlySet<string> {
     return this.#read;
+  }
+
+  /** {@link SupersededLaw}, {@link Projected}: each top field of a room row the run read,
+   * `table\0rowId\0field`. */
+  get fields(): ReadonlySet<string> {
+    return this.#fields;
+  }
+
+  /** {@link Projected}: whether the run accessed room row `id` before its answer was sealed. */
+  accessed(table: string, id: string): boolean {
+    return this.#accessed.has(memberKey(table, id));
+  }
+
+  /**
+   * {@link SupersededLaw}, {@link Projected}: a room row as its handler reads it, each top field an
+   * accessor counting its read, `met` counted read at once; a system field's read counts the row
+   * accessed and reads no cell.
+   */
+  #watched(
+    table: string,
+    rowId: string,
+    row: GenericDocument,
+    met: readonly string[],
+  ): GenericDocument {
+    for (const field of met) this.#field(table, rowId, root(field));
+    for (const top of Object.keys(row)) {
+      const descriptor = Object.getOwnPropertyDescriptor(row, top);
+      if (descriptor === undefined) continue;
+      let held: unknown = descriptor.value;
+      Object.defineProperty(row, top, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          this.#field(table, rowId, top);
+          return descriptor.get === undefined ? held : descriptor.get.call(row);
+        },
+        set: (value: GenericDocument[string]) => {
+          if (descriptor.set === undefined) held = value;
+          else descriptor.set.call(row, value);
+        },
+      });
+    }
+    return row;
+  }
+
+  #field(table: string, rowId: string, top: string): void {
+    if (this.#sealed) return;
+    this.#accessed.add(memberKey(table, rowId));
+    if (!top.startsWith("_")) this.#fields.add(`${memberKey(table, rowId)}\u0000${top}`);
   }
 
   #cell(table: string, id: string, fields: readonly string[]): void {
@@ -1162,6 +1238,7 @@ export class Capture implements HostedWriter {
   /** {@link Accessors}, {@link Capability} */
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
+    this.reads?.seal();
     if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];
     for (const [key, row] of this.#members) {

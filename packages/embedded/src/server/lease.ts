@@ -3,6 +3,7 @@ import { Domain, Keyed } from "../lib/domain";
 import { hashValue } from "../lib/hash";
 import { Writer } from "../lib/writer";
 import type { Read } from "./reads";
+import { Stream } from "./stream";
 import type { QueryRow } from "./query";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -25,7 +26,7 @@ const PKCS8 = Uint8Array.of(
   0x04,
   0x20,
 );
-const VERSION = 1;
+const VERSION = 2;
 const ED25519 = { name: "Ed25519" } as const;
 
 /** A row a lease names: read outside every stream by version, or returned whole with the fields
@@ -43,27 +44,41 @@ interface Leased {
  *
  * ```text
  * lease   = body signature:64
- * body    = version:u8=1 key:32 snapshot:u64 query:str args:32
+ * body    = version:u8=2 key:32 units:32 query:str args:32
  *           count × read     (table:str id:str version:8)
- *           count × stream   (table:str lo:bytes hi:bytes order:u8 untouched:u8)
+ *           count × stream   (table:str index:str lo:bytes hi:bytes order:u8 untouched:u8
+ *                             count × filter:str)
  *           count × returned (table:str id:str count × field:str)
  * ```
  *
  * `key` is the deployment's lease key, Ed25519 from the seed `HMAC(sync/room-lease, capability
- * key)`, which signs `body` and nothing else. `args` is `sha256` under `sync/room-source` of the
- * query's name and its arguments' encoding, a read's `version` the first eight bytes of its value's
- * digest under the same domain. A read is a row the handler read and did not return; a stream is a
- * paginated range read, `untouched` never set until the handler's reads of a stream's array are
- * tracked; a returned row lists the top fields its handler read.
+ * key)`, which signs `body` and nothing else. `units` is `sha256` under `sync/room-source` of the
+ * answer's room part (`Answer.rooms`): the marks and sources it carries are the answer's room
+ * state, which a snapshot time would stand for only by making the answer observe time, so
+ * Convex's query cache keeps it no longer than a timed one's. `args` is `sha256` under
+ * `sync/room-source` of the query's name and its arguments' encoding, a read's `version` the first
+ * eight bytes of its value's digest under the same domain. A read is a row the handler read and
+ * did not return; a stream is a paginated range read, its index (empty for a nested query's,
+ * whose index this run did not see) and each filter as convex-js serializes it, in JSON, untouched
+ * where the handler made no `get` and no `ownKeys` on its page before returning; a returned row
+ * lists the top fields its handler read, every one of a row no room table holds.
  */
 export class Lease {
   constructor(
     readonly query: string,
     readonly args: unknown,
-    readonly snapshot: bigint,
-    readonly reads: readonly Read[],
+    readonly units: Uint8Array,
+    readonly streams: readonly (Stream | Read)[],
     readonly rows: readonly QueryRow[],
+    /** The top fields the run read of each room row, `table\0rowId\0field`, and whether a
+     * table is a room table, whose reads alone are counted. */
+    readonly read: { fields: ReadonlySet<string>; roomed: (table: string) => boolean },
   ) {}
+
+  /** `units` of an answer's room part. */
+  static units(this: void, rooms: Uint8Array): Uint8Array {
+    return new Hasher(Domain.ROOM_SOURCE).text("units").bytes(rooms).finish();
+  }
 
   /** The lease's body: what the deployment signs. */
   body(key: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -76,15 +91,20 @@ export class Lease {
         continue;
       }
       const lazy = new Set(row.lazy ?? []);
+      const prefix = `${row.table}\u0000${row.rowId}\u0000`;
       const fields = Object.keys(row.fields)
-        .filter((field) => !lazy.has(field))
+        .filter((field) =>
+          this.read.roomed(row.table)
+            ? this.read.fields.has(`${prefix}${field}`)
+            : !lazy.has(field),
+        )
         .sort();
       returned.push({ table: row.table, rowId: row.rowId, fields });
     }
     return Writer.encode((out) => {
       out.byte(VERSION);
       out.raw(key);
-      out.bigint(this.snapshot);
+      out.raw(this.units);
       out.str(this.query);
       out.raw(
         new Hasher(Domain.ROOM_SOURCE)
@@ -98,13 +118,18 @@ export class Lease {
         out.str(rowId);
         out.raw(version);
       }
-      out.count(this.reads.length);
-      for (const { table, lo, hi, page } of this.reads) {
+      out.count(this.streams.length);
+      for (const each of this.streams) {
+        const stream = each instanceof Stream ? each : undefined;
+        const { table, lo, hi, page } = each instanceof Stream ? each.read : each;
         out.str(table);
+        out.str(stream?.index ?? "");
         out.bytes(new Uint8Array(lo));
         out.bytes(new Uint8Array(hi));
         out.byte(page.order === "asc" ? 0 : 1);
-        out.byte(0);
+        out.byte(stream?.untouched === true ? 1 : 0);
+        out.count(stream?.filters.length ?? 0);
+        for (const filter of stream?.filters ?? []) out.str(JSON.stringify(filter));
       }
       out.count(returned.length);
       for (const { table, rowId, fields } of returned) {

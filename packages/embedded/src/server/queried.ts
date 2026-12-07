@@ -155,7 +155,9 @@ export class Queried {
    * {@link Projected}, {@link Ranked}: every answer returning a room's rows, a row of a table with
    * an audience, sealed or keyless, carries the lease of what its run read, signed, and each such
    * row's fold units, whether or not its part moved, so a moved mark always reaches the device; one
-   * component read for them all. An answer of no room row carries neither and costs nothing more.
+   * component read for them all. The lease names the units it carries in place of a snapshot time,
+   * so the answer observes no time. An answer of no room row carries neither and costs nothing
+   * more.
    */
   static async #leased(
     this: void,
@@ -172,14 +174,19 @@ export class Queried {
     const units = await ctx.runQuery(installation.component.rooms.units, {
       rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
     });
+    const rooms = Answer.rooms(units);
     const lease = await new Lease(
       query,
       args,
-      ctx.meta.getSnapshotTs(),
-      capture.reads?.list() ?? [],
+      Lease.units(rooms),
+      capture.reads?.streams() ?? [],
       rows,
+      {
+        fields: capture.fields,
+        roomed: (table) => installation.audiences[table] !== undefined,
+      },
     ).sign(caps);
-    return { ...answered, lease, rooms: Answer.rooms(units).buffer };
+    return { ...answered, lease, rooms: rooms.buffer };
   }
 }
 

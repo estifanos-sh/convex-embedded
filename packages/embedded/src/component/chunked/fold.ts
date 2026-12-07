@@ -165,6 +165,9 @@ export class Folding {
   #born = false;
   /** The push's own rows folded ({@link Holding}). */
   #held = false;
+  /** Each record this fold took in, applied or refused, in its order
+   * (docs/spec/sync/peers.yaml, Ranked). */
+  readonly #taken: { writer: string; counter: number }[] = [];
   /** The digest of the value the last fold was handed, as its row holds it. */
   #handed: string | undefined;
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
@@ -172,6 +175,12 @@ export class Folding {
   readonly #named = new Map<string, number | undefined>();
 
   constructor(private readonly store: Store) {}
+
+  /** Each record this fold took in, applied or refused, in its order: what its unit's marks and
+   * its cell's source name (docs/spec/sync/peers.yaml, Ranked). */
+  get taken(): readonly { writer: string; counter: number }[] {
+    return this.#taken;
+  }
 
   /** Whether the fold applied the rows of the push it runs in, which the push then never logs. */
   get held(): boolean {
@@ -400,6 +409,7 @@ export class Folding {
           break;
         applied += 1;
         last = record.counter;
+        this.#taken.push({ writer: row.writer, counter: record.counter });
         changed = true;
         if (record.retracted === true) continue;
         const ops = Records.folded(record);
@@ -503,6 +513,7 @@ export class Folding {
     const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
     for (const record of records) {
+      this.#taken.push({ writer: row.writer, counter: record.counter });
       if (record.retracted === true) continue;
       const ops = Records.folded(record);
       await field.need(ops, own);

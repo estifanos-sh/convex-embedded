@@ -1,13 +1,15 @@
 import { Hex } from "../lib/digest";
-import type { Infer } from "convex/values";
+import type { Infer, JSONValue } from "convex/values";
 import type { GenericDocument } from "convex/server";
 import { hostedError } from "../lib/error";
 
 import type { readValidator } from "../component/pages";
+import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
 import { fieldValue } from "../schema/field";
 import { IndexKey } from "./key";
 import type { Range } from "./range";
+import { Stream } from "./stream";
 
 export type Read = Infer<ReturnType<typeof readValidator>>;
 
@@ -28,6 +30,8 @@ const TOP = Uint8Array.of(0xff).buffer;
  */
 export class Reads {
   readonly #reads = new Map<string, Read>();
+  /** The paginated reads this run made itself, by the key of its read, as its lease names them. */
+  readonly #streams = new Map<string, Stream>();
 
   constructor(private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>) {}
 
@@ -39,8 +43,15 @@ export class Reads {
     return IndexKey.fields(declared).slice(range.equal.length);
   }
 
-  /** The part of a range read of `index` bounded by `range` a paginated read covered. */
-  range(table: string, index: string, range: Range, paged: Paged): void {
+  /** The part of a range read of `index` bounded by `range` a paginated read covered, and the
+   * stream a lease names it by, `filters` as convex-js serializes them. */
+  range(
+    table: string,
+    index: string,
+    range: Range,
+    paged: Paged,
+    filters: readonly JSONValue[] = [],
+  ): Stream {
     const declared = this.indexes.get(table)?.get(index);
     if (declared === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
@@ -64,7 +75,21 @@ export class Reads {
     const far = done || paged.filtered ? undefined : edge;
     const read =
       paged.order === "asc" ? { table, lo, hi: far ?? hi } : { table, lo: far ?? lo, hi };
-    this.#add({ ...read, page: { order: paged.order, edge, rows: paged.rows.length } });
+    const added = { ...read, page: { order: paged.order, edge, rows: paged.rows.length } };
+    const at = this.#add(added);
+    const stream = this.#streams.get(at) ?? new Stream(added, index, filters);
+    this.#streams.set(at, stream);
+    return stream;
+  }
+
+  /** {@link Projected}: each read as its lease names it, a stream where this run made it. */
+  streams(): (Stream | Read)[] {
+    return [...this.#reads].map(([key, read]) => this.#streams.get(key) ?? read);
+  }
+
+  /** The answer is sealed: no stream is touched by what reads it from now on. */
+  seal(): void {
+    for (const stream of this.#streams.values()) stream.seal();
   }
 
   add(reads: readonly Read[]): void {
@@ -75,10 +100,11 @@ export class Reads {
     return [...this.#reads.values()];
   }
 
-  #add(read: Read): void {
+  #add(read: Read): string {
     const { encode } = Hex;
     const key = `${read.table}:${encode(read.lo)}:${encode(read.hi)}`;
     if (!this.#reads.has(key)) this.#reads.set(key, read);
+    return key;
   }
 }
 

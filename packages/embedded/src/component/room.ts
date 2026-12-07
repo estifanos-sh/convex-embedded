@@ -8,6 +8,7 @@ import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
 import { Header } from "../sequence/room/header";
 import { Marks } from "../sequence/room/marks";
+import { type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { Replicas } from "./sequenced/replicas";
 import type { MutationCtx, QueryCtx } from "./server";
@@ -66,7 +67,9 @@ export const roomPushValidator = () =>
     claims: v.optional(v.array(roomClaimValidator())),
     units: v.optional(v.array(roomUnitValidator())),
     sealed: v.optional(v.array(sealedHandleValidator())),
-    /** The rows the run read, `table\0rowId`, which a claim's cells must not be among. */
+    /** The cells the run read, `table\0rowId\0field`: every top field it accessed, each index
+     * and filter field of the rows its ranges met, every field of a row it used whole, which a
+     * claim's cells must not be among. */
     read: v.optional(v.array(v.string())),
     /** Every write the run made is a plain field of an existing row: no insert, delete, schedule,
      * upload, file or collaborative op. */
@@ -81,6 +84,14 @@ interface Verified {
   readonly digest: string;
   readonly reference: Reference;
   readonly bytes: ArrayBuffer;
+}
+
+/** A record a render took in: its writer and counter where a device's record carries it, and its
+ * room frame's reference where one made it. */
+export interface Rendered {
+  readonly writer?: string;
+  readonly counter?: number;
+  readonly reference?: Reference;
 }
 
 /** A fold unit as the answer carries it with its row's cells. */
@@ -135,7 +146,7 @@ export class Room {
   /**
    * {@link SupersededLaw}: each claim of the applied record `by` that stands, one `superseded` row a
    * cell: the claimed header verifies under its writer's directory key, its record is above its
-   * writer's `readyThrough`, and the claimant wrote the cell and read none of the claimed rows.
+   * writer's `readyThrough`, and the claimant wrote the cell and read none of the claimed cells.
    */
   async claim(
     by: { writer: string; counter: number },
@@ -145,14 +156,20 @@ export class Room {
   ): Promise<number> {
     let standing = 0;
     for (const { writer, counter, frame, cells } of claims) {
-      if (cells.some(({ table, rowId }) => read.has(`${table}\u0000${rowId}`))) continue;
+      if (cells.some((cell) => read.has(Room.cell(cell)))) continue;
       const verified = await this.#verify(writer, frame);
       if (verified === undefined) continue;
       const admission = await Replicas.row(this.ctx.db, writer);
       if (admission !== null && counter <= admission.readyThrough) continue;
       for (const cell of cells) {
         if (!wrote.has(Room.cell(cell))) continue;
-        await this.ctx.db.insert("superseded", { digest: verified.digest, ...cell, ...by });
+        await this.ctx.db.insert("superseded", {
+          digest: verified.digest,
+          ...cell,
+          ...by,
+          claimed: writer,
+          at: counter,
+        });
         standing += 1;
       }
     }
@@ -194,6 +211,22 @@ export class Room {
   }
 
   /**
+   * {@link SupersededLaw}: the claims of `writer`'s record `counter` go at its verdict, a refusal
+   * whose run rolled back its admission with it; the claims of each of its records at once at its
+   * replica's retirement, `counter` none, for no push of it follows.
+   */
+  async release(writer: string, counter?: number): Promise<number> {
+    const rows = await this.ctx.db
+      .query("superseded")
+      .withIndex("by_claimed", (q) =>
+        counter === undefined ? q.eq("claimed", writer) : q.eq("claimed", writer).eq("at", counter),
+      )
+      .collect();
+    for (const { _id } of rows) await this.ctx.db.delete("superseded", _id);
+    return rows.length;
+  }
+
+  /**
    * {@link Audience}: refuses a record whose sealed write carries an envelope sealed to a keyring
    * other than the one its row's audience, as its run leaves it, roots now, `EMBEDDED_REJECTED`
    * `moved`. The envelope names its keyring only by its sender handle, so the keyring is the one
@@ -223,25 +256,73 @@ export class Room {
   }
 
   /**
-   * {@link Ranked}: the render of `unit` took in the record `reference` names: its author's mark
-   * moves one past its turn, and each of `cells` names it as its source. One document a unit, which
+   * {@link Ranked}: the room references of `taken`, records a render took in in its order, each
+   * beside its writer and counter; one range a writer, a record no room frame made named by its
+   * writer and counter alone.
+   */
+  async references(taken: readonly { writer: string; counter: number }[]): Promise<Rendered[]> {
+    const spans = new Map<string, { low: number; high: number }>();
+    for (const { writer, counter } of taken) {
+      const span = spans.get(writer);
+      spans.set(writer, {
+        low: Math.min(span?.low ?? counter, counter),
+        high: Math.max(span?.high ?? counter, counter),
+      });
+    }
+    const held = new Map<string, Reference>();
+    for (const [writer, { low, high }] of spans)
+      for (const { counter, reference } of await this.ctx.db
+        .query("roomRecords")
+        .withIndex("by_record", (q) =>
+          q.eq("writer", writer).gte("counter", low).lte("counter", high),
+        )
+        .collect())
+        held.set(`${writer}:${counter}`, Reference.decode(new Reader(new Uint8Array(reference))));
+    return taken.map(({ writer, counter }) => {
+      const reference = held.get(`${writer}:${counter}`);
+      return { writer, counter, ...(reference === undefined ? {} : { reference }) };
+    });
+  }
+
+  /**
+   * {@link Ranked}: a held or collaborative field's fold took in `taken`: its unit, the field,
+   * takes their marks and its cell its last record's source.
+   */
+  async folded(
+    { table, rowId, name }: { table: string; rowId: string; name: string },
+    taken: readonly { writer: string; counter: number }[],
+  ): Promise<void> {
+    if (taken.length > 0)
+      await this.render({ table, rowId, unit: name }, await this.references(taken), [name]);
+  }
+
+  /**
+   * {@link Ranked}: the render of `unit` took in `records`, in its order: each room author's mark
+   * moves one past its turn, and each of `cells` names as its source the last record's reference,
+   * or, where no room frame made that record, its synthesized source. One document a unit, which
    * only the transaction that writes the unit's row writes.
    */
-  async take(
+  async render(
     { table, rowId, unit }: Pick<RoomUnit, "table" | "rowId" | "unit">,
-    reference: Reference,
+    records: readonly Rendered[],
     cells: readonly string[],
   ): Promise<void> {
+    const last = records.at(-1);
+    if (last === undefined) return;
     const held = await this.ctx.db
       .query("roomUnits")
       .withIndex("by_unit", (q) => q.eq("table", table).eq("rowId", rowId).eq("unit", unit))
       .unique();
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
-    marks.take(reference.author, reference.turn);
+    for (const { reference } of records)
+      if (reference !== undefined) marks.take(reference.author, reference.turn);
     const sources = held === null ? [] : Room.#sources(held.sources);
     const named = new Map((held?.cells ?? []).map(({ cell, source }) => [cell, sources[source]]));
-    const bytes = Writer.encode((out) => reference.encode(out), REFERENCE);
+    const source =
+      last.reference ??
+      Room.#synthesized({ table, rowId, unit }, last, held, sources, named, cells, records);
+    const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
     const at = new Map<string, number>();
@@ -271,6 +352,60 @@ export class Room {
     };
     if (held === null) await this.ctx.db.insert("roomUnits", row);
     else await this.ctx.db.replace("roomUnits", held._id, row);
+  }
+
+  /**
+   * {@link Ranked}: the source of a write no room frame made: the reserved room author 0, the
+   * committing record's counter as its turn (0 for the deployment's own mutation, which no device
+   * record carries), its digest under `sync/room-source` over that record's writer and counter, or,
+   * for the deployment's own, over the unit and the sources and marks it held before, so each is
+   * apart from every other and from every frame's; the greatest era the unit's sources and this
+   * render's references name, which no later frame of the room stands below; and one depth above
+   * the deepest source of that era it replaced, 1 where it replaced none.
+   */
+  static #synthesized(
+    this: void,
+    { table, rowId, unit }: Pick<RoomUnit, "table" | "rowId" | "unit">,
+    by: Rendered,
+    held: { marks: ArrayBuffer; sources: ArrayBuffer } | null,
+    sources: readonly Uint8Array[],
+    named: ReadonlyMap<string, Uint8Array | undefined>,
+    cells: readonly string[],
+    records: readonly Rendered[],
+  ): Reference {
+    const decoded = sources.map((bytes) => Reference.decode(new Reader(bytes)));
+    let era: Era = { successions: 0, removals: 0 };
+    for (const { era: seen } of [
+      ...decoded,
+      ...records.flatMap(({ reference }) => (reference === undefined ? [] : [reference])),
+    ])
+      if (Rank.eras(seen, era) > 0) era = seen;
+    let depth = 0n;
+    for (const cell of cells) {
+      const replaced = named.get(cell);
+      if (replaced === undefined) continue;
+      const reference = Reference.decode(new Reader(replaced));
+      if (Rank.eras(reference.era, era) === 0 && reference.depth > depth) depth = reference.depth;
+    }
+    const digest = new Hasher(Domain.ROOM_SOURCE);
+    if (by.writer !== undefined && by.counter !== undefined)
+      digest
+        .fixed(Hex.decode(by.writer) ?? new Uint8Array(16))
+        .fixed(Writer.encode((out) => out.u64(BigInt(by.counter ?? 0)), 8));
+    else
+      digest
+        .text(table)
+        .text(rowId)
+        .text(unit)
+        .bytes(new Uint8Array(held?.marks ?? new ArrayBuffer(0)))
+        .bytes(new Uint8Array(held?.sources ?? new ArrayBuffer(0)));
+    return new Reference(
+      { account: 0, device: 0 },
+      Math.min(by.counter ?? 0, 0xffffffff),
+      digest.finish(),
+      era,
+      depth + 1n,
+    );
   }
 
   /** {@link Ranked}: the fold units of `rows`, each with its marks and its cells' sources. */

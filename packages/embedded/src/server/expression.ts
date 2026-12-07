@@ -59,6 +59,33 @@ export class Expression {
   passes(doc: GenericDocument): boolean {
     return boolean(evaluate(this.node, doc));
   }
+
+  /** The top-level fields the expression reads, each once. */
+  get fields(): string[] {
+    const out = new Set<string>();
+    const stack = [this.node];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop())
+      switch (node.kind) {
+        case "field":
+          if (node.path[0] !== undefined) out.add(node.path[0]);
+          break;
+        case "compare":
+        case "arithmetic":
+          stack.push(node.left, node.right);
+          break;
+        case "neg":
+        case "not":
+          stack.push(node.inner);
+          break;
+        case "and":
+        case "or":
+          stack.push(...node.terms);
+          break;
+        case "literal":
+          break;
+      }
+    return [...out];
+  }
 }
 
 function malformed(): never {
