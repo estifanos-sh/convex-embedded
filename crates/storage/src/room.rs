@@ -4,7 +4,9 @@
 //! landed floor; the signed facts that decide a frame (its author's `rejected`, a proof's cut, an
 //! account's `Remove`); the audience log's chain as far as this end verified it; and its own chain,
 //! whose frames go only behind the fence of their send burst
-//! (docs/spec/storage/durability.md, Marker).
+//! (docs/spec/storage/durability.md, Marker). A frame every unit it writes decided keeps only its
+//! signed header, while it is its author's last or an undecided frame held names it, then nothing
+//! (Forked), so what a room holds grows with its undecided frames and never with its history.
 //! The order itself is `sequence::room`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +20,24 @@ use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 pub enum Effect {
     Reset,
     Sum(i64),
+}
+
+/// docs/spec/sync/peers.yaml, Forked: what [`Room::prune`] left of a decided frame: its signed
+/// header alone, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pruned {
+    Header,
+    Gone,
+}
+
+/// The stream's word on a frame [`Room::prune`] found decided: free to prune, kept whole (its
+/// moves decide its rows' epochs: Departed), or owed its record's answer, which a verdict may yet
+/// go round for (Released), and pruned once [`Room::answered`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Free,
+    Keep,
+    Owe,
 }
 
 /// What a cell renders over its landed content: its standing reset, by its author, turn and op
@@ -175,6 +195,7 @@ impl Held {
 #[derive(Default)]
 struct Cell {
     floor: Option<Rank>,
+    source: Option<[u8; 32]>,
     resets: BTreeSet<Rank>,
     live: BTreeSet<Rank>,
     sums: BTreeMap<Rank, i64>,
@@ -291,7 +312,12 @@ pub struct Room {
     removed: BTreeSet<u32>,
     cuts: BTreeMap<Author, u32>,
     tops: BTreeMap<Era, Tops>,
-    sources: BTreeSet<[u8; 32]>,
+    /// Each cell's landed source, by digest, and how many cells it is the source of.
+    sources: BTreeMap<[u8; 32], u32>,
+    /// The frames whose decision, place in their chain or namers moved since the last prune.
+    unsettled: BTreeSet<(Author, u32)>,
+    /// Decided own frames whose record's answer has not come ([`Hold::Owe`]).
+    owed: BTreeSet<(Author, u32)>,
     /// One past the last own turn a fence holds.
     fenced: u32,
     /// The cells whose render may have moved since [`Room::changed`] last took them.
@@ -320,7 +346,9 @@ impl Room {
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
             tops: BTreeMap::new(),
-            sources: BTreeSet::new(),
+            sources: BTreeMap::new(),
+            unsettled: BTreeSet::new(),
+            owed: BTreeSet::new(),
             fenced: 0,
             moved: BTreeSet::new(),
         }
@@ -593,6 +621,7 @@ impl Room {
 
     /// The body of a frame held as its header alone arrived: placed now, or as its anchor lands.
     fn body(&mut self, key: (Author, u32), writes: &[Write]) -> Taken {
+        self.unsettled.insert(key);
         let cut = self.cut(key.0, key.1);
         let waits = self.frames.get(&key).is_some_and(|held| {
             self.waiting.contains(&(
@@ -625,6 +654,10 @@ impl Room {
             self.naming.entry(reference.digest).or_default().push(key);
         }
         self.digests.insert(header.digest, key);
+        self.unsettled.insert(key);
+        if let Some((before, _)) = self.frames.range((header.author, 0)..key).next_back() {
+            self.unsettled.insert(*before);
+        }
         if header.author.account == self.me.account {
             self.principals
                 .entry((header.writer, header.counter))
@@ -667,6 +700,7 @@ impl Room {
         let Some(held) = self.frames.get(&key).filter(|held| held.bodied) else {
             return;
         };
+        self.unsettled.insert(key);
         self.tops
             .entry(held.header.era)
             .or_default()
@@ -726,6 +760,7 @@ impl Room {
         let Some((rank, effect)) = held.authored.remove(&key) else {
             return false;
         };
+        self.unsettled.insert((key.0, key.1));
         if let Some(count) = self.shown.get_mut(&(key.0, key.1)) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -980,13 +1015,135 @@ impl Room {
         }
     }
 
+    /// Lets `key`'s frame go: its writes out of every cell, its indexes and every fact kept of it.
     fn forget(&mut self, key: (Author, u32)) {
-        if let Some(held) = self.frames.remove(&key) {
+        if self.shown.contains_key(&key) {
+            self.unplace(key);
+        }
+        let Some(held) = self.frames.remove(&key) else {
+            return;
+        };
+        if self.digests.get(&held.header.digest) == Some(&key) {
             self.digests.remove(&held.header.digest);
-            let principal = (held.header.writer, held.header.counter);
-            if self.principals.get(&principal) == Some(&key) {
-                self.principals.remove(&principal);
+        }
+        let principal = (held.header.writer, held.header.counter);
+        if self.principals.get(&principal) == Some(&key) {
+            self.principals.remove(&principal);
+        }
+        for reference in &held.header.references {
+            if let Some(namers) = self.naming.get_mut(&reference.digest) {
+                namers.retain(|namer| *namer != key);
+                if namers.is_empty() {
+                    self.naming.remove(&reference.digest);
+                }
             }
+        }
+        self.waiting.remove(&(
+            held.header.era.successions,
+            held.header.anchor,
+            key.0,
+            key.1,
+        ));
+        self.rejected.remove(&key);
+        self.under.remove(&key);
+        self.owed.remove(&key);
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: whether every write of `held`, `key`'s frame, is decided
+    /// at its unit by that unit's landed marks: no answer this end lands can place it again.
+    fn settled(&self, key: (Author, u32), held: &Held) -> bool {
+        held.writes.iter().all(|write| {
+            self.units
+                .get(&write.unit)
+                .is_some_and(|marks| marks.decides(key.0, key.1))
+        })
+    }
+
+    /// Whether `key` is its author's last frame held, which the author's next names as `prev` and
+    /// which a `hello` vector names.
+    fn last(&self, key: (Author, u32)) -> bool {
+        self.frames
+            .range((Excluded(key), Included((key.0, u32::MAX))))
+            .next()
+            .is_none()
+    }
+
+    /// Whether an undecided frame this end holds with its body names `digest`.
+    fn named(&self, digest: &[u8; 32]) -> bool {
+        self.naming.get(digest).is_some_and(|namers| {
+            namers.iter().any(|namer| {
+                self.frames.get(namer).is_some_and(|held| {
+                    held.bodied
+                        && !self.removed.contains(&namer.0.account)
+                        && !self.cut(namer.0, namer.1)
+                        && !self.settled(*namer, held)
+                })
+            })
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: the frames whose decision moved since the last prune,
+    /// each judged once. A removed account's frame goes whole. A frame with its body that every
+    /// unit it writes decided, and a signed header held without its body, keep their header while
+    /// it is its author's last or an undecided frame held names it, and are let go otherwise;
+    /// `judge` keeps a frame whole or owes it its record's answer. A convicted author's chain is
+    /// kept as its conviction left it. Answers each frame pruned and what it left, in order.
+    pub fn prune(&mut self, judge: &mut dyn FnMut(&Header) -> Hold) -> Vec<(Author, u32, Pruned)> {
+        let mut pruned = Vec::new();
+        while let Some(key) = self.unsettled.pop_first() {
+            let Some(held) = self.frames.get(&key) else {
+                continue;
+            };
+            if self.cuts.contains_key(&key.0) {
+                continue;
+            }
+            let removed = self.removed.contains(&key.0.account);
+            if !removed && held.bodied && !self.settled(key, held) {
+                continue;
+            }
+            match judge(&held.header) {
+                Hold::Free => {}
+                Hold::Keep => continue,
+                Hold::Owe => {
+                    self.owed.insert(key);
+                    continue;
+                }
+            }
+            let named: Vec<[u8; 32]> = held
+                .header
+                .references
+                .iter()
+                .map(|reference| reference.digest)
+                .collect();
+            if !removed && (self.last(key) || self.named(&held.header.digest)) {
+                if !held.bodied {
+                    continue;
+                }
+                if let Some(held) = self.frames.get_mut(&key) {
+                    held.bodied = false;
+                    held.writes = Vec::new();
+                }
+                pruned.push((key.0, key.1, Pruned::Header));
+            } else {
+                self.forget(key);
+                pruned.push((key.0, key.1, Pruned::Gone));
+            }
+            for digest in named {
+                if let Some(named) = self.digests.get(&digest) {
+                    self.unsettled.insert(*named);
+                }
+            }
+        }
+        pruned
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the answer of this end's own record `(writer,
+    /// counter)` came: its frame, decided and owed it, is judged at the next prune.
+    pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
+        if let Some(key) = self.principals.get(&(*writer, counter))
+            && self.owed.remove(key)
+        {
+            self.unsettled.insert(*key);
         }
     }
 
@@ -1008,14 +1165,28 @@ impl Room {
     pub fn land(&mut self, unit: u32, cells: &[(u32, Option<(Reference, u32)>)], marks: Marks) {
         for (cell, source) in cells {
             let floor = source.map(|(reference, op)| reference.rank(op));
-            if let Some((reference, _)) = source
-                && self.sources.insert(reference.digest)
-                && !self.cut(reference.author, reference.turn)
-            {
-                self.tops
-                    .entry(reference.era)
-                    .or_default()
-                    .offer(*reference);
+            let digest = source.map(|(reference, _)| reference.digest);
+            let held = self.cells.entry(*cell).or_default();
+            let before = std::mem::replace(&mut held.source, digest);
+            if before != digest {
+                if let Some(before) = before
+                    && let Some(count) = self.sources.get_mut(&before)
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.sources.remove(&before);
+                    }
+                }
+                if let Some((reference, _)) = source {
+                    let count = self.sources.entry(reference.digest).or_default();
+                    *count = count.saturating_add(1);
+                    if *count == 1 && !self.cut(reference.author, reference.turn) {
+                        self.tops
+                            .entry(reference.era)
+                            .or_default()
+                            .offer(*reference);
+                    }
+                }
             }
             self.floor(*cell, floor);
         }
@@ -1041,11 +1212,30 @@ impl Room {
         self.units.insert(unit, marks);
     }
 
+    /// Whether landing `cells` and `marks` at `unit`, as [`Self::land`] takes them, repeats the
+    /// unit's last landing: the same marks, and each cell the same source standing at the same op.
+    #[must_use]
+    pub fn repeats(
+        &self,
+        unit: u32,
+        cells: &[(u32, Option<(Reference, u32)>)],
+        marks: &Marks,
+    ) -> bool {
+        self.units.get(&unit) == Some(marks)
+            && cells.iter().all(|(cell, source)| {
+                self.cells.get(cell).is_some_and(|held| {
+                    held.source == source.map(|(reference, _)| reference.digest)
+                        && held.floor == source.map(|(reference, op)| reference.rank(op))
+                })
+            })
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the author's `rejected` verdict of its record at
     /// `turn`, which takes its writes back.
     pub fn reject(&mut self, author: Author, turn: u32) {
         if self.rejected.insert((author, turn)) {
             self.unplace((author, turn));
+            self.unsettled.insert((author, turn));
         }
     }
 
@@ -1070,6 +1260,7 @@ impl Room {
             .collect();
         for key in keys {
             self.unplace(key);
+            self.unsettled.insert(key);
         }
     }
 
@@ -1264,7 +1455,7 @@ impl Room {
             })
             .max_by_key(|(_, reference)| reference.depth)
             .map(|(carrier, reference)| {
-                if self.sources.contains(&reference.digest) {
+                if self.sources.contains_key(&reference.digest) {
                     reference.author
                 } else {
                     carrier

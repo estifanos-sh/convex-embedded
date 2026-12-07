@@ -1230,7 +1230,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
         Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
-        Table::Rooms => keys.rooms_keep(ROW, 0, &[vec![1, 2, 3]]),
+        Table::Rooms => keys.rooms_keep(ROW, &[(0, vec![1, 2, 3])], &[]),
         Table::RoomRows => keys.room_row_write(
             IDENTITY,
             (TABLE, ROW),

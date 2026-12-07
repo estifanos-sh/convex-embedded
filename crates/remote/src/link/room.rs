@@ -22,7 +22,7 @@ use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::Writes;
 use storage::push::{Image, Push};
-use storage::room::{Effect, Frame, Room, Sign, Taken, Write};
+use storage::room::{Effect, Frame, Hold, Pruned, Room, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -357,6 +357,8 @@ const TIPS: u64 = 8;
 pub const KEYS: u64 = 9;
 const UNDECIDED: u64 = 10;
 const REJECTED: u64 = 11;
+/// The tag of a unit's landing the store keeps, past every tag the wire carries.
+const LANDED: u64 = 12;
 
 /// A message as the wire carries it, its frames' writes named.
 enum Wired {
@@ -583,6 +585,159 @@ impl Wired {
         input.finish()?;
         Ok(wired)
     }
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: one fold unit's answer as the store keeps it, landed whole:
+/// its row, its name (empty for the row's plain fields), its marks, each cell's name with its
+/// source and the op index of the write that stands there, and the rows its sources inserted under
+/// their authors' minted ids (Released), so a reopen lands it again as it first landed.
+struct Landing {
+    table: String,
+    row: String,
+    unit: String,
+    marks: Marks,
+    cells: Vec<(String, Option<(Reference, u32)>)>,
+    minted: Vec<String>,
+}
+
+impl Landing {
+    /// Its stored form: its length, then [`LANDED`] and its fields.
+    fn encode(&self) -> Vec<u8> {
+        let mut body = Writer::new();
+        body.u64(LANDED);
+        body.str(&self.table);
+        body.str(&self.row);
+        body.str(&self.unit);
+        self.marks.encode(&mut body);
+        body.count(self.cells.len());
+        for (name, source) in &self.cells {
+            body.str(name);
+            body.option(source.as_ref(), &mut |out, (reference, op)| {
+                reference.encode(out);
+                out.u32(*op);
+            });
+        }
+        body.list(&self.minted, &mut |out, minted| out.str(minted));
+        let body = body.finish();
+        let mut out = Writer::with_capacity(body.len() + 10);
+        out.count(body.len());
+        out.raw(&body);
+        out.finish()
+    }
+
+    /// A stored landing's body past its tag.
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let (table, row, unit) = (input.str()?, input.str()?, input.str()?);
+        let marks = Marks::read(input)?;
+        let cells = input.list(&mut |input| {
+            Ok((
+                input.str()?,
+                input.option(&mut |input| Ok((Reference::read(input)?, input.u32()?)))?,
+            ))
+        })?;
+        let minted = input.list(&mut |input| input.str())?;
+        input.finish()?;
+        Ok(Self {
+            table,
+            row,
+            unit,
+            marks,
+            cells,
+            minted,
+        })
+    }
+}
+
+/// docs/spec/storage/durability.md, Marker: what the store keeps of a room, by place: the entries
+/// written and the places dropped since the store last took them, the next place, and where each
+/// frame's entries, each verdict, each unit's last landing and each delete held stand, so a decided
+/// frame's entries are rewritten or dropped in place and a unit keeps one landing.
+#[derive(Default)]
+struct Kept {
+    next: u64,
+    written: Vec<(u64, Vec<u8>)>,
+    dropped: Vec<u64>,
+    frames: BTreeMap<(Author, u32), Vec<u64>>,
+    verdicts: BTreeMap<(Author, u32), u64>,
+    landings: BTreeMap<(String, String, String), u64>,
+    deletes: BTreeMap<[u8; 32], u64>,
+}
+
+impl Kept {
+    fn push(&mut self, entry: Vec<u8>) -> u64 {
+        let at = self.next;
+        self.next = self.next.saturating_add(1);
+        self.written.push((at, entry));
+        at
+    }
+
+    fn frame(&mut self, key: (Author, u32), entry: Vec<u8>) {
+        let at = self.push(entry);
+        self.frames.entry(key).or_default().push(at);
+    }
+
+    fn verdict(&mut self, key: (Author, u32), entry: Vec<u8>) {
+        let at = self.push(entry);
+        if let Some(before) = self.verdicts.insert(key, at) {
+            self.dropped.push(before);
+        }
+    }
+
+    fn landing(&mut self, unit: (String, String, String), entry: Vec<u8>) {
+        let at = self.push(entry);
+        if let Some(before) = self.landings.insert(unit, at) {
+            self.dropped.push(before);
+        }
+    }
+
+    fn delete(&mut self, digest: [u8; 32], entry: Vec<u8>) {
+        let at = self.push(entry);
+        if let Some(before) = self.deletes.insert(digest, at) {
+            self.dropped.push(before);
+        }
+    }
+
+    fn undelete(&mut self, digest: &[u8; 32]) {
+        if let Some(at) = self.deletes.remove(digest) {
+            self.dropped.push(at);
+        }
+    }
+
+    /// `key`'s frame kept as its signed header alone, `entry`, at the place it was first kept.
+    fn headed(&mut self, key: (Author, u32), entry: Vec<u8>) {
+        let places = self.frames.remove(&key).unwrap_or_default();
+        let at = match places.split_first() {
+            Some((at, rest)) => {
+                self.dropped.extend_from_slice(rest);
+                self.written.push((*at, entry));
+                *at
+            }
+            None => self.push(entry),
+        };
+        self.frames.insert(key, vec![at]);
+    }
+
+    /// `key`'s frame and its verdict kept no more.
+    fn gone(&mut self, key: (Author, u32)) {
+        self.dropped
+            .extend(self.frames.remove(&key).unwrap_or_default());
+        self.dropped.extend(self.verdicts.remove(&key));
+    }
+
+    /// An entry `at` the store kept, read again: where it stands.
+    fn read(&mut self, at: u64) {
+        self.next = self.next.max(at.saturating_add(1));
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
+enum Deleted {
+    /// It failed a check: never held.
+    Refused,
+    /// Its account's delete was held already.
+    Held,
+    /// Held now, under its statement's digest.
+    New([u8; 32]),
 }
 
 /// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
@@ -824,10 +979,12 @@ pub struct Stream {
     cells: Cells,
     /// This device's leases, presented to each link as it opens.
     leases: Vec<Vec<u8>>,
-    /// docs/spec/storage/durability.md, Marker: frames taken or written since the store last kept
-    /// them, each its wire form, and the place the next takes in the store.
-    unkept: Vec<Vec<u8>>,
-    kept: u64,
+    /// docs/spec/storage/durability.md, Marker: what the store keeps of the room.
+    kept: Kept,
+    /// docs/spec/sync/peers.yaml, Released: this device's own records framed here whose answer has
+    /// not come, by `(writer, counter)`: a verdict may yet go round for them, so their frames stay
+    /// while it is owed.
+    owed: BTreeSet<([u8; 17], u64)>,
     accounts: BTreeMap<u32, Vec<Key>>,
     roots: BTreeMap<Key, u32>,
     /// The account the witness's step in flight dialed.
@@ -902,8 +1059,8 @@ impl Stream {
             keys: BTreeMap::new(),
             cells: Cells::default(),
             leases: Vec::new(),
-            unkept: Vec::new(),
-            kept: 0,
+            kept: Kept::default(),
+            owed: BTreeSet::new(),
             accounts: BTreeMap::new(),
             roots: BTreeMap::new(),
             stepping: None,
@@ -1247,25 +1404,18 @@ impl Stream {
     /// whether it was held: a delete that fails a check is never held, so no member makes an end
     /// withhold an account by its word alone.
     pub fn delete(&mut self, deletion: &Deletion) -> bool {
-        let statement =
-            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
-        let Some(account) = self.roots.get(&deletion.root).copied() else {
-            return false;
+        let statement = match self.held(deletion) {
+            Deleted::Refused => return false,
+            Deleted::Held => return true,
+            Deleted::New(statement) => statement,
         };
-        let signed = self
-            .keys
-            .get(&deletion.remover)
-            .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
-        if !signed {
-            self.counts.forged += 1;
-            return false;
-        }
-        if self.deletes.values().any(|(held, _)| *held == account) {
-            return true;
-        }
-        self.deletes.insert(statement, (account, deletion.clone()));
-        self.withheld.insert(account);
-        self.silence(account);
+        self.kept.delete(
+            statement,
+            Wired::Message(Message::Delete {
+                deletion: deletion.clone(),
+            })
+            .encode(),
+        );
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
             if self
@@ -1283,6 +1433,31 @@ impl Stream {
             });
         }
         true
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held,
+    /// withholding its account at once.
+    fn held(&mut self, deletion: &Deletion) -> Deleted {
+        let statement =
+            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
+        let Some(account) = self.roots.get(&deletion.root).copied() else {
+            return Deleted::Refused;
+        };
+        let signed = self
+            .keys
+            .get(&deletion.remover)
+            .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
+        if !signed {
+            self.counts.forged += 1;
+            return Deleted::Refused;
+        }
+        if self.deletes.values().any(|(held, _)| *held == account) {
+            return Deleted::Held;
+        }
+        self.deletes.insert(statement, (account, deletion.clone()));
+        self.withheld.insert(account);
+        self.silence(account);
+        Deleted::New(statement)
     }
 
     /// The heads queued for `account`'s links are dropped: the next acknowledgement would send them
@@ -1307,7 +1482,17 @@ impl Stream {
     pub fn removed(&mut self, account: u32) {
         self.room.remove(account);
         self.withheld.insert(account);
-        self.deletes.retain(|_, (removed, _)| *removed != account);
+        let ordered: Vec<[u8; 32]> = self
+            .deletes
+            .iter()
+            .filter(|(_, (removed, _))| *removed == account)
+            .map(|(digest, _)| *digest)
+            .collect();
+        for digest in ordered {
+            self.deletes.remove(&digest);
+            self.carriers.remove(&digest);
+            self.kept.undelete(&digest);
+        }
         self.silence(account);
     }
 
@@ -1342,8 +1527,33 @@ impl Stream {
             deletes,
             sign,
         );
+        self.owe(principal);
         self.sent(&frame, lease);
         frame
+    }
+
+    /// This device's own record `principal`, framed here, is owed its answer.
+    fn owe(&mut self, principal: Principal) {
+        if principal != Principal::default() {
+            self.owed.insert((principal.writer, principal.counter));
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: of this device's own records, those queued whose answer
+    /// has not come, as a reopen finds its queue: the frames this room kept of any other are free
+    /// to go once decided.
+    pub fn owing(&mut self, queued: &mut dyn Iterator<Item = Principal>) {
+        self.owed = queued
+            .map(|principal| (principal.writer, principal.counter))
+            .collect();
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
+    /// `principal`, applied or rejected: its frame no longer waits on a verdict.
+    pub fn answered(&mut self, principal: Principal) {
+        if self.owed.remove(&(principal.writer, principal.counter)) {
+            self.room.answered(&principal.writer, principal.counter);
+        }
     }
 
     /// This end's own frame, written: kept, and crossed to every link.
@@ -1538,7 +1748,8 @@ impl Stream {
         self.counts.headers += 1;
         let taken = self.room.take_header(header, signature);
         if matches!(taken, Taken::Headed | Taken::Convicted) {
-            self.unkept.push(
+            self.kept.frame(
+                (header.author, header.turn),
                 Wired::Frame {
                     header: header.clone(),
                     signature,
@@ -1765,7 +1976,8 @@ impl Stream {
             turn,
             signature,
         };
-        self.unkept.push(Wired::Message(message.clone()).encode());
+        self.kept
+            .verdict((author, turn), Wired::Message(message.clone()).encode());
         let links: Vec<u32> = self
             .links
             .iter()
@@ -1794,6 +2006,7 @@ impl Stream {
         let (author, turn) = (header.author, header.turn);
         let signature = sign(&statement(&header.digest));
         self.decide(None, author, turn, signature);
+        self.answered(principal);
     }
 
     /// A frame's named writes numbered here, each in the epoch it states, and the values they set
@@ -2327,8 +2540,10 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
-    /// carried, landed whole: `unit` names its plain fields (empty) or one collaborative field,
-    /// `cells` each cell's name and source, `marks` the unit's marks. A cell this end never numbered
+    /// carried, landed whole and kept with the room's frames, unless it repeats the unit's last
+    /// landing, which then moves nothing: `unit` names its plain fields (empty) or one
+    /// collaborative field, `cells` each cell's name and source, `marks` the unit's marks. A cell
+    /// this end never numbered
     /// is numbered here, so a write reaching it later ranks against its floor; a source's op index is
     /// its write's place in the frame this end holds, the first where it holds none, whose turn the
     /// marks decide. A source whose frame inserted the row under the id its author minted names the
@@ -2346,14 +2561,14 @@ impl Stream {
         let own = !unit.is_empty();
         let epoch = self.stands(table, row).1;
         let number = self.cells.unit(table, row, own.then_some(unit), epoch);
-        let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
+        let mut numbered = Vec::with_capacity(cells.len());
+        let cells: Vec<(String, Option<(Reference, u32)>)> = cells
             .iter()
             .map(|(name, source)| {
                 let (_, cell) = self.cells.cell(table, row, name, own, epoch);
-                (
-                    cell,
-                    source.map(|reference| (reference, self.room.op(&reference, cell))),
-                )
+                let source = source.map(|reference| (reference, self.room.op(&reference, cell)));
+                numbered.push((cell, source));
+                (name.clone(), source)
             })
             .collect();
         let minted: BTreeSet<String> = if own {
@@ -2362,23 +2577,61 @@ impl Stream {
             cells
                 .iter()
                 .filter_map(|(_, source)| source.as_ref())
-                .flat_map(|reference| self.inserted(reference, table))
+                .flat_map(|(reference, _)| self.inserted(reference, table))
                 .filter(|minted| minted != row)
                 .collect()
         };
+        if minted.is_empty() && self.room.repeats(number, &numbered, &marks) {
+            return;
+        }
+        let landing = Landing {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            unit: unit.to_owned(),
+            marks,
+            cells,
+            minted: minted.into_iter().collect(),
+        };
+        self.kept.landing(
+            (table.to_owned(), row.to_owned(), unit.to_owned()),
+            landing.encode(),
+        );
+        self.landed(&landing);
+    }
+
+    /// `landing` landed in the room order: its marks decide the frames they name at every unit
+    /// of its row and of the rows it minted, and its sources set its cells' floors.
+    fn landed(&mut self, landing: &Landing) {
+        let Landing {
+            table,
+            row,
+            unit,
+            marks,
+            cells,
+            minted,
+        } = landing;
+        let own = !unit.is_empty();
+        let epoch = self.stands(table, row).1;
+        let number = self
+            .cells
+            .unit(table, row, own.then_some(unit.as_str()), epoch);
+        let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
+            .iter()
+            .map(|(name, source)| (self.cells.cell(table, row, name, own, epoch).1, *source))
+            .collect();
         for minted in minted {
             let units: Vec<u32> = self
                 .cells
                 .units
-                .range((table.to_owned(), minted.clone(), None, None)..)
-                .take_while(|((at, id, _, _), _)| at == table && *id == minted)
+                .range((table.clone(), minted.clone(), None, None)..)
+                .take_while(|((at, id, _, _), _)| at == table && id == minted)
                 .map(|(_, unit)| *unit)
                 .collect();
             for unit in units {
                 self.room.land(unit, &[], marks.clone());
             }
         }
-        self.room.land(number, &landed, marks);
+        self.room.land(number, &landed, marks.clone());
     }
 
     /// The rows of `table` the frame `reference` names inserted, by the id its author minted, where
@@ -2458,6 +2711,7 @@ impl Stream {
                 (digest, sign(&digest))
             },
         );
+        self.owe(principal);
         self.sent(&frame, lease);
         frame
     }
@@ -2583,42 +2837,102 @@ impl Stream {
             signature: frame.signature,
             writes: Some(self.spoken(&frame.header, &frame.writes)),
         };
-        self.unkept.push(wired.encode());
+        self.kept
+            .frame((frame.header.author, frame.header.turn), wired.encode());
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: the frames decided since the last prune let go, each
+    /// rewritten in the store as its signed header or dropped with its verdict; a frame that moves
+    /// a row stays whole (Departed), and one of this device's own records stays until its answer.
+    fn prune(&mut self) {
+        let (motions, owed, me) = (&self.moved.motions, &self.owed, self.me);
+        let pruned = self.room.prune(&mut |header| {
+            let (author, turn) = (header.author, header.turn);
+            if motions
+                .range((author, turn, 0)..=(author, turn, u32::MAX))
+                .next()
+                .is_some()
+            {
+                Hold::Keep
+            } else if author.account == me.account
+                && owed.contains(&(header.writer, header.counter))
+            {
+                Hold::Owe
+            } else {
+                Hold::Free
+            }
+        });
+        for (author, turn, left) in pruned {
+            self.values.remove(&(author, turn));
+            match left {
+                Pruned::Header => {
+                    if let Some((header, signature)) = self.room.header(author, turn) {
+                        let entry = Wired::Frame {
+                            header: header.clone(),
+                            signature: *signature,
+                            writes: None,
+                        }
+                        .encode();
+                        self.kept.headed((author, turn), entry);
+                    }
+                }
+                Pruned::Gone => {
+                    self.rejections.remove(&(author, turn));
+                    self.kept.gone((author, turn));
+                }
+            }
+        }
     }
 
     /// docs/spec/storage/durability.md, Marker: the frames this end took or wrote since the last
     /// keep, kept in `store` under the room's id in the order this end took them, so a reopen
     /// takes them again in that order before any is sent.
     pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        if self.unkept.is_empty() {
+        self.prune();
+        if self.kept.written.is_empty() && self.kept.dropped.is_empty() {
             return Ok(());
         }
-        let unkept = std::mem::take(&mut self.unkept);
-        store.rooms().keep(&self.name, self.kept, &unkept)?;
-        self.kept += unkept.len() as u64;
-        Ok(())
+        let written = std::mem::take(&mut self.kept.written);
+        let dropped = std::mem::take(&mut self.kept.dropped);
+        store.rooms().keep(&self.name, &written, &dropped)
     }
 
-    /// The frames `store` kept of this room, taken again in the order this end first took them,
-    /// each `rejected` it kept after its frame decided again: the room order, its conviction
-    /// index, its verdicts and this end's own turns stand as they stood. Answers how many it
-    /// took.
+    /// What `store` kept of this room, taken again in the order this end first took it: its
+    /// frames, each `rejected` after its frame, decided again, each membership delete held,
+    /// withholding its account again, and each unit's last landing, landed again: the room order,
+    /// its conviction index, its decided frames, its verdicts, its deletes and this end's own turns
+    /// stand as they stood. Answers how many entries it took.
     pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
         let kept = store.rooms().read(&self.name)?;
-        for bytes in &kept {
+        for (at, bytes) in &kept {
+            self.kept.read(*at);
             let mut reader = Reader::new(bytes);
-            let wired = reader
+            let body = reader
                 .count()
                 .ok()
                 .and_then(|length| bytes.get(reader.at()..reader.at() + length))
-                .and_then(|body| Wired::decode(body, &self.name).ok());
-            let (header, signature, writes) = match wired {
-                Some(Wired::Frame {
+                .ok_or_else(undecoded)?;
+            let mut tagged = Reader::new(body);
+            if matches!(tagged.u64(), Ok(LANDED)) {
+                let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
+                let unit = (
+                    landing.table.clone(),
+                    landing.row.clone(),
+                    landing.unit.clone(),
+                );
+                if let Some(before) = self.kept.landings.insert(unit, *at) {
+                    self.kept.dropped.push(before);
+                }
+                self.landed(&landing);
+                continue;
+            }
+            let (header, signature, writes) = match Wired::decode(body, &self.name) {
+                Ok(Wired::Frame {
                     header,
                     signature,
                     writes,
                 }) => (header, signature, writes),
-                Some(Wired::Message(Message::Rejected {
+                Ok(Wired::Message(Message::Rejected {
                     author,
                     turn,
                     signature,
@@ -2626,11 +2940,28 @@ impl Stream {
                     if self.room.header(author, turn).is_some() {
                         self.rejections.insert((author, turn), signature);
                         self.room.reject(author, turn);
+                        self.kept.verdicts.insert((author, turn), *at);
+                    } else {
+                        self.kept.dropped.push(*at);
+                    }
+                    continue;
+                }
+                Ok(Wired::Message(Message::Delete { deletion })) => {
+                    match self.held(&deletion) {
+                        Deleted::New(statement) => {
+                            self.kept.deletes.insert(statement, *at);
+                        }
+                        Deleted::Held | Deleted::Refused => self.kept.dropped.push(*at),
                     }
                     continue;
                 }
                 _ => return Err(undecoded()),
             };
+            self.kept
+                .frames
+                .entry((header.author, header.turn))
+                .or_default()
+                .push(*at);
             match writes {
                 Some(writes) => {
                     let writes = self.admit(&header, &writes);
@@ -2645,8 +2976,7 @@ impl Stream {
                 }
             }
         }
-        self.kept = kept.len() as u64;
-        Ok(self.kept)
+        Ok(kept.len() as u64)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the foreign records this end holds placed and

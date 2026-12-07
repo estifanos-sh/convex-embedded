@@ -1235,7 +1235,10 @@ Room:
     device the room's logs seat, its signature that device's, and its account one the logs seat
     that no delete it holds already removes, so no member makes an end withhold an account by its
     word alone and the deletes an end holds number at most the log's member accounts; the 32-byte
-    digest frames carry is that statement's. An ordered `Remove` the logs hold names the removed
+    digest frames carry is that statement's. An end keeps each delete it holds with the room's
+    frames in its store, its own and one a link brought alike, until the ordered `Remove` replaces
+    it, and holds it again as the room reopens, checked as any delete, so a restart neither crosses
+    a frame to the removed account nor drops the delete from the frames it writes after. An ordered `Remove` the logs hold names the removed
     account's root, which an end maps to the account place the logs seated it at. A room's author is `(account place, device place)`: the place in the audience log of the
     last entry at or before the frame's anchor that made the account a member, and the place in its
     account log of the device's `Add`, the anchor being the audience log's length the frame's author
@@ -1485,7 +1488,9 @@ Ranked:
     names; units for a row its store holds no image of yet, or no room it holds names, are kept by
     the row's name, the latest answer's of each unit, and land in the turn the row lands or a room
     is seated: a wait on that event, never a drop, so a frame the marks decide never stays
-    undecided offline beside the landed row that counts it.
+    undecided offline beside the landed row that counts it. A unit's landing is kept with the room's
+    frames in the turn it lands, and a reopen lands it again in its place among them (Forked), so
+    the marks that decided a frame decide it after a restart too.
   from:
     [
       Room,
@@ -1610,11 +1615,23 @@ Forked:
     convicted device keeps and pushes what it wrote, which online the deployment's copy rules
     (Released); its account's other devices are untouched, and the field `convicted` of the `peers`
     report names it (Observed). An end keeps an undecided frame until its answer or a signed fact
-    decides it; a decided frame's signed header while an undecided frame it holds names it; of a
+    decides it; a frame every unit it writes decided by the marks of its landing, and a signed
+    header held without its body, keep only that signed header, while it is its author's last
+    frame the end holds, which its `hello` vector names, or an undecided frame the end holds with its
+    body names it, and nothing after, its verdict going with it; a frame that moves a row stays
+    whole, its moves deciding the row's epochs (Departed), and a frame of the end's own record stays
+    until the record's answer comes, a verdict owed on it (Released); of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
     log removes the device; and of a removed device nothing, its entry leaving its `hello` vector
-    and heads once the `Remove` is ordered, which decides its frames in their place. Two ends that never exchanged a frame
+    and heads once the `Remove` is ordered, which decides its frames in their place. What decides a
+    frame is kept with the room's frames in the store in the turn it decides: each fold unit's last
+    landing, its marks and its cells' sources with the op index each stands at, which a later
+    landing of the unit replaces, each verdict beside its frame, each delete held (Room); a reopen
+    takes them again in the order the end took them, so a frame decided before it is decided after
+    it and never places again, and what a room holds, kept or in memory, and what a take or a
+    joiner's `hello` streams of it grow with its undecided frames and its authors, never with its
+    decided history: a decided frame streams as its signed header alone. Two ends that never exchanged a frame
     naming the other's branch can disagree, as two devices of one account writing concurrently do:
     what never reached an end cannot decide its view, and the equivocator ends excluded with its
     forked writes gone.

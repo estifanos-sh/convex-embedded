@@ -420,6 +420,9 @@ impl Rooms {
     ) -> Result<(), StorageError> {
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
+        if self.pushing.is_none() && !seated.is_empty() {
+            self.pushing = Some(Self::queue(store)?);
+        }
         let mut kept = BTreeMap::new();
         let mut opened = false;
         for seat in seated {
@@ -449,6 +452,12 @@ impl Rooms {
                     stream.present(self.leased(&seat.audience.1));
                     Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
+                    stream.owing(
+                        &mut self
+                            .pushing
+                            .iter()
+                            .flat_map(|pushing| pushing.values().copied()),
+                    );
                     stream.dial();
                     opened = true;
                     Room {
@@ -473,9 +482,27 @@ impl Rooms {
         if opened {
             self.landing.extend(store.rooms().rows()?);
         }
-        if self.pushing.is_none() && !self.held.is_empty() {
-            self.pushing = Some(Self::queue(store)?);
+        self.ask(key);
+        self.moved = true;
+        self.rehome(store)?;
+        let gone: Vec<u32> = self
+            .carried
+            .iter()
+            .filter(|(_, carried)| !self.held.contains_key(&carried.audience))
+            .map(|(handle, _)| *handle)
+            .collect();
+        for handle in gone {
+            if let Some(carried) = self.carried.remove(&handle) {
+                self.handles.remove(&(carried.link, carried.stream));
+            }
         }
+        self.unpark();
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays, this
+    /// device `key` left out, and the wanted keys no held room names any more let go.
+    fn ask(&mut self, key: &[u8; 32]) {
         self.asks = self
             .held
             .values()
@@ -501,21 +528,6 @@ impl Rooms {
                     .any(|member| member.devices.iter().any(|device| device.key == *wanted))
             })
         });
-        self.moved = true;
-        self.rehome(store)?;
-        let gone: Vec<u32> = self
-            .carried
-            .iter()
-            .filter(|(_, carried)| !self.held.contains_key(&carried.audience))
-            .map(|(handle, _)| *handle)
-            .collect();
-        for handle in gone {
-            if let Some(carried) = self.carried.remove(&handle) {
-                self.handles.remove(&(carried.link, carried.stream));
-            }
-        }
-        self.unpark();
-        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Released: the principal record of each queued push that carries
@@ -552,6 +564,9 @@ impl Rooms {
         else {
             return;
         };
+        for room in self.held.values_mut() {
+            room.stream.answered(principal);
+        }
         let Some(seed) = &self.seed else {
             return;
         };

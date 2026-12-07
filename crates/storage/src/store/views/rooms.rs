@@ -5,21 +5,27 @@ scoped! { Rooms }
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
 impl Rooms<'_> {
-    /// Keeps `frames`, each a room frame's wire form, of the room `room` (its audience row's id)
-    /// at the places from `from` on, in one commit.
-    pub fn keep(&self, room: &str, from: u64, frames: &[Vec<u8>]) -> Result<(), StorageError> {
+    /// Keeps each entry of `written` (a room frame's wire form, a verdict, a delete or a unit's
+    /// landing) of the room `room` (its audience row's id) at its place and drops the places
+    /// `dropped`, in one commit.
+    pub fn keep(
+        &self,
+        room: &str,
+        written: &[(u64, Vec<u8>)],
+        dropped: &[u64],
+    ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 txn.driver.keys(&mut |keys| {
-                    keys.rooms_keep(room, from, frames);
+                    keys.rooms_keep(room, written, dropped);
                     Ok(())
                 })
             })
         })
     }
 
-    /// Every frame kept of `room`, in the order the device took them.
-    pub fn read(&self, room: &str) -> Result<Vec<Vec<u8>>, StorageError> {
+    /// Every entry kept of `room` with its place, in the order the device took them.
+    pub fn read(&self, room: &str) -> Result<Vec<(u64, Vec<u8>)>, StorageError> {
         self.store
             .read(|txn| txn.driver.keys(&mut |keys| keys.rooms_read(room)))
     }

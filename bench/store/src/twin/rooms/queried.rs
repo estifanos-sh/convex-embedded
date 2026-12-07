@@ -58,7 +58,9 @@
 //!
 //! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members, and the
 //! store reads, writes and scans one co-member's one-character text edit costs at 1x and 10x the
-//! document's length.
+//! document's length; **remarked**, **deleted restarted** and the growth of what a room keeps of
+//! decided frames (`retained`, `hello`, `reopened`, at 100 and 1,000), each across a reopen from
+//! the store (docs/spec/sync/peers.yaml, Forked, Room).
 //!
 //! `main` reads the row with the render step skipped, as main's core did: the co-member's edit
 //! never reaches the read.
@@ -1646,6 +1648,271 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
     Ok(failed)
 }
 
+/// **remarked**: a co-member's frame the landed answer decided (its marks, and a later deployment
+/// write as the cell's floor), then a reopen from what the store kept: the row still shows the
+/// landed copy, as an end that never reopened does (docs/spec/sync/peers.yaml, Ranked, Released).
+fn remarked(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("remarked.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let id = row(15);
+    land(&store, &[(&id, "m0")], 1)?;
+    let mut room = Room::new(2);
+    let mut failed = Vec::new();
+    let none = BTreeSet::new();
+    room.write(1, vec![edit(&id, "m1")]);
+    room.show(&store, &none, &BTreeSet::new())?;
+    expect(
+        &mut failed,
+        "remarked placed",
+        title(&store, &id)?.as_deref(),
+        Some("m1"),
+    );
+    let author = room.author(1);
+    let reference = room.ends.first_mut().and_then(|end| {
+        end.order()
+            .header(author, 0)
+            .map(|(header, _)| header.reference())
+    });
+    land(&store, &[(&id, "m2")], 2)?;
+    let mut marks = Marks::default();
+    marks.take(author, 0);
+    if let Some(end) = room.ends.first_mut() {
+        end.land(NOTES, &id, "", &[(TITLE.to_owned(), reference)], marks);
+    }
+    let again = BTreeSet::from([(NOTES.to_owned(), id.clone())]);
+    room.show(&store, &again, &BTreeSet::new())?;
+    expect(
+        &mut failed,
+        "remarked decided",
+        title(&store, &id)?.as_deref(),
+        Some("m2"),
+    );
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    room.reopen(&store)?;
+    let rows: BTreeSet<(String, String)> =
+        store.rooms().rows().map_err(held)?.into_iter().collect();
+    room.show(
+        &store,
+        &rows.into_iter().chain(again).collect(),
+        &BTreeSet::new(),
+    )?;
+    expect(
+        &mut failed,
+        "remarked reopened",
+        title(&store, &id)?.as_deref(),
+        Some("m2"),
+    );
+    Ok(failed)
+}
+
+/// **deleted restarted** (docs/spec/sync/peers.yaml, Room, `removal_withheld`): a co-member's
+/// membership delete of a third account reaches the reading end over its link; the reading end
+/// restarts from what its store kept, and its next own frame still carries the delete and never
+/// crosses to the removed account.
+fn restarted(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("restarted.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let id = row(16);
+    let mut room = Room::new(3);
+    let mut failed = Vec::new();
+    let carol = members(&room.authors)
+        .get(2)
+        .map_or_default(|member| member.root);
+    let remover = room.author(1);
+    if let (Some(end), Some(signer)) = (room.ends.get_mut(1), seal::Seed::take(seed(remover))) {
+        end.deleted(&carol, 1, &mut |digest| signer.roomed(digest));
+    }
+    room.pump();
+    let held_before = room.ends.first().map_or(0, |end| end.removals().len());
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    room.reopen(&store)?;
+    room.write(0, vec![edit(&id, "w1")]);
+    let reader = room.author(0);
+    let header = room.ends.first().and_then(|end| {
+        let turn = end
+            .room()
+            .vector()
+            .into_iter()
+            .find(|(author, _)| *author == reader)
+            .map_or(0, |(_, past)| past.saturating_sub(1));
+        end.room()
+            .header(reader, turn)
+            .map(|(header, _)| (turn, header.deletes.len()))
+    });
+    let carried = header.map_or(0, |(_, deletes)| deletes);
+    let crossed = header.is_some_and(|(turn, _)| {
+        room.ends
+            .get(2)
+            .is_some_and(|carol| carol.room().header(reader, turn).is_some())
+    });
+    let held_after = room.ends.first().map_or(0, |end| end.removals().len());
+    expect(
+        &mut failed,
+        "deleted restarted held",
+        Some(&*format!("{held_before} then {held_after}")),
+        Some("1 then 1"),
+    );
+    expect(
+        &mut failed,
+        "deleted restarted carried",
+        Some(&*carried.to_string()),
+        Some("1"),
+    );
+    expect(
+        &mut failed,
+        "deleted restarted withheld",
+        Some(if crossed { "crossed" } else { "withheld" }),
+        Some("withheld"),
+    );
+    Ok(failed)
+}
+
+/// What a room keeps of `n` decided frames: a co-member's `n` writes of one row, every one the
+/// landed answer's marks decided, then kept: the store's entries and bytes of the room, a joining
+/// member's `hello` (the bodied frames and the bytes it is sent), and, after a reopen from the
+/// store, its bytes again and whether the row's title shows a decided write.
+struct Retained {
+    entries: usize,
+    bytes: usize,
+    bodies: usize,
+    hello: usize,
+    reopened: usize,
+    standing: bool,
+}
+
+fn retained(dir: &Path, n: usize) -> Ran<Retained> {
+    let db = dir
+        .join(format!("retained-{n}.db"))
+        .to_string_lossy()
+        .into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let id = row(17);
+    land(&store, &[(&id, "c0")], 1)?;
+    let mut room = Room::new(2);
+    for at in 0..n {
+        room.write(1, vec![edit(&id, &format!("a{at}"))]);
+    }
+    let writer = room.author(1);
+    let mut marks = Marks::default();
+    marks.take(
+        writer,
+        u32::try_from(n).unwrap_or(u32::MAX).saturating_sub(1),
+    );
+    let end = room.ends.first_mut().ok_or("no reading end")?;
+    end.land(
+        NOTES,
+        &id,
+        "",
+        &[(TITLE.to_owned(), None), ("tag".to_owned(), None)],
+        marks,
+    );
+    end.persist(&store).map_err(held)?;
+    let kept = store.rooms().read(NAME).map_err(held)?;
+    let bytes = kept.iter().map(|(_, entry)| entry.len()).sum();
+    let joined = [author(1), author(2), author(3)];
+    end.seat(author(1), &members(&joined));
+    end.effects().for_each(drop);
+    end.linked(9, &key(author(3)));
+    end.received(
+        9,
+        remote::link::room::Message::Hello { vector: Vec::new() },
+        &All,
+    );
+    let (mut bodies, mut hello) = (0, 0);
+    let effects: Vec<Out> = end.effects().collect();
+    for effect in effects {
+        if let Out::Send { message, .. } = effect {
+            if matches!(
+                *message,
+                remote::link::room::Message::Frame {
+                    writes: Some(_),
+                    ..
+                }
+            ) {
+                bodies += 1;
+            }
+            hello += end.encode(&message).len();
+        }
+    }
+    room.reopen(&store)?;
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    let reopened = store
+        .rooms()
+        .read(NAME)
+        .map_err(held)?
+        .iter()
+        .map(|(_, entry)| entry.len())
+        .sum();
+    let standing = room
+        .ends
+        .first()
+        .and_then(|end| end.render(NOTES, &id, TITLE))
+        .is_some_and(|shown| shown.standing.is_some());
+    Ok(Retained {
+        entries: kept.len(),
+        bytes,
+        bodies,
+        hello,
+        reopened,
+        standing,
+    })
+}
+
+/// The growth rows of [`retained`] at 100 and 1,000 decided frames: each count must stay within
+/// twice its 1x value at 10x (flat), and no decided write stands after the reopen.
+fn grown(dir: &Path) -> Ran<Vec<String>> {
+    let small = retained(dir, 100)?;
+    let large = retained(dir, 1_000)?;
+    let mut failed = Vec::new();
+    for (name, at, grew) in [
+        ("retained entries", small.entries, large.entries),
+        ("retained bytes", small.bytes, large.bytes),
+        ("hello bodies", small.bodies, large.bodies),
+        ("hello bytes", small.hello, large.hello),
+        ("reopened bytes", small.reopened, large.reopened),
+    ] {
+        let flat = grew <= at.max(1) * 2;
+        println!(
+            "queried {name} at 100 and 1000 decided frames: {at} and {grew} ({:.2}x): {}",
+            f64::from(u32::try_from(grew).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(at.max(1)).unwrap_or(u32::MAX)),
+            if flat { "green" } else { "red" }
+        );
+        if !flat {
+            failed.push(name.to_owned());
+        }
+    }
+    for (n, held) in [(100, &small), (1_000, &large)] {
+        let check = format!("retained reopened {n}");
+        expect(
+            &mut failed,
+            &check,
+            Some(if held.standing {
+                "a decided write"
+            } else {
+                "none"
+            }),
+            Some("none"),
+        );
+    }
+    Ok(failed)
+}
+
 /// What one co-member's frame costs at the reading end, every member having written its own row
 /// and the shared one first: the rows and cells it renders, the store's reads, writes and scans its
 /// render costs and those a query's `get` of the row then costs, each summed over every keyspace.
@@ -1922,6 +2189,9 @@ pub(super) fn run() -> bool {
         failed.extend(typed(&dir)?);
         failed.extend(claimed_once());
         failed.extend(voided());
+        failed.extend(remarked(&dir)?);
+        failed.extend(restarted(&dir)?);
+        failed.extend(grown(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
