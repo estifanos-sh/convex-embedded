@@ -114,7 +114,7 @@ pub(crate) enum Table {
     SessionLanded = 125,
     SessionRows = 126,
     Rooms = 127,
-    RoomCells = 128,
+    RoomRows = 128,
 }
 
 impl Table {
@@ -196,7 +196,7 @@ impl Table {
         Self::SessionRows,
         Self::Keyrings,
         Self::Rooms,
-        Self::RoomCells,
+        Self::RoomRows,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -256,7 +256,7 @@ impl Table {
         Self::SessionRows,
         Self::Keyrings,
         Self::Rooms,
-        Self::RoomCells,
+        Self::RoomRows,
         Self::Counts,
         Self::Meta,
     ];

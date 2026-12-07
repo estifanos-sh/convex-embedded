@@ -73,7 +73,7 @@ impl Txn<'_> {
 
     /// Whether the store holds one delivered row as delivered: one projection read and, for a
     /// live row whose held head's adopted hash still matches, one document probe and one of the
-    /// room overlay's cells (docs/spec/sync/peers.yaml, Released).
+    /// row's room state (docs/spec/sync/peers.yaml, Released).
     pub(in super::super) fn remote_projection_held(
         &self,
         held: &HeldRow<'_>,
@@ -94,7 +94,7 @@ impl Txn<'_> {
         }
         Ok(
             self.doc_has(held.table, &document_id)?
-                && !self.room_shown(held.table, &document_id)?,
+                && !self.room_rowed(held.table, &document_id)?,
         )
     }
 

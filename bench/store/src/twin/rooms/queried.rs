@@ -7,7 +7,8 @@
 //! its run finds it (`remote().doc().unstored`). The checks, in one history:
 //!
 //! - **shown**: a co-member's offline edit shows in the reading end's row;
-//! - **switched**: the row's answer landing online shows the answer, no foreign cell;
+//! - **switched**: the row's answer landing online shows the answer under the reading end's own
+//!   writes alone;
 //! - **replaced**: offline again, the undecided frame shows again over that answer;
 //! - **ranked**: a later frame of the co-member stands over its earlier one;
 //! - **rejected**: its author's `rejected` takes a frame back, the earlier frame standing again,
@@ -41,7 +42,11 @@
 //!   ends in opposite orders render one value holding both (fields/conflicts.yaml, Siblings); a
 //!   rejected frame's row is asked of the deployment's log (fields/log.yaml, Spent);
 //! - **settled foreign**, **patch claims**, **patch framed**, **own equal**: an own record frames
-//!   and settles by what its run wrote, never the rest of its row (`written`);
+//!   and settles by what its run wrote, never the rest of its row (`written`); **own equal
+//!   render**: the reading end shows its own write equal to the co-member's once that is rejected;
+//! - **settled foreign other order**, **archive foreign**, **archive own**, **archive shown**,
+//!   **delete over delete**, **crash render**: the row is its landed copy with the standing writes
+//!   folded over it (`view`);
 //!
 //! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members, and the
 //! store reads, writes and scans one co-member's one-character text edit costs at 1x and 10x the
@@ -58,11 +63,11 @@ use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, S
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
-    AuthoritativeRow, EmbeddedStore, Membership, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows, StoreSchema,
-    TableDef, TablePlacement, Writes,
+    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, Rejection, RemoteMember,
+    RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows,
+    StoreSchema, TableDef, TablePlacement, Writes,
 };
-use value::{Object, Value};
+use value::{Domain, Hasher, Hex, Minted, Object, Value};
 
 use super::super::Out as Ran;
 use super::super::deployment::held;
@@ -72,6 +77,7 @@ const ROOM: [u8; 32] = [7; 32];
 const NAME: &str = "s1";
 const NOTES: &str = "notes";
 const TITLE: &str = "title";
+const REVISIONS: &str = "__e_revisions";
 
 struct All;
 
@@ -81,8 +87,17 @@ impl Lease for All {
     }
 }
 
-fn key(account: u8) -> [u8; 32] {
-    seal::Seed::take(vec![account; 32]).map_or([account; 32], |seed| seed.key())
+/// The seed of `author`'s device key: an account's first device's is the account's byte, a later
+/// device's that byte past 100.
+fn seed(author: Author) -> Vec<u8> {
+    let byte = u8::try_from(author.account + 100 * (author.device - 1)).unwrap_or(0);
+    vec![byte; 32]
+}
+
+fn key(author: Author) -> [u8; 32] {
+    let seed = seed(author);
+    let byte = seed.first().copied().unwrap_or(0);
+    seal::Seed::take(seed).map_or([byte; 32], |seed| seed.key())
 }
 
 const fn author(account: u8) -> Author {
@@ -92,15 +107,26 @@ const fn author(account: u8) -> Author {
     }
 }
 
-fn members(accounts: u8) -> Vec<Member> {
-    (1..=accounts)
-        .map(|account| Member {
-            root: [100 + account; 32],
-            admitted: [200 + account; 32],
-            devices: vec![Device {
-                key: key(account),
-                author: author(account),
-            }],
+/// The room's members: each account of `authors` with its devices among them.
+fn members(authors: &[Author]) -> Vec<Member> {
+    let mut accounts: Vec<u32> = authors.iter().map(|author| author.account).collect();
+    accounts.dedup();
+    accounts
+        .into_iter()
+        .map(|account| {
+            let byte = u8::try_from(account).unwrap_or(0);
+            Member {
+                root: [100 + byte; 32],
+                admitted: [200 + byte; 32],
+                devices: authors
+                    .iter()
+                    .filter(|author| author.account == account)
+                    .map(|author| Device {
+                        key: key(*author),
+                        author: *author,
+                    })
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -108,15 +134,33 @@ fn members(accounts: u8) -> Vec<Member> {
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![Arc::new(TableDef {
-            name: NOTES.to_owned(),
-            placement: TablePlacement::Replicated,
-            columns: Vec::new(),
-            merge_fields: Vec::new(),
-            document: None,
-            indexes: Vec::new(),
-            search_indexes: Vec::new(),
-        })],
+        tables: vec![
+            Arc::new(TableDef {
+                name: NOTES.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
+            Arc::new(TableDef {
+                name: REVISIONS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: vec![ColumnDef {
+                    name: "revId".to_owned(),
+                    field: Some("revId".to_owned()),
+                }],
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: vec![IndexDef {
+                    name: "by_revid".to_owned(),
+                    fields: vec!["revId".to_owned()],
+                    columns: None,
+                }],
+                search_indexes: Vec::new(),
+            }),
+        ],
     }
 }
 
@@ -231,44 +275,69 @@ fn edit(id: &str, title: &str) -> Image {
     }
 }
 
-/// The ends' streams, end 0 the reading device, and the rows each moved out of the room.
+/// The ends' streams, end 0 the reading device, their authors, and the rows each moved out of
+/// the room. End `at` reaches the others on link `at + 1`.
 struct Room {
     ends: Vec<Stream>,
+    authors: Vec<Author>,
     left: Vec<BTreeSet<String>>,
     counter: u64,
-    /// The rows whose answer landed online, which show no foreign cell.
+    /// The rows whose answer landed online, which show the reading end's own writes alone.
     switched: BTreeSet<String>,
 }
 
 impl Room {
+    /// Accounts 1 to `accounts`, a device each.
     fn new(accounts: u8) -> Self {
-        let members = members(accounts);
-        let mut ends: Vec<Stream> = (1..=accounts)
-            .map(|account| {
-                Stream::new(
-                    NAME,
-                    ROOM,
-                    key(account),
-                    author(account),
-                    &[account; 32],
-                    &members,
-                )
-            })
+        let authors: Vec<Author> = (1..=accounts).map(author).collect();
+        Self::of(&authors)
+    }
+
+    fn of(authors: &[Author]) -> Self {
+        let members = members(authors);
+        let mut ends: Vec<Stream> = authors
+            .iter()
+            .map(|author| Self::stream(*author, &members))
             .collect();
         for (at, end) in ends.iter_mut().enumerate() {
-            for other in 1..=accounts {
-                if usize::from(other) != at + 1 {
-                    end.linked(u32::from(other), &key(other));
+            for (other, far) in authors.iter().enumerate() {
+                if other != at {
+                    end.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far));
                 }
             }
         }
         let count = ends.len();
         Self {
             ends,
+            authors: authors.to_vec(),
             left: vec![BTreeSet::new(); count],
             counter: 0,
             switched: BTreeSet::new(),
         }
+    }
+
+    fn stream(author: Author, members: &[Member]) -> Stream {
+        let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
+        Stream::new(NAME, ROOM, key(author), author, &secret, members)
+    }
+
+    /// The reading end as an open after a crash finds it: its stream new, the frames the store
+    /// kept of it taken again, linked to every other end.
+    fn reopen(&mut self, store: &EmbeddedStore) -> Ran<()> {
+        let members = members(&self.authors);
+        let Some(reader) = self.authors.first().copied() else {
+            return Ok(());
+        };
+        let mut stream = Self::stream(reader, &members);
+        stream.restore(store).map_err(held)?;
+        for (other, far) in self.authors.iter().enumerate().skip(1) {
+            stream.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far));
+        }
+        if let Some(end) = self.ends.first_mut() {
+            *end = stream;
+        }
+        self.pump();
+        Ok(())
     }
 
     /// `end`'s record, its images framed in the room as the commit frames them, and every message
@@ -292,11 +361,14 @@ impl Room {
     /// `end`'s record `record`, whose run wrote `written`, framed as the core's commit frames it
     /// (`kernel::Rooms::committed`), and delivered as [`Self::write`] does: the writes it framed.
     fn committed(&mut self, end: usize, (record, written): (&Push, &Writes)) -> usize {
-        let account = u8::try_from(end + 1).unwrap_or(0);
         let mut framed = 0;
         let left = self.left.get(end).cloned().unwrap_or_default();
+        let signer = self
+            .authors
+            .get(end)
+            .and_then(|author| seal::Seed::take(seed(*author)));
         if let Some(stream) = self.ends.get_mut(end)
-            && let Some(signer) = seal::Seed::take(vec![account; 32])
+            && let Some(signer) = signer
         {
             frames(
                 &mut [stream],
@@ -345,8 +417,8 @@ impl Room {
     }
 
     /// The reading end's renders written into `store`'s rows, `again` rendered whole and
-    /// `switched` showing no foreign cell, as the core writes them each turn: the rows and cells
-    /// rendered.
+    /// `switched` showing the reading end's own writes alone, as the core writes them each turn:
+    /// the rows and cells rendered.
     fn show(
         &mut self,
         store: &EmbeddedStore,
@@ -357,30 +429,26 @@ impl Room {
             return Ok((0, 0));
         };
         let (mut rows, mut cells) = (0, 0);
-        for (table, id, shown) in end.shown(again) {
+        for (table, id, shown) in end.shown(again, &|_, id| switched.contains(id)) {
             rows += 1;
             cells += shown.len();
-            let shown = if switched.contains(&id) {
-                shown
-                    .into_iter()
-                    .map(|(field, _)| (field, storage::room::Shown::Base))
-                    .collect()
-            } else {
-                shown
-            };
             store.rooms().show(&table, &id, &shown).map_err(held)?;
         }
         Ok((rows, cells))
     }
 
-    fn author(end: usize) -> Author {
-        author(u8::try_from(end + 1).unwrap_or(0))
+    fn author(&self, end: usize) -> Author {
+        self.authors
+            .get(end)
+            .copied()
+            .unwrap_or_else(|| author(u8::try_from(end + 1).unwrap_or(0)))
     }
 
     /// `end`'s `rejected` verdict of its frame at `turn`, as `end` itself takes it.
     fn rejected(&mut self, end: usize, turn: u32) {
+        let author = self.author(end);
         if let Some(own) = self.ends.get_mut(end) {
-            own.order().reject(Self::author(end), turn);
+            own.order().reject(author, turn);
         }
     }
 
@@ -389,7 +457,7 @@ impl Room {
     fn far(&mut self, id: &str, field: &str) -> Option<String> {
         let again = BTreeSet::from([(NOTES.to_owned(), id.to_owned())]);
         let end = self.ends.get_mut(1)?;
-        end.shown(&again)
+        end.shown(&again, &|_, _| false)
             .into_iter()
             .filter(|(_, row, _)| row == id)
             .flat_map(|(_, _, cells)| cells)
@@ -401,8 +469,9 @@ impl Room {
 
     /// `end`'s `rejected` verdict of its frame at `turn`, as the reading end takes it.
     fn reject(&mut self, end: usize, turn: u32) {
+        let author = self.author(end);
         if let Some(reading) = self.ends.first_mut() {
-            reading.order().reject(Self::author(end), turn);
+            reading.order().reject(author, turn);
         }
     }
 }
@@ -564,7 +633,7 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
         Some("n2"),
     );
     let hosted = row(8);
-    let author = Room::author(1);
+    let author = room.author(1);
     let next = room
         .ends
         .first_mut()
@@ -1161,12 +1230,244 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
         room.far(&equal, TITLE).as_deref(),
         Some("e5"),
     );
+    expect(
+        &mut failed,
+        "own equal render",
+        read(&store, &equal, TITLE)?.as_deref(),
+        Some("e5"),
+    );
     Ok(failed)
 }
 
-/// The rows and cells one co-member's frame renders at the reading end, every member having
-/// written its own row and the shared one first.
-fn cost(dir: &Path, members: u8) -> Ran<(usize, usize)> {
+/// The settlement of this end's record `push` as rejected, its row `id` named, its revision kept
+/// where `retain`.
+fn refuse(store: &EmbeddedStore, push: &Push, id: &str, retain: bool) -> Ran<()> {
+    settle(
+        store,
+        push,
+        RemoteSettlementOutcome::Rejected {
+            rejection: Rejection::Rejected,
+            schedules: Vec::new(),
+            targets: vec![RemoteRowTarget {
+                table: NOTES.to_owned(),
+                local_document_id: id.to_owned(),
+                retain,
+            }],
+            projections: Vec::new(),
+        },
+    )
+}
+
+/// The settlement of this end's record `push` as applied, its answer carrying no row.
+fn apply(store: &EmbeddedStore, push: &Push) -> Ran<()> {
+    settle(
+        store,
+        push,
+        RemoteSettlementOutcome::Applied {
+            ids: Vec::new(),
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: Arc::from(Vec::new()),
+            committed_at: Some(10),
+        },
+    )
+}
+
+/// `field` of the revision the rejection of `mutation` kept of row `id`, none where it kept none
+/// (`snapshot.rs`, `refused_rev_id`; `revision.rs`, `rev_local_id`).
+fn archived(store: &EmbeddedStore, mutation: &str, id: &str, field: &str) -> Ran<Option<String>> {
+    let mut hasher = Hasher::new(Domain::REFUSED);
+    hasher
+        .bytes(mutation.as_bytes())
+        .bytes(NOTES.as_bytes())
+        .bytes(id.as_bytes());
+    let digest = hasher.finish();
+    let mut rev_id = "archive:".to_owned();
+    for &byte in &digest[..16] {
+        Hex::push(&mut rev_id, byte);
+    }
+    let mut bits = [0; 16];
+    bits.copy_from_slice(&Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16]);
+    let row = Minted {
+        table: REVISIONS,
+        bits,
+    }
+    .text();
+    let Some(Value::Object(revision)) = store.doc().image(REVISIONS, &row).map_err(held)? else {
+        return Ok(None);
+    };
+    let Some(Value::Bytes(bytes)) = revision.get("value") else {
+        return Ok(None);
+    };
+    Ok(match Value::decode(bytes) {
+        Ok(Value::Object(row)) => match row.get(field) {
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The view as a function of the landed copy and the standing writes (arch/roomview.md, R1-R4,
+/// R7, R9), each its own history, the co-member account 2:
+///
+/// - **settled foreign other order**: the co-member's `title` shows first, then this end's patches
+///   of `tag`, the first applied with an answer not carrying the row, the later rejected after the
+///   co-member's frame is: the row is the deployment's title, the landed copy never the rendered
+///   row;
+/// - **archive foreign**: this end's patch of `title`, over the co-member's `tag` and outranked by
+///   its later `title`, is rejected: its revision holds the landed `tag`, never the co-member's
+///   (Archive); **archive own**: and this end's title; **archive shown**: the row shows the
+///   co-member's;
+/// - **delete over delete**: the co-member deletes a row, then this account's other device does:
+///   the row stays gone, and stays gone once the co-member's delete is rejected;
+/// - **crash render**: a co-member's frame kept by the reading end, which then stops before its
+///   render; reopened from the frames it kept, the row shows it.
+fn view(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("view.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let (order, kept, gone) = (row(11), row(12), row(13));
+    land(&store, &[(&order, "s0"), (&kept, "r0"), (&gone, "d0")], 1)?;
+    let sibling = Author {
+        account: 1,
+        device: 2,
+    };
+    let mut room = Room::of(&[author(1), author(2), sibling]);
+    let mut failed = Vec::new();
+    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+
+    room.write(1, vec![set(&order, TITLE, "f5")]);
+    room.show(&store, &none, &switched)?;
+    let (first, wrote) = queued(&store, &order, ("tag", "t1"), "order-first")?;
+    room.committed(0, (&first, &wrote));
+    let (later, wrote) = queued(&store, &order, ("tag", "t2"), "order-later")?;
+    room.committed(0, (&later, &wrote));
+    room.show(&store, &none, &switched)?;
+    apply(&store, &first)?;
+    room.reject(1, 0);
+    room.show(&store, &none, &switched)?;
+    refuse(&store, &later, &order, false)?;
+    let again = BTreeSet::from([(NOTES.to_owned(), order.clone())]);
+    room.show(&store, &again, &switched)?;
+    expect(
+        &mut failed,
+        "settled foreign other order",
+        read(&store, &order, TITLE)?.as_deref(),
+        Some("s0"),
+    );
+
+    room.write(1, vec![set(&kept, "tag", "rb")]);
+    room.show(&store, &none, &switched)?;
+    let (own, wrote) = queued(&store, &kept, (TITLE, "r7"), "archive")?;
+    room.committed(0, (&own, &wrote));
+    room.write(1, vec![set(&kept, TITLE, "r5")]);
+    room.show(&store, &none, &switched)?;
+    refuse(&store, &own, &kept, true)?;
+    room.reject(0, 2);
+    let again = BTreeSet::from([(NOTES.to_owned(), kept.clone())]);
+    room.show(&store, &again, &switched)?;
+    expect(
+        &mut failed,
+        "archive foreign",
+        archived(&store, "archive", &kept, "tag")?.as_deref(),
+        Some("t"),
+    );
+    expect(
+        &mut failed,
+        "archive own",
+        archived(&store, "archive", &kept, TITLE)?.as_deref(),
+        Some("r7"),
+    );
+    expect(
+        &mut failed,
+        "archive shown",
+        read(&store, &kept, TITLE)?.as_deref(),
+        Some("r5"),
+    );
+
+    let deleted = || Image::Deleted {
+        table: NOTES.to_owned(),
+        row_id: gone.clone(),
+    };
+    room.write(1, vec![deleted()]);
+    room.show(&store, &none, &switched)?;
+    room.write(2, vec![deleted()]);
+    room.show(&store, &none, &switched)?;
+    expect(
+        &mut failed,
+        "delete over delete",
+        title(&store, &gone)?.as_deref(),
+        None,
+    );
+    room.reject(1, 3);
+    room.show(&store, &none, &switched)?;
+    expect(
+        &mut failed,
+        "delete over delete rejected",
+        title(&store, &gone)?.as_deref(),
+        None,
+    );
+    failed.extend(crashed(dir)?);
+    Ok(failed)
+}
+
+/// **crash render**: see [`view`].
+fn crashed(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("crashed.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let id = row(14);
+    land(&store, &[(&id, "c0")], 1)?;
+    let mut room = Room::new(2);
+    let mut failed = Vec::new();
+    let none = BTreeSet::new();
+    room.write(1, vec![edit(&id, "c1")]);
+    room.show(&store, &none, &BTreeSet::new())?;
+    room.write(1, vec![edit(&id, "c2")]);
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    room.reopen(&store)?;
+    let rows: BTreeSet<(String, String)> =
+        store.rooms().rows().map_err(held)?.into_iter().collect();
+    room.show(&store, &rows, &BTreeSet::new())?;
+    expect(
+        &mut failed,
+        "crash render",
+        title(&store, &id)?.as_deref(),
+        Some("c2"),
+    );
+    Ok(failed)
+}
+
+/// What one co-member's frame costs at the reading end, every member having written its own row
+/// and the shared one first: the rows and cells it renders, the store's reads, writes and scans its
+/// render costs and those a query's `get` of the row then costs, each summed over every keyspace.
+struct Cost {
+    rows: usize,
+    cells: usize,
+    render: [u64; 3],
+    parts: String,
+    read: [u64; 3],
+}
+
+fn total(counted: &std::collections::BTreeMap<String, [u64; 3]>) -> [u64; 3] {
+    let mut total = [0; 3];
+    for counts in counted.values() {
+        for (slot, count) in total.iter_mut().zip(counts) {
+            *slot += count;
+        }
+    }
+    total
+}
+
+fn cost(dir: &Path, members: u8) -> Ran<Cost> {
     let db = dir
         .join(format!("cost-{members}.db"))
         .to_string_lossy()
@@ -1190,10 +1491,39 @@ fn cost(dir: &Path, members: u8) -> Ran<(usize, usize)> {
         room.write(end, images);
     }
     room.show(&store, &none, &BTreeSet::new())?;
-    if let Some(shared) = ids.first() {
-        room.write(1, vec![edit(shared, "last")]);
+    let shared = ids.first().cloned().unwrap_or_default();
+    room.write(1, vec![edit(&shared, "last")]);
+    let rendered = room
+        .ends
+        .first_mut()
+        .map_or_default(|end| end.shown(&none, &|_, _| false));
+    let cells = rendered.iter().map(|(_, _, shown)| shown.len()).sum();
+    let render = storage::operated(&mut || {
+        for (table, id, shown) in &rendered {
+            store.rooms().show(table, id, shown)?;
+        }
+        Ok(())
+    })
+    .map_err(held)?;
+    let read =
+        storage::operated(&mut || store.doc().image(NOTES, &shared).map(drop)).map_err(held)?;
+    if title(&store, &shared)?.as_deref() != Some("last") {
+        return Err(format!(
+            "queried cost: the frame did not show at {members} members"
+        ));
     }
-    room.show(&store, &none, &BTreeSet::new())
+    let parts = render
+        .iter()
+        .map(|(label, counts)| format!("{label} {counts:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Cost {
+        rows: rendered.len(),
+        cells,
+        render: total(&render),
+        parts,
+        read: total(&read),
+    })
 }
 
 /// The store's reads, writes and scans the reading end's render of one co-member's
@@ -1224,7 +1554,7 @@ fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
         rendered = room
             .ends
             .first_mut()
-            .map_or_default(|end| end.shown(&BTreeSet::new()));
+            .map_or_default(|end| end.shown(&BTreeSet::new(), &|_, _| false));
         if edit == 0 {
             for (table, id, shown) in &rendered {
                 reader.store.rooms().show(table, id, shown).map_err(held)?;
@@ -1298,6 +1628,7 @@ pub(super) fn run() -> bool {
         fields(&dir, false, &mut failed)?;
         failed.extend(written(&dir)?);
         waiting(&dir, &mut failed)?;
+        failed.extend(view(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -1314,8 +1645,15 @@ pub(super) fn run() -> bool {
     std::fs::remove_dir_all(&dir).ok();
     for (members, cost) in [2, 20].iter().zip(&costs) {
         match cost {
-            Ok((rows, cells)) => println!(
-                "queried cost at {members} members: one co-member frame rendered {rows} row(s), {cells} cell(s)"
+            Ok(Cost {
+                rows,
+                cells,
+                render,
+                parts,
+                read,
+            }) => println!(
+                "queried cost at {members} members: one co-member frame rendered {rows} row(s), {cells} cell(s); its render reads {}, writes {}, scans {} ({parts}); a get of the row then reads {}, writes {}, scans {}",
+                render[0], render[1], render[2], read[0], read[1], read[2]
             ),
             Err(error) => println!("queried cost at {members} members: threw {error}"),
         }

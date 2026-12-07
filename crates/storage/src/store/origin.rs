@@ -108,14 +108,17 @@ impl Txn<'_> {
         self.origin_write(origin.kind(), record_key, &origin.encode())
     }
 
-    /// Keeps the row the deployment accepted for `head`'s row while a pending local write stands
-    /// on the row; once none does, the documents hold that row and the record goes.
+    /// Keeps the row the deployment accepted for `head`'s row while a pending local write or a
+    /// room's render stands on the row (docs/spec/sync/peers.yaml, Released: the landed copy);
+    /// once neither does, the documents hold that row and the record goes.
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
         row: Option<&value::Shared>,
     ) -> Result<(), StorageError> {
-        if self.row_has_pending_edit(&head.table, &head.local_document_id)? {
+        if self.row_has_pending_edit(&head.table, &head.local_document_id)?
+            || self.room_rowed(&head.table, &head.local_document_id)?
+        {
             let id = value::Value::String(head.server_document_id.clone()).encode();
             let row = row
                 .map(|row| row.patched(&mut [("_id", Some(&id))]))
@@ -132,13 +135,18 @@ impl Txn<'_> {
     }
 
     /// Before a local write first stands on synced row `local_id` of `table`, keeps the row the
-    /// documents hold, the one the deployment last accepted, unless its head is unheld.
+    /// documents hold, the one the deployment last accepted, unless its head is unheld or the row
+    /// already keeps its landed copy, which a room's render holds once it stands on the row: the
+    /// document then shows that render, never the deployment's copy
+    /// (docs/spec/sync/peers.yaml, Released).
     pub(super) fn origin_base_capture(
         &self,
         table: &str,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        if self.row_has_pending_edit(table, local_id)? {
+        if self.row_has_pending_edit(table, local_id)?
+            || self.origin_landed_held(table, local_id)?
+        {
             return Ok(());
         }
         let Some(head) = self
@@ -147,6 +155,17 @@ impl Txn<'_> {
         else {
             return Ok(());
         };
+        self.origin_landed_keep(table, local_id, &head)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: keeps the row the documents hold for `head`'s row as
+    /// its landed copy; the caller knows they hold the deployment's copy.
+    pub(super) fn origin_landed_keep(
+        &self,
+        table: &str,
+        local_id: &str,
+        head: &RowHead,
+    ) -> Result<(), StorageError> {
         let table_runtime = self.store().runtime(table)?;
         let row = self
             .documents(&table_runtime, |documents| documents.read(local_id))?
@@ -162,8 +181,56 @@ impl Txn<'_> {
         self.origin_write(
             OriginKind::RemoteProjection,
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            &Origin::projection_payload_encoded(&head, row.as_ref().map(|(row, _)| row.as_slice())),
+            &Origin::projection_payload_encoded(head, row.as_ref().map(|(row, _)| row.as_slice())),
         )
+    }
+
+    /// Whether `table`'s row `local_id` keeps a landed copy.
+    fn origin_landed_held(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            )
+        })?;
+        Ok(record.is_some())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the landed copy `table`'s row `local_id` keeps in its
+    /// record, the deployment's last answer advanced by the applied records it did not carry
+    /// (docs/spec/sync/pages.yaml, Applied); none where the row keeps no record, `Null` where the
+    /// deployment holds no row.
+    pub(super) fn origin_landed(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<Value>, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            )
+        })?;
+        drop(identity);
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        let Origin::RemoteProjection { row, applied, .. } =
+            Origin::decode(record.kind, &record.payload)?
+        else {
+            return Ok(None);
+        };
+        let Some(mut row) = applied.or(row) else {
+            return Ok(Some(Value::Null));
+        };
+        self.refs_named(&mut row)?;
+        Ok(Some(row))
     }
 
     /// docs/spec/sync/pages.yaml, Rejected, Applied

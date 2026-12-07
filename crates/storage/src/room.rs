@@ -29,22 +29,20 @@ pub struct Rendered {
     pub sum: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row, as the device's
-/// reads see it. A plain field's cell shows another account's standing reset (`Value`, none for an
-/// unset), its own account's (`Kept`: the store's row holds it), or none (`Base`); under either of
-/// the last two, a field the overlay wrote goes back to what it held before, which an own write
-/// under the foreign one is (docs/spec/sync/peers.yaml, Superseded). The row's own cell (the field
-/// `""`) shows another account's insert (`Value`, the row's image: the row appears whole where the
-/// store holds none), its delete (`Deleted`), a departure standing in the row's epoch (`Withheld`:
-/// fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`). A collaborative field's cell
-/// shows the field-log rows other accounts' records stand placed with there (`Logged`), each filed
-/// as its writer's pending row and folded with the field (Placed), with the rows a verdict took
-/// back since its last render; or, for a count, the sum other accounts' records add there over
-/// what the store holds (`Summed`, 0 where none stands; Ranked).
+/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row, which the row's
+/// render folds over the row's landed copy. A plain field's cell shows the value of the
+/// write standing there, whoever wrote it (`Value`, none for an unset), or none (`Landed`: the
+/// landed copy's value). The row's own cell (the field `""`) shows a standing insert (`Value`, the
+/// row's image: the row is present where the landed copy holds none), a standing delete
+/// (`Deleted`), a departure standing in the row's epoch (`Withheld`: fields/disclosure.yaml,
+/// Withheld), or none (`Landed`). A collaborative field's cell shows the field-log rows other
+/// accounts' records stand placed with there (`Logged`), each filed as its writer's pending row and
+/// folded with the field (Placed), with the rows a verdict took back since its last render; or, for
+/// a count, the sum the standing records add over the landed copy's value (`Summed`, 0 where none
+/// stands; Ranked).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
-    Base,
-    Kept,
+    Landed,
     Value(Option<value::Value>),
     Deleted,
     Withheld,
@@ -1071,6 +1069,27 @@ impl Room {
             standing: standing.map(|rank| (rank.author, rank.turn, rank.op)),
             sum,
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the greatest undecided write `by` answers for at
+    /// `cell` above its landed floor, by its author, turn and op index: a switched row's render
+    /// takes this device's own alone.
+    #[must_use]
+    pub fn standing(&self, cell: u32, by: &dyn Fn(Author) -> bool) -> Option<(Author, u32, u32)> {
+        let held = self.cells.get(&cell)?;
+        let above = held.floor.map_or(Unbounded, Excluded);
+        let mut walked = 0;
+        let found = held
+            .live
+            .range((above, Unbounded))
+            .rev()
+            .find(|rank| {
+                walked += 1;
+                by(rank.author)
+            })
+            .map(|rank| (rank.author, rank.turn, rank.op));
+        count(WALKED, walked);
+        found
     }
 
     /// The record floor: a placed record some cell's source outranks at a cell it resets, that

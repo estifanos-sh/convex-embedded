@@ -531,7 +531,12 @@ impl Txn<'_> {
         } else {
             None
         };
-        let reroot = if retain {
+        let reroot = if !retain {
+            None
+        } else if self.room_rowed(table, local_id)? {
+            let image = self.room_archive(mutation_id, (table, local_id), accepted_row.as_ref())?;
+            self.archive_row_image(mutation_id, Some(&image), table, local_id, now_ms)?
+        } else {
             self.materialize_dirty_head_for_row(table, local_id)?;
             self.archive_current_rev(table, local_id, Some(mutation_id), now_ms)?
                 .map(|archived_rev_id| crate::types::RetainedRevision {
@@ -539,8 +544,6 @@ impl Txn<'_> {
                     local_document_id: local_id.to_owned(),
                     archived_rev_id,
                 })
-        } else {
-            None
         };
         let hosted = projection.filter(|_| accepted_row.is_some());
         let restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
@@ -560,5 +563,54 @@ impl Txn<'_> {
             })?;
         }
         Ok((reroot, Some(restored)))
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Archive: a rejected record's revision of a row a room's
+    /// render stands on, `accepted`, its landed copy, with what the record's run wrote of the row
+    /// (its write set) over it: never a value another account's write rendered into the row. The
+    /// device's earlier records of the row are settled by then, so the landed copy holds those it
+    /// applied (docs/spec/sync/pages.yaml, Applied).
+    pub(in super::super) fn room_archive(
+        &self,
+        mutation_id: &str,
+        (table, local_id): (&str, &str),
+        accepted: Option<&value::Value>,
+    ) -> Result<Image, StorageError> {
+        let written = self.queued_written(mutation_id)?;
+        let rows = written.rows();
+        let deleted = written.images.iter().any(|image| {
+            matches!(image, Image::Deleted { table: at, row_id } if at == table && row_id == local_id)
+        });
+        let wrote = rows.get(&(table, local_id));
+        if deleted || (wrote.is_none() && accepted.is_none()) {
+            return Ok(Image::Deleted {
+                table: table.to_owned(),
+                row_id: local_id.to_owned(),
+            });
+        }
+        let mut row = match accepted {
+            Some(value::Value::Object(row)) => row.clone(),
+            _ => value::Object::new(),
+        };
+        let creation_time = match row.remove("_creationTime") {
+            Some(value::Value::Float64(created)) => created,
+            _ => 0.0,
+        };
+        row.remove("_id");
+        if let Some((set, unset)) = wrote {
+            for field in *unset {
+                row.remove(field);
+            }
+            for (field, value) in set.iter().filter(|(field, _)| !field.starts_with('_')) {
+                row.insert(field, value.clone());
+            }
+        }
+        Ok(Image::Value {
+            table: table.to_owned(),
+            row_id: local_id.to_owned(),
+            value: value::Value::Object(row),
+            collaborative: Vec::new(),
+            creation_time,
+        })
     }
 }

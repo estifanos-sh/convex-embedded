@@ -1406,11 +1406,16 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Released, Departed: what this room shows at the cells of each
     /// row whose render moved since this was last asked, and of each row of `again`, by the id
     /// each frame names it by: the row withheld where a departure stands in its epoch or two
-    /// arrivals hold it out; else its own cell another account's insert or delete, or nothing;
-    /// each plain field another account's standing reset, its own account's (the store already
-    /// holds that), or none; and each collaborative field the field-log rows other accounts'
-    /// records stand placed with there, or a count the sum they add (Ranked).
-    pub fn shown(&mut self, again: &BTreeSet<(String, String)>) -> Vec<Rendered> {
+    /// arrivals hold it out; else its own cell a standing insert or delete, or nothing; each plain
+    /// field the value of the write standing there, whoever wrote it, or nothing; and each
+    /// collaborative field the field-log rows other accounts' records stand placed with there, or a
+    /// count the sum the standing records add (Ranked). A row `switched` answers for, whose answer
+    /// landed online, shows this device's own undecided writes alone.
+    pub fn shown(
+        &mut self,
+        again: &BTreeSet<(String, String)>,
+        switched: &dyn Fn(&str, &str) -> bool,
+    ) -> Vec<Rendered> {
         let mut rows: BTreeSet<(String, String)> = again.clone();
         for cell in self.room.changed() {
             if let Some((table, row, ..)) = usize::try_from(cell)
@@ -1422,42 +1427,62 @@ impl Stream {
         }
         rows.into_iter()
             .map(|(table, row)| {
-                let cells = self.row_shown(&table, &row);
+                let cells = self.row_shown(&table, &row, switched(&table, &row));
                 (table, row, cells)
             })
             .collect()
     }
 
-    fn row_shown(&mut self, table: &str, row: &str) -> Vec<(String, storage::room::Shown)> {
+    fn row_shown(
+        &mut self,
+        table: &str,
+        row: &str,
+        switched: bool,
+    ) -> Vec<(String, storage::room::Shown)> {
         use storage::room::Shown;
         let (presence, epoch) = self.stands(table, row);
         if !matches!(presence, Presence::Here(_)) {
-            return vec![(String::new(), Shown::Withheld)];
+            let shown = if switched {
+                Shown::Landed
+            } else {
+                Shown::Withheld
+            };
+            return vec![(String::new(), shown)];
         }
+        let me = self.me;
         let mut shown = Vec::new();
         let cells: Vec<(String, u32, bool)> = self.named_cells(table, row, epoch).collect();
         for (field, cell, own) in cells {
             if own {
-                let at = self.field_shown(cell);
+                let at = if switched {
+                    Shown::Summed(self.room.summed(cell, &|author| author == me))
+                } else {
+                    self.field_shown(cell)
+                };
                 shown.push((field, at));
                 continue;
             }
-            let rendered = self.room.render(cell);
-            let standing = rendered.standing.map(|(author, turn, op)| {
-                let foreign = author.account != self.me.account;
-                let moved = self
-                    .moved
-                    .motions
-                    .get(&(author, turn, cell))
-                    .is_some_and(|motion| *motion != Motion::Stay);
-                (foreign, moved, self.payload(author, turn, op).cloned())
-            });
-            let at = match (field.is_empty(), standing) {
-                (_, None) => Shown::Base,
-                (_, Some((false, ..))) | (true, Some((true, true, _))) => Shown::Kept,
-                (true, Some((true, false, Some(image)))) => Shown::Value(Some(image)),
-                (true, Some((true, false, None))) => Shown::Deleted,
-                (false, Some((true, _, value))) => Shown::Value(value),
+            let standing = if switched {
+                self.room.standing(cell, &|author| author == me)
+            } else {
+                self.room.render(cell).standing
+            };
+            let at = match standing {
+                None => Shown::Landed,
+                Some((author, turn, op)) => {
+                    let moved = self
+                        .moved
+                        .motions
+                        .get(&(author, turn, cell))
+                        .is_some_and(|motion| *motion != Motion::Stay);
+                    let value = self.payload(author, turn, op).cloned();
+                    match (field.is_empty(), moved, value) {
+                        (true, true, _) => Shown::Landed,
+                        (true, false, Some(image)) => Shown::Value(Some(image)),
+                        (true, false, None) => Shown::Deleted,
+                        (false, _, value) => Shown::Value(value),
+                    }
+                }
             };
             shown.push((field, at));
         }
@@ -1467,8 +1492,8 @@ impl Stream {
     /// A collaborative field's cell: the field-log rows of other accounts' writes standing placed
     /// there, folded together whatever their rank (fields/conflicts.yaml, Siblings), with the rows
     /// its last render offered that a verdict, a `Remove` or a conviction took back since; or,
-    /// where none carries a row, the sum other accounts' writes add (a count's, Exact). A write of
-    /// this end's own account is the store's already.
+    /// where none carries a row, the sum every standing write adds over the landed count
+    /// (Exact). A row of this end's own account is the store's already.
     fn field_shown(&mut self, cell: u32) -> storage::room::Shown {
         let me = self.me.account;
         let now: BTreeSet<(Author, u32, u32)> = self
@@ -1488,9 +1513,7 @@ impl Stream {
             .filter_map(row)
             .collect();
         if rows.is_empty() && taken.is_empty() {
-            return storage::room::Shown::Summed(
-                self.room.summed(cell, &|author| author.account != me),
-            );
+            return storage::room::Shown::Summed(self.room.summed(cell, &|_| true));
         }
         if !now.is_empty() {
             self.logged.insert(cell, now);

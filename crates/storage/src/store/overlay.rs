@@ -1,306 +1,253 @@
-//! A room's overlay over the rows the store holds (docs/spec/sync/peers.yaml, Released, Ranked,
-//! Departed): what another account's room frames show at a row's cells, written into the row the
-//! device's reads see, each cell keeping what it held before so the overlay goes back once no
-//! foreign write stands there, and the row's landing at or past a reconnect ends it. A row another
-//! account inserted appears whole; a collaborative field's rows file into its field log as a
-//! member's frame's rows do (Placed), and a count adds what other accounts' sums stand there.
+//! A room's render of the rows the store holds (docs/spec/sync/peers.yaml, Released, Ranked,
+//! Departed): a row a room write stands on is its landed copy with each standing write folded
+//! over it, whoever wrote it, written into the row the device's reads see. The landed copy is the
+//! deployment's last answer for the row, kept in its Origin `RemoteProjection` record while any
+//! write stands on the row; the document is a cache of that copy and the room's frames, so a render
+//! reads nothing it wrote before. A row another account inserted appears whole; a collaborative
+//! field's rows file into its field log as a member's frame's rows do (Placed), and a count adds
+//! the sums standing there over its landed value.
 
 use value::{Object, Value};
 
 use super::fields::Roomed;
 use super::{CommitOptions, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::rooms::Overlaid;
+use crate::keyspace::rooms::Rowed;
 use crate::room::Shown;
+use crate::types::MergeFieldKind;
 
-/// The row's own cell (docs/spec/sync/peers.yaml, Ranked): no Convex field is named `""`.
-const ROW: &str = "";
 /// The system field an insert's image carries its creation time in.
 const CREATED: &str = "_creationTime";
 
-/// One row as the overlay leaves it, read once and written once.
-struct Row<'a> {
-    identity: &'a str,
-    table: &'a str,
-    id: &'a str,
-    fields: Object,
-    created: f64,
-    present: bool,
-    changed: bool,
-    /// Whether another account's insert brought the row: its fields' first rows file with no
-    /// landing (docs/spec/fields/disclosure.yaml, Absent).
-    inserted: bool,
-}
+/// A row as the deployment last answered it: its fields and creation time, none where it holds
+/// no row.
+type Landed = Option<(Object, f64)>;
 
 impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released: `cells`, what a room shows at each cell of the row
-    /// `id` of `table` (the id the store files it under), its plain cells written into the row in
-    /// one commit, its own cell first, then its collaborative fields' rows filed and rendered;
-    /// answers whether the row moved. A field the overlay never wrote keeps what the store holds;
-    /// a row the store does not hold takes no field.
+    /// `id` of `table` (the id the store files it under), rendered over the row's landed copy in
+    /// one commit, then its collaborative fields' rows filed and rendered; answers whether the row
+    /// moved. A row no write stands on and no render left a state on is not read.
     pub(super) fn room_show(
         &self,
         table: &str,
         id: &str,
         cells: &[(String, Shown)],
     ) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        let runtime = self.store().runtime(table)?;
-        let stored = self.documents(&runtime, |documents| documents.read(id))?;
-        let held = stored.is_some();
-        let (fields, created) = match &stored {
-            Some(doc) => (runtime.layout.data.decode(doc.data())?, doc.creation_time()),
-            None => (Object::new(), 0.0),
-        };
-        let mut row = Row {
-            identity: &identity,
-            table,
-            id,
-            fields,
-            created,
-            present: held,
-            changed: false,
-            inserted: false,
-        };
-        let mut ordered: Vec<&(String, Shown)> = cells.iter().collect();
-        ordered.sort_by_key(|(field, _)| !field.is_empty());
         let mut logged: Vec<Roomed<'_>> = Vec::new();
-        for (field, shown) in ordered {
+        let mut own = &Shown::Landed;
+        let mut plain: Vec<(&str, &Shown)> = Vec::new();
+        for (field, shown) in cells {
             match shown {
-                _ if field.is_empty() => self.room_row_cell(&mut row, shown)?,
                 Shown::Logged { rows, taken } => logged.push((field, rows, taken)),
-                _ => self.room_field_cell(&mut row, field, shown)?,
+                _ if field.is_empty() => own = shown,
+                _ => plain.push((field, shown)),
             }
         }
-        let (present, inserted) = (row.present, row.inserted);
-        let moved = self.room_row_write(&runtime, held, row)?;
+        let layered = !matches!(own, Shown::Landed)
+            || plain.iter().any(|(_, shown)| match shown {
+                Shown::Landed | Shown::Logged { .. } => false,
+                Shown::Summed(sum) => *sum != 0,
+                Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
+            });
+        let rowed = {
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.room_row(&identity, table, id))?
+        };
+        let (present, inserted, moved) = if layered || rowed.is_some() {
+            self.room_render((table, id), own, &plain, (layered, rowed))?
+        } else {
+            (self.doc_has(table, id)?, false, false)
+        };
         if logged.is_empty() || !present {
             return Ok(moved);
         }
         Ok(self.fields_logged((table, id), &logged, inserted)? || moved)
     }
 
-    /// The row as the overlay left it, written in one commit; whether it moved.
-    fn room_row_write(
+    /// The row as `own` (its own cell) and `plain` fold over its landed copy, written in one commit
+    /// where it moved, its state kept while a write stands; answers whether it is present, whether
+    /// a standing insert alone brings it, and whether it moved. Its collaborative fields keep what
+    /// the field log renders of them, but for a count's sums.
+    fn room_render(
         &self,
-        runtime: &super::documents::TableRuntime,
-        held: bool,
-        row: Row<'_>,
-    ) -> Result<bool, StorageError> {
-        let (table, id) = (row.table, row.id);
-        if !row.changed {
-            return Ok(false);
-        }
-        if row.present {
-            let encoded = Value::Object(row.fields).encode();
-            let doc = runtime.layout.data.doc(&encoded, row.created, &[])?;
-            self.documents(runtime, |documents| documents.write(id, doc, !held))?;
-        } else if held {
-            self.documents(runtime, |documents| documents.delete(id).map(drop))?;
-        } else {
-            return Ok(false);
-        }
-        self.write_commit(
-            vec![table.to_owned()],
-            vec![RowKey {
-                table: table.to_owned(),
-                document_id: id.to_owned(),
-            }],
-            Vec::new(),
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )?;
-        Ok(true)
-    }
-
-    /// The row's own cell: brought whole by another account's insert, hidden as deleted or
-    /// withheld, its fields and creation time kept, or brought back from them; a row an insert
-    /// brought goes once that insert no longer stands.
-    fn room_row_cell(&self, row: &mut Row<'_>, shown: &Shown) -> Result<(), StorageError> {
-        let (identity, table, id) = (row.identity, row.table, row.id);
-        let cell = self
-            .driver
-            .keys(&mut |keys| keys.room_cell(identity, table, id, ROW))?;
-        let image = match shown {
+        (table, id): (&str, &str),
+        own: &Shown,
+        plain: &[(&str, &Shown)],
+        (layered, rowed): (bool, Option<Rowed>),
+    ) -> Result<(bool, bool, bool), StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let stored = self.documents(&runtime, |documents| documents.read(id))?;
+        let held = match &stored {
+            Some(doc) => Some((runtime.layout.data.decode(doc.data())?, doc.creation_time())),
+            None => None,
+        };
+        let image = match own {
             Shown::Value(Some(Value::Object(image))) => Some(image),
             _ => None,
         };
-        let hidden = match shown {
-            Shown::Deleted => Some(false),
-            Shown::Withheld => Some(true),
-            Shown::Base
-            | Shown::Kept
-            | Shown::Value(_)
-            | Shown::Logged { .. }
-            | Shown::Summed(_) => None,
+        let hidden = match own {
+            Shown::Deleted => Some(Rowed::Deleted),
+            Shown::Withheld => Some(Rowed::Withheld),
+            Shown::Landed | Shown::Value(_) | Shown::Logged { .. } | Shown::Summed(_) => None,
         };
-        match (cell, image, hidden) {
-            (Some(cell), Some(_), _) if cell.inserted() => row.inserted = true,
-            (Some(cell), None, _) if cell.inserted() => {
-                self.driver
-                    .keys(&mut |keys| keys.room_cell_delete(identity, table, id, ROW))?;
-                if row.present {
-                    row.present = false;
-                    row.changed = true;
-                }
+        let landed = self.room_landed_copy(
+            (table, id),
+            (layered, rowed.is_some() || image.is_some()),
+            held.as_ref(),
+        )?;
+        let inserted = landed.is_none() && image.is_some();
+        let (mut fields, created) = match (&landed, image) {
+            (Some((fields, created)), _) => (fields.clone(), *created),
+            (None, Some(image)) => imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)),
+            (None, None) => (Object::new(), 0.0),
+        };
+        let present = (landed.is_some() || image.is_some()) && hidden.is_none();
+        let kinds = &runtime.def.merge_fields;
+        if let Some((now, _)) = &held {
+            for def in kinds {
+                put(&mut fields, &def.field, now.get(&def.field).cloned());
             }
-            (Some(mut cell), _, Some(withheld)) => {
-                if cell.withheld != withheld {
-                    cell.withheld = withheld;
-                    self.driver
-                        .keys(&mut |keys| keys.room_cell_write(identity, table, id, ROW, &cell))?;
-                }
-            }
-            (Some(cell), _, None) => {
-                self.driver
-                    .keys(&mut |keys| keys.room_cell_delete(identity, table, id, ROW))?;
-                if !row.present
-                    && let Some(Value::Object(base)) = cell.base
-                {
-                    row.fields = base;
-                    row.created = cell.created;
-                    row.present = true;
-                    row.changed = true;
-                }
-            }
-            (None, Some(image), _) if !row.present => {
-                let mut fields = Object::new();
-                for (field, value) in image.iter() {
-                    if field == CREATED {
-                        if let Value::Float64(created) = value {
-                            row.created = *created;
-                        }
-                    } else if !field.starts_with('_') {
-                        fields.insert(field, value.clone());
-                    }
-                }
-                let cell = Overlaid {
-                    shown: Some(Value::Object(image.clone())),
-                    base: None,
-                    created: row.created,
-                    withheld: false,
-                };
-                self.driver
-                    .keys(&mut |keys| keys.room_cell_write(identity, table, id, ROW, &cell))?;
-                row.fields = fields;
-                row.present = true;
-                row.changed = true;
-                row.inserted = true;
-            }
-            (None, _, Some(withheld)) if row.present => {
-                let cell = Overlaid {
-                    shown: None,
-                    base: Some(Value::Object(std::mem::take(&mut row.fields))),
-                    created: row.created,
-                    withheld,
-                };
-                self.driver
-                    .keys(&mut |keys| keys.room_cell_write(identity, table, id, ROW, &cell))?;
-                row.present = false;
-                row.changed = true;
-            }
-            (None, ..) => {}
         }
-        Ok(())
-    }
-
-    /// A plain field's cell: another account's value written over what it held, kept as its
-    /// base; a count's, what it held with other accounts' sums added (Ranked); or, where none
-    /// stands (`Base`, or its own account's write: `Kept`), the base back where the field still
-    /// shows what the overlay wrote. A field another write moved off what the overlay showed holds
-    /// that write, the base from then on, so an own write a foreign one outranks shows again at its
-    /// verdict (docs/spec/sync/peers.yaml, Superseded).
-    fn room_field_cell(
-        &self,
-        row: &mut Row<'_>,
-        field: &str,
-        shown: &Shown,
-    ) -> Result<(), StorageError> {
-        let (identity, table, id) = (row.identity, row.table, row.id);
-        let cell = self
-            .driver
-            .keys(&mut |keys| keys.room_cell(identity, table, id, field))?;
-        let base = |row: &Row<'_>| {
-            let now = row.fields.get(field).cloned();
-            match &cell {
-                Some(cell) if now == cell.shown => cell.base.clone(),
-                Some(_) | None => now,
+        for (field, shown) in plain {
+            let kind = kinds
+                .iter()
+                .find(|def| def.field == *field)
+                .map(|def| def.kind);
+            match shown {
+                Shown::Value(value) if kind.is_none() => put(&mut fields, field, value.clone()),
+                Shown::Summed(sum) if kind.is_none_or(|kind| kind == MergeFieldKind::Count) => {
+                    let base = landed.as_ref().map_or_else(
+                        || fields.get(field).cloned(),
+                        |(landed, _)| landed.get(field).cloned(),
+                    );
+                    let value = if *sum == 0 {
+                        base
+                    } else {
+                        Some(added(base.as_ref(), *sum))
+                    };
+                    put(&mut fields, field, value);
+                }
+                Shown::Landed
+                | Shown::Value(_)
+                | Shown::Summed(_)
+                | Shown::Deleted
+                | Shown::Withheld
+                | Shown::Logged { .. } => {}
             }
-        };
-        let value = match shown {
-            Shown::Value(value) => Some(value.clone()),
-            Shown::Summed(sum) if *sum != 0 => Some(Some(added(base(row).as_ref(), *sum))),
-            Shown::Base
-            | Shown::Kept
-            | Shown::Deleted
-            | Shown::Withheld
-            | Shown::Logged { .. }
-            | Shown::Summed(_) => None,
-        };
-        if let Some(value) = value {
-            if !row.present {
-                return Ok(());
-            }
-            let cell = Overlaid {
-                shown: value.clone(),
-                base: base(row),
-                created: 0.0,
-                withheld: false,
-            };
-            if row.fields.get(field) != value.as_ref() {
-                put(&mut row.fields, field, value);
-                row.changed = true;
-            }
-            return self
-                .driver
-                .keys(&mut |keys| keys.room_cell_write(identity, table, id, field, &cell));
         }
-        let Some(cell) = cell else {
-            return Ok(());
+        let moved = match (&held, present) {
+            (Some((now, at)), true) if *now == fields && at.to_bits() == created.to_bits() => false,
+            (_, true) => {
+                let encoded = Value::Object(fields).encode();
+                let doc = runtime.layout.data.doc(&encoded, created, &[])?;
+                self.documents(&runtime, |documents| {
+                    documents.write(id, doc, held.is_none())
+                })?;
+                true
+            }
+            (Some(_), false) => {
+                self.documents(&runtime, |documents| documents.delete(id).map(drop))?;
+                true
+            }
+            (None, false) => false,
         };
-        self.driver
-            .keys(&mut |keys| keys.room_cell_delete(identity, table, id, field))?;
-        if matches!(shown, Shown::Base | Shown::Kept | Shown::Summed(_))
-            && row.present
-            && row.fields.get(field) == cell.shown.as_ref()
-        {
-            put(&mut row.fields, field, cell.base);
-            row.changed = true;
+        if moved {
+            self.write_commit(
+                vec![table.to_owned()],
+                vec![RowKey {
+                    table: table.to_owned(),
+                    document_id: id.to_owned(),
+                }],
+                Vec::new(),
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?;
         }
-        Ok(())
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed over what
-    /// the overlay wrote, so the overlay's cells of it go and the row is the answer's.
-    pub(super) fn room_landed(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        let fields = self
-            .driver
-            .keys(&mut |keys| keys.room_row_cells(&identity, table, id))?;
-        for field in fields {
+        let now = layered.then(|| hidden.unwrap_or(Rowed::Shown));
+        if now != rowed {
+            let identity = self.identity_key.read();
             self.driver
-                .keys(&mut |keys| keys.room_cell_delete(&identity, table, id, &field))?;
+                .keys(&mut |keys| keys.room_row_write(&identity, (table, id), now))?;
         }
-        Ok(())
+        if !layered && !self.row_has_pending_edit(table, id)? {
+            self.origin_base_forget(table, id)?;
+        }
+        Ok((present, inserted, moved))
     }
 
-    /// Whether the overlay wrote any cell of the row, which then differs from the deployment's
-    /// copy its hash names: a page carrying that copy is not held, but lands (Released).
-    pub(super) fn room_shown(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+    /// docs/spec/sync/peers.yaml, Released: the row's landed copy. Its record's where it keeps
+    /// one; else, for a row the deployment answered that no pending write stands on, the row the
+    /// documents hold, which is then the deployment's copy, kept as the record where a write now
+    /// stands (`layered`). A row no answer brought holds none once a render stood on it or an insert
+    /// stands (`brought`): another account's insert, or this device's own; one it never stood on
+    /// is the row the documents hold.
+    fn room_landed_copy(
+        &self,
+        (table, id): (&str, &str),
+        (layered, brought): (bool, bool),
+        document: Option<&(Object, f64)>,
+    ) -> Result<Landed, StorageError> {
+        if let Some(row) = self.origin_landed(table, id)? {
+            return Ok(match row {
+                Value::Object(mut fields) => {
+                    fields.remove("_id");
+                    let created = match fields.remove(CREATED) {
+                        Some(Value::Float64(created)) => created,
+                        _ => document.map_or(0.0, |(_, at)| *at),
+                    };
+                    Some((fields, created))
+                }
+                _ => None,
+            });
+        }
+        let Some(head) = self.remote_doc_read(table, id)? else {
+            return Ok(if brought { None } else { document.cloned() });
+        };
+        if layered && !self.row_has_pending_edit(table, id)? {
+            self.origin_landed_keep(table, id, &head)?;
+        }
+        Ok(document.cloned())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: whether a room's render left a write standing on the
+    /// row, which then differs from the deployment's copy its hash names: a page carrying that copy
+    /// is not held, but lands, and the row keeps its landed copy past every own write.
+    pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.room_row_shown(&identity, table, id))
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.room_row(&identity, table, id))?
+            .is_some())
     }
 
     /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.
     pub(super) fn room_withheld(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let cell = self
+        Ok(self
             .driver
-            .keys(&mut |keys| keys.room_cell(&identity, table, id, ROW))?;
-        Ok(cell.is_some_and(|cell| cell.withheld))
+            .keys(&mut |keys| keys.room_row(&identity, table, id))?
+            == Some(Rowed::Withheld))
     }
+}
+
+/// An insert's image as a row: its fields but the system ones, and the creation time it carries,
+/// else `created`.
+fn imaged(image: &Object, created: f64) -> (Object, f64) {
+    let mut fields = Object::new();
+    let mut at = created;
+    for (field, value) in image.iter() {
+        if field == CREATED {
+            if let Value::Float64(created) = value {
+                at = *created;
+            }
+        } else if !field.starts_with('_') {
+            fields.insert(field, value.clone());
+        }
+    }
+    (fields, at)
 }
 
 /// docs/spec/fields/conflicts.yaml, Exact: a count `held` with `sum` added, read as the float

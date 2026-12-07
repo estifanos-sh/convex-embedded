@@ -606,7 +606,13 @@ impl Txn<'_> {
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
         }
-        let image = images.get(table, local_id);
+        let roomed = if self.room_rowed(table, local_id)? {
+            let accepted = self.origin_accepted_row(table, local_id)?;
+            Some(self.room_archive(mutation_id, (table, local_id), accepted.as_ref())?)
+        } else {
+            None
+        };
+        let image = roomed.as_ref().or_else(|| images.get(table, local_id));
         row.insert(
             "deleted".to_owned(),
             value::Value::Boolean(matches!(image, Some(Image::Deleted { .. }))),

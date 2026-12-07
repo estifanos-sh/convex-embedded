@@ -25,6 +25,12 @@ Projected as revision 7 states them.
   cells, the placed resets above the floor in any arrival order, render what `RoomOrder.view`
   folds.
 * **The anchor wait** (`anchor_no_wait`, `entry_releases`, `read_ends_wait`).
+* **The row's render is a fold** (`View.fold_history_free`, `View.fold_equal_kept`,
+  `View.fold_archive_own`, `View.fold_delete_stays`): a row's document is its landed copy with the
+  standing write of each cell over it, whoever wrote it, so it is a function of the landed copy and
+  the writes alone; an own write equal to a foreign one stands once that one is rejected; a
+  rejected record's revision is the landed copy under the account's own writes; and a row stays
+  gone while any delete stands.
 -/
 
 set_option linter.unusedSectionVars false
@@ -904,6 +910,77 @@ theorem read_ends_wait (e : AEnd) (n : Nat) :
   by_cases h : p.2 ≤ max e.log n
   · exact Or.inl (List.mem_append_right _ (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp [h]⟩, rfl⟩))
   · exact Or.inr (List.mem_map.2 ⟨p, List.mem_filter.2 ⟨hp, by simp; omega⟩, rfl⟩)
+
+/-! ## The row's render (docs/spec/sync/peers.yaml, Released; mutations/revisions.yaml, Archive)
+
+One cell's placed writes, each with its rank, whether this account wrote it and what it sets
+(`none` on the row's own cell is a delete); ranks distinct. Values are `Nat`. Marks, floors, epochs
+and sums stay `RoomOrder`'s: the fold here is what the document holds once they decided which
+writes stand. -/
+
+namespace View
+
+structure W where
+  rank : Nat
+  own : Bool
+  val : Option Nat
+deriving DecidableEq, Repr
+
+/-- The standing write: the greatest rank. -/
+def top : List W → Option W
+  | [] => none
+  | w :: ws =>
+    match top ws with
+    | none => some w
+    | some t => if t.rank < w.rank then some w else some t
+
+/-- A field renders its standing write's value, else the landed copy's. -/
+def field (landed : Option Nat) (ws : List W) : Option Nat :=
+  match top ws with
+  | none => landed
+  | some w => w.val
+
+/-- The row is present where it landed and no delete stands: a delete is final (`Placed`). -/
+def present (landed : Bool) (deletes : List W) : Bool :=
+  landed && deletes.isEmpty
+
+/-- A rejected own record's archive: the landed copy under this account's writes alone. -/
+def archive (landed : Option Nat) (ws : List W) : Option Nat :=
+  field landed (ws.filter (·.own))
+
+/-- Two writes of distinct ranks render alike in either arrival order. -/
+theorem fold_history_free (landed : Option Nat) (a b : W) (h : a.rank ≠ b.rank) :
+    field landed [a, b] = field landed [b, a] := by
+  unfold field top
+  simp only [top]
+  by_cases hab : a.rank < b.rank
+  · have : ¬ b.rank < a.rank := Nat.lt_asymm hab
+    simp [hab, this]
+  · have hba : b.rank < a.rank := by omega
+    simp [hab, hba]
+
+/-- Landed 0; another account sets 5 (rank 1); this account, reading 5, writes 5 (rank 2), framed
+from its write set; the other's record is rejected: the field is this account's 5. -/
+theorem fold_equal_kept :
+    field (some 0) [⟨2, true, some 5⟩, ⟨1, false, some 5⟩] = some 5 ∧
+      field (some 0) [⟨2, true, some 5⟩] = some 5 := by
+  decide
+
+/-- This account writes 7 at rank 0 under another's 5 at rank 1: the row shows 5, and the
+rejected record's revision holds 7. -/
+theorem fold_archive_own :
+    field (some 0) [⟨1, false, some 5⟩, ⟨0, true, some 7⟩] = some 5 ∧
+      archive (some 0) [⟨1, false, some 5⟩, ⟨0, true, some 7⟩] = some 7 := by
+  decide
+
+/-- Another account's delete and this account's other device's: the row is gone, and stays gone
+once either is retracted. -/
+theorem fold_delete_stays :
+    present true [⟨2, true, none⟩, ⟨1, false, none⟩] = false ∧
+      present true [⟨1, false, none⟩] = false ∧ present true [⟨2, true, none⟩] = false := by
+  decide
+
+end View
 
 end RoomSwitch
 end Embedded

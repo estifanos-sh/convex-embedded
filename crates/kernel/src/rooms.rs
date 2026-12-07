@@ -321,9 +321,13 @@ pub(crate) struct Rooms {
     unlanded: BTreeMap<(String, String), BTreeMap<String, Unit>>,
     /// docs/spec/sync/peers.yaml, Released: whether the lane was up at the last render, and the
     /// rows, by table and the id the store files them under, whose answer landed since: they show
-    /// no foreign cell until the device is offline again.
+    /// this device's own writes alone over that answer until the device is offline again.
     online: bool,
     switched: BTreeSet<(String, String)>,
+    /// The rows that render again over their landed copy at the next render: those a landing wrote
+    /// the deployment's copy of since the last, and, once a room opened from its kept frames, every
+    /// row a render stood on (docs/spec/sync/peers.yaml, Released).
+    landing: BTreeSet<(String, String)>,
 }
 
 impl Rooms {
@@ -342,6 +346,7 @@ impl Rooms {
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
         let mut kept = BTreeMap::new();
+        let mut opened = false;
         for seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
                 Some(mut room) if room.root == seat.root => {
@@ -367,6 +372,7 @@ impl Rooms {
                     Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
                     stream.dial();
+                    opened = true;
                     Room {
                         root: seat.root,
                         me: seat.me,
@@ -391,6 +397,9 @@ impl Rooms {
             kept.insert(seat.audience, room);
         }
         self.held = kept;
+        if opened {
+            self.landing.extend(store.rooms().rows()?);
+        }
         self.asks = self
             .held
             .values()
@@ -916,10 +925,10 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `(table, row)`
-    /// landed, so it shows the answer, and no foreign cell, until the device is offline again. The
-    /// answer names the row by the id the store files it under, which a frame may not (its author's
-    /// minted id, or the hosted id of a row this device minted), so the overlay's cells of it are
-    /// what find it.
+    /// landed, so it shows the answer under this device's own writes alone until the device is
+    /// offline again, rendered again over that answer this turn. The answer names the row by the id
+    /// the store files it under, which a frame may not (its author's minted id, or the hosted id of
+    /// a row this device minted), so the row's render state and both names are what find it.
     pub(crate) fn landed(
         &mut self,
         store: &EmbeddedStore,
@@ -935,6 +944,8 @@ impl Rooms {
         if store.rooms().landed(table, &id)?
             || self.held.values().any(|room| room.stream.holds(table, row))
         {
+            self.landing.insert((table.to_owned(), row.to_owned()));
+            self.landing.insert((table.to_owned(), id.clone()));
             self.switched.insert((table.to_owned(), id));
         }
         Ok(())
@@ -943,36 +954,36 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Released, Ranked, Departed: each room's renders that moved,
     /// written into the rows the device's reads see; answers the rows that moved, which the
     /// watches reading them run again over. Online is whether the lane is up: going offline, every
-    /// row an answer switched shows its room's frames again.
+    /// row an answer switched shows its room's frames again. A row a landing wrote renders again
+    /// over that answer, and after a room opened from its kept frames every row a render stood on
+    /// does: the documents are a cache of the landed copies and the frames, so a render a crash cut
+    /// off is made then.
     pub(crate) fn show(
         &mut self,
         store: &EmbeddedStore,
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let again = if self.online && !online {
+        let mut again = if self.online && !online {
             std::mem::take(&mut self.switched)
         } else {
             BTreeSet::new()
         };
+        again.append(&mut self.landing);
         self.online = online;
         let mut moved = Vec::new();
+        let switched = &self.switched;
+        let mine = |table: &str, row: &str| {
+            filed(store, table, row).is_some_and(|id| switched.contains(&(table.to_owned(), id)))
+        };
         for room in self.held.values_mut() {
             let rows: BTreeSet<(String, String)> = again
                 .iter()
                 .filter(|(table, id)| room.stream.holds(table, id))
                 .cloned()
                 .collect();
-            for (table, row, cells) in room.stream.shown(&rows) {
+            for (table, row, cells) in room.stream.shown(&rows, &mine) {
                 let Some(id) = filed(store, &table, &row) else {
                     continue;
-                };
-                let cells = if self.switched.contains(&(table.clone(), id.clone())) {
-                    cells
-                        .into_iter()
-                        .map(|(field, _)| (field, storage::room::Shown::Base))
-                        .collect()
-                } else {
-                    cells
                 };
                 if store.rooms().show(&table, &id, &cells)? {
                     moved.push((table, id));

@@ -500,19 +500,29 @@ Released:
     this end's own pending writes (queries/watches.yaml, OwnWrites), offline the answer with the
     frames this end places folded over it in rank order (Ranked), the render the switch model keeps,
     each cell placed by its rank whatever order it arrived in (`lean/Embedded/RoomSwitch.lean`,
-    `place_sorted`, `run_sorted`, `render_view`). The render is what the device's reads see: each
-    plain cell another account's standing reset holds shows its value, a row another account's
-    standing insert brought shows whole where the store holds none, from the image its frame
-    carries, and goes once that insert no longer stands, or once its hosted id lands (an answer's
-    unit naming the insert's frame as a source decides that frame at the row its minted id named
-    too, so the row never shows twice), the row a delete of it or a departure (Departed) hides, and each cell so written keeps what it held before, which it shows again once
-    no foreign write stands there; each collaborative field's cell files the field-log rows other
+    `place_sorted`, `run_sorted`, `render_view`). The render is what the device's reads see, and a
+    function of two inputs alone, never of what it wrote before (`View.fold_history_free`): the
+    row's landed copy, the deployment's last answer for it advanced by the applied records its
+    answers did not carry (sync/pages.yaml, Applied), which the store keeps once while any write
+    stands on the row, taken from the row as it stood before the first, and which every landing of
+    the row replaces; and the writes standing at its cells, each from its frame, whoever wrote it,
+    this end's own records and its own account's other devices' among them. Each plain field shows
+    the value of the write standing at its cell, else the landed copy's; the row is present where
+    the landed copy holds it, or a standing insert brought it whole from the image its frame
+    carries, until its hosted id lands (an answer's unit naming the insert's frame as a source
+    decides that frame at the row its minted id named too, so the row never shows twice), and no
+    delete of it stands and no departure (Departed) hides it, so a row two deletes
+    stand on stays gone while either does (`View.fold_delete_stays`); an own write equal to a
+    foreign one stands as any other write once that one leaves (`View.fold_equal_kept`); no value
+    is compared to infer who wrote it. Each render's event is the commit that moved one of its
+    inputs, and the store's open renders again every row a write stood on, so a render a crash cut
+    off is made then; each collaborative field's cell files the field-log rows other
     accounts' records stand placed with there as its writers' pending rows, as Placed files a
     member's frame's rows, folded with the field whatever their rank (fields/conflicts.yaml,
     Siblings), a row that cannot file yet offered again at the cell's next move or as a feed moves
     the field it waits on, its landing or a row it names, and a row a verdict
     took back asked of the deployment's log (fields/log.yaml, Spent), and a count's cell adds over
-    what the store holds the sums other accounts' records stand placed with above its standing reset
+    the landed copy's value the sums every record stands placed with above its standing reset
     (Ranked; fields/conflicts.yaml, Exact); a render costs the cells its event moved and the
     undecided writes standing at them, and the queries reading a row it moved run again in that
     turn. A row that shows another principal's room cell

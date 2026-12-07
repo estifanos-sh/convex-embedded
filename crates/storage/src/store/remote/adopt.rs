@@ -111,7 +111,8 @@ impl Txn<'_> {
     }
 
     /// Archive the row as the rejected push `mutation_id` left it, read from its queued
-    /// after-image, without touching the row's current rev.
+    /// after-image, without touching the row's current rev; a row a room's render stands on, its
+    /// landed copy under what the push's run wrote (docs/spec/mutations/revisions.yaml, Archive).
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -128,9 +129,17 @@ impl Txn<'_> {
                 "rejected push envelope is missing".to_owned(),
             ));
         }
+        let roomed = if self.room_rowed(table, local_id)? {
+            let accepted = self.origin_accepted_row(table, local_id)?;
+            Some(self.room_archive(mutation_id, (table, local_id), accepted.as_ref())?)
+        } else {
+            None
+        };
         self.archive_row_image(
             mutation_id,
-            settling.images.get(table, local_id),
+            roomed
+                .as_ref()
+                .or_else(|| settling.images.get(table, local_id)),
             table,
             local_id,
             now_ms,

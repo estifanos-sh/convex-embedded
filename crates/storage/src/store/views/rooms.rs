@@ -55,14 +55,18 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| txn.room_show(table, id, cells)))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed, so the
-    /// overlay holds nothing of it; whether it held any.
+    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed; whether a
+    /// room's render stands on it, which renders it again over that answer.
     pub fn landed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.room_rowed(table, id))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: every row a room's render stands on, by table and the
+    /// id the store files it under, which an open renders again from its room's frames.
+    pub fn rows(&self) -> Result<Vec<(String, String)>, StorageError> {
         self.store.read(|txn| {
-            if !txn.room_shown(table, id)? {
-                return Ok(false);
-            }
-            txn.atomic(|| txn.room_landed(table, id)).map(|()| true)
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.room_rows(&identity))
         })
     }
 

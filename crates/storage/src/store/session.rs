@@ -1404,7 +1404,8 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// `frame`'s plain writes to each of `ready`, staged in `rows`.
+    /// `frame`'s plain writes to each of `ready`, staged in `rows`, but those of a row a room's
+    /// render stands on, which its room's frames alone place (docs/spec/sync/peers.yaml, Ranked).
     fn session_images_place(
         &self,
         rows: &mut Rows,
@@ -1426,6 +1427,7 @@ impl Txn<'_> {
             if !ready
                 .iter()
                 .any(|(ready_table, ready_row)| ready_table == table && ready_row == row_id)
+                || self.room_rowed(table, row_id)?
             {
                 continue;
             }
