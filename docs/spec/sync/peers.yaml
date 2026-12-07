@@ -4,8 +4,12 @@ Effects:
   rule: >-
     A session shares effects, never calls: the author runs its mutation once, as it does offline, and
     sends its members an effect frame (author, counter, stamp, the collaborative field rows the run
-    wrote and the plain values of only the fields it changed); no other member runs a handler, and every
-    subscription stays a local run over the member's own store.
+    wrote and the plain values of only the fields it wrote: every field of a row it inserted or
+    replaced, with the fields a replaced row held before unset, and a patch's fields and unsets, never
+    the rest of the row its after-image holds); no other member runs a handler, and every
+    subscription stays a local run over the member's own store. The commit keeps that write set
+    beside its push until the push settles, so a replay of the call yields it again from the
+    handler and the outbox holds none of it.
   from: [principles.OnePath, principles.Authorization, mutations/replay.Admitted]
   source:
     - name: Conflict-free replicated data types
@@ -1546,8 +1550,9 @@ Forked:
 Projected:
   rule: >-
     A record's room frame is the room's projection of its writes: its writes to rows whose room is
-    that room, and to the audience row itself, their sealed fields as envelopes (Sealed), their
-    plain fields with the values they write, an inserted row's own cell with the row's image, and
+    that room, and to the audience row itself, their sealed fields as envelopes (Sealed), the
+    plain fields its run wrote (Effects) with the values they write, an unset with none, never a
+    field of the row it only read, an inserted row's own cell with the row's image, and
     their field-log rows, a count's row as the sum of its differences, which adds over the cell's
     standing reset (Ranked), any other as a reset of its cell carrying the row's bytes, and nothing
     of another table or room. A row's room is the

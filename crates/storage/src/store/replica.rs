@@ -334,6 +334,7 @@ impl Txn<'_> {
                 OriginKind::PushAuthor,
                 OriginKind::PushReads,
                 OriginKind::PushFrames,
+                OriginKind::PushWritten,
             ] {
                 entries.extend(keys.origin_entries(generation, identity, kind as i64)?);
             }

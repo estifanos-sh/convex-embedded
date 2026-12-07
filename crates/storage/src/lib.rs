@@ -197,6 +197,6 @@ pub use types::{
     RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
     ScheduledState, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema,
     TableDef, TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, Walk,
-    WriteBatch,
+    WriteBatch, Writes,
 };
 pub use value::Value;

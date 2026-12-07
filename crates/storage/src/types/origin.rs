@@ -65,6 +65,8 @@ pub(crate) enum Origin {
     PushReads(Vec<(String, String)>),
     /// The room frames a queued push carries.
     PushFrames(Vec<crate::room::Pushed>),
+    /// What a queued push's run wrote.
+    PushWritten(super::Writes),
 }
 
 impl Origin {
@@ -78,6 +80,7 @@ impl Origin {
             Self::PushAuthor(_) => OriginKind::PushAuthor,
             Self::PushReads(_) => OriginKind::PushReads,
             Self::PushFrames(_) => OriginKind::PushFrames,
+            Self::PushWritten(_) => OriginKind::PushWritten,
         }
     }
 
@@ -90,6 +93,7 @@ impl Origin {
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
+            Self::PushWritten(written) => record.bytes(&written.encode()),
             Self::PushReads(rows) => rows
                 .iter()
                 .fold(record.count(rows.len()), |record, (table, id)| {
@@ -207,6 +211,9 @@ impl Origin {
                 Self::QueuedRuntimes(runtimes)
             }
             OriginKind::PushAuthor => Self::PushAuthor(values.text()?),
+            OriginKind::PushWritten => {
+                Self::PushWritten(super::Writes::decode(values.bytes()?).map_err(|_| unwritten())?)
+            }
             OriginKind::PushReads => {
                 let count = values.count()?;
                 let mut rows = Vec::with_capacity(count.min(values.remaining()));
@@ -315,6 +322,13 @@ impl OriginDisposition {
         values.end()?;
         Ok(disposition)
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unwritten() -> StorageError {
+    StorageError::IncompatibleStore("a queued push's write set does not decode".to_owned())
 }
 
 #[cold]

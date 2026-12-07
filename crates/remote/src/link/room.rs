@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
+use storage::Writes;
 use storage::push::{Image, Push};
 use storage::room::{Effect, Frame, Room, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
@@ -1836,43 +1837,17 @@ impl Stream {
     }
 
     /// A record's writes to rows `ours` answers are this room's, by name
-    /// (docs/spec/sync/peers.yaml, Projected). A plain field its image holds at the value another
-    /// account's write standing at the cell sets is that write's render in the store's row
-    /// (Released), not the record's: it is not framed, so no foreign value goes as this end's own.
+    /// (docs/spec/sync/peers.yaml, Projected): what its run wrote, `written`, never the rest of the
+    /// row its after-image holds (Effects), so a value another account's write rendered into the
+    /// store's row never goes as this end's own.
+    #[must_use]
     pub fn project(
         &self,
         push: &Push,
+        written: &Writes,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        let mut named = self.stated(&self.cells.project(push, ours));
-        named.retain(|write| !self.overlaid(write));
-        named
-    }
-
-    fn overlaid(&self, write: &Named) -> bool {
-        if write.own || write.field.is_empty() || write.value.is_none() {
-            return false;
-        }
-        let name = (
-            write.table.clone(),
-            write.row.clone(),
-            write.field.clone(),
-            write.epoch,
-        );
-        let Some((_, cell)) = self.cells.numbers.get(&name) else {
-            return false;
-        };
-        self.room
-            .render(*cell)
-            .standing
-            .is_some_and(|(author, turn, op)| {
-                author.account != self.me.account
-                    && self
-                        .values
-                        .get(&(author, turn))
-                        .and_then(|values| values.get(usize::try_from(op).ok()?))
-                        .is_some_and(|value| *value == write.value)
-            })
+        self.stated(&self.cells.project(push, written, ours))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
@@ -2173,13 +2148,19 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// A cell by its name: its table, row and field, and the row's epoch it is a cell of.
 type Name = (String, String, String, Option<Epoch>);
 
-/// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push` projected into the room of
-/// each of `streams`, `ours` answering whether a row, given its image, is the room's at that place,
+/// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
+/// projected into the room of each of `streams`, `ours` answering whether a row, given its whole
+/// image, is the room's at that place,
 /// framed by `frame` (given the room's place, its stream and its writes, it answers the frame's
 /// digest). A room the record moves a row out of frames first, its departures and the rest of its
 /// projection in its one frame, so the arrival of that row elsewhere names that frame's digest; a
 /// room the record writes nothing of frames nothing.
-pub fn frames(streams: &mut [&mut Stream], push: &Push, ours: &Ours<'_>, frame: &mut Framer<'_>) {
+pub fn frames(
+    streams: &mut [&mut Stream],
+    (push, written): (&Push, &Writes),
+    ours: &Ours<'_>,
+    frame: &mut Framer<'_>,
+) {
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
@@ -2197,7 +2178,7 @@ pub fn frames(streams: &mut [&mut Stream], push: &Push, ours: &Ours<'_>, frame: 
                 .iter()
                 .map(|departure| (departure.table.clone(), departure.row.clone()))
                 .collect();
-            named.extend(stream.project(push, &ours));
+            named.extend(stream.project(push, written, &ours));
             if named.is_empty() {
                 continue;
             }
@@ -2311,46 +2292,72 @@ impl Cells {
             .collect()
     }
 
-    /// A record's room frame writes: its writes to rows `ours` answers are this room's, given the
-    /// row's value where the record holds it, and nothing of another table or room. A row's plain
-    /// fields reset their cells, an inserted row its row cell with its image, a deleted row its row
-    /// cell, and a collaborative field's rows its field's cell, each carrying its field-log row.
+    /// A record's room frame writes: what its run wrote, `written`, of rows `ours` answers are
+    /// this room's, given the row's whole image in `push` where the record holds it, and nothing of
+    /// another table or room (docs/spec/sync/peers.yaml, Effects). Each plain field it set resets
+    /// its cell with its value and each it unset with none, an inserted row its row cell with its
+    /// image, a deleted row its row cell, and a collaborative field's rows its field's cell, each
+    /// carrying its field-log row.
+    #[must_use]
     pub fn project(
         &self,
         push: &Push,
+        written: &Writes,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        let mut writes = Vec::new();
-        let mut rows: BTreeSet<(&str, &str)> = BTreeSet::new();
-        for image in &push.after_images {
-            match image {
+        let whole: BTreeMap<(&str, &str), &Value> = push
+            .after_images
+            .iter()
+            .filter_map(|image| match image {
                 Image::Value {
                     table,
                     row_id,
                     value,
-                    collaborative,
                     ..
-                } if ours(table, row_id, Some(value)) => {
+                } => Some(((table.as_str(), row_id.as_str()), value)),
+                Image::Deleted { .. } => None,
+            })
+            .collect();
+        let mut writes = Vec::new();
+        let mut rows: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let inserted: BTreeSet<(&str, &str)> = push
+            .inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect();
+        let mut unsets = written.unset.iter().peekable();
+        for (at, image) in written.images.iter().enumerate() {
+            let unset = unsets
+                .next_if(|unset| usize::try_from(unset.image) == Ok(at))
+                .map_or(&[][..], |unset| unset.fields.as_slice());
+            match image {
+                Image::Value {
+                    table,
+                    row_id,
+                    value: Value::Object(set),
+                    ..
+                } if ours(
+                    table,
+                    row_id,
+                    whole.get(&(table.as_str(), row_id.as_str())).copied(),
+                ) =>
+                {
                     rows.insert((table, row_id));
-                    let Value::Object(object) = value else {
-                        continue;
-                    };
-                    if push
-                        .inserts
-                        .iter()
-                        .any(|insert| insert.table == *table && insert.local_id == *row_id)
-                    {
+                    if inserted.contains(&(table.as_str(), row_id.as_str())) {
                         let mut insert = Self::reset(table, row_id, "", false);
-                        insert.value = Some(value.clone());
+                        insert.value = Some(Value::Object(set.clone()));
                         writes.push(insert);
                     }
-                    for (field, held) in object.iter() {
-                        if field.starts_with('_') || collaborative.iter().any(|held| held == field)
-                        {
+                    for (field, held) in set
+                        .iter()
+                        .map(|(field, held)| (field, Some(held)))
+                        .chain(unset.iter().map(|field| (field.as_str(), None)))
+                    {
+                        if field.starts_with('_') {
                             continue;
                         }
                         let mut reset = Self::reset(table, row_id, field, false);
-                        reset.value = Some(held.clone());
+                        reset.value = held.cloned();
                         writes.push(reset);
                     }
                 }

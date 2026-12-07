@@ -23,9 +23,9 @@ use crate::types::{
     RunWritten,
 };
 
-/// The plain fields a run set on a staged row, kept only while a session is open
-/// (docs/spec/sync/peers.yaml, Effects): the whole row, less the fields of the row it replaced that
-/// it left out, or the fields its patches named.
+/// The plain fields a run that pushes set on a staged row (docs/spec/sync/peers.yaml, Effects):
+/// the whole row, less the fields of the row it replaced that it left out, or the fields its
+/// patches named.
 #[derive(Clone)]
 enum Set {
     Untracked,
@@ -144,6 +144,8 @@ struct Built {
     changed: Vec<RunChange>,
     /// The record's frame, while a session is open.
     framed: Option<crate::types::Framed>,
+    /// What the record's run wrote.
+    written: crate::types::Writes,
     /// Whether a written row holds a pending commit timestamp, which the commit allocates.
     pending: bool,
     images_pending: bool,
@@ -258,8 +260,8 @@ pub(crate) struct Run {
     call: Option<crate::types::RunCall>,
     push: Option<crate::types::RunPush>,
     rows: Vec<Touched>,
-    /// The fields each row of `rows` was set, by its place there, kept only while a session is
-    /// open: a run with none holds no mask and allocates none.
+    /// The fields each row of `rows` was set, by its place there, kept only by a run that pushes:
+    /// one that does not holds no mask and allocates none.
     masks: Vec<Set>,
     /// What each stored row of `rows` held of the fields the run set, by its place there, taken
     /// as the run first set each, kept only while a session is open: a frame's cells rest on it,
@@ -475,8 +477,8 @@ impl Run {
         self.at.get(&key(table, id)).map(|&index| &self.rows[index])
     }
 
-    /// The fields the run set on the row `table` and `id` name, while a session is open and an
-    /// earlier write set some.
+    /// The fields the run set on the row `table` and `id` name, where it pushes and an earlier
+    /// write set some.
     fn mask(&self, table: &str, id: &str) -> Option<&Set> {
         self.at
             .get(&key(table, id))
@@ -485,7 +487,7 @@ impl Run {
     }
 
     fn masked(&mut self, index: usize, mask: Set) {
-        if self.session.is_none() {
+        if self.push.is_none() {
             return;
         }
         if self.masks.len() <= index {
@@ -738,6 +740,7 @@ impl Run {
             declared: push.declared.clone(),
             framed: None,
             reads: Vec::new(),
+            written: crate::types::Writes::default(),
         })
     }
 }
@@ -1063,7 +1066,7 @@ impl Txn<'_> {
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
         let previous = touched.and_then(|row| row.write.as_ref());
-        let mask = match (run.session, run.mask(table, id)) {
+        let mask = match (&run.push, run.mask(table, id)) {
             (None, _) => Set::Untracked,
             (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
             (Some(_), None) => Set::Fields(keys.iter().map(|key| Arc::from(*key)).collect()),
@@ -1181,7 +1184,7 @@ impl Txn<'_> {
             &mut current.keys().chain(replaced.keys()),
             &current,
         );
-        let set = if run.session.is_some() {
+        let set = if run.push.is_some() {
             let mut removed: Vec<Arc<str>> = current
                 .keys()
                 .filter(|name| !replaced.contains_key(name))
@@ -1347,6 +1350,7 @@ impl Txn<'_> {
             inserts,
             mut changed,
             framed,
+            written,
             pending,
             images_pending,
         } = self.run_batch(&mut run, changes)?;
@@ -1355,6 +1359,7 @@ impl Txn<'_> {
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserts)?;
+            push.written = written;
         }
         if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
             framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;
@@ -1496,6 +1501,7 @@ impl Txn<'_> {
             framed.frame.images.extend(deleted.iter().cloned());
             framed.before.resize(framed.frame.images.len(), None);
         }
+        built.written.images.extend(deleted.iter().cloned());
         built.images.append(&mut deleted);
         Ok(built)
     }
@@ -1542,30 +1548,38 @@ impl Txn<'_> {
             return Ok(());
         }
         if imaged
-            && let Some(crate::types::Framed { frame, before }) = &mut built.framed
             && let Some((value, unset)) =
                 mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
         {
-            if !unset.is_empty() {
-                frame.unset.push(crate::push::Unset {
-                    image: u32::try_from(frame.images.len()).unwrap_or(u32::MAX),
-                    fields: unset,
-                });
-            }
-            if row.fresh {
-                frame.inserts.push(crate::push::Insert {
-                    table: row.table.clone(),
-                    local_id: row.id.clone(),
-                });
-            }
-            before.push((!row.fresh).then(|| bases.unwrap_or_default()));
-            frame.images.push(crate::push::Image::Value {
+            let image = |value| crate::push::Image::Value {
                 table: row.table.clone(),
                 row_id: row.id.clone(),
                 value: Value::Object(value),
                 collaborative: Vec::new(),
                 creation_time: write.creation_time,
-            });
+            };
+            let unsets = |images: &[crate::push::Image]| crate::push::Unset {
+                image: u32::try_from(images.len()).unwrap_or(u32::MAX),
+                fields: unset.clone(),
+            };
+            if let Some(crate::types::Framed { frame, before }) = &mut built.framed {
+                if !unset.is_empty() {
+                    frame.unset.push(unsets(&frame.images));
+                }
+                if row.fresh {
+                    frame.inserts.push(crate::push::Insert {
+                        table: row.table.clone(),
+                        local_id: row.id.clone(),
+                    });
+                }
+                before.push((!row.fresh).then(|| bases.unwrap_or_default()));
+                frame.images.push(image(value.clone()));
+            }
+            let written = &mut built.written;
+            if !unset.is_empty() {
+                written.unset.push(unsets(&written.images));
+            }
+            written.images.push(image(value));
         }
         let Staged {
             data: mut plain,

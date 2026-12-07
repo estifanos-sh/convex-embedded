@@ -699,8 +699,12 @@ fn claimed(dir: &Path) -> Result<String, String> {
         unset: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
+    let written = storage::Writes {
+        images: push.after_images.clone(),
+        unset: Vec::new(),
+    };
     device
-        .committed(&store, &push, [1; 16])
+        .committed(&store, (&push, &written), [1; 16])
         .map_err(|error| error.to_string())?;
     let pushed = store
         .rooms()

@@ -20,8 +20,8 @@
 //! - **own under**: this end's own write, outranked by a later co-member frame, shows again at
 //!   that frame's rejection (Superseded), not the rejected value;
 //! - **own other field**: this end's own write of another field of a row showing a co-member's
-//!   value, framed from the record's real after-image, frames none of that value as its own, so
-//!   the co-member's rejection takes the row back to this end's;
+//!   value, framed from what its run wrote, frames none of that value as its own, so the
+//!   co-member's rejection takes the row back to this end's;
 //! - **landed unchanged**: the deployment's copy landing unchanged (the hash the store holds) on a
 //!   row showing a co-member's value lands and shows that copy;
 //! - **crash rejected**: a crash between an answer's page and the core's landing of its row, the
@@ -36,6 +36,8 @@
 //!   row and renders with the field (Placed); two co-members' concurrent rows reaching two reading
 //!   ends in opposite orders render one value holding both (fields/conflicts.yaml, Siblings); a
 //!   rejected frame's row is asked of the deployment's log (fields/log.yaml, Spent);
+//! - **settled foreign**, **patch claims**, **patch framed**, **own equal**: an own record frames
+//!   and settles by what its run wrote, never the rest of its row (`written`);
 //!
 //! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members, and the
 //! store reads, writes and scans one co-member's one-character text edit costs at 1x and 10x the
@@ -51,8 +53,9 @@ use std::sync::Arc;
 use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, Stream, frames};
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
-    AuthoritativeRow, EmbeddedStore, Membership, RemoteMember, RemotePageWrite, StoreSchema,
-    TableDef, TablePlacement,
+    AuthoritativeRow, EmbeddedStore, Membership, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows, StoreSchema,
+    TableDef, TablePlacement, Writes,
 };
 use value::{Object, Value};
 
@@ -271,18 +274,31 @@ impl Room {
         self.framed(end, &record);
     }
 
-    /// `end`'s record `record`, framed and delivered as [`Self::write`] does.
+    /// `end`'s record `record`, framed and delivered as [`Self::write`] does: a co-member's
+    /// record is built of what it wrote, so its images are its write set.
     fn framed(&mut self, end: usize, record: &Push) {
+        let written = Writes {
+            images: record.after_images.clone(),
+            unset: record.unset.clone(),
+        };
+        self.committed(end, (record, &written));
+    }
+
+    /// `end`'s record `record`, whose run wrote `written`, framed as the core's commit frames it
+    /// (`kernel::Rooms::committed`), and delivered as [`Self::write`] does: the writes it framed.
+    fn committed(&mut self, end: usize, (record, written): (&Push, &Writes)) -> usize {
         let account = u8::try_from(end + 1).unwrap_or(0);
+        let mut framed = 0;
         let left = self.left.get(end).cloned().unwrap_or_default();
         if let Some(stream) = self.ends.get_mut(end)
             && let Some(signer) = seal::Seed::take(vec![account; 32])
         {
             frames(
                 &mut [stream],
-                record,
+                (record, written),
                 &|_, table, id, _| table == NOTES && !left.contains(id),
                 &mut |_, stream, named| {
+                    framed += named.len();
                     stream
                         .frame(
                             named,
@@ -296,6 +312,7 @@ impl Room {
             );
         }
         self.pump();
+        framed
     }
 
     fn pump(&mut self) {
@@ -353,6 +370,28 @@ impl Room {
 
     fn author(end: usize) -> Author {
         author(u8::try_from(end + 1).unwrap_or(0))
+    }
+
+    /// `end`'s `rejected` verdict of its frame at `turn`, as `end` itself takes it.
+    fn rejected(&mut self, end: usize, turn: u32) {
+        if let Some(own) = self.ends.get_mut(end) {
+            own.order().reject(Self::author(end), turn);
+        }
+    }
+
+    /// What the co-member (end 1) reads of `field` of row `id`: the value of the reading end's
+    /// write standing there, none where none does.
+    fn far(&mut self, id: &str, field: &str) -> Option<String> {
+        let again = BTreeSet::from([(NOTES.to_owned(), id.to_owned())]);
+        let end = self.ends.get_mut(1)?;
+        end.shown(&again)
+            .into_iter()
+            .filter(|(_, row, _)| row == id)
+            .flat_map(|(_, _, cells)| cells)
+            .find_map(|(at, shown)| match shown {
+                storage::room::Shown::Value(Some(Value::String(text))) if at == field => Some(text),
+                _ => None,
+            })
     }
 
     /// `end`'s `rejected` verdict of its frame at `turn`, as the reading end takes it.
@@ -445,8 +484,8 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
     read(&mut room, &none, "rejected all", &x, "srv")?;
     room.write(1, vec![edit(&x, "a3")]);
     read(&mut room, &none, "shown again", &x, "a3")?;
-    own(&store, &x, (TITLE, "b1"), "own")?;
-    room.write(0, vec![edit(&x, "b1")]);
+    let (record, written) = queued(&store, &x, (TITLE, "b1"), "own")?;
+    room.committed(0, (&record, &written));
     read(&mut room, &none, "own", &x, "b1")?;
     room.reject(1, 2);
     read(&mut room, &none, "own kept", &x, "b1")?;
@@ -467,14 +506,16 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
         );
         Ok::<(), String>(())
     };
-    room.write(0, own(&store, &owned, (TITLE, "c1"), "own-c1")?);
+    let (record, written) = queued(&store, &owned, (TITLE, "c1"), "own-c1")?;
+    room.committed(0, (&record, &written));
     room.write(1, vec![edit(&owned, "a5")]);
     read(&mut room, false, "under shown", &owned, "a5")?;
     room.reject(1, 6);
     read(&mut room, false, "own under", &owned, "c1")?;
     room.write(1, vec![edit(&owned, "a6")]);
     read(&mut room, false, "other shown", &owned, "a6")?;
-    room.write(0, own(&store, &owned, ("tag", "t2"), "own-t2")?);
+    let (record, written) = queued(&store, &owned, ("tag", "t2"), "own-t2")?;
+    room.committed(0, (&record, &written));
     read(&mut room, false, "other kept", &owned, "a6")?;
     room.reject(1, 7);
     read(&mut room, false, "own other field", &owned, "c1")?;
@@ -800,14 +841,14 @@ fn hidden(
     Ok(())
 }
 
-/// This end's own record `mutation` patching `field` of row `id`, as its run commits it: the
-/// after-images its queued push holds, which the core frames.
-fn own(
+/// This end's own record `mutation` patching `field` of row `id` to `title`, committed by its run:
+/// the push the store queued and what its run wrote, as the core reads them to frame it.
+fn queued(
     store: &EmbeddedStore,
     id: &str,
     (field, title): (&str, &str),
     mutation: &str,
-) -> Ran<Vec<Image>> {
+) -> Ran<(Push, Writes)> {
     use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
     store
         .run()
@@ -856,11 +897,177 @@ fn own(
     store
         .remote()
         .envelope()
-        .push(mutation)
+        .written(mutation)
         .map_err(held)?
-        .map(|push| push.after_images)
-        .filter(|images| !images.is_empty())
-        .ok_or_else(|| format!("{mutation} queued no after-image"))
+        .ok_or_else(|| format!("{mutation} queued no push"))
+}
+
+/// A co-member's write of `field` alone of row `id`.
+fn set(id: &str, field: &str, value: &str) -> Image {
+    Image::Value {
+        table: NOTES.to_owned(),
+        row_id: id.to_owned(),
+        value: Value::Object(Object::from([(
+            field.to_owned(),
+            Value::String(value.to_owned()),
+        )])),
+        collaborative: Vec::new(),
+        creation_time: 1.0,
+    }
+}
+
+/// The plain field `field` of row `id` as the reading end's query reads it.
+fn read(store: &EmbeddedStore, id: &str, field: &str) -> Ran<Option<String>> {
+    Ok(store
+        .doc()
+        .image(NOTES, id)
+        .map_err(held)?
+        .and_then(|row| match row {
+            Value::Object(fields) => match fields.get(field) {
+                Some(Value::String(text)) => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        }))
+}
+
+/// The settlement of this end's record `push`.
+fn settle(store: &EmbeddedStore, push: &Push, outcome: RemoteSettlementOutcome) -> Ran<()> {
+    let rows = match &outcome {
+        RemoteSettlementOutcome::Applied { .. } => SettledRows::Stamped {
+            stamp: 1,
+            refused: Vec::new(),
+            archives: false,
+        },
+        RemoteSettlementOutcome::Rejected { .. } => SettledRows::Refused {
+            data: None,
+            reclaimed: false,
+        },
+    };
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: push.mutation_id.clone(),
+            expected_commit_seq: push.commit_seq,
+            now_ms: 1,
+            outcome,
+            rows: Some(rows),
+            observed: None,
+        })
+        .map_err(held)?;
+    Ok(())
+}
+
+/// What an own record frames and settles by: the fields its run wrote, never the rest of the row
+/// its after-image holds (docs/spec/sync/peers.yaml, Effects; docs/spec/sync/pages.yaml, Applied).
+/// One history, the co-member account 2:
+///
+/// - **settled foreign**: this end's patches of `tag`, the first before the co-member's `title`
+///   shows and the next over it, apply with answers not carrying the row; the co-member's frame is
+///   rejected, then this end's later record of the row: the row restored is the deployment's
+///   title, never the co-member's;
+/// - **patch claims**: this end's patch of `title`, framed over the co-member's earlier edit of
+///   `tag` it had not yet rendered, leaves `tag` the co-member's; **patch framed**: the co-member
+///   reads the patched title;
+/// - **own equal**: this end's write of the value the co-member's standing write set, the
+///   co-member's frame then rejected: the co-member still reads this end's write.
+fn written(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("written.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let (settled, patched, equal) = (row(8), row(9), row(10));
+    land(
+        &store,
+        &[(&settled, "s0"), (&patched, "p0"), (&equal, "q0")],
+        1,
+    )?;
+    let mut room = Room::new(2);
+    let mut failed = Vec::new();
+    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+
+    let (first, wrote) = queued(&store, &settled, ("tag", "t6"), "first")?;
+    room.committed(0, (&first, &wrote));
+    room.write(1, vec![set(&settled, TITLE, "f5")]);
+    room.show(&store, &none, &switched)?;
+    let (applied, wrote) = queued(&store, &settled, ("tag", "t7"), "applied")?;
+    room.committed(0, (&applied, &wrote));
+    let (later, wrote) = queued(&store, &settled, ("tag", "t8"), "later")?;
+    room.committed(0, (&later, &wrote));
+    room.show(&store, &none, &switched)?;
+    for push in [&first, &applied] {
+        settle(
+            &store,
+            push,
+            RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                revisions: Arc::from(Vec::new()),
+                committed_at: Some(10),
+            },
+        )?;
+    }
+    room.reject(1, 0);
+    room.show(&store, &none, &switched)?;
+    settle(
+        &store,
+        &later,
+        RemoteSettlementOutcome::Rejected {
+            rejection: Rejection::Rejected,
+            schedules: Vec::new(),
+            targets: vec![RemoteRowTarget {
+                table: NOTES.to_owned(),
+                local_document_id: settled.clone(),
+                retain: false,
+            }],
+            projections: Vec::new(),
+        },
+    )?;
+    room.show(&store, &none, &switched)?;
+    expect(
+        &mut failed,
+        "settled foreign",
+        read(&store, &settled, TITLE)?.as_deref(),
+        Some("s0"),
+    );
+
+    room.write(1, vec![set(&patched, "tag", "tb")]);
+    let (patch, wrote) = queued(&store, &patched, (TITLE, "pa"), "patch")?;
+    let framed = room.committed(0, (&patch, &wrote));
+    println!("queried patch framed {framed} write(s) of the row's 2 plain fields");
+    room.show(&store, &none, &switched)?;
+    expect(
+        &mut failed,
+        "patch claims",
+        read(&store, &patched, "tag")?.as_deref(),
+        Some("tb"),
+    );
+    expect(
+        &mut failed,
+        "patch framed",
+        room.far(&patched, TITLE).as_deref(),
+        Some("pa"),
+    );
+
+    room.write(1, vec![set(&equal, TITLE, "e5")]);
+    room.show(&store, &none, &switched)?;
+    let (same, wrote) = queued(&store, &equal, (TITLE, "e5"), "equal")?;
+    room.committed(0, (&same, &wrote));
+    room.show(&store, &none, &switched)?;
+    room.reject(1, 2);
+    room.rejected(1, 2);
+    room.show(&store, &none, &switched)?;
+    expect(
+        &mut failed,
+        "own equal",
+        room.far(&equal, TITLE).as_deref(),
+        Some("e5"),
+    );
+    Ok(failed)
 }
 
 /// The rows and cells one co-member's frame renders at the reading end, every member having
@@ -995,6 +1202,7 @@ pub(super) fn run() -> bool {
     }
     let ran = history(&dir, false).and_then(|mut failed| {
         fields(&dir, false, &mut failed)?;
+        failed.extend(written(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));

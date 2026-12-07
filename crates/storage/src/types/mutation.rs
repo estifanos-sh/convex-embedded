@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::doc::RowChange;
 
 /// A queued push.
@@ -12,6 +14,61 @@ pub struct QueuedPush {
     pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Ranked: the room frames built in its commit.
     pub frames: Vec<crate::room::Pushed>,
+}
+
+/// docs/spec/sync/peers.yaml, Effects: what a record's run wrote, by row. Each image holds the
+/// plain fields its row's writes set, every field of an inserted or replaced row; `unset` names, by
+/// image, the fields they unset, a replace's those the row held before; a deleted row is its
+/// delete. Never the rest of the row its after-image holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Writes {
+    pub images: Vec<super::push::Image>,
+    pub unset: Vec<super::push::Unset>,
+}
+
+impl Writes {
+    #[must_use]
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        out.list(&self.images, &mut |out, image| image.encode(out));
+        out.list(&self.unset, &mut |out, unset| unset.encode(out));
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
+        let mut input = value::Reader::new(bytes);
+        let written = Self {
+            images: input.list(&mut |input| super::push::Image::decode(input))?,
+            unset: input.list(&mut |input| super::push::Unset::decode(input))?,
+        };
+        input.finish()?;
+        Ok(written)
+    }
+
+    /// What the run wrote of each row, by table and id: the image of the fields it set and the
+    /// fields it unset, none of a row it deleted; one pass, for `unset` follows its images' order.
+    #[must_use]
+    pub(crate) fn rows(&self) -> BTreeMap<(&str, &str), (&value::Object, &[String])> {
+        let mut unset = self.unset.iter().peekable();
+        self.images
+            .iter()
+            .enumerate()
+            .filter_map(|(at, image)| {
+                let fields = unset
+                    .next_if(|unset| usize::try_from(unset.image) == Ok(at))
+                    .map_or(&[][..], |unset| unset.fields.as_slice());
+                match image {
+                    super::push::Image::Value {
+                        table,
+                        row_id,
+                        value: value::Value::Object(set),
+                        ..
+                    } => Some(((table.as_str(), row_id.as_str()), (set, fields))),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +102,8 @@ pub struct CommitPush {
     /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read and
     /// did not insert, by table and the row's id in the store.
     pub(crate) reads: Vec<(String, String)>,
+    /// What its run wrote, which the store keeps beside the push until it settles.
+    pub(crate) written: Writes,
 }
 
 /// A record's frame, and what each row its images write held before the run of the fields it

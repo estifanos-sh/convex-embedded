@@ -173,18 +173,10 @@ impl Outbox<'_> {
                     })?;
                 }
                 let now_ms = crate::clock::millis(txn.store().clock.lock().next());
-                let batch = WriteBatch {
-                    id_mappings: inserts
-                        .iter()
-                        .map(|(table, id)| IdMapping {
-                            table: table.clone(),
-                            local_id: id.clone(),
-                            mapping: IdMappingContent::Local,
-                            created_time: now_ms,
-                            updated_time: now_ms,
-                        })
-                        .collect(),
-                    ..WriteBatch::default()
+                let batch = replayed_batch(&inserts, now_ms);
+                let written = crate::types::Writes {
+                    images: after_images.clone(),
+                    unset: Vec::new(),
                 };
                 let record = crate::push::Push {
                     mutation_id: replayed.id.clone(),
@@ -232,6 +224,7 @@ impl Outbox<'_> {
                         declared: Vec::new(),
                         framed: None,
                         reads: Vec::new(),
+                        written,
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,
@@ -240,6 +233,23 @@ impl Outbox<'_> {
                 txn.commit_batch(batch, options).map(|_| ())
             })
         })
+    }
+}
+
+/// A replay's batch: a local mapping of each id it minted, made at `now_ms`.
+fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'static> {
+    WriteBatch {
+        id_mappings: inserts
+            .iter()
+            .map(|(table, id)| IdMapping {
+                table: table.clone(),
+                local_id: id.clone(),
+                mapping: IdMappingContent::Local,
+                created_time: now_ms,
+                updated_time: now_ms,
+            })
+            .collect(),
+        ..WriteBatch::default()
     }
 }
 

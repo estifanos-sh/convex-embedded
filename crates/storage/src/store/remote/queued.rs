@@ -51,6 +51,7 @@ impl Txn<'_> {
             now_ms,
             author,
             reads,
+            written,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -103,6 +104,12 @@ impl Txn<'_> {
             self.origin_record_put(
                 mutation_id.as_bytes(),
                 &crate::types::Origin::PushReads(reads),
+            )?;
+        }
+        if !written.images.is_empty() {
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushWritten(written),
             )?;
         }
         self.origin_put(
@@ -375,6 +382,39 @@ impl Txn<'_> {
         {
             Some(crate::types::Origin::PushFrames(frames)) => Ok(frames),
             _ => Ok(Vec::new()),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Effects: what the run of the push `mutation_id` queued wrote,
+    /// nothing where it wrote no row, each id it names read through its lineage as the push's
+    /// are.
+    pub(in super::super) fn queued_written(
+        &self,
+        mutation_id: &str,
+    ) -> Result<crate::types::Writes, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::PushWritten as i64,
+                mutation_id.as_bytes(),
+            )
+        })?;
+        match record
+            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
+            Some(crate::types::Origin::PushWritten(mut written)) => {
+                self.images_named(
+                    self.driver.generation(),
+                    &identity,
+                    &mut written.images,
+                    (&mut [], &mut []),
+                )?;
+                Ok(written)
+            }
+            _ => Ok(crate::types::Writes::default()),
         }
     }
 

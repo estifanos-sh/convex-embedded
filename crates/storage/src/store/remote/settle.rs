@@ -254,6 +254,9 @@ impl Txn<'_> {
                 ))
             })
             .collect();
+        let written = self.queued_written(&settlement.mutation_id)?;
+        let wrote = written.rows();
+        let unwritten = value::Object::new();
         let mut committed = Vec::new();
         for image in &push.after_images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
@@ -262,16 +265,10 @@ impl Txn<'_> {
             {
                 continue;
             }
-            if let (
-                Image::Value {
-                    value,
-                    creation_time,
-                    ..
-                },
-                Some(at),
-            ) = (image, committed_at)
-            {
-                self.origin_base_advance(table, row_id, value, *creation_time)?;
+            if let (Image::Value { creation_time, .. }, Some(at)) = (image, committed_at) {
+                let row = (table.as_str(), row_id.as_str());
+                let wrote = wrote.get(&row).copied().unwrap_or((&unwritten, &[]));
+                self.origin_base_advance(table, row_id, wrote, *creation_time)?;
                 if self.remote_settle_unanswered(
                     table,
                     row_id,
@@ -478,6 +475,7 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushFrames, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.queued_drain()
     }
 

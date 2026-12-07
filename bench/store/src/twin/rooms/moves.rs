@@ -256,18 +256,27 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
             })
     };
     let mut framed = Vec::new();
-    frames(&mut streams, push, &ours, &mut |at, stream, named| {
-        let frame = stream.frame(
-            named,
-            Principal::default(),
-            &mut |digest| signer.roomed(digest),
-            &All,
-        );
-        stream.effects().for_each(drop);
-        let digest = frame.header.digest;
-        framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
-        digest
-    });
+    let written = storage::Writes {
+        images: push.after_images.clone(),
+        unset: push.unset.clone(),
+    };
+    frames(
+        &mut streams,
+        (push, &written),
+        &ours,
+        &mut |at, stream, named| {
+            let frame = stream.frame(
+                named,
+                Principal::default(),
+                &mut |digest| signer.roomed(digest),
+                &All,
+            );
+            stream.effects().for_each(drop);
+            let digest = frame.header.digest;
+            framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
+            digest
+        },
+    );
     Ok(framed)
 }
 

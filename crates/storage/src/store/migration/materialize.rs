@@ -141,7 +141,8 @@ impl Txn<'_> {
             | Origin::QueuedRuntimes(_)
             | Origin::PushAuthor(_)
             | Origin::PushReads(_)
-            | Origin::PushFrames(_) => Ok(()),
+            | Origin::PushFrames(_)
+            | Origin::PushWritten(_) => Ok(()),
             Origin::RemoteProjection { head, row, applied } => {
                 self.materialize_remote_projection(&head, applied.or(row))
             }

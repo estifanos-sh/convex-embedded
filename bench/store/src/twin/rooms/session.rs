@@ -608,7 +608,11 @@ fn projected() -> Result<String, String> {
                     if object.get("space") == Some(&Value::String("s1".to_owned()))))
     };
     let cells = Cells::default();
-    let writes = cells.project(&push, &ours);
+    let written = storage::Writes {
+        images: push.after_images.clone(),
+        unset: Vec::new(),
+    };
+    let writes = cells.project(&push, &written, &ours);
     let expected = 4;
     if writes.len() != expected {
         return Err(format!(
@@ -706,7 +710,9 @@ fn summed() -> Result<String, String> {
         revision_checkpoints: Vec::new(),
     };
     let cells = Cells::default();
-    let writes = cells.project(&push, &|table, _, _| table == "notes");
+    let writes = cells.project(&push, &storage::Writes::default(), &|table, _, _| {
+        table == "notes"
+    });
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();
     if effects != [Effect::Sum(2)] {
         return Err(format!(

@@ -339,6 +339,22 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 }],
             }]),
         ],
+        OriginKind::PushWritten => vec![
+            Origin::PushWritten(crate::types::Writes::default()),
+            Origin::PushWritten(crate::types::Writes {
+                images: vec![crate::push::Image::Value {
+                    table: "notes".to_owned(),
+                    row_id: "notes:1".to_owned(),
+                    value: value(),
+                    collaborative: Vec::new(),
+                    creation_time: 1.0,
+                }],
+                unset: vec![crate::push::Unset {
+                    image: 0,
+                    fields: vec!["tag".to_owned()],
+                }],
+            }),
+        ],
         OriginKind::PushReads => vec![
             Origin::PushReads(Vec::new()),
             Origin::PushReads(vec![("notes".to_owned(), "notes:1".to_owned())]),

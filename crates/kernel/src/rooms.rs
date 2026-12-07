@@ -634,7 +634,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `push`, written by
-    /// the replica `replica`, wrote these rows; each room it wrote rows of frames its projection,
+    /// the replica `replica`, wrote `written`; each room it wrote rows of frames its projection,
     /// signed by the device key in this commit, and claims the foreign records placed undecided
     /// at the cells it overwrote; the store keeps each frame and its claims for the record's push
     /// to carry (`y`, `z`) until its settle. `ours` answers whether a row, given its value where
@@ -642,7 +642,7 @@ impl Rooms {
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
-        push: &Push,
+        (push, written): (&Push, &storage::Writes),
         replica: [u8; 16],
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
@@ -663,7 +663,8 @@ impl Rooms {
                 .get(at)
                 .is_some_and(|audience| ours(audience, table, row, value))
         };
-        frames(&mut streams, push, &ours, &mut |at, stream, named| {
+        let record = (push, written);
+        frames(&mut streams, record, &ours, &mut |at, stream, named| {
             let Some(audience) = audiences.get(at) else {
                 return [0; 32];
             };
@@ -1077,18 +1078,19 @@ impl Bench {
         })
     }
 
-    /// The commit of `push`, written by the replica `replica`, every row it wrote the room's.
+    /// The commit of `push`, whose run wrote `written`, written by the replica `replica`, every
+    /// row it wrote the room's.
     ///
     /// # Errors
     /// The store's.
     pub fn committed(
         &mut self,
         store: &EmbeddedStore,
-        push: &Push,
+        (push, written): (&Push, &storage::Writes),
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
         self.rooms
-            .committed(store, push, replica, &|_, _, _, _| true)
+            .committed(store, (push, written), replica, &|_, _, _, _| true)
     }
 
     /// Bytes of the room stream `channel` on `link`.

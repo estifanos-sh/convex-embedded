@@ -166,23 +166,22 @@ impl Txn<'_> {
         )
     }
 
-    /// docs/spec/sync/pages.yaml, Rejected
+    /// docs/spec/sync/pages.yaml, Rejected, Applied
     ///
-    /// `written`, the after-image of `table`'s row `local_id` in an applied record whose answer
-    /// did not carry the row, replaces the plain fields of its kept accepted row, which keeps its
-    /// `_id`, its `_creationTime` and its collaborative fields, as the row the record applied: the
-    /// row as the deployment last answered it stays beside it for the write's release. A row with
-    /// no kept accepted row reads its documents, which hold the write already.
+    /// `(set, unset)`, what an applied record whose answer did not carry `table`'s row `local_id`
+    /// wrote of it, advances the plain fields of its kept accepted row by those writes alone: the
+    /// fields it set take their values, those it unset leave, and every other field, its `_id`,
+    /// its `_creationTime` and its collaborative fields stay as kept, so a value another writer's
+    /// write rendered into the row never becomes the deployment's. The row as the deployment last
+    /// answered it stays beside it for the write's release. A row with no kept accepted row reads
+    /// its documents, which hold the write already.
     pub(super) fn origin_base_advance(
         &self,
         table: &str,
         local_id: &str,
-        written: &Value,
+        (set, unset): (&Object, &[String]),
         creation_time: f64,
     ) -> Result<(), StorageError> {
-        let Value::Object(written) = written else {
-            return Ok(());
-        };
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
@@ -212,20 +211,16 @@ impl Txn<'_> {
                     .iter()
                     .any(|def| def.field == field)
         };
-        let kept = match applied.or_else(|| row.clone()) {
+        let mut accepted = match applied.or_else(|| row.clone()) {
             Some(Value::Object(kept)) => kept,
             _ => Object::new(),
         };
-        let mut accepted: Object = kept
-            .into_iter()
-            .filter(|(field, _)| !plain(field))
-            .chain(
-                written
-                    .iter()
-                    .filter(|(field, _)| plain(field))
-                    .map(|(field, value)| (std::sync::Arc::from(field), value.clone())),
-            )
-            .collect();
+        for field in unset.iter().filter(|field| plain(field)) {
+            accepted.remove(field);
+        }
+        for (field, value) in set.iter().filter(|(field, _)| plain(field)) {
+            accepted.insert(field, value.clone());
+        }
         if !accepted.contains_key("_id") {
             accepted.insert("_id", Value::String(head.server_document_id.clone()));
         }

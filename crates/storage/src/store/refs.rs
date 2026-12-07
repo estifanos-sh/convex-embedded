@@ -216,16 +216,39 @@ impl Txn<'_> {
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
+        let Push {
+            after_images,
+            fields,
+            revision_checkpoints,
+            ..
+        } = push;
+        self.images_named(
+            generation,
+            identity,
+            after_images,
+            (fields, revision_checkpoints),
+        )
+    }
+
+    /// [`Self::push_named`] over a push's `images` and, with them, its field rows and revision
+    /// checkpoints.
+    pub(super) fn images_named(
+        &self,
+        generation: i64,
+        identity: &str,
+        images: &mut [Image],
+        (fields, checkpoints): (&mut [crate::push::FieldRow], &mut [crate::push::Checkpoint]),
+    ) -> Result<(), StorageError> {
         let mut held: Vec<&str> = Vec::new();
-        for image in &push.after_images {
+        for image in images.iter() {
             let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
             held.push(row_id);
             if let Image::Value { value, .. } = image {
                 value.held_minted(&mut |id| held.push(id));
             }
         }
-        held.extend(push.fields.iter().map(|row| row.row_id.as_str()));
-        for checkpoint in &push.revision_checkpoints {
+        held.extend(fields.iter().map(|row| row.row_id.as_str()));
+        for checkpoint in checkpoints.iter() {
             held.push(&checkpoint.row_id);
             if let Some(revision) = &checkpoint.revision {
                 revision.held_minted(&mut |id| held.push(id));
@@ -256,17 +279,17 @@ impl Txn<'_> {
             }
         };
         let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
-        for image in &mut push.after_images {
+        for image in images {
             let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
             id(row_id);
             if let Image::Value { value, .. } = image {
                 rename(value);
             }
         }
-        for row in &mut push.fields {
+        for row in fields {
             id(&mut row.row_id);
         }
-        for checkpoint in &mut push.revision_checkpoints {
+        for checkpoint in checkpoints {
             id(&mut checkpoint.row_id);
             if let Some(revision) = &mut checkpoint.revision {
                 rename(revision);
