@@ -47,6 +47,11 @@ const fn slot(who: Who) -> Option<u32> {
 /// A session writer: its author's place and its tie.
 pub type Member = (u32, Tie);
 
+/// The place a room's writer is held under, which no session seats (docs/spec/sync/peers.yaml,
+/// Ranked): a room writer is its tie alone, the same at every member whatever room author or
+/// room names it, so each member's frames spell it, and read it back, alike.
+pub const ROOMED: u32 = u32::MAX;
+
 /// The highest slot: its index is the highest a retired writer of this device's own takes
 /// ([`super::owners::RETIRED`]), the two sharing one space.
 pub(super) const TOP: u32 = super::owners::RETIRED - MEMBER;

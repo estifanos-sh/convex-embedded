@@ -45,6 +45,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
 import type { Front } from "../../sequence/chunk/slots";
 
@@ -158,6 +159,12 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
   seq: row.seq,
 });
 
+/** {@link Ranked}: the ranks a room row's records fold their held ops at, by counter, for the records
+ * of `writer` from `low` through `high` a room frame made. */
+export interface Roomed {
+  ranks(writer: string, low: number, high: number): Promise<ReadonlyMap<number, Rank>>;
+}
+
 export class Folding {
   #flips = 0;
   #control: Stored | undefined;
@@ -174,7 +181,11 @@ export class Folding {
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
 
-  constructor(private readonly store: Store) {}
+  /** `rooms` is the room order of a room row's field, none for any other row's. */
+  constructor(
+    private readonly store: Store,
+    private readonly rooms?: Roomed,
+  ) {}
 
   /** Each record this fold took in, applied or refused, in its order: what its unit's marks and
    * its cell's source name (docs/spec/sync/peers.yaml, Ranked). */
@@ -399,6 +410,7 @@ export class Folding {
       const own = await this.#index(field, row.writer, given);
       const decoded = Records.decode(row.records, row.writer);
       const records = decoded.records;
+      const rooms = await this.#rooms(row.writer, records);
       const resumed = row.ts === control.cursor.ts && row.seq === control.cursor.seq + 1;
       const through = (resumed ? control.cursor.through : undefined) ?? Number.NEGATIVE_INFINITY;
       const flipped: Flipped[] = [];
@@ -423,7 +435,12 @@ export class Folding {
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
           else {
-            const refused = await field.apply(ops, own, judged, Folding.#rank(row, record));
+            const refused = await field.apply(
+              ops,
+              own,
+              judged,
+              rooms?.get(record.counter) ?? Folding.#rank(row, record),
+            );
             if (refused !== undefined)
               flip = refused instanceof ConvexError ? "collected" : "limit";
           }
@@ -512,6 +529,7 @@ export class Folding {
     if (field.raw) throw new ConvexError({ code: FLIPS.raw });
     const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
+    const rooms = await this.#rooms(row.writer, records);
     for (const record of records) {
       this.#taken.push({ writer: row.writer, counter: record.counter });
       if (record.retracted === true) continue;
@@ -520,7 +538,12 @@ export class Folding {
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      const refused = await field.apply(ops, own, judged, Folding.#rank(row, record));
+      const refused = await field.apply(
+        ops,
+        own,
+        judged,
+        rooms?.get(record.counter) ?? Folding.#rank(row, record),
+      );
       if (refused !== undefined)
         throw new ConvexError({
           code: refused instanceof ConvexError ? FLIPS.collected : FLIPS.limit,
@@ -554,6 +577,22 @@ export class Folding {
         fronts.push({ principal: principal.subarray(0, PRINCIPAL), stamp });
     }
     return fronts;
+  }
+
+  /** {@link Ranked}: on a room row, the rank each of `records` of `writer`'s a room frame made
+   * folds at, one range a row; a record none made folds at its session's ({@link Framed}). */
+  async #rooms(
+    writer: string,
+    records: readonly Logged[],
+  ): Promise<ReadonlyMap<number, Rank> | undefined> {
+    if (this.rooms === undefined || records.length === 0) return undefined;
+    let low = Number.POSITIVE_INFINITY;
+    let high = Number.NEGATIVE_INFINITY;
+    for (const { counter } of records) {
+      low = Math.min(low, counter);
+      high = Math.max(high, counter);
+    }
+    return await this.rooms.ranks(writer, low, high);
   }
 
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;

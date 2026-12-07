@@ -36,6 +36,19 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| txn.origin_record_put(mutation_id.as_bytes(), &origin)))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: each of `held`'s records' writer, the one it pushes
+    /// under, and rows as a room frame spells them, its writer name 0 and every other writer by
+    /// its tie (`crate::held::ROOMED`); its rows empty for a record its field no longer holds.
+    pub fn held(
+        &self,
+        held: &[crate::push::HeldRow],
+    ) -> Result<Vec<(sequence::Writer, Vec<u8>)>, StorageError> {
+        if held.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.store.read(|txn| txn.atomic(|| txn.held_roomed(held)))
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
     /// `mutation_id` carries, none once it settled.
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {

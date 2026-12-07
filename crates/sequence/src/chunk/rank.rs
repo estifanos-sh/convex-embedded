@@ -13,9 +13,10 @@
 
 use std::cmp::Ordering;
 
-use value::{Reader, Refusal, Writer as Bytes};
+use value::{Domain, Hasher, Reader, Refusal, Writer as Bytes};
 
 use crate::id::SAFE;
+use crate::room;
 
 /// The bytes of a principal's partition digest a rank names it by.
 pub const PRINCIPAL: usize = 8;
@@ -30,6 +31,9 @@ pub struct Rank {
     pub stamp: u64,
     /// The author's session chain through the frame (docs/spec/sync/peers.yaml, Chain).
     pub chain: [u8; CHAIN],
+    /// docs/spec/sync/peers.yaml, Ranked: a room write's order, its op index 0, in place of the
+    /// stamp and chain, both 0 under it; none for a session's.
+    pub room: Option<room::Rank>,
     /// The op's place among its record's ops in its container.
     pub op: u32,
 }
@@ -42,8 +46,31 @@ impl Rank {
             principal,
             stamp,
             chain,
+            room: None,
             op: 0,
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the rank of a room record's first op, its frame's room
+    /// rank `rank` under the room's principal ([`Self::roomed`]).
+    #[must_use]
+    pub const fn room(principal: [u8; PRINCIPAL], rank: room::Rank) -> Self {
+        Self {
+            principal,
+            stamp: 0,
+            chain: [0; CHAIN],
+            room: Some(room::Rank { op: 0, ..rank }),
+            op: 0,
+        }
+    }
+
+    /// The principal every write of the room `name` ranks under: no partition's, so a room
+    /// row's floor stands for every session principal as another principal's does.
+    #[must_use]
+    pub fn roomed(name: &str) -> [u8; PRINCIPAL] {
+        let mut digest = Hasher::new(Domain::ROOM_RANK);
+        digest.bytes(name.as_bytes());
+        Self::principal(&digest.finish())
     }
 
     /// The rank a collected floor of `principal` keeps: below every framed op, each stamped from
@@ -87,28 +114,79 @@ impl Rank {
     }
 
     fn order(&self, other: &Self) -> Ordering {
-        (self.stamp, self.chain, self.op).cmp(&(other.stamp, other.chain, other.op))
+        (self.stamp, self.chain, self.room, self.op).cmp(&(
+            other.stamp,
+            other.chain,
+            other.room,
+            other.op,
+        ))
     }
 
     pub fn write(&self, out: &mut Bytes) {
         out.raw(&self.principal);
-        out.u64(self.stamp);
-        out.raw(&self.chain);
+        match &self.room {
+            None => {
+                out.byte(0);
+                out.u64(self.stamp);
+                out.raw(&self.chain);
+            }
+            Some(room) => {
+                out.byte(1);
+                out.u32(room.era.successions);
+                out.u32(room.era.removals);
+                out.u64(room.depth);
+                out.u32(room.author.account);
+                out.u32(room.author.device);
+                out.u32(room.turn);
+            }
+        }
         out.u32(self.op);
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let principal = reader.array::<PRINCIPAL>()?;
         let at = reader.at();
-        let stamp = reader.u64()?;
-        if stamp > SAFE {
-            return Err(reader.refusal_at(at, "a stamp within 2^53 - 1"));
+        match reader.byte()? {
+            0 => {
+                let at = reader.at();
+                let stamp = reader.u64()?;
+                if stamp > SAFE {
+                    return Err(reader.refusal_at(at, "a stamp within 2^53 - 1"));
+                }
+                Ok(Self {
+                    principal,
+                    stamp,
+                    chain: reader.array::<CHAIN>()?,
+                    room: None,
+                    op: reader.u32()?,
+                })
+            }
+            1 => {
+                let era = room::Era {
+                    successions: reader.u32()?,
+                    removals: reader.u32()?,
+                };
+                let depth = reader.u64()?;
+                let author = room::Author {
+                    account: reader.u32()?,
+                    device: reader.u32()?,
+                };
+                let turn = reader.u32()?;
+                Ok(Self {
+                    op: reader.u32()?,
+                    ..Self::room(
+                        principal,
+                        room::Rank {
+                            era,
+                            depth,
+                            author,
+                            turn,
+                            op: 0,
+                        },
+                    )
+                })
+            }
+            _ => Err(reader.refusal_at(at, "a rank's form")),
         }
-        Ok(Self {
-            principal,
-            stamp,
-            chain: reader.array::<CHAIN>()?,
-            op: reader.u32()?,
-        })
     }
 }

@@ -1555,6 +1555,79 @@ impl Txn<'_> {
         Ok((written.committed, placed))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::held`].
+    pub(super) fn held_roomed(
+        &self,
+        held: &[HeldRow],
+    ) -> Result<Vec<(sequence::Writer, Vec<u8>)>, StorageError> {
+        let writer = own_writer(&self.replica_id()?);
+        Ok(self
+            .held_framed(held, crate::held::ROOMED)?
+            .into_iter()
+            .map(|rows| (writer, rows))
+            .collect())
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Placed: the room records other accounts' frames stand
+    /// placed with at the held field `field` of the row `id` of `table`, each filed as a room
+    /// record under the room's `principal` and folded over the field's view, a field this device
+    /// holds no state of seeded from its row as it stands; and each the room decided since
+    /// (`taken`) leaving. Answers whether a commit showed the view it moved.
+    pub(super) fn held_room(
+        &self,
+        (table, id, field): (&str, &str, &str),
+        principal: [u8; sequence::chunk::rank::PRINCIPAL],
+        placed: &[crate::room::Placed],
+        taken: &[(sequence::Writer, i64)],
+    ) -> Result<bool, StorageError> {
+        let name = super::reference(table, id, field);
+        {
+            let mut holds = self.holds()?;
+            holds.touch(&name);
+            if !holds.fields.contains_key(&name) {
+                if placed.is_empty() {
+                    return Ok(false);
+                }
+                let kind = self.fields_kind(table, field)?;
+                if !self::holds(&kind) {
+                    return Ok(false);
+                }
+                let seed = self
+                    .doc_before(table, id)?
+                    .and_then(|mut doc| doc.remove(field));
+                holds
+                    .fields
+                    .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
+                holds.places.insert(
+                    name.clone(),
+                    HeldPlace {
+                        table: table.to_owned(),
+                        row: id.to_owned(),
+                        name: field.to_owned(),
+                    },
+                );
+            }
+        }
+        let written = self.held_with(std::slice::from_ref(&name), &mut |holds| {
+            let Some(held) = holds.fields.get_mut(&name) else {
+                return Ok(());
+            };
+            for (writer, counter) in taken {
+                held.unplace(*writer, *counter);
+            }
+            for record in placed {
+                held.place_room(
+                    record.writer,
+                    record.counter,
+                    (principal, record.rank),
+                    &record.rows,
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(!written.committed.is_empty())
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the writer a frame carrying `held` names, the one its
     /// records push under, as the store holds it now; none for a frame with none.
     pub(super) fn held_writer(

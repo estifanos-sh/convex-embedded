@@ -840,7 +840,8 @@ impl Rooms {
                 .get(at)
                 .is_some_and(|audience| ours(audience, table, row, value))
         };
-        let record = (push, written);
+        let held = store.rooms().held(&push.held)?;
+        let record = (push, written, held.as_slice());
         frames(&mut streams, record, &ours, &mut |at, stream, named| {
             let Some(audience) = audiences.get(at) else {
                 return [0; 32];

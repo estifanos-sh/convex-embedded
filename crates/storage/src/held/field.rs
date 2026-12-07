@@ -1090,6 +1090,30 @@ impl Field {
         )
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: a room record placed ([`Containers::place_room`]);
+    /// none for a text's, which no room frame carries.
+    pub fn place_room(
+        &mut self,
+        writer: Writer,
+        counter: i64,
+        room: crate::held::Roomed,
+        rows: &[u8],
+    ) -> Result<Option<Dot>, StorageError> {
+        let Self::Kinds(containers) = self else {
+            return Ok(None);
+        };
+        containers.place_room(writer, counter, room, rows)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: a room record the room decided leaves
+    /// ([`Containers::unplace`]).
+    pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
+        match self {
+            Self::Kinds(containers) => containers.unplace(writer, counter),
+            Self::Text(_) => false,
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Chain: own records `counters`' frame went out chained `chain`
     /// ([`Containers::chained`]).
     pub fn chained(

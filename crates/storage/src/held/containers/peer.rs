@@ -308,6 +308,55 @@ impl Containers {
         Ok(self.enter(dot, record)?.then_some(dot))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked, Placed: a room record, `writer`'s record `counter` its
+    /// frame ranks `room` under its room's principal, its `rows` as that frame spells them, its
+    /// other writers by tie ([`session::ROOMED`]), folded over the view as it arrives
+    /// ([`Containers::enter`]). Only the room decides it ([`Self::unplace`]): no status or marker
+    /// holds it out, so it enters the view at once. One placed already places nothing. Answers the
+    /// dot it placed.
+    pub fn place_room(
+        &mut self,
+        writer: Writer,
+        counter: i64,
+        room: super::Roomed,
+        rows: &[u8],
+    ) -> Result<Option<Dot>, StorageError> {
+        let member = (session::ROOMED, writer.tie());
+        let slot = self.slot_of(member)?;
+        let dot = Dot::member(slot, counter);
+        if self.foreign.contains_key(&dot) {
+            return Ok(None);
+        }
+        let mut edits = self
+            .rows
+            .framed(rows, writer.tie())
+            .map_err(|refusal| crate::held::flush::unread("a room frame's held rows", &refusal))?;
+        let named = self.member_index(member)?;
+        let mut unframing = std::mem::take(&mut self.rows);
+        let unframed =
+            unframing.unframe(&mut edits, named, &mut |member| self.member_index(member));
+        self.rows = unframing;
+        unframed?;
+        self.fresh()?;
+        self.sequence += 1;
+        let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, edits);
+        record.author = Some(session::ROOMED);
+        record.slot = slot;
+        record.writer = Some(writer);
+        record.room = Some(room);
+        Ok(self.enter(dot, record)?.then_some(dot))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Released: the room decided `writer`'s record `counter`,
+    /// by a landing's marks, a verdict, a removal or a cut: it leaves pending as a released one
+    /// does ([`Self::forget`]). Answers whether the field held it.
+    pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
+        match self.members.find((session::ROOMED, writer.tie())) {
+            Some(slot) => self.forget(Dot::member(slot, counter)),
+            None => false,
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
     /// it saw, one the deployment has not admitted, so that it goes after it.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
@@ -331,7 +380,10 @@ impl Containers {
         };
         self.folds.asked += u64::from(self.folds.reads > reads);
         Ok(rest.and_then(|dot| {
-            let record = self.foreign.get(&dot)?;
+            let record = self
+                .foreign
+                .get(&dot)
+                .filter(|record| record.room.is_none())?;
             Some((
                 record.author?,
                 record.writer?,

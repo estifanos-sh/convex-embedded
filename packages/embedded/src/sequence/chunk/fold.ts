@@ -758,14 +758,14 @@ export class Fold {
   #admitted(plan: Plan, rank: Rank, docs: Set<Doc>): boolean {
     for (const name of plan.heads) {
       const slots = this.#file(name, docs)[1];
-      if (slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
+      if (rank.room === undefined && slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
       const slot = slots.slot(name);
       if (slot?.strip === true && !rank.admits(slot.floor)) return false;
     }
     const act = plan.act;
     if (act.kind === "none") return true;
     const slots = this.#file(act.name, docs)[1];
-    if (slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
+    if (rank.room === undefined && slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
     return rank.admits(slots.slot(act.name)?.floor);
   }
 

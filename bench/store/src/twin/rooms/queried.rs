@@ -361,6 +361,25 @@ impl Room {
     /// `end`'s record `record`, whose run wrote `written`, framed as the core's commit frames it
     /// (`kernel::Rooms::committed`), and delivered as [`Self::write`] does: the writes it framed.
     fn committed(&mut self, end: usize, (record, written): (&Push, &Writes)) -> usize {
+        self.framing(end, (record, written, &[]))
+    }
+
+    /// `end`'s record `record`, writing only the held records `held` names (each its writer and
+    /// rows as a room frame spells them), framed and delivered as [`Self::committed`] does.
+    fn carried(
+        &mut self,
+        end: usize,
+        record: &Push,
+        held: &[(sequence::Writer, Vec<u8>)],
+    ) -> usize {
+        self.framing(end, (record, &Writes::default(), held))
+    }
+
+    fn framing(
+        &mut self,
+        end: usize,
+        (record, written, held): (&Push, &Writes, &[(sequence::Writer, Vec<u8>)]),
+    ) -> usize {
         let mut framed = 0;
         let left = self.left.get(end).cloned().unwrap_or_default();
         let signer = self
@@ -372,7 +391,7 @@ impl Room {
         {
             frames(
                 &mut [stream],
-                (record, written),
+                (record, written, held),
                 &|_, table, id, _| table == NOTES && !left.contains(id),
                 &mut |_, stream, named| {
                     framed += named.len();
@@ -1629,6 +1648,7 @@ pub(super) fn run() -> bool {
         failed.extend(written(&dir)?);
         waiting(&dir, &mut failed)?;
         failed.extend(view(&dir)?);
+        failed.extend(held_rows(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -1639,6 +1659,15 @@ pub(super) fn run() -> bool {
                 total[0], total[1], total[2]
             ),
             Err(error) => println!("queried cost at {length} characters: threw {error}"),
+        }
+    }
+    for nodes in [1_000, 10_000] {
+        match held_cost(&dir, nodes) {
+            Ok((total, most)) => println!(
+                "queried cost of a co-member's tree move at {nodes} nodes: reads {}, writes {}, scans {}; most {most}",
+                total[0], total[1], total[2]
+            ),
+            Err(error) => println!("queried cost of a tree move at {nodes} nodes: threw {error}"),
         }
     }
     let costs = [2, 20].map(|members| cost(&dir, members));
@@ -1672,4 +1701,551 @@ pub(super) fn run() -> bool {
             false
         }
     }
+}
+
+/// The held fields of [`held`]'s note: a tree of maps, a set, a map, a list of values and a count,
+/// each its kind and its schema's shape.
+const HELD: [(&str, storage::MergeFieldKind, Option<&str>); 5] = [
+    ("pages", storage::MergeFieldKind::Tree, Some("tree")),
+    ("tags", storage::MergeFieldKind::Set, None),
+    ("props", storage::MergeFieldKind::Object, None),
+    ("entries", storage::MergeFieldKind::List, Some("list")),
+    ("tally", storage::MergeFieldKind::Count, None),
+];
+
+fn held_kind(field: &str) -> sequence::Kind {
+    use sequence::Kind;
+    match field {
+        "pages" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+        "tags" => Kind::Set,
+        "props" => Kind::Map(Vec::new()),
+        "entries" => Kind::List(Box::new(Kind::Value)),
+        _ => Kind::Count,
+    }
+}
+
+fn held_empty(field: &str) -> Value {
+    match field {
+        "props" => Value::Object(Object::new()),
+        "tally" => Value::Float64(0.0),
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+fn held_shape(kind: &str) -> Value {
+    let mut shape = Object::from([("kind".to_owned(), Value::String(kind.to_owned()))]);
+    if kind == "tree" {
+        shape.insert(
+            "item",
+            Value::Object(Object::from([(
+                "kind".to_owned(),
+                Value::String("map".to_owned()),
+            )])),
+        );
+    }
+    Value::Object(shape)
+}
+
+fn held_schema() -> StoreSchema {
+    let mut schema = schema();
+    if let Some(notes) = schema.tables.first_mut() {
+        let mut def = TableDef::clone(notes);
+        def.merge_fields = HELD
+            .iter()
+            .map(|(field, kind, shape)| storage::MergeFieldDef {
+                field: (*field).to_owned(),
+                kind: *kind,
+                optional: true,
+                validator: None,
+                shape: shape.map(|kind| value::Encoded::from(&held_shape(kind))),
+                member: None,
+            })
+            .collect();
+        *notes = Arc::new(def);
+    }
+    schema
+}
+
+/// A co-member's held field of the note: seeded from the landed empty value, written as its
+/// device's writer, no session naming it.
+struct Authored {
+    field: storage::held::Field,
+    writer: sequence::Writer,
+    name: &'static str,
+}
+
+impl Authored {
+    fn new(name: &'static str, end: usize) -> Ran<Self> {
+        Self::seeded(name, end, &held_empty(name), "")
+    }
+
+    fn seeded(name: &'static str, end: usize, seed: &Value, reference: &str) -> Ran<Self> {
+        let kind = held_kind(name);
+        let mut field = storage::held::Field::seed(&kind, Some(seed), reference).map_err(held)?;
+        let writer = sequence::Writer::replica(&format!("{:032x}", end + 1));
+        field.name(None).map_err(held)?;
+        field.write_as(writer).map_err(held)?;
+        Ok(Self {
+            field,
+            writer,
+            name,
+        })
+    }
+
+    /// The field written `value`: its record's counter and its rows as a room frame spells them.
+    fn write(&mut self, value: &Value) -> Ran<(i64, Vec<u8>)> {
+        let version = self.field.sequence();
+        let counter = self
+            .field
+            .write(
+                value,
+                version,
+                (0, storage::held::Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?
+            .ok_or("the write authored no record")?;
+        let rows = self
+            .field
+            .framed(counter, storage::held::ROOMED)
+            .map_err(held)?
+            .ok_or("a record the field frames no rows of")?;
+        Ok((counter, rows))
+    }
+
+    fn read(&mut self) -> Ran<Value> {
+        self.field.read().map_err(held)
+    }
+}
+
+/// `end`'s held record `counter` of `field` on row `id`, its rows `rows`, as the core's commit
+/// frames it: a push naming the record, framed with its writer and rows.
+fn held_push(id: &str, field: &str, counter: i64) -> Push {
+    let mut record = push(Vec::new(), 0);
+    record.held = vec![storage::push::HeldRow {
+        table: NOTES.to_owned(),
+        row_id: id.to_owned(),
+        name: field.to_owned(),
+        field: storage::reference(NOTES, id, field),
+        counter,
+        argument: None,
+    }];
+    record
+}
+
+/// What the reading end's query reads of `field` of row `id`.
+fn held_read(store: &EmbeddedStore, id: &str, field: &str) -> Ran<Option<Value>> {
+    Ok(store
+        .doc()
+        .image(NOTES, id)
+        .map_err(held)?
+        .and_then(|row| match row {
+            Value::Object(fields) => fields.get(field).cloned(),
+            _ => None,
+        }))
+}
+
+/// A tree's nodes by their `v`, each with the `v` of its parent, none for a root.
+fn parents(tree: Option<&Value>) -> Vec<(i64, Option<i64>)> {
+    let Some(Value::Array(nodes)) = tree else {
+        return Vec::new();
+    };
+    let v = |node: &Value| match node {
+        Value::Object(fields) => match fields.get("v") {
+            Some(Value::Int64(v)) => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    };
+    let id = |node: &Value| match node {
+        Value::Object(fields) => fields.get("_id").cloned(),
+        _ => None,
+    };
+    let mut out: Vec<(i64, Option<i64>)> = nodes
+        .iter()
+        .filter_map(|node| {
+            let parent = match node {
+                Value::Object(fields) => fields.get("parent").cloned(),
+                _ => None,
+            };
+            let parent = parent.and_then(|parent| {
+                nodes
+                    .iter()
+                    .find(|other| id(other).as_ref() == Some(&parent))
+                    .and_then(v)
+            });
+            Some((v(node)?, parent))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// The flat tree `nodes` with node `v` moved under node `under` (a root where none).
+fn moved(nodes: &Value, v: i64, under: Option<i64>) -> Value {
+    let Value::Array(nodes) = nodes else {
+        return nodes.clone();
+    };
+    let id_of = |want: i64| {
+        nodes.iter().find_map(|node| match node {
+            Value::Object(fields) if fields.get("v") == Some(&Value::Int64(want)) => {
+                fields.get("_id").cloned()
+            }
+            _ => None,
+        })
+    };
+    let parent = under.and_then(id_of);
+    Value::Array(
+        nodes
+            .iter()
+            .map(|node| match node {
+                Value::Object(fields) if fields.get("v") == Some(&Value::Int64(v)) => {
+                    let mut fields = fields.clone();
+                    fields.remove("parent");
+                    if let Some(parent) = &parent {
+                        fields.insert("parent", parent.clone());
+                    }
+                    Value::Object(fields)
+                }
+                _ => node.clone(),
+            })
+            .collect(),
+    )
+}
+
+fn node(v: i64) -> Value {
+    Value::Object(Object::from([("v".to_owned(), Value::Int64(v))]))
+}
+
+#[expect(
+    clippy::use_debug,
+    reason = "a harness: its report names the values it read"
+)]
+fn expect_value(failed: &mut Vec<String>, check: &str, got: Option<&Value>, want: &Value) {
+    if got == Some(want) {
+        println!("queried {check}: green");
+    } else {
+        println!("queried {check}: red, read {got:?}, want {want:?}");
+        failed.push(check.to_owned());
+    }
+}
+
+fn expect_true(failed: &mut Vec<String>, check: &str, holds: bool, read: &str) {
+    if holds {
+        println!("queried {check}: green");
+    } else {
+        println!("queried {check}: red, {read}");
+        failed.push(check.to_owned());
+    }
+}
+
+/// `held`: a co-member's held records (docs/spec/sync/peers.yaml, Ranked, Placed, Released): each
+/// kind's write, framed with its writer and rows, shows at the reading end offline, its tree's
+/// insert and move, a set's add and remove, a map's put, a list's insert and a count's sum; its
+/// rejection departs it. Then two co-members' concurrent moves of one tree, one under the other's,
+/// placed in both orders at two reading fields: one view, no cycle (fields/merge.yaml, Last).
+#[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
+fn held_rows(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("held.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&held_schema()).map_err(held)?;
+    let x = row(0);
+    let mut fields = Object::new();
+    for (field, ..) in HELD {
+        fields.insert(field, held_empty(field));
+    }
+    fields.insert(TITLE, Value::String("t".to_owned()));
+    fields.insert("_creationTime", Value::Float64(1.0));
+    store
+        .remote()
+        .page()
+        .write(RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "held".to_owned(),
+            members: Membership::Whole(vec![RemoteMember {
+                table: NOTES.to_owned(),
+                server_document_id: x.clone(),
+            }]),
+            projections: vec![AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: x.clone(),
+                plain_hash: format!("{:064x}", 1),
+                row: Some(value::Shared::from(&Value::Object(fields))),
+                logical_clock: Some(1),
+                received_time: 1,
+            }],
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+        })
+        .map_err(held)?;
+    store.rooms().landed(NOTES, &x).map_err(held)?;
+    let mut room = Room::new(3);
+    let mut failed = Vec::new();
+    let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
+    let none = BTreeSet::new();
+    let send = |room: &mut Room, author: &mut Authored, value: &Value| -> Ran<(i64, Vec<u8>)> {
+        let (counter, rows) = author.write(value)?;
+        let record = held_push(&x, author.name, counter);
+        room.carried(1, &record, &[(author.writer, rows.clone())]);
+        room.show(&store, &again, &none)?;
+        Ok((counter, rows))
+    };
+
+    let mut pages = Authored::new("pages", 1)?;
+    let inserted = Value::Array(vec![node(1), node(2)]);
+    let (insert, insert_rows) = send(&mut room, &mut pages, &inserted)?;
+    let shown = held_read(&store, &x, "pages")?;
+    let read = parents(shown.as_ref());
+    expect_true(
+        &mut failed,
+        "held tree insert",
+        read == vec![(1, None), (2, None)],
+        &format!("read {read:?}, want two roots 1 and 2"),
+    );
+    let at = pages.read()?;
+    let (move_one, move_rows) = send(&mut room, &mut pages, &moved(&at, 2, Some(1)))?;
+    let read = parents(held_read(&store, &x, "pages")?.as_ref());
+    expect_true(
+        &mut failed,
+        "held tree move",
+        read == vec![(1, None), (2, Some(1))],
+        &format!("read {read:?}, want 2 under 1"),
+    );
+
+    let mut tags = Authored::new("tags", 1)?;
+    let added = Value::Array(vec![Value::String("a".to_owned())]);
+    send(&mut room, &mut tags, &added)?;
+    expect_value(
+        &mut failed,
+        "held set add",
+        held_read(&store, &x, "tags")?.as_ref(),
+        &added,
+    );
+    send(&mut room, &mut tags, &Value::Array(Vec::new()))?;
+    expect_value(
+        &mut failed,
+        "held set remove",
+        held_read(&store, &x, "tags")?.as_ref(),
+        &Value::Array(Vec::new()),
+    );
+
+    let mut props = Authored::new("props", 1)?;
+    let put = Value::Object(Object::from([("k".to_owned(), Value::Int64(1))]));
+    send(&mut room, &mut props, &put)?;
+    expect_value(
+        &mut failed,
+        "held map put",
+        held_read(&store, &x, "props")?.as_ref(),
+        &put,
+    );
+
+    let mut entries = Authored::new("entries", 1)?;
+    let listed = Value::Array(vec![Value::Int64(5)]);
+    send(&mut room, &mut entries, &listed)?;
+    expect_value(
+        &mut failed,
+        "held list insert",
+        held_read(&store, &x, "entries")?.as_ref(),
+        &listed,
+    );
+
+    let mut tally = Authored::new("tally", 1)?;
+    send(&mut room, &mut tally, &Value::Float64(3.0))?;
+    let summed = held_read(&store, &x, "tally")?;
+    expect_true(
+        &mut failed,
+        "held count",
+        matches!(summed, Some(Value::Float64(sum)) if (sum - 3.0).abs() < f64::EPSILON)
+            || summed == Some(Value::Int64(3)),
+        &format!("read {summed:?}, want 3"),
+    );
+
+    room.reject(1, 6);
+    room.show(&store, &again, &none)?;
+    let summed = held_read(&store, &x, "tally")?;
+    expect_true(
+        &mut failed,
+        "held rejected",
+        matches!(summed, Some(Value::Float64(sum)) if sum.abs() < f64::EPSILON)
+            || summed == Some(Value::Int64(0)),
+        &format!("read {summed:?}, want 0 once the count's frame is rejected"),
+    );
+
+    failed.extend(converged(
+        (insert, &insert_rows),
+        (move_one, &move_rows),
+        pages.writer,
+    )?);
+    Ok(failed)
+}
+
+/// Two co-members' concurrent moves, end 1's of node 2 under node 1 and end 2's of node 1 under
+/// node 2, placed at two reading fields in opposite orders: both read one tree, with no cycle
+/// (docs/spec/fields/merge.yaml, Last; sync/peers.yaml, Ranked).
+#[expect(
+    clippy::use_debug,
+    reason = "a harness: its report names the values it read"
+)]
+fn converged(
+    (insert, insert_rows): (i64, &[u8]),
+    (move_one, move_rows): (i64, &[u8]),
+    first: sequence::Writer,
+) -> Ran<Vec<String>> {
+    use sequence::room::{Author as By, Era, Rank};
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let rank = |account: u32, depth: u64, turn: u32| Rank {
+        era: Era::default(),
+        depth,
+        author: By { account, device: 1 },
+        turn,
+        op: 0,
+    };
+    let (inserted, one) = (rank(2, 1, 0), rank(2, 2, 1));
+    let mut other = Authored::new("pages", 2)?;
+    other
+        .field
+        .place_room(first, insert, (principal, inserted), insert_rows)
+        .map_err(held)?;
+    let at = other.read()?;
+    let (move_two, two_rows) = other.write(&moved(&at, 1, Some(2)))?;
+    let two = rank(3, 2, 0);
+    let records = [
+        (first, insert, inserted, insert_rows.to_vec()),
+        (first, move_one, one, move_rows.to_vec()),
+        (other.writer, move_two, two, two_rows),
+    ];
+    let mut views = Vec::new();
+    for order in [[0, 1, 2], [0, 2, 1]] {
+        let mut reading = Authored::new("pages", 3)?;
+        for at in order {
+            if let Some((writer, counter, rank, rows)) = records.get(at) {
+                reading
+                    .field
+                    .place_room(*writer, *counter, (principal, *rank), rows)
+                    .map_err(held)?;
+            }
+        }
+        views.push(parents(Some(&reading.read()?)));
+    }
+    let mut failed = Vec::new();
+    let one_view = views.first() == views.get(1);
+    let acyclic = views
+        .first()
+        .is_some_and(|view| view.len() == 2 && view.iter().any(|(_, parent)| parent.is_none()));
+    expect_true(
+        &mut failed,
+        "held tree concurrent moves",
+        one_view && acyclic,
+        &format!("read {views:?}, want one view with a root in both orders"),
+    );
+    if one_view && acyclic {
+        println!(
+            "queried held tree concurrent moves: both orders read {:?}",
+            views.first()
+        );
+    }
+    Ok(failed)
+}
+
+/// The store's reads, writes and scans the reading end's render of one co-member's tree move costs
+/// over a landed tree of `nodes` nodes, and the keyspace that took the most: the co-member's field
+/// and the reading end's seeded from one landed value, the move's render measured.
+fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
+    let db = dir
+        .join(format!("held-cost-{nodes}.db"))
+        .to_string_lossy()
+        .into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&held_schema()).map_err(held)?;
+    let x = row(0);
+    let tree = Value::Array(
+        (0..nodes)
+            .map(|v| node(i64::try_from(v).unwrap_or(0)))
+            .collect(),
+    );
+    let mut fields = Object::new();
+    for (field, ..) in HELD {
+        fields.insert(field, held_empty(field));
+    }
+    fields.insert("pages", tree.clone());
+    fields.insert("_creationTime", Value::Float64(1.0));
+    store
+        .remote()
+        .page()
+        .write(RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "held".to_owned(),
+            members: Membership::Whole(vec![RemoteMember {
+                table: NOTES.to_owned(),
+                server_document_id: x.clone(),
+            }]),
+            projections: vec![AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: x.clone(),
+                plain_hash: format!("{:064x}", 1),
+                row: Some(value::Shared::from(&Value::Object(fields))),
+                logical_clock: Some(1),
+                received_time: 1,
+            }],
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+        })
+        .map_err(held)?;
+    store.rooms().landed(NOTES, &x).map_err(held)?;
+    let mut room = Room::new(2);
+    let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
+    let reference = storage::reference(NOTES, &x, "pages");
+    let mut pages = Authored::seeded("pages", 1, &tree, &reference)?;
+    let mut measured = std::collections::BTreeMap::new();
+    for (step, (v, under)) in [(1, Some(0)), (3, Some(2))].into_iter().enumerate() {
+        let at = pages.read()?;
+        let (counter, rows) = pages.write(&moved(&at, v, under))?;
+        let record = held_push(&x, "pages", counter);
+        room.carried(1, &record, &[(pages.writer, rows)]);
+        let rendered = room
+            .ends
+            .first_mut()
+            .map_or_default(|end| end.shown(&again, &|_, _| false));
+        let counts = storage::operated(&mut || {
+            for (table, id, shown) in &rendered {
+                store.rooms().show(table, id, shown)?;
+            }
+            Ok(())
+        })
+        .map_err(held)?;
+        if step == 1 {
+            measured = counts;
+        }
+    }
+    let read = parents(held_read(&store, &x, "pages")?.as_ref());
+    if !read.contains(&(3, Some(2))) || !read.contains(&(1, Some(0))) {
+        return Err(format!(
+            "queried held cost: the moves did not show at {nodes} nodes"
+        ));
+    }
+    let most = measured
+        .iter()
+        .max_by_key(|(_, counts)| counts.iter().sum::<u64>())
+        .map_or_default(|(label, counts)| format!("{label} {counts:?}"));
+    Ok((total(&measured), most))
 }

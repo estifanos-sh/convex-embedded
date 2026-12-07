@@ -262,7 +262,7 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
     };
     frames(
         &mut streams,
-        (push, &written),
+        (push, &written, &[]),
         &ours,
         &mut |at, stream, named| {
             let frame = stream.frame(

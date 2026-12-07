@@ -397,7 +397,7 @@ export const fold = mutation({
   handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
-    const folding = new Folding(new ConvexStore(ctx));
+    const folding = new Folding(new ConvexStore(ctx), room === true ? new Room(ctx) : undefined);
     const answer = await folding
       .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folding.flip(refused))
       .catch((error: unknown) => {
@@ -566,7 +566,7 @@ const held = async (
     )
       throw new ConvexError({ embeddedUnread: true });
     const kind = ensureKind(asked.kind);
-    const folding = new Folding(store);
+    const folding = new Folding(store, room === true ? rooms : undefined);
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
     if (room === true) await rooms.folded(asked, folding.taken);
     const held = folding.held;

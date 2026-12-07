@@ -42,7 +42,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 #[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
-pub use containers::{Containers, Docs, Draft, Folds, Head, Unkeyed};
+pub use containers::{Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
 pub use field::{Field, Recorded, Spelling, digest};
@@ -56,7 +56,7 @@ pub use record::{
 pub use records::Records;
 pub use runs::Runs;
 pub use saved::{Kept, Landing, Saved};
-pub use session::{Member, Members, reindexed};
+pub use session::{Member, Members, ROOMED, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 
 /// The client a held field's acknowledgement of the sequence its document shows is kept under

@@ -612,7 +612,7 @@ fn projected() -> Result<String, String> {
         images: push.after_images.clone(),
         unset: Vec::new(),
     };
-    let writes = cells.project(&push, &written, &ours);
+    let writes = cells.project((&push, &written, &[]), &ours);
     let expected = 4;
     if writes.len() != expected {
         return Err(format!(
@@ -710,7 +710,7 @@ fn summed() -> Result<String, String> {
         revision_checkpoints: Vec::new(),
     };
     let cells = Cells::default();
-    let writes = cells.project(&push, &storage::Writes::default(), &|table, _, _| {
+    let writes = cells.project((&push, &storage::Writes::default(), &[]), &|table, _, _| {
         table == "notes"
     });
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();

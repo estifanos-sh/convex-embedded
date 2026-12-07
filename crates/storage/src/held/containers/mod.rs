@@ -384,6 +384,9 @@ pub struct Draft {
     /// A placed record held out of the view until its author's status answers it, for the field's
     /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
     pub hidden: bool,
+    /// A room record's room principal and its frame's room rank, which rank it in place of a
+    /// stamp and chain (docs/spec/sync/peers.yaml, Ranked); none for a session's or an own one.
+    pub room: Option<Roomed>,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
@@ -402,6 +405,27 @@ pub struct Draft {
 /// (`lean/Embedded/Cut.lean`, `stamps_tie`, `ranks_distinct`). An own record ranks at tie 0:
 /// its counters are its store's, none two alike.
 pub(super) type Rank = (u64, u32, u64, i64);
+
+/// A room record's principal and room rank ([`Draft::room`]).
+pub type Roomed = ([u8; PRINCIPAL], sequence::room::Rank);
+
+/// docs/spec/sync/peers.yaml, Ranked: a room record's place in the fold, its room rank's
+/// `(era, depth, author, turn)` spelled big-endian across the four words of a [`Rank`], which
+/// compare as that spelling does: successions and removals the first word, the depth's high 32 bits
+/// the second, its low 30 bits, the account and the device's high 2 bits the third, the device's
+/// low 30 bits and the turn the last, which stays below 2^62. An honest depth is below 2^62
+/// (`sequence::room::BOUND`), and a frame past it convicts its author, never places.
+fn room_rank(rank: &sequence::room::Rank) -> Rank {
+    let depth = rank.depth & ((1 << 62) - 1);
+    let device = u64::from(rank.author.device);
+    (
+        (u64::from(rank.era.successions) << 32) | u64::from(rank.era.removals),
+        u32::try_from(depth >> 30).unwrap_or(u32::MAX),
+        ((depth & ((1 << 30) - 1)) << 34) | (u64::from(rank.author.account) << 2) | (device >> 30),
+        i64::try_from(((device & ((1 << 30) - 1)) << 32) | u64::from(rank.turn))
+            .unwrap_or(i64::MAX),
+    )
+}
 
 /// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
 /// its sum moves by.
@@ -1273,6 +1297,9 @@ impl Containers {
     }
 
     pub(super) fn rank(&self, record: &Draft) -> Rank {
+        if let Some((_, rank)) = &record.room {
+            return room_rank(rank);
+        }
         match record.author {
             Some(author) => (
                 record.stamp,
@@ -1296,6 +1323,9 @@ impl Containers {
     /// placed, as its push will state it: its stamp and its frame's chain. None for a record no
     /// session stamped, nor while this member does not know its principal.
     pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
+        if let Some((principal, rank)) = record.room {
+            return Some(Framed::room(principal, rank));
+        }
         let principal = self.frames.principal?;
         (record.stamp > 0 && record.stamp < SAFE)
             .then(|| Framed::new(principal, record.stamp, record.chain))
@@ -1652,6 +1682,7 @@ impl Draft {
             push: 0,
             chain: [0; CHAIN],
             hidden: false,
+            room: None,
             emptied: Emptied::No,
             answered: false,
             retracted: false,
@@ -1681,7 +1712,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
-    /// [u32(slot) opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [u32(slot) opt(writer) bool(hidden) u64(push) opt(raw(principal 8) u32 u32 u64 u32 u32 u32) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1696,6 +1727,15 @@ impl Draft {
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
             out.bool(self.hidden);
             out.u64(self.push);
+            out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
+                out.raw(principal);
+                out.u32(rank.era.successions);
+                out.u32(rank.era.removals);
+                out.u64(rank.depth);
+                out.u32(rank.author.account);
+                out.u32(rank.author.device);
+                out.u32(rank.turn);
+            });
         }
         out.u64(self.stamp);
         out.u64(self.frame);
@@ -1741,6 +1781,24 @@ impl Draft {
                 reader.option(&mut |reader| reader.array().map(Writer))?,
                 reader.bool()?,
                 reader.u64()?,
+                reader.option(&mut |reader| {
+                    Ok((
+                        reader.array::<PRINCIPAL>()?,
+                        sequence::room::Rank {
+                            era: sequence::room::Era {
+                                successions: reader.u32()?,
+                                removals: reader.u32()?,
+                            },
+                            depth: reader.u64()?,
+                            author: sequence::room::Author {
+                                account: reader.u32()?,
+                                device: reader.u32()?,
+                            },
+                            turn: reader.u32()?,
+                            op: 0,
+                        },
+                    ))
+                })?,
             )),
             None => None,
         };
@@ -1759,11 +1817,12 @@ impl Draft {
         record.stamp = stamp;
         record.frame = frame;
         record.chain = chain;
-        if let Some((slot, writer, hidden, push)) = placed {
+        if let Some((slot, writer, hidden, push, room)) = placed {
             record.slot = slot;
             record.writer = writer;
             record.hidden = hidden;
             record.push = push;
+            record.room = room;
         }
         if reader.bool()? {
             record.phase = Phase::Minted;

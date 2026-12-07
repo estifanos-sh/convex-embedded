@@ -97,6 +97,8 @@ impl Domain {
     pub const ROOM_BODY: Self = Self::new(b"convex-embedded/sync/room-body\0");
     /// A synthesized room source: the committing record's writer and counter.
     pub const ROOM_SOURCE: Self = Self::new(b"convex-embedded/sync/room-source\0");
+    /// The principal a room row's held writes rank under: the room.
+    pub const ROOM_RANK: Self = Self::new(b"convex-embedded/sync/room-rank\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -161,6 +163,7 @@ impl Domain {
         ("ROOM_FRAME", Self::ROOM_FRAME),
         ("ROOM_BODY", Self::ROOM_BODY),
         ("ROOM_SOURCE", Self::ROOM_SOURCE),
+        ("ROOM_RANK", Self::ROOM_RANK),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),

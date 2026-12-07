@@ -1736,7 +1736,7 @@ const holding = async (
   refused?: string,
   rooms?: Rooms,
 ): Promise<Kept> => {
-  const folding = new Folding(store);
+  const folding = new Folding(store, room === true ? rooms : undefined);
   const folded = await folding.run(
     {
       field,

@@ -34,18 +34,20 @@ impl Txn<'_> {
         cells: &[(String, Shown)],
     ) -> Result<bool, StorageError> {
         let mut logged: Vec<Roomed<'_>> = Vec::new();
+        let mut held: Vec<(&str, &Shown)> = Vec::new();
         let mut own = &Shown::Landed;
         let mut plain: Vec<(&str, &Shown)> = Vec::new();
         for (field, shown) in cells {
             match shown {
                 Shown::Logged { rows, taken } => logged.push((field, rows, taken)),
+                Shown::Held { .. } => held.push((field, shown)),
                 _ if field.is_empty() => own = shown,
                 _ => plain.push((field, shown)),
             }
         }
         let layered = !matches!(own, Shown::Landed)
             || plain.iter().any(|(_, shown)| match shown {
-                Shown::Landed | Shown::Logged { .. } => false,
+                Shown::Landed | Shown::Logged { .. } | Shown::Held { .. } => false,
                 Shown::Summed(sum) => *sum != 0,
                 Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
             });
@@ -59,7 +61,21 @@ impl Txn<'_> {
         } else {
             (self.doc_has(table, id)?, false, false)
         };
-        if logged.is_empty() || !present {
+        if !present {
+            return Ok(moved);
+        }
+        let mut moved = moved;
+        for (field, shown) in held {
+            if let Shown::Held {
+                principal,
+                placed,
+                taken,
+            } = shown
+            {
+                moved |= self.held_room((table, id, field), *principal, placed, taken)?;
+            }
+        }
+        if logged.is_empty() {
             return Ok(moved);
         }
         Ok(self.fields_logged((table, id), &logged, inserted)? || moved)
@@ -89,7 +105,7 @@ impl Txn<'_> {
         let hidden = match own {
             Shown::Deleted => Some(Rowed::Deleted),
             Shown::Withheld => Some(Rowed::Withheld),
-            Shown::Landed | Shown::Value(_) | Shown::Logged { .. } | Shown::Summed(_) => None,
+            _ => None,
         };
         let landed = self.room_landed_copy(
             (table, id),
@@ -128,12 +144,7 @@ impl Txn<'_> {
                     };
                     put(&mut fields, field, value);
                 }
-                Shown::Landed
-                | Shown::Value(_)
-                | Shown::Summed(_)
-                | Shown::Deleted
-                | Shown::Withheld
-                | Shown::Logged { .. } => {}
+                _ => {}
             }
         }
         let moved = match (&held, present) {

@@ -1601,11 +1601,7 @@ impl Stream {
         let cells: Vec<(String, u32, bool)> = self.named_cells(table, row, epoch).collect();
         for (field, cell, own) in cells {
             if own {
-                let at = if switched {
-                    Shown::Summed(self.room.summed(cell, &|author| author == me))
-                } else {
-                    self.field_shown(cell)
-                };
+                let at = self.field_shown(cell, switched);
                 shown.push((field, at));
                 continue;
             }
@@ -1641,13 +1637,23 @@ impl Stream {
     /// its last render offered that a verdict, a `Remove` or a conviction took back since; or,
     /// where none carries a row, the sum every standing write adds over the landed count
     /// (Exact). A row of this end's own account is the store's already.
-    fn field_shown(&mut self, cell: u32) -> storage::room::Shown {
+    fn field_shown(&mut self, cell: u32, switched: bool) -> storage::room::Shown {
         let me = self.me.account;
-        let now: BTreeSet<(Author, u32, u32)> = self
-            .room
-            .writes(cell)
-            .filter(|(author, ..)| author.account != me)
-            .collect();
+        let now: BTreeSet<(Author, u32, u32)> = if switched {
+            BTreeSet::new()
+        } else {
+            self.room
+                .writes(cell)
+                .filter(|(author, ..)| author.account != me)
+                .collect()
+        };
+        if let Some(shown) = self.held_shown(cell, &now) {
+            return shown;
+        }
+        if switched {
+            let me = self.me;
+            return storage::room::Shown::Summed(self.room.summed(cell, &|author| author == me));
+        }
         let before = self.logged.remove(&cell).unwrap_or_default();
         let row = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
             Some(Value::Bytes(row)) => Some(row.clone()),
@@ -1666,6 +1672,65 @@ impl Stream {
             self.logged.insert(cell, now);
         }
         storage::room::Shown::Logged { rows, taken }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, where its writes carry held
+    /// records: the records other accounts' writes standing placed there carry, each with its
+    /// frame's room rank, and the records of the writes its last render offered that left since,
+    /// decided by a landing's marks, a verdict, a removal or a cut, or held out of a row an answer
+    /// switched (`now` empty), which fold only this device's own (Released). None for any other
+    /// cell.
+    fn held_shown(
+        &mut self,
+        cell: u32,
+        now: &BTreeSet<(Author, u32, u32)>,
+    ) -> Option<storage::room::Shown> {
+        let empty = BTreeSet::new();
+        let before = self.logged.get(&cell).unwrap_or(&empty);
+        let held = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
+            Some(Value::Array(record)) => match record.as_slice() {
+                [
+                    Value::Bytes(writer),
+                    Value::Int64(counter),
+                    Value::Bytes(rows),
+                ] => Some((
+                    sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer.as_slice()).ok()?),
+                    *counter,
+                    rows,
+                )),
+                _ => None,
+            },
+            _ => None,
+        };
+        if !now.iter().chain(before).any(|key| held(key).is_some()) {
+            return None;
+        }
+        let placed = now
+            .iter()
+            .filter_map(|key| {
+                let (writer, counter, rows) = held(key)?;
+                Some(storage::room::Placed {
+                    writer,
+                    counter,
+                    rank: self.rank(key.0, key.1, 0)?,
+                    rows: rows.clone(),
+                })
+            })
+            .collect();
+        let taken = before
+            .difference(now)
+            .filter_map(|key| held(key).map(|(writer, counter, _)| (writer, counter)))
+            .collect();
+        if now.is_empty() {
+            self.logged.remove(&cell);
+        } else {
+            self.logged.insert(cell, now.clone());
+        }
+        Some(storage::room::Shown::Held {
+            principal: sequence::chunk::rank::Rank::roomed(&self.name),
+            placed,
+            taken,
+        })
     }
 
     /// What `author`'s frame at `turn` writes at its op `op`, where this end holds it.
@@ -2064,11 +2129,10 @@ impl Stream {
     #[must_use]
     pub fn project(
         &self,
-        push: &Push,
-        written: &Writes,
+        (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        self.stated(&self.cells.project(push, written, ours))
+        self.stated(&self.cells.project((push, written, held), ours))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
@@ -2362,6 +2426,11 @@ impl Stream {
 /// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
 pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
 
+/// A record as its room frames project it: its push, what its run wrote, and each of its held
+/// records' writer and rows as a room frame spells them, by `push.held`'s order
+/// (docs/spec/sync/peers.yaml, Ranked).
+pub type Record<'a> = (&'a Push, &'a Writes, &'a [(sequence::Writer, Vec<u8>)]);
+
 /// What frames a room's writes at a place of [`frames`]' streams, answering the frame's digest.
 pub type Framer<'a> = dyn FnMut(usize, &mut Stream, &[Named]) -> [u8; 32] + 'a;
 
@@ -2381,7 +2450,7 @@ type Name = (String, String, String, Option<Epoch>);
 /// room the record writes nothing of frames nothing.
 pub fn frames(
     streams: &mut [&mut Stream],
-    (push, written): (&Push, &Writes),
+    (push, written, held): Record<'_>,
     ours: &Ours<'_>,
     frame: &mut Framer<'_>,
 ) {
@@ -2402,7 +2471,7 @@ pub fn frames(
                 .iter()
                 .map(|departure| (departure.table.clone(), departure.row.clone()))
                 .collect();
-            named.extend(stream.project(push, written, &ours));
+            named.extend(stream.project((push, written, held), &ours));
             if named.is_empty() {
                 continue;
             }
@@ -2521,12 +2590,12 @@ impl Cells {
     /// another table or room (docs/spec/sync/peers.yaml, Effects). Each plain field it set resets
     /// its cell with its value and each it unset with none, an inserted row its row cell with its
     /// image, a deleted row its row cell, and a collaborative field's rows its field's cell, each
-    /// carrying its field-log row.
+    /// carrying its field-log row; a held field's record carries its writer, its counter and its
+    /// rows as `held` spells them, by `push.held`'s order (Ranked).
     #[must_use]
     pub fn project(
         &self,
-        push: &Push,
-        written: &Writes,
+        (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
         let whole: BTreeMap<(&str, &str), &Value> = push
@@ -2591,24 +2660,7 @@ impl Cells {
                 Image::Value { .. } | Image::Deleted { .. } => {}
             }
         }
-        let fielded = push
-            .fields
-            .iter()
-            .map(|field| {
-                (
-                    &field.table,
-                    &field.row_id,
-                    &field.field,
-                    Self::sum(&field.row),
-                    Some(&field.row),
-                )
-            })
-            .chain(
-                push.held
-                    .iter()
-                    .map(|held| (&held.table, &held.row_id, &held.field, None, None)),
-            );
-        for (table, row, field, sum, logged) in fielded {
+        for (table, row, field, sum, value) in Self::fielded(push, held) {
             if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None) {
                 writes.push(Named {
                     table: table.clone(),
@@ -2618,13 +2670,51 @@ impl Cells {
                     effect: sum.map_or(Effect::Reset, Effect::Sum),
                     epoch: None,
                     motion: Motion::Stay,
-                    value: logged
-                        .filter(|_| sum.is_none())
-                        .map(|row| Value::Bytes(row.clone())),
+                    value,
                 });
             }
         }
         writes
+    }
+
+    /// A record's collaborative writes, each its table, row and field, the sum a count's carries
+    /// and what it writes: a field-log row its row's bytes, a held record its writer, counter and
+    /// rows as `held` spells them (docs/spec/sync/peers.yaml, Ranked), none where its field no
+    /// longer holds it.
+    fn fielded<'a>(
+        push: &'a Push,
+        held: &'a [(sequence::Writer, Vec<u8>)],
+    ) -> impl Iterator<
+        Item = (
+            &'a String,
+            &'a String,
+            &'a String,
+            Option<i64>,
+            Option<Value>,
+        ),
+    > + 'a {
+        let logged = push.fields.iter().map(|field| {
+            let sum = Self::sum(&field.row);
+            let value = sum.is_none().then(|| Value::Bytes(field.row.clone()));
+            (&field.table, &field.row_id, &field.field, sum, value)
+        });
+        let records = push
+            .held
+            .iter()
+            .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
+            .map(|(record, spelled)| {
+                let value = spelled
+                    .filter(|(_, rows)| !rows.is_empty())
+                    .map(|(writer, rows)| {
+                        Value::Array(vec![
+                            Value::Bytes(writer.0.to_vec()),
+                            Value::Int64(record.counter),
+                            Value::Bytes(rows.clone()),
+                        ])
+                    });
+                (&record.table, &record.row_id, &record.name, None, value)
+            });
+        logged.chain(records)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: a count's write crosses as the sum of its differences,

@@ -39,7 +39,9 @@ pub struct Rendered {
 /// accounts' records stand placed with there (`Logged`), each filed as its writer's pending row and
 /// folded with the field (Placed), with the rows a verdict took back since its last render; or, for
 /// a count, the sum the standing records add over the landed copy's value (`Summed`, 0 where none
-/// stands; Ranked).
+/// stands; Ranked). A held field's cell shows the room records other accounts' frames stand
+/// placed with there (`Held`), each filed in the field's held engine as a room record (Placed) and
+/// ranked by its frame's room rank, with the records the room decided since its last render.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Landed,
@@ -51,6 +53,21 @@ pub enum Shown {
         taken: Vec<Vec<u8>>,
     },
     Summed(i64),
+    Held {
+        principal: [u8; sequence::chunk::rank::PRINCIPAL],
+        placed: Vec<Placed>,
+        taken: Vec<(sequence::Writer, i64)>,
+    },
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: a room record of a held field as its frame carries it: its
+/// writer and counter, its frame's room rank, and its rows as its frame spells them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub writer: sequence::Writer,
+    pub counter: i64,
+    pub rank: Rank,
+    pub rows: Vec<u8>,
 }
 
 /// One write of a frame: the fold unit it is in (a row's plain fields, or one collaborative

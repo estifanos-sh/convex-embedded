@@ -106,6 +106,8 @@ export class Domain {
   static readonly ROOM_BODY = new Domain("convex-embedded/sync/room-body");
   /** A synthesized room source: the committing record's writer and counter. */
   static readonly ROOM_SOURCE = new Domain("convex-embedded/sync/room-source");
+  /** The principal a room row's held writes rank under: the room. */
+  static readonly ROOM_RANK = new Domain("convex-embedded/sync/room-rank");
   /** A sealing key's id, which commits to its secret. */
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
@@ -170,6 +172,7 @@ export class Domain {
     ["ROOM_FRAME", Domain.ROOM_FRAME],
     ["ROOM_BODY", Domain.ROOM_BODY],
     ["ROOM_SOURCE", Domain.ROOM_SOURCE],
+    ["ROOM_RANK", Domain.ROOM_RANK],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],

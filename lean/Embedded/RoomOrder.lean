@@ -1620,5 +1620,41 @@ theorem history_free :
     (view none0 [a1] 0).content = .val 4 ∧ view none0 (hold [a1, a1]) 0 = view none0 [a1] 0 := by
   decide
 
+/-! ## Held entries on a room row (docs/spec/sync/peers.yaml, Ranked)
+
+A held field's keyed entry on a room row is folded by the held engine in the order its records
+arrive, each reset admitted only above the floor its own principal left
+(`crates/sequence/src/chunk/rank.rs`, `admits`): on a room row every write ranks under the room's
+one principal by the room's order, so that fold is `step` in arrival order. Two resets of distinct
+ranks commute under it, so the entry stands at the reset `view`'s sorted fold stands at, whatever
+order its records reach an end in. -/
+
+theorem step_resets_comm (s : Cell V) (a b : W V) {ca cb : Content V}
+    (ha : a.act = .reset ca) (hb : b.act = .reset cb) (hne : a.k ≠ b.k) :
+    step (step s a) b = step (step s b) a := by
+  obtain ⟨content, floor⟩ := s
+  have hab := Key.lt_total a.k b.k hne
+  cases floor with
+  | none =>
+    rcases hab with h | h
+    · simp [step, ha, hb, h, Key.lt_asymm h]
+    · simp [step, ha, hb, h, Key.lt_asymm h]
+  | some f =>
+    by_cases h1 : f < a.k <;> by_cases h2 : f < b.k <;> rcases hab with h | h <;>
+      simp [step, ha, hb, h1, h2, h, Key.lt_asymm h]
+    all_goals first
+      | exact absurd (Key.lt_trans h1 h) h2
+      | exact absurd (Key.lt_trans h2 h) h1
+
+/-- Three room writes of one keyed entry, two of them concurrent moves by two authors at one depth,
+folded as the held engine folds them in two arrival orders, and as `view` sorts them: one entry. -/
+theorem held_agree :
+    let w := fun (d a t v : Nat) => (⟨⟨0, d, a, t, 0⟩, .reset (.val v)⟩ : W Nat)
+    let xs := [w 1 2 0 1, w 2 2 1 2, w 2 3 0 3]
+    let ys := [w 1 2 0 1, w 2 3 0 3, w 2 2 1 2]
+    xs.foldl step ({} : Cell Nat) = ys.foldl step {} ∧
+      xs.foldl step ({} : Cell Nat) = (wsort xs).foldl step {} := by
+  decide
+
 end RoomOrder
 end Embedded

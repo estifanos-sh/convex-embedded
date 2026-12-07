@@ -6,6 +6,7 @@ import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
+import { Rank as Held } from "../sequence/chunk/rank";
 import { Header } from "../sequence/room/header";
 import { Marks } from "../sequence/room/marks";
 import { type Era, Rank } from "../sequence/room/rank";
@@ -292,6 +293,29 @@ export class Room {
       const reference = held.get(`${writer}:${counter}`);
       return { writer, counter, ...(reference === undefined ? {} : { reference }) };
     });
+  }
+
+  /**
+   * {@link Ranked}: the rank each record of `writer` from `low` through `high` folds its held ops
+   * at: its room frame's order under its room's principal; none for a record no frame made.
+   */
+  async ranks(writer: string, low: number, high: number): Promise<Map<number, Held>> {
+    const ranks = new Map<number, Held>();
+    for (const { counter, room, reference } of await this.ctx.db
+      .query("roomRecords")
+      .withIndex("by_record", (q) =>
+        q.eq("writer", writer).gte("counter", low).lte("counter", high),
+      )
+      .collect())
+      if (!ranks.has(counter))
+        ranks.set(
+          counter,
+          Held.room(
+            Held.roomed(room),
+            Reference.decode(new Reader(new Uint8Array(reference))).rank(0),
+          ),
+        );
+    return ranks;
   }
 
   /**
