@@ -28,6 +28,9 @@ sealed interface Route {
     data object Devices : Route
 
     data object Locked : Route
+
+    /** An invite link opened, by the text after its `#` (`demos/notes/web/src/join.tsx`). */
+    data class Join(val text: String) : Route
 }
 
 /** A snackbar's message, with the one action it offers. */
@@ -72,6 +75,7 @@ class Workspace(val app: AppModel, val name: String) {
 
     private val models = HashMap<String, SpaceModel>()
     private val opened = HashMap<String, PageModel>()
+    private val joins = HashMap<String, JoinModel>()
     var search: SearchModel? by mutableStateOf(null)
         private set
     var trash: TrashModel? by mutableStateOf(null)
@@ -134,6 +138,7 @@ class Workspace(val app: AppModel, val name: String) {
             trash?.close()
             trash = null
         }
+        if (left is Route.Join && left !in stack) joins.remove(left.text)?.close()
     }
 
     /** A new page in [space] under [parent], after its last subpage, opened. */
@@ -189,11 +194,18 @@ class Workspace(val app: AppModel, val name: String) {
     suspend fun removeDevice(device: String) = run("_embedded/keys:remove", mapOf("device" to device))
 
     /**
-     * Mints an invite to the audience row [audience]: the platform's share sheet carries the link
-     * `<url>#<text>`, and the token answered links the application's invite row to it.
+     * Shares a link to [space] whose opener joins as [role] (docs/spec/sync/keys.yaml, Invited):
+     * `keys.invite` presents the platform's share sheet carrying `<origin>/join#<text>` and answers
+     * the token, under which the app's `invites` row is written. A refusal is thrown, for the
+     * share sheet to say.
      */
-    suspend fun invite(audience: String, url: String): String? =
-        call<Invite>("_embedded/keys:invite", mapOf("audience" to audience, "url" to url))?.token
+    suspend fun invite(space: String, role: String) {
+        val token = client.mutation<Invite>("_embedded/keys:invite", mapOf("audience" to space, "url" to "${BuildConfig.LINK_ORIGIN}/join")).token
+        client.mutation("invites:create", mapOf("space" to space, "token" to token, "role" to role))
+    }
+
+    /** The invite link whose text is [text], opened once however often its screen is shown. */
+    fun joining(text: String): JoinModel = joins.getOrPut(text) { JoinModel(this, text) }
 
     fun reopen() {
         spaces.reopen()
@@ -203,6 +215,7 @@ class Workspace(val app: AppModel, val name: String) {
         devices.reopen()
         models.values.forEach { it.reopen() }
         opened.values.forEach { it.reopen() }
+        joins.values.forEach { it.reopen() }
         search?.reopen()
         trash?.reopen()
     }
@@ -215,6 +228,7 @@ class Workspace(val app: AppModel, val name: String) {
         devices.close()
         models.values.forEach { it.close() }
         opened.values.forEach { scope.launch { it.close() } }
+        joins.values.forEach { it.close() }
         search?.close()
         trash?.close()
     }

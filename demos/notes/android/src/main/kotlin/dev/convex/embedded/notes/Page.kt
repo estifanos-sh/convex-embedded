@@ -146,7 +146,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
                 page.forged -> Centered { SealedRow(locked = false, forged = true) }
                 page.sealed -> Centered { SealedRow(locked = workspace.locked) }
                 page.unavailable != null -> Empty("This page didn’t open", page.unavailable.orEmpty(), action = "Try again" to page::reopen)
-                page.loaded -> Editor(page, insets = !writing)
+                page.loaded -> Editor(page, insets = !writing) { Together(workspace, page.space) }
                 else -> Waiting()
             }
         }
@@ -271,14 +271,14 @@ private fun IconSheet(page: PageModel, close: () -> Unit) {
  * holds the column above the keyboard when no bottom bar does.
  */
 @Composable
-private fun Editor(page: PageModel, insets: Boolean) {
+private fun Editor(page: PageModel, insets: Boolean, together: @Composable () -> Unit) {
     val body = page.body
     val shown = palette
     LaunchedEffect(shown) { body.styles = Styles(shown) }
     val list = rememberLazyListState()
     val lifted = RoundedCornerShape(Theme.radiusMedium)
     val dragged = remember { mutableFloatStateOf(0f) }
-    val head = 3
+    val head = 4
     val pending = body.uploads.groupBy { it.after }
     val start = head + (pending[null]?.size ?: 0)
     val margin = 24.dp
@@ -338,6 +338,9 @@ private fun Editor(page: PageModel, insets: Boolean) {
             }
             item(key = "properties", contentType = "properties") {
                 Properties(page, Modifier.padding(horizontal = margin).padding(top = 6.dp))
+            }
+            item(key = "together", contentType = "together") {
+                Box(Modifier.padding(horizontal = margin)) { together() }
             }
             item(key = "space", contentType = "space") {
                 Column(Modifier.padding(horizontal = margin)) {

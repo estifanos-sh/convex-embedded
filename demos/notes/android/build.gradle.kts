@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -18,6 +19,15 @@ val deploymentUrl = providers.gradleProperty("deploymentUrl").orElse(
     Regex("^(https?://)(127\\.0\\.0\\.1|localhost)(?=[:/]|$)").replace(url) { it.groupValues[1] + "10.0.2.2" }
 }
 
+// Where an invite link points: `-PlinkOrigin=...`, else the deployment's site, which serves the web
+// demo (`demos/notes/convex/http.ts`), so a link opened where the app is not installed opens the
+// web app's join screen. The app opens `<origin>/join` itself (an app link); with no origin, its
+// filter names the reserved `invalid` host, which no link carries.
+val linkOrigin = providers.gradleProperty("linkOrigin").orElse(
+    deploymentUrl.map { url -> url.replace(Regex("\\.convex\\.cloud(?=/|$)"), ".convex.site").replace(Regex(":3210(?=/|$)"), ":3211") },
+).map { it.trimEnd('/') }
+val linkUri = linkOrigin.map { URI(it.ifEmpty { "https://invalid" }) }
+
 android {
     namespace = "dev.convex.embedded.notes"
     compileSdk = 37
@@ -29,6 +39,9 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "DEPLOYMENT_URL", "\"${deploymentUrl.get()}\"")
+        buildConfigField("String", "LINK_ORIGIN", "\"${linkOrigin.get()}\"")
+        manifestPlaceholders["linkScheme"] = linkUri.get().scheme
+        manifestPlaceholders["linkHost"] = linkUri.get().host
         providers.gradleProperty("applicationIdSuffix").orNull?.let { applicationIdSuffix = it }
     }
 

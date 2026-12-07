@@ -143,6 +143,7 @@ private fun Screen(workspace: Workspace, route: Route, menu: () -> Unit) {
         Route.Trash -> TrashScreen(workspace)
         Route.Devices -> DevicesScreen(workspace)
         Route.Locked -> LockedScreen(workspace)
+        is Route.Join -> JoinScreen(workspace, route.text)
     }
 }
 

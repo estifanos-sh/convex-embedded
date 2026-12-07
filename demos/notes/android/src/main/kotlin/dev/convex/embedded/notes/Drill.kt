@@ -32,7 +32,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * - `title` puts the cursor at the end of the open page's title, the first line of its one field
  *   with the page's first paragraph, so keys an `adb shell input` sends land there; `title:<text>`
  *   then presses Enter there and types `text`, a key a frame, as the field's input hands each over;
- * - `dump` logs each shared space's pages, each as its title and its blocks' text in order.
+ * - `dump` logs each shared space's pages, each as its title and its blocks' text in order;
+ * - `newspace:<title>` makes a shared space of that title on this device and opens it.
  *
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
  */
@@ -122,6 +123,11 @@ object Drill {
                 title(page, rest)
             }
             "dump" -> dump(workspace)
+            "newspace" -> {
+                workspace.createSpace(private = false, title = rest)
+                until { workspace.spaces.results.any { workspace.name(it) == rest } || workspace.spaces.failure != null }
+                workspace.spaces.results.firstOrNull { workspace.name(it) == rest }?.let { workspace.go(Route.Space(it.space.id), replace = true) }
+            }
         }
     }
 

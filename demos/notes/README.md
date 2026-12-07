@@ -52,3 +52,29 @@ runs its own ([Running a relay](../../docs/content/features/peers.md#running-a-r
 4. Open the same page in both and edit: each browser sees the other's edits as they land, before
    the deployment answers. With one name signed in on two devices, taking one offline shows a
    line on the page: "No internet. You and your other device are editing directly".
+
+## Invite links on Android
+
+The Android app (`android/`) puts `<origin>/join` in the links it shares and opens such links
+itself as an app link. The origin is the deployment's site (`https://<name>.convex.site`, where
+`convex/http.ts` serves the web app), or `-PlinkOrigin=https://...` for another domain. Android
+opens the link in the app without asking only once the domain vouches for the app: serve
+`<origin>/.well-known/assetlinks.json` naming the app's package and its signing key's SHA-256
+(`keytool -list -v -keystore ~/.android/debug.keystore` for the debug key the demo signs with):
+
+```json
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "dev.convex.embedded.notes",
+      "sha256_cert_fingerprints": ["<SHA-256 of the signing key>"]
+    }
+  }
+]
+```
+
+A build with an `applicationIdSuffix` is another package and needs its own entry. Until the file
+is served, a link opens in the browser's web app instead, and
+`adb shell am start -a android.intent.action.VIEW -d '<link>' <package>` opens it in the app.

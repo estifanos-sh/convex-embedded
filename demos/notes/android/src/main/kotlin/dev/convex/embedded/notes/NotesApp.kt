@@ -29,6 +29,7 @@ class NotesActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { NotesScreen(app) }
         drill(intent)
+        link(intent)
         // Reader mode turns this phone's own card emulation off, so it is on only on a phone
         // holding the keys, and never on one waiting to be added.
         val reader = Reader(this) { request -> app.workspace?.approving = request }
@@ -48,6 +49,7 @@ class NotesActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         drill(intent)
+        link(intent)
     }
 
     private val app: AppModel
@@ -55,6 +57,16 @@ class NotesActivity : ComponentActivity() {
 
     private fun drill(intent: Intent) {
         intent.getStringExtra("drill")?.let { steps -> lifecycleScope.launch { Drill.run(app, steps) } }
+    }
+
+    /**
+     * An invite link the system opened here, `<origin>/join#<text>`: its fragment, as the link
+     * carries it, is what `keys.unlock` reads (the web's `location.hash`).
+     */
+    private fun link(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val path = intent.data?.path?.trimEnd('/') ?: return
+        if (path == "/join") app.join(intent.data?.encodedFragment.orEmpty())
     }
 }
 
@@ -92,6 +104,9 @@ class AppModel(private val context: Context) {
     var session by mutableStateOf<SessionState>(SessionState.Closed)
         private set
 
+    /** An invite link opened while signed out, which the workspace opens once signed in. */
+    private var invited: String? = null
+
     /** The theme a drill pins for a screenshot; null follows the system. */
     var dark by mutableStateOf<Boolean?>(null)
 
@@ -122,8 +137,17 @@ class AppModel(private val context: Context) {
         restoring = false
         result.onSuccess { name ->
             workspace?.close()
-            workspace = Workspace(this, name)
+            workspace = Workspace(this, name).also { opened ->
+                invited?.let { opened.go(Route.Join(it)) }
+                invited = null
+            }
         }.onFailure { signFailure = explain(it) }
+    }
+
+    /** Opens the invite link whose text is [text]: now, or once someone signs in. */
+    fun join(text: String) {
+        val opened = workspace
+        if (opened == null) invited = text else opened.go(Route.Join(text))
     }
 
     suspend fun signOut() {

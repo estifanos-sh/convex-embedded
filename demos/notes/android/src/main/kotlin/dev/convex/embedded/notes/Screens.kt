@@ -19,18 +19,14 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -42,21 +38,17 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,14 +62,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 /** A list item on the screen's own paper. */
@@ -483,135 +471,11 @@ fun listed(names: List<String>): String =
     if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
 
 /**
- * A space's members, as Material's full-screen dialog for a task with a list: invite by name with
- * a role, each member under their mark with their role, which an owner changes or removes. In a
- * sealed space each member's code is checked in person before their devices get the key.
- */
-@Composable
-fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val entry = workspace.entry(space)
-    val members = remember(space) { workspace.client.pages<MemberRow>(workspace.scope, "members:list", mapOf("space" to space), 64.0) { it.id }.whole() }
-    DisposableEffect(members) { onDispose { members.close() } }
-    var name by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("editor") }
-    var verifying by remember { mutableStateOf(false) }
-    val owner = entry?.member?.role == "owner"
-    val private = entry?.space?.private == true
-    val unverified = workspace.keys.value?.unverified?.toSet() ?: emptySet()
-    val invite = {
-        val invited = name.trim()
-        if (invited.isNotEmpty()) {
-            name = ""
-            scope.launch { workspace.run("members:create", mapOf("space" to space, "name" to invited, "role" to role)) }
-        }
-    }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-            if (verifying) {
-                Verify(workspace) { verifying = false }
-                return@Surface
-            }
-            Column(Modifier.fillMaxSize().imePadding()) {
-                Bar(navigation = { Close(close) }, title = entry?.let(workspace::name)?.ifEmpty { null } ?: "Members") {
-                    if (owner) TextButton(onClick = { invite() }, enabled = name.isNotBlank()) { Text("Invite") }
-                }
-                LazyColumn(Modifier.weight(1f)) {
-                    if (owner) {
-                        item(key = "invite") {
-                            TextField(
-                                value = name,
-                                onValueChange = { name = it },
-                                placeholder = { Text("Invite by name") },
-                                singleLine = true,
-                                trailingIcon = { RoleMenu(role, enabled = true) { role = it } },
-                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { invite() }),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-                    item(key = "members") { Subheader("Members") }
-                    if (members.status == Pages.Status.LoadingFirstPage) item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                    items(members.results, key = { it.id }) { member ->
-                        val you = member.user == workspace.user
-                        ListItem(
-                            content = { Text(if (you) "You" else member.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(title(member.role) + if (private && !you && member.user in unverified) ". Code not checked yet" else "") },
-                            leadingContent = { PersonMark(member.user, member.name, 40.dp) },
-                            trailingContent = if (owner && !you) {
-                                {
-                                    RoleMenu(member.role, enabled = true, remove = { scope.launch { workspace.run("members:remove", mapOf("id" to member.id)) } }) { next ->
-                                        scope.launch { workspace.run("members:update", mapOf("id" to member.id, "role" to next)) }
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            colors = items(),
-                        )
-                    }
-                    item(key = "foot") {
-                        Text(
-                            "Editors write pages. Viewers read them. Sealed pages open only on members’ own devices.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        )
-                        if (private) {
-                            TextButton(onClick = { verifying = true }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("Check codes in person") }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun title(role: String): String = role.replaceFirstChar { it.uppercase() }
-
-/** A role as Material's outlined menu button, its menu each role with what it can do, and Remove. */
-@Composable
-private fun RoleMenu(role: String, enabled: Boolean, remove: (() -> Unit)? = null, change: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(end = 4.dp)) {
-        OutlinedButton(onClick = { open = true }, enabled = enabled, contentPadding = PaddingValues(start = 12.dp, end = 8.dp), modifier = Modifier.height(32.dp)) {
-            Text(title(role), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-            Glyph(Icon.expand, size = 18.dp, tint = MaterialTheme.colorScheme.onSurface)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for ((value, line) in ROLES) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(title(value))
-                            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
-                    trailingIcon = { if (value == role) Glyph(Icon.check, size = 20.dp) },
-                    onClick = {
-                        open = false
-                        if (value != role) change(value)
-                    },
-                )
-            }
-            remove?.let {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DropdownMenuItem(text = { Text("Remove from space") }, onClick = {
-                    open = false
-                    it()
-                })
-            }
-        }
-    }
-}
-
-/**
  * Checking codes in person: this account's fingerprint as a code with its 40 digits under it, and
  * the other person's read by the camera, which `keys.unlock` pins (`docs/spec/sync/keys.yaml`, Texts).
  */
 @Composable
-private fun Verify(workspace: Workspace, done: () -> Unit) {
+fun Verify(workspace: Workspace, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
@@ -653,9 +517,3 @@ private fun Verify(workspace: Workspace, done: () -> Unit) {
         }
     }
 }
-
-private val ROLES = listOf(
-    "owner" to "Edits pages and manages members",
-    "editor" to "Edits pages",
-    "viewer" to "Reads pages",
-)

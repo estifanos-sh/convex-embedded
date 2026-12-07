@@ -111,6 +111,29 @@ data class KeysState(
 @Serializable
 data class Invite(val token: String)
 
+/** What `_embedded/keys:unlock` answers for an invite link's text: the space it names and the invite's token. */
+@Serializable
+data class Opened(val audience: String, val token: String)
+
+/** An invite link's row, as `invites:list` and `invites:get` answer it: whoever opens it first joins as [role]. */
+@Serializable
+data class InviteRow(
+    @SerialName("_id") val id: String,
+    @SerialName("_creationTime") val created: Float64,
+    val space: String,
+    val role: String,
+    /** Who made the link. */
+    val name: String,
+)
+
+/** `invites:get`'s answer: the row, the space's name (null for a private space's, which is sealed), its home page, and whether the caller is in it. */
+@Serializable
+data class Invited(val invite: InviteRow, val title: String? = null, val home: String? = null, val member: Boolean)
+
+/** One person in the space an invite names, as `invites:members` lists them. */
+@Serializable
+data class Inside(val user: String, val name: String)
+
 /** One of the account's devices, as `_embedded/keys:devices` lists it. */
 @Serializable
 data class DeviceRow(val device: String, val name: String, val current: Boolean)
