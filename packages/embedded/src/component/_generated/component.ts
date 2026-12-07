@@ -147,6 +147,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           refused?: string;
           rest: number;
+          room?: true;
           rowId: string;
           table: string;
           value?: any;
@@ -203,6 +204,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               read?: any;
               rest: number;
+              room?: true;
               rowId: string;
               stood?: number;
               table: string;
@@ -742,6 +744,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           job?: string;
           limit?: number;
+          room?: true;
           rowId: string;
           table: string;
         },
@@ -832,6 +835,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           bump: Array<{ rowId: string; table: string }>;
           handles?: { remint: string; run: string };
+          rooms?: Array<{ cells: Array<string>; rowId: string; table: string }>;
           writes: Array<{
             digest: string;
             field: string;
