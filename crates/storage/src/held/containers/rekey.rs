@@ -323,7 +323,7 @@ impl Rekey {
             }
         }
         if commands > value::Limits::RECORD_COMMANDS {
-            return Err(super::write::crowded());
+            return Err(StorageError::crowded());
         }
         Ok(out)
     }

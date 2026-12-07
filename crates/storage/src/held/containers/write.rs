@@ -998,20 +998,6 @@ pub(crate) fn again(refusal: &StorageError) -> StorageError {
     }
 }
 
-/// docs/spec/fields/kinds.yaml, Commands
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(super) fn crowded() -> StorageError {
-    StorageError::Inadmissible(
-        crate::types::Refusal::LimitExceeded,
-        format!(
-            "a record holds more than {} commands",
-            value::Limits::RECORD_COMMANDS
-        ),
-    )
-}
-
 /// The items of the list or tree at `address` of `value`, none where it holds none.
 fn items<'a>(value: &'a Value, address: &[String]) -> &'a [Value] {
     match address.iter().try_fold(value, |at, key| at.get(key)) {

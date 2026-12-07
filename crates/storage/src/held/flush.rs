@@ -178,7 +178,7 @@ impl Writing {
                 sequence,
             })
         };
-        read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
+        read(&mut reader).map_err(|refusal| StorageError::unread("a held field's head", &refusal))
     }
 }
 
@@ -199,7 +199,7 @@ pub fn unshape(bytes: &[u8]) -> Result<(Router, Index), StorageError> {
         reader.finish()?;
         Ok((router, index))
     };
-    read(&mut reader).map_err(|refusal| unread("a held container", &refusal))
+    read(&mut reader).map_err(|refusal| StorageError::unread("a held container", &refusal))
 }
 
 /// A container's directory as its store holds it: each chunk's number and least name, in order.
@@ -233,7 +233,7 @@ pub fn unlaid(bytes: &[u8]) -> Result<Directory, StorageError> {
         reader.finish()?;
         Ok(Directory::new(shelves))
     };
-    read(&mut reader).map_err(|refusal| unread("a held directory", &refusal))
+    read(&mut reader).map_err(|refusal| StorageError::unread("a held directory", &refusal))
 }
 
 /// Whether `now` lays its chunks out as `was` does: the same chunks, in order, each from the
@@ -260,7 +260,7 @@ pub fn unmapped(bytes: &[u8]) -> Result<Map, StorageError> {
     let mut reader = Reader::new(bytes);
     Map::read(&mut reader)
         .and_then(|map| reader.finish().map(|()| map))
-        .map_err(|refusal| unread("a held map", &refusal))
+        .map_err(|refusal| StorageError::unread("a held map", &refusal))
 }
 
 /// What one flush writes: the head, each doc put or taken out, each pending record put or taken
@@ -526,17 +526,6 @@ impl Chars {
     }
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(super) fn unread(what: &'static str, refusal: &Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: refusal.to_string(),
-    }
-}
-
 impl Saved {
     /// The field its store's entries hold.
     pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
@@ -553,18 +542,19 @@ impl Saved {
                 Doc::Shown => shown = Some(shown_of(bytes)?),
                 Doc::Token => token = token_of(bytes)?,
                 Doc::Landing => landings.push(
-                    Landing::decode(bytes).map_err(|refusal| unread("a held landing", &refusal))?,
+                    Landing::decode(bytes)
+                        .map_err(|refusal| StorageError::unread("a held landing", &refusal))?,
                 ),
                 Doc::Raw => {
-                    raw = Some(
-                        Value::decode(bytes)
-                            .map_err(|refusal| unread("a held raw value", &refusal))?,
-                    );
+                    raw =
+                        Some(Value::decode(bytes).map_err(|refusal| {
+                            StorageError::unread("a held raw value", &refusal)
+                        })?);
                 }
                 Doc::Container => router = unshape(bytes)?.0,
                 Doc::Chunk => {
                     let chunk = Chunk::stored(bytes, *number)
-                        .map_err(|refusal| unread("a held chunk", &refusal))?;
+                        .map_err(|refusal| StorageError::unread("a held chunk", &refusal))?;
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
@@ -581,7 +571,10 @@ impl Saved {
         }
         let mut records = Vec::with_capacity(stored.records.len());
         for (_, bytes) in &stored.records {
-            records.push(Kept::decode(bytes).map_err(|refusal| unread("a held record", &refusal))?);
+            records.push(
+                Kept::decode(bytes)
+                    .map_err(|refusal| StorageError::unread("a held record", &refusal))?,
+            );
         }
         Ok(Self {
             router,

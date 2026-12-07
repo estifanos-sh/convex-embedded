@@ -668,7 +668,7 @@ impl Txn<'_> {
             // docs/spec/fields/kinds.yaml, Commands
             if commands > value::Limits::RECORD_COMMANDS {
                 holds.unwrite(&written)?;
-                return Err(super::fields::crowded());
+                return Err(StorageError::crowded());
             }
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());

@@ -191,7 +191,7 @@ impl Keys<'_> {
                 } else {
                     Kept::decode(bytes).map(|record| record.writer)
                 }
-                .map_err(|refusal| unread("a held record", &refusal))?;
+                .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
                 if let Some(writer) = writer
                     && writers.contains(&writer)
                     && !holding.contains(&writer)
@@ -228,16 +228,5 @@ fn unheld(what: &'static str) -> StorageError {
         expected: what,
         index: 0,
         got: "no such entry".to_owned(),
-    }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unread(what: &'static str, refusal: &value::Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: refusal.to_string(),
     }
 }

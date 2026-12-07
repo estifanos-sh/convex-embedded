@@ -289,7 +289,7 @@ impl Containers {
         let mut edits = self
             .rows
             .framed(rows, writer.tie())
-            .map_err(|refusal| crate::held::flush::unread("a frame's held rows", &refusal))?;
+            .map_err(|refusal| StorageError::unread("a frame's held rows", &refusal))?;
         #[cfg(feature = "counters")]
         drop(framed);
         self.frames.principal = Some(principal);
@@ -401,7 +401,7 @@ impl Containers {
         let mut edits = self
             .rows
             .framed(rows, writer.tie())
-            .map_err(|refusal| crate::held::flush::unread("a room frame's held rows", &refusal))?;
+            .map_err(|refusal| StorageError::unread("a room frame's held rows", &refusal))?;
         let named = self.member_index(member)?;
         let mut unframing = std::mem::take(&mut self.rows);
         let unframed =

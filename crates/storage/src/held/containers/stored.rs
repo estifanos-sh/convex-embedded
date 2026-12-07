@@ -529,7 +529,7 @@ impl Containers {
             let at = usize::try_from(*at).map_err(|_| lost("container"))?;
             let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
             let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
-            let unread = |refusal: Refusal| crate::held::flush::unread("a held doc", &refusal);
+            let unread = |refusal: Refusal| StorageError::unread("a held doc", &refusal);
             let held = pages.get(at).ok_or_else(|| lost("container"))?;
             match doc {
                 Doc::Container => (docs.router, docs.index) = unshape(bytes)?,
@@ -579,7 +579,7 @@ impl Containers {
         }
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
-                .map_err(|refusal| crate::held::flush::unread("a held record", &refusal))?;
+                .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
             if !record.hidden {
                 field.ranks.insert(field.rank(&record), record.dot());
                 if record.author.is_some() {

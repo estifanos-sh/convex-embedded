@@ -210,20 +210,6 @@ fn too_large(refusal: String) -> StorageError {
     StorageError::Inadmissible(crate::types::Refusal::LimitExceeded, refusal)
 }
 
-/// docs/spec/fields/kinds.yaml, Commands
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(super) fn crowded() -> StorageError {
-    StorageError::Inadmissible(
-        crate::types::Refusal::LimitExceeded,
-        format!(
-            "a record holds more than {} commands",
-            value::Limits::RECORD_COMMANDS
-        ),
-    )
-}
-
 /// docs/spec/runtime/limits/fields.yaml, Counter
 #[cold]
 #[optimize(size)]
@@ -247,7 +233,7 @@ fn minted(dot: u64, first: u64, clock: u64) -> Result<(u64, u64), StorageError> 
 fn counted(commands: usize, ops: usize) -> Result<usize, StorageError> {
     let commands = commands + ops;
     if commands > value::Limits::RECORD_COMMANDS {
-        return Err(crowded());
+        return Err(StorageError::crowded());
     }
     Ok(commands)
 }

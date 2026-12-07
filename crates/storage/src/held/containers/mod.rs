@@ -520,7 +520,7 @@ impl Landed {
         addresses: &[Vec<String>],
         contents: &[Content],
     ) -> Result<Self, StorageError> {
-        let unread = |refusal: Refusal| crate::held::flush::unread("a held landing", &refusal);
+        let unread = |refusal: Refusal| StorageError::unread("a held landing", &refusal);
         let mut reader = Reader::new(bytes);
         let mut landing = Self::default();
         for _ in 0..reader.count().map_err(unread)? {
@@ -1872,7 +1872,7 @@ fn write_docs(out: &mut Bytes, docs: &Docs) -> Result<(), StorageError> {
 }
 
 fn read_docs(reader: &mut Reader<'_>, listed: bool) -> Result<Docs, StorageError> {
-    let unread = |refusal: Refusal| crate::held::flush::unread("a held landing", &refusal);
+    let unread = |refusal: Refusal| StorageError::unread("a held landing", &refusal);
     let (router, index) = crate::held::flush::unshape(reader.slice().map_err(unread)?)?;
     let directory = crate::held::flush::unlaid(reader.slice().map_err(unread)?)?;
     let mut docs = Docs {

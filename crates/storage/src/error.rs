@@ -169,6 +169,34 @@ impl StorageError {
         crate::keyspace::engine(lsm::Error::Withdrawn)
     }
 
+    /// Bytes of its own the store read that `refusal` says it cannot decode as `what`.
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn unread(what: &'static str, refusal: &value::Refusal) -> Self {
+        Self::Decode {
+            expected: what,
+            index: 0,
+            got: refusal.to_string(),
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Commands: a record holds more commands than a record may.
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn crowded() -> Self {
+        Self::Inadmissible(
+            crate::types::Refusal::LimitExceeded,
+            format!(
+                "a record holds more than {} commands",
+                value::Limits::RECORD_COMMANDS
+            ),
+        )
+    }
+
     /// Whether the store refused what it was handed, rather than failing itself: its engine,
     /// instance, files, lease or clock, bytes of its own it cannot decode, an assumption of its
     /// own that broke, or a commit whose outcome it cannot tell.

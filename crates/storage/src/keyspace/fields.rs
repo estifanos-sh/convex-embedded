@@ -40,20 +40,10 @@ pub(crate) struct Was {
     pub(crate) version: Option<Logged>,
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: refusal.to_string(),
-    }
-}
-
 fn landed_row(value: &[u8]) -> Result<(u64, Logged), StorageError> {
     let (landed, row) = value.split_first_chunk::<8>().ok_or_else(truncated)?;
-    let logged = Logged::decode(row).map_err(|refusal| corrupt("a field's row", &refusal))?;
+    let logged =
+        Logged::decode(row).map_err(|refusal| StorageError::unread("a field's row", &refusal))?;
     Ok((u64::from_be_bytes(*landed), logged))
 }
 
@@ -80,7 +70,8 @@ impl Keys<'_> {
         let key = self.place(Table::FieldMeta, place)?;
         self.read(key)?
             .map(|bytes| {
-                Meta::decode(&bytes).map_err(|refusal| corrupt("a field's meta", &refusal))
+                Meta::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a field's meta", &refusal))
             })
             .transpose()
     }
@@ -121,8 +112,8 @@ impl Keys<'_> {
                 let table = self.named(Kind::Table, fields.ordinal()?)?;
                 let id = read_id(&mut fields, &table)?;
                 let field = self.named(Kind::Field, fields.ordinal()?)?;
-                let meta =
-                    Meta::decode(value).map_err(|refusal| corrupt("a field's meta", &refusal))?;
+                let meta = Meta::decode(value)
+                    .map_err(|refusal| StorageError::unread("a field's meta", &refusal))?;
                 out.push(((table, id, field), meta));
                 Ok(true)
             },
@@ -488,7 +479,8 @@ impl Keys<'_> {
         let key = self.place(Table::FieldBases, place)?.fixed(&writer.0);
         self.read(key)?
             .map(|bytes| {
-                Base::decode(&bytes).map_err(|refusal| corrupt("a field's base", &refusal))
+                Base::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a field's base", &refusal))
             })
             .transpose()
     }
@@ -517,7 +509,7 @@ impl Keys<'_> {
         self.read(key)?
             .map(|bytes| {
                 Deferred::decode(&bytes)
-                    .map_err(|refusal| corrupt("a field's deferred row", &refusal))
+                    .map_err(|refusal| StorageError::unread("a field's deferred row", &refusal))
             })
             .transpose()
     }
@@ -569,7 +561,8 @@ impl Keys<'_> {
         let Some(value) = self.read(key.clone())? else {
             return Ok(false);
         };
-        let owed = Owed::decode(&value).map_err(|refusal| corrupt("an owed key", &refusal))?;
+        let owed = Owed::decode(&value)
+            .map_err(|refusal| StorageError::unread("an owed key", &refusal))?;
         if owed.counter > counter {
             return Ok(false);
         }
@@ -595,13 +588,13 @@ impl Keys<'_> {
                 let field = self.named(Kind::Field, key.ordinal()?)?;
                 let bytes = key.fixed(sequence::WRITER)?;
                 let writer = <[u8; sequence::WRITER]>::try_from(bytes).map_err(|_| {
-                    corrupt(
+                    StorageError::unread(
                         "an owed key's writer",
                         &value::Reader::new(bytes).refusal_at(0, "a writer"),
                     )
                 })?;
-                let owed =
-                    Owed::decode(value).map_err(|refusal| corrupt("an owed key", &refusal))?;
+                let owed = Owed::decode(value)
+                    .map_err(|refusal| StorageError::unread("an owed key", &refusal))?;
                 out.push(((table, id, field), Writer(writer), owed));
                 Ok(true)
             },
@@ -632,7 +625,7 @@ impl Keys<'_> {
         self.read(key)?
             .map(|bytes| {
                 value::Value::decode(&bytes)
-                    .map_err(|refusal| corrupt("a record's shown value", &refusal))
+                    .map_err(|refusal| StorageError::unread("a record's shown value", &refusal))
             })
             .transpose()
     }
@@ -702,10 +695,9 @@ impl Keys<'_> {
                     return Ok(true);
                 };
                 let version = match value.split_first() {
-                    Some((1, logged)) => Some(
-                        Logged::decode(logged)
-                            .map_err(|refusal| corrupt("a row's kept version", &refusal))?,
-                    ),
+                    Some((1, logged)) => Some(Logged::decode(logged).map_err(|refusal| {
+                        StorageError::unread("a row's kept version", &refusal)
+                    })?),
                     _ => None,
                 };
                 out.push(Was {
@@ -769,7 +761,8 @@ impl Keys<'_> {
             .fixed(&ordinal.to_be_bytes());
         self.read(key)?
             .map(|bytes| {
-                Typed::decode(&bytes).map_err(|refusal| corrupt("a field's typed write", &refusal))
+                Typed::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a field's typed write", &refusal))
             })
             .transpose()
     }
@@ -789,7 +782,8 @@ impl Keys<'_> {
         self.read(key)?.map_or_else(
             || Ok(Names::default()),
             |bytes| {
-                Names::decode(&bytes).map_err(|refusal| corrupt("a field's local names", &refusal))
+                Names::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a field's local names", &refusal))
             },
         )
     }
@@ -814,7 +808,8 @@ impl Keys<'_> {
         let key = self.place(Table::FieldCaps, place)?;
         self.read(key)?
             .map(|bytes| {
-                Grant::decode(&bytes).map_err(|refusal| corrupt("a field's grant", &refusal))
+                Grant::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a field's grant", &refusal))
             })
             .transpose()
     }
@@ -872,8 +867,8 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut key, value| {
                 let field = self.named(Kind::Field, key.ordinal()?)?;
-                let grant =
-                    Kept::decode(value).map_err(|refusal| corrupt("a kept grant", &refusal))?;
+                let grant = Kept::decode(value)
+                    .map_err(|refusal| StorageError::unread("a kept grant", &refusal))?;
                 kept.push((field, grant));
                 Ok(true)
             },
@@ -970,7 +965,8 @@ impl Keys<'_> {
         let key = self.scoped(Table::FieldReplica, identity)?;
         Ok(self
             .decoded(key, |bytes| {
-                Replica::decode(bytes).map_err(|refusal| corrupt("a field replica", &refusal))
+                Replica::decode(bytes)
+                    .map_err(|refusal| StorageError::unread("a field replica", &refusal))
             })?
             .unwrap_or_default())
     }
