@@ -408,21 +408,12 @@ fn keyed(kind: &Kind) -> bool {
     match kind {
         Kind::List(item) | Kind::Tree(item) => match &**item {
             Kind::Value => true,
-            Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
+            Kind::Map(fields) => fields.iter().all(|(_, inner)| inner.entries()),
             _ => false,
         },
         Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),
         Kind::Rich => false,
         Kind::Text | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
-    }
-}
-
-/// Whether an item's declared key of `kind` is held among the item's own entries.
-fn entries(kind: &Kind) -> bool {
-    match kind {
-        Kind::Count | Kind::Set | Kind::Cell => true,
-        Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
-        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => false,
     }
 }
 

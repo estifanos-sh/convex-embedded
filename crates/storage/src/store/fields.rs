@@ -2431,7 +2431,7 @@ impl Txn<'_> {
         let Some(writer) = self.fields_replica()?.writer else {
             return Ok(None);
         };
-        let owed = match self.fields_owing(place, &writer)? {
+        let owed = match self.fields_owed_first(place, &writer)? {
             Some(Owing::Current(counter)) => Some(counter),
             Some(Owing::Retired(_)) => Some(0),
             None => None,
@@ -2444,7 +2444,7 @@ impl Txn<'_> {
 
     /// The first queued record the field is owed an answer to: the current writer's, else the
     /// first retired writer's.
-    fn fields_owing(
+    fn fields_owed_first(
         &self,
         place: &FieldPlace,
         current: &Writer,
@@ -2472,7 +2472,7 @@ impl Txn<'_> {
         let Some(current) = self.fields_replica()?.writer else {
             return Ok(None);
         };
-        let owed = match self.fields_owing(place, &current)? {
+        let owed = match self.fields_owed_first(place, &current)? {
             Some(Owing::Current(_)) => Some(current),
             Some(Owing::Retired(by)) => Some(by),
             None => None,

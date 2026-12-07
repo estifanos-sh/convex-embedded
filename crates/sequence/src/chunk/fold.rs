@@ -1265,19 +1265,10 @@ fn joined(view: &View<'_>) -> Text {
 fn identity(item: &Kind) -> Result<Identity, Error> {
     match item {
         Kind::Value => Ok(Identity::Value),
-        Kind::Map(fields) if fields.iter().all(|(_, inner)| entries(inner)) => Ok(Identity::Id),
+        Kind::Map(fields) if fields.iter().all(|(_, inner)| inner.entries()) => Ok(Identity::Id),
         _ => Err(Error::mismatch(
             "a sequence kind nested in a list item or tree node: the chunk core keys none",
         )),
-    }
-}
-
-/// Whether a declared key of `kind` is held as keyed entries alone.
-fn entries(kind: &Kind) -> bool {
-    match kind {
-        Kind::Count | Kind::Set | Kind::Cell => true,
-        Kind::Map(fields) => fields.iter().all(|(_, inner)| entries(inner)),
-        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => false,
     }
 }
 
