@@ -62,6 +62,93 @@ fn resent() -> Result<(u64, u64, u64), String> {
     Ok((whole, unverified, answered))
 }
 
+/// The newest commit sequence a push may hold once a sender record is filed, once its append is
+/// answered, and at a reopen that holds it unanswered.
+type Withheld = (Option<u64>, Option<u64>, Option<u64>);
+
+/// docs/spec/sync/keys.yaml, Ordered: the pushes a sender record's append goes ahead of. A seal
+/// files one, the commit after queues its push at 5: every record from it on waits (the newest a
+/// push may hold is 4) until the append is answered, and a reopen that finds one unanswered
+/// pushes nothing (0) until it is.
+pub(super) fn ordered() -> Result<Withheld, String> {
+    let mut entropy = Entropy::new([21; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    audience(&mut entropy, "ordered", &owner, &[], &mut held).map_err(fail)?;
+    held.senders.clear();
+    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    writer.seal((TABLE, "ordered"), FIELD, &Value::Null.encode())?;
+    writer.bind(5);
+    let sealed = writer.withheld();
+    let kept = writer.kept();
+    let answers = writer
+        .appends()
+        .into_iter()
+        .map(|append| remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: Ok(Value::Null),
+        })
+        .collect();
+    writer.answer(answers);
+    let answered = writer.withheld();
+    let mut reopened = copied(&held);
+    reopened.senders.extend(kept.senders);
+    reopened.unsent.extend(kept.unsent);
+    let reopened = Sealing::load(&owner.seed, "owner", reopened)?.withheld();
+    Ok((sealed, answered, reopened))
+}
+
+/// docs/spec/sync/keys.yaml, Ordered: a reopen whose keys do not load holds every push behind the
+/// sender record its store keeps unanswered, appends that record again from its kept bytes with no
+/// key, and lets the pushes go on that append's answer: whether it held, the appends it sent, and
+/// whether the answer ended the hold and the store let the record go.
+pub(super) fn unloaded(dir: &std::path::Path) -> Result<(bool, usize, bool), String> {
+    let mut entropy = Entropy::new([22; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    audience(&mut entropy, "unloaded", &owner, &[], &mut held).map_err(fail)?;
+    held.senders.clear();
+    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    writer.seal((TABLE, "unloaded"), FIELD, &Value::Null.encode())?;
+    let kept = writer.kept();
+    let store = super::blank(dir, "scale-sealer-unloaded").map_err(|error| error.to_string())?;
+    store
+        .keyrings()
+        .keep(
+            "owner",
+            &KeyringsHeld {
+                senders: kept.senders,
+                unsent: kept.unsent,
+                ..KeyringsHeld::default()
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let mut reopened = kernel::Resent::open(&store, "owner").map_err(|error| error.to_string())?;
+    let holding = reopened.holds();
+    let appends = reopened.appends();
+    let answers: Vec<remote::KeyringAnswer> = appends
+        .iter()
+        .map(|append| remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: Ok(Value::Null),
+        })
+        .collect();
+    let released = reopened
+        .answered(&store, &answers)
+        .map_err(|error| error.to_string())?;
+    let let_go = !store
+        .keyrings()
+        .unsent("owner")
+        .map_err(|error| error.to_string())?;
+    Ok((
+        holding,
+        appends.len(),
+        released && !reopened.holds() && let_go,
+    ))
+}
+
 /// The own sender records' gate and counted line, and whether it holds.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let (whole, unverified, answered) = resent()?;

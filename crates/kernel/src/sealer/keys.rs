@@ -630,6 +630,39 @@ pub(crate) struct Seated {
     pub(crate) members: Vec<room::Member>,
     pub(crate) withheld: Vec<u32>,
     pub(crate) removed: Vec<Digest>,
+    /// The newest root's audience log as this device verified it: its chain digest and era at
+    /// each length from 0, and the successions before that root (docs/spec/sync/peers.yaml, Room,
+    /// Ranked).
+    pub(crate) log: Vec<(Digest, room::Era)>,
+    pub(crate) successions: u32,
+    /// docs/spec/sync/keys.yaml, Added: each membership delete this device's own run made that the
+    /// log has not ordered: the removed account's root and the log's length at the delete.
+    pub(crate) deleted: Vec<(Digest, u32)>,
+}
+
+/// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's
+/// order reads it, its chain digest and era at each length from 0, and the successions before it.
+fn eras(held: &Audience, log: &Log) -> (Vec<(Digest, room::Era)>, u32) {
+    let mut successions = 0_u32;
+    let mut prior = held.prior.as_deref();
+    while let Some(before) = prior {
+        successions = successions.saturating_add(1);
+        prior = before.prior.as_deref();
+    }
+    let era = |removals: u32| room::Era {
+        successions,
+        removals,
+    };
+    let mut chain = Vec::with_capacity(log.digests().len() + 1);
+    chain.push(([0; 32], era(0)));
+    let mut removals = 0_u32;
+    for (entry, digest) in held.ring.entries.iter().zip(log.digests()) {
+        if matches!(entry.body.op, Op::Remove { .. }) {
+            removals = removals.saturating_add(1);
+        }
+        chain.push((*digest, era(removals)));
+    }
+    (chain, successions)
 }
 
 /// The hosted id of an audience row as this device holds it, the store's or, with none, itself.
@@ -771,19 +804,24 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Invited: the joins that started this user over and whose
     /// `Invited` the log ordered while their call waited.
     joined: BTreeSet<String>,
-    /// docs/spec/sync/keys.yaml, Slot: the device the store's keys were held under before this
-    /// one, a restore's predecessor, and the newest commit sequence its queued pushes held at the
-    /// open that found it: its `Remove` goes before any other append and every record queued past
-    /// that sequence.
-    predecessor: Option<([u8; 32], u64)>,
+    /// docs/spec/sync/keys.yaml, Slot: each device the store's keys were held under before this
+    /// one whose `Remove` is not yet ordered, a restore's predecessors, with the newest commit
+    /// sequence the queue held at the open that found it, 0 until that open's queue is read: their
+    /// `Remove`s go before any other append and every record queued past that sequence.
+    predecessors: BTreeMap<[u8; 32], u64>,
+    /// docs/spec/sync/keys.yaml, Ordered: the newest commit sequence a record may hold and still
+    /// be pushed while a sender record of this device's is unanswered, so its append is ordered
+    /// before any push that seals under it: the sequence before the first commit after it was
+    /// filed, and 0 for the records a reopen found queued beside one. `unbound` while a record
+    /// filed since no commit yet bounded.
+    sealing: Option<u64>,
+    unbound: bool,
     /// docs/spec/sync/keys.yaml, Added: each audience a direct pin heals, the root this account's
     /// own add used there and the root the pin names.
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery: the account root whose shown recovery code the user
     /// typed back, a mark in the store: none is shown for it again, and its slot is kept.
     confirmed: Option<Digest>,
-    /// Whether the open found a predecessor the store keeps no queue position of yet.
-    restoring: bool,
 }
 
 /// The work an open and each value cost, which `bench-store scale seal` reads.
@@ -1049,10 +1087,11 @@ impl Keys {
             shares: Vec::new(),
             anchors: BTreeSet::new(),
             joined: BTreeSet::new(),
-            predecessor: None,
+            predecessors: BTreeMap::new(),
+            sealing: None,
+            unbound: false,
             healing: BTreeMap::new(),
             confirmed: None,
-            restoring: false,
         }
     }
 
@@ -1078,7 +1117,7 @@ impl Keys {
             keys.pins.insert(pin.user, pin.root);
         }
         keys.confirmed = held.confirmed;
-        keys.beside(held.links, held.anchors, held.device, held.predecessor);
+        keys.beside(held.links, held.anchors, held.device, held.predecessors);
         keys.heals(held.heals);
         keys.undeleted(held.deleted);
         let mut audiences = Vec::new();
@@ -1150,6 +1189,9 @@ impl Keys {
             keys.open_audience(&name);
         }
         keys.reowe_held(held.owed, held.proposed);
+        if !held.unsent.is_empty() {
+            keys.sealing = Some(0);
+        }
         keys.resend(
             held.unsent
                 .into_iter()
@@ -1359,6 +1401,8 @@ impl Keys {
                 .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
                 .filter_map(|account| places.get(account).copied())
                 .collect();
+            let (chain, successions) = eras(held, log);
+            let deleted = self.own_deletes(name, &places);
             rooms.push(Seated {
                 audience: name.clone(),
                 root,
@@ -1366,9 +1410,43 @@ impl Keys {
                 members,
                 withheld,
                 removed: log.removers().map(|(member, _, _)| *member).collect(),
+                log: chain,
+                successions,
+                deleted,
             });
         }
         rooms
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the membership deletes of the audience `name` this
+    /// device's own runs made that its log has not ordered, each a seated account's root, `places`,
+    /// once, with the log's length at the delete.
+    fn own_deletes(
+        &self,
+        name: &(String, String),
+        places: &BTreeMap<Digest, u32>,
+    ) -> Vec<(Digest, u32)> {
+        let deleted: BTreeMap<Digest, u32> = self
+            .owed
+            .values()
+            .filter(|owed| {
+                owed.removed && !owed.settled && owed.table == name.0 && owed.row == name.1
+            })
+            .flat_map(|owed| {
+                let at = u32::try_from(owed.at).unwrap_or(u32::MAX);
+                self.users
+                    .get(&owed.user)
+                    .cloned()
+                    .flatten()
+                    .into_iter()
+                    .flatten()
+                    .chain(self.pins.get(&owed.user).copied())
+                    .chain(self.logs.get(&owed.user).into_iter().flatten().copied())
+                    .filter(|root| places.contains_key(root))
+                    .map(move |root| (root, at))
+            })
+            .collect();
+        deleted.into_iter().collect()
     }
 
     pub(crate) fn partition(&self) -> &str {
@@ -2188,6 +2266,16 @@ impl Keys {
         });
         self.send(&unsent, bytes);
         self.unkept.unsent.push(unsent);
+        self.unbound = true;
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: a commit queued its push at the sequence `push`: a
+    /// sender record filed since is sealed under from it on, so that push waits on its append.
+    pub(crate) fn bind(&mut self, push: u64) {
+        if std::mem::take(&mut self.unbound) {
+            let floor = push.saturating_sub(1);
+            self.sealing = Some(self.sealing.map_or(floor, |held| held.min(floor)));
+        }
     }
 
     /// The audience whose sender key of the generation `at` this device drew under `handle`: its
@@ -5480,6 +5568,10 @@ impl Keys {
             } else {
                 self.resending.push(sent);
             }
+            if self.unsent.is_empty() && self.resending.is_empty() {
+                self.sealing = None;
+                self.unbound = false;
+            }
         }
         if let Some(rooting) = self.rootings.remove(&id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
@@ -5911,8 +6003,8 @@ impl Keys {
             && self.unkept.confirmed.is_none()
             && self.unkept.heals.is_empty()
             && self.unkept.healed.is_empty()
-            && self.unkept.predecessor.is_none()
-            && !self.unkept.unpredecessor
+            && self.unkept.predecessors.is_empty()
+            && self.unkept.unpredecessors.is_empty()
         {
             return Ok(());
         }
@@ -6888,11 +6980,27 @@ impl Bench {
         self.keys.withheld()
     }
 
-    /// The device a restore found the store's keys held under, while its `Remove` is owed
+    /// docs/spec/sync/peers.yaml, Room: each room the logs seat the device `device` in: the
+    /// audience log's lengths the room order is fed from 0, and this device's own deletes.
+    #[must_use]
+    pub fn rooms(&self, device: &[u8; 32]) -> Vec<(usize, usize)> {
+        self.keys
+            .seated(device)
+            .into_iter()
+            .map(|seated| (seated.log.len(), seated.deleted.len()))
+            .collect()
+    }
+
+    /// A commit queued its push at the sequence `push`, as the core's commit tells the keys.
+    pub fn bind(&mut self, push: u64) {
+        self.keys.bind(push);
+    }
+
+    /// The devices restores found the store's keys held under, while their `Remove`s are owed
     /// (docs/spec/sync/keys.yaml, Slot).
     #[must_use]
-    pub fn predecessor(&self) -> Option<[u8; 32]> {
-        self.keys.predecessor().copied()
+    pub fn predecessors(&self) -> Vec<[u8; 32]> {
+        self.keys.predecessors()
     }
 
     /// The newest commit sequence a restore's open found queued, which records past it wait on

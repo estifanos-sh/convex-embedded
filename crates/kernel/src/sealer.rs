@@ -7,6 +7,7 @@
 
 mod files;
 mod keys;
+mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,6 +23,9 @@ pub use keys::Bench;
 pub use keys::Share;
 use keys::{Keys, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Wanted};
+#[cfg(feature = "counters")]
+pub use unsent::Resent;
+use unsent::Unsent;
 
 /// The links a turn's minted invites owe the host's share, each released as a `share` effect
 /// (docs/spec/sync/keys.yaml, Invited).
@@ -166,6 +170,9 @@ pub(crate) struct Sealer {
     forged: u64,
     shape: u64,
     pending: u64,
+    /// docs/spec/sync/keys.yaml, Ordered: the sender records a reopen found unanswered, appended
+    /// again while the keys are not loaded.
+    unsent: Option<Unsent>,
 }
 
 /// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
@@ -418,7 +425,20 @@ impl Sealer {
         &self,
         store: &EmbeddedStore,
     ) -> Result<Option<u64>, storage::StorageError> {
-        let Some(floor) = self.keys.as_ref().and_then(Keys::withheld) else {
+        let floor = match (self.keys.as_ref(), self.unsent.as_ref()) {
+            (Some(keys), _) => keys.withheld(),
+            (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
+                unsent.holds().then_some(0)
+            }
+            (None, _) => self
+                .stood
+                .as_deref()
+                .filter(|_| self.sealing())
+                .map(|partition| store.keyrings().unsent(partition))
+                .transpose()?
+                .and_then(|held| held.then_some(0)),
+        };
+        let Some(floor) = floor else {
             return Ok(None);
         };
         let floor = i64::try_from(floor).unwrap_or(i64::MAX);
@@ -972,15 +992,18 @@ impl Sealer {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
+        let push = pushed
+            .and_then(|mutation| store.remote().envelope().seq(mutation).ok().flatten())
+            .map_or_default(i64::cast_unsigned);
+        if push > 0 {
+            keys.bind(push);
+        }
         if removed.is_empty()
             && moved.is_empty()
             && !rows.iter().any(|row| self.readers.contains_key(&row.table))
         {
             return;
         }
-        let push = pushed
-            .and_then(|mutation| store.remote().envelope().seq(mutation).ok().flatten())
-            .map_or_default(i64::cast_unsigned);
         for (table, id, before) in moved {
             let Some(readers) = self.readers.get(table) else {
                 continue;
@@ -1098,13 +1121,47 @@ impl Sealer {
         entropy: &mut Entropy,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, storage::StorageError> {
-        let (Some(keys), Some(store)) = (self.keys.as_mut(), self.store.as_ref()) else {
+        let Some(store) = self.store.as_ref() else {
             return Ok(false);
         };
+        let Some(keys) = self.keys.as_mut() else {
+            return self.unsent_turn(&answers);
+        };
+        self.unsent = None;
         let answered = keys.answered(store, answers)?;
         let advanced = keys.advance(store, entropy)?;
         self.keyed |= answered || advanced;
         Ok(answered || advanced)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: while the keys are not loaded, the sender records the
+    /// store holds unanswered are appended again from their kept bytes, opened once a partition,
+    /// and their answers end the hold on the pushes. Whether the hold ended.
+    fn unsent_turn(
+        &mut self,
+        answers: &[remote::KeyringAnswer],
+    ) -> Result<bool, storage::StorageError> {
+        self.unsent_open()?;
+        match (self.unsent.as_mut(), self.store.as_ref()) {
+            (Some(unsent), Some(store)) => unsent.answered(store, answers),
+            _ => Ok(false),
+        }
+    }
+
+    /// The unanswered sender records of the partition the store stands in, read once it is.
+    fn unsent_open(&mut self) -> Result<(), storage::StorageError> {
+        let (Some(store), Some(partition)) = (self.store.as_ref(), self.stood.as_deref()) else {
+            return Ok(());
+        };
+        if self.sealing()
+            && self
+                .unsent
+                .as_ref()
+                .is_none_or(|unsent| unsent.partition() != partition)
+        {
+            self.unsent = Some(Unsent::open(store, partition)?);
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked: what `keys.state` answers, none while it waits on an
@@ -1382,9 +1439,13 @@ impl Sealer {
         bool,
     ) {
         let reloaded = std::mem::take(&mut self.reloaded);
-        match self.keys.as_mut() {
-            Some(keys) => (keys.reads(), keys.appends(), reloaded),
-            None => (BTreeMap::new(), Vec::new(), reloaded),
+        if self.keys.is_none() && self.unsent_open().is_err() {
+            self.unsent = None;
+        }
+        match (self.keys.as_mut(), self.unsent.as_mut()) {
+            (Some(keys), _) => (keys.reads(), keys.appends(), reloaded),
+            (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(), reloaded),
+            (None, None) => (BTreeMap::new(), Vec::new(), reloaded),
         }
     }
 }

@@ -1826,6 +1826,8 @@ fn growth(writes: usize) -> bool {
             log: [0; 32],
             era: sequence::room::Era::default(),
             body: [0; 32],
+            writer: [0; 17],
+            counter: 0,
             deletes: vec![[0; 32]; deletes],
             references: vec![reference; 2],
             digest: [0; 32],

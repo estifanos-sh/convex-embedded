@@ -36,6 +36,12 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| txn.origin_record_put(mutation_id.as_bytes(), &origin)))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
+    /// `mutation_id` carries, none once it settled.
+    pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
+        self.store.read(|txn| txn.queued_frames(mutation_id))
+    }
+
     /// The device left `room`: its frames go.
     pub fn clear(&self, room: &str) -> Result<(), StorageError> {
         self.store.read(|txn| {

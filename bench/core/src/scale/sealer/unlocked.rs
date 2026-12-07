@@ -727,17 +727,50 @@ pub(super) fn confirmed(entropy: &mut Entropy, dir: &std::path::Path) -> Result<
 }
 
 /// What the restore seed held: the predecessor found, records queued past the open withheld
-/// until its `Remove`, that `Remove` appended once over two turns, and the gate lifted after it.
+/// until its `Remove`, that `Remove` appended once over two turns, and the gate lifted after it;
+/// and, for a second restore of the first restored store before that `Remove` lands, the
+/// predecessors its open found: the first device and the first restore's both.
 pub(super) struct Restored {
     pub(super) found: u64,
     pub(super) withheld: u64,
     pub(super) removes: u64,
     pub(super) lifted: u64,
+    pub(super) twice: usize,
+}
+
+/// A second restore of the store `again` holds, on a device of its own: how many of `devices` its
+/// open found predecessors.
+fn twice(
+    entropy: &mut Entropy,
+    again: KeyringsHeld,
+    devices: &[Option<[u8; 32]>],
+) -> Result<usize, String> {
+    let mut second = Sealing::load(&entropy.draw(), "owner", again)?;
+    second.restored(11);
+    let mut found = second.predecessors();
+    found.retain(|device| devices.contains(&Some(*device)));
+    Ok(found.len())
+}
+
+/// The predecessors `kept` keeps, the newest record of each device.
+fn predecessors(kept: Vec<storage::KeyringPredecessor>) -> Vec<storage::KeyringPredecessor> {
+    let mut newest = std::collections::BTreeMap::new();
+    for kept in kept {
+        newest.insert(kept.device, kept.queued);
+    }
+    newest
+        .into_iter()
+        .map(|(device, queued)| storage::KeyringPredecessor { device, queued })
+        .collect()
 }
 
 /// docs/spec/sync/keys.yaml, Slot: a store restored onto a new device, whose keys were held under
 /// the account's first device, unlocked by the account's link code; once unlocked its next turn
 /// removes the predecessor before any other append, and a second turn appends nothing more.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one restore seed: the open, the reopen, the second restore and two turns of appends"
+)]
 pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<Restored, String> {
     let account = Account::with(entropy, "owner", 1).map_err(fail)?;
     let root = account.root().map_err(fail)?;
@@ -767,17 +800,27 @@ pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<R
     };
     let mut keys = Sealing::load(&seed, "owner", first)?;
     keys.restored(7);
-    let kept = keys.kept().predecessor;
+    let kept = keys.kept();
+    let kept_device = kept.device;
+    let kept = predecessors(kept.predecessors);
     let reopened = KeyringsHeld {
-        device: restored.device,
-        predecessor: kept,
+        device: kept_device,
+        predecessors: kept.clone(),
         ..copied(&restored)
     };
     let mut keys = Sealing::load(&seed, "owner", reopened)?;
     keys.restored(9);
-    let found = u64::from(
-        keys.predecessor() == Some(account.device.key()) && keys.restored_at() == Some(7),
-    );
+    let found =
+        u64::from(keys.predecessors() == [account.device.key()] && keys.restored_at() == Some(7));
+    let twice = twice(
+        entropy,
+        KeyringsHeld {
+            device: kept_device,
+            predecessors: kept,
+            ..copied(&restored)
+        },
+        &[kept_device, Some(account.device.key())],
+    )?;
     keys.found(&[root]);
     deployment.served(&mut keys);
     let text = code.text();
@@ -831,7 +874,8 @@ pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<R
         found,
         withheld,
         removes: count,
-        lifted: u64::from(keys.predecessor().is_none() && keys.withheld().is_none()),
+        lifted: u64::from(keys.predecessors().is_empty() && keys.withheld().is_none()),
+        twice,
     })
 }
 

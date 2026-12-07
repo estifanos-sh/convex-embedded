@@ -30,6 +30,27 @@ use super::{Account, Deployment, TABLE, audience, encoded, fail};
 /// An invite's entry bytes, its escrow and its link's text.
 type Minted = (Vec<Vec<u8>>, Option<Object>, String);
 
+/// docs/spec/sync/peers.yaml, Room; sync/keys.yaml, Added: the room an audience of `owner` and
+/// `other` seats the owner's device in after the owner's own run deleted `other`'s membership row:
+/// whether the room order is fed the audience log at every length from 0 through the log's, and
+/// the deletes of its own that the room signs.
+fn seated() -> Result<(usize, usize), String> {
+    let mut entropy = seal::Entropy::new([69; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let other = Account::new(&mut entropy, "other").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    audience(&mut entropy, "seated", &owner, &[&other], &mut held).map_err(fail)?;
+    let mut keys = Sealing::load(&owner.seed, "owner", super::copied(&held))?;
+    keys.directory("other", &[other.root().map_err(fail)?]);
+    keys.owe((TABLE, "seated"), "other", ("members", "m1"), true);
+    let rooms = keys.rooms(&owner.device.key());
+    let room = rooms.first().ok_or("no room seats the owner's device")?;
+    let entries = keys.log((TABLE, "seated")).len();
+    Ok((usize::from(room.0 == entries + 1 && entries > 0), room.1))
+}
+
 /// An invite of `owner`'s audience row `row`, minted and ordered.
 fn minted(owner: &mut Sealing, row: &str) -> Result<Minted, String> {
     owner.invite((TABLE, row), URL)?;
@@ -386,6 +407,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let carried = super::succession::carried([66; 32])?;
     let restored = super::unlocked::restored(&mut Entropy::new([67; 32]), &dir)?;
     let confirmed = super::unlocked::confirmed(&mut Entropy::new([68; 32]), &dir)?;
+    let (sealed, answered, reopened) = super::resent::ordered()?;
+    let (holding, resent, released) = super::resent::unloaded(&dir)?;
+    let rooms = seated()?;
     let seeds = [
         ("locked invite starts the user over", waited * rooted),
         ("join kept across a restart", completed * linked),
@@ -401,6 +425,26 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             restored.found * restored.withheld * u64::from(restored.removes == 1) * restored.lifted,
         ),
         ("confirmed recovery code keeps its slot", confirmed),
+        (
+            "second restore before the Remove lands removes every predecessor",
+            u64::from(restored.twice == 2),
+        ),
+        (
+            "sender record appended ahead of every push sealing under it",
+            u64::from(sealed == Some(4) && answered.is_none() && reopened == Some(0)),
+        ),
+        (
+            "reopen with keys unloaded released by its stored sender append's answer",
+            u64::from(holding && resent == 1 && released),
+        ),
+        (
+            "room order fed the audience log's growth",
+            u64::from(rooms.0 == 1),
+        ),
+        (
+            "own membership delete signed into its room",
+            u64::from(rooms.1 == 1),
+        ),
     ];
     let mut pass = true;
     for (name, held) in seeds {
@@ -416,8 +460,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: rooms carried: locked invite waited {waited} rooted {rooted}; join completed {completed} linked {linked}; anchors kept {anchored}; owed Remove ahead {ahead}; heal removed {removed} added {added}; via carried {carried}; restore found {} withheld {} removes {} lifted {}",
-        restored.found, restored.withheld, restored.removes, restored.lifted,
+        "sealer: rooms carried: locked invite waited {waited} rooted {rooted}; join completed {completed} linked {linked}; anchors kept {anchored}; owed Remove ahead {ahead}; heal removed {removed} added {added}; via carried {carried}; restore found {} withheld {} removes {} lifted {} twice {}; sender withheld past {sealed:?} filed, {answered:?} answered, {reopened:?} reopened; unloaded held {holding} resent {resent} released {released}; room log lengths {} own deletes {}",
+        restored.found, restored.withheld, restored.removes, restored.lifted, restored.twice, rooms.0, rooms.1,
     ));
     Ok(pass)
 }

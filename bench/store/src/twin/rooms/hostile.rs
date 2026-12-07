@@ -27,6 +27,8 @@ fn header(by: Author, turn: u32, references: Vec<Reference>, digest: u8) -> Head
         log: [0; 32],
         era: Era::default(),
         body: [0; 32],
+        writer: [0; 17],
+        counter: 0,
         deletes: Vec::new(),
         references,
         digest: [digest; 32],
@@ -117,7 +119,9 @@ fn tops() -> Result<(), String> {
     {
         return Err("an equivocation is not Convicted".to_owned());
     }
-    let frame = room.write(Vec::new(), [0; 32], Vec::new(), &mut |_| ([5; 32], [0; 64]));
+    let frame = room.write(Vec::new(), [0; 32], ([0; 17], 0), Vec::new(), &mut |_| {
+        ([5; 32], [0; 64])
+    });
     let named: Vec<Author> = frame
         .header
         .references
@@ -141,7 +145,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
     let mut next = 0u32;
     let frames: Vec<Frame> = (0..size)
         .map(|_| {
-            source.write(Vec::new(), [0; 32], Vec::new(), &mut |_| {
+            source.write(Vec::new(), [0; 32], ([0; 17], 0), Vec::new(), &mut |_| {
                 next += 1;
                 let mut digest = [0; 32];
                 digest[..4].copy_from_slice(&next.to_le_bytes());

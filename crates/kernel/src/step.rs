@@ -88,19 +88,23 @@ impl Core {
         if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
             self.failure.get_or_insert_with(|| error.into());
         }
-        match self
+        let shared = match self
             .peers
             .below(&self.store)
             .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
             .and_then(|(below, asked)| {
                 let withheld = self.outbox.sealer.withheld(&self.store)?;
-                Ok((below.into_iter().chain(withheld).min(), asked))
+                Ok((below, withheld, asked))
             }) {
-            Ok((below, asked)) => client.share(now, below, asked),
+            Ok((below, withheld, asked)) => {
+                client.share(now, below.into_iter().chain(withheld).min(), asked);
+                Some((below, withheld, asked))
+            }
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
+                None
             }
-        }
+        };
         client.resolve(now, self.peers.resolving(&mut self.outbox));
         client.placed(now, self.peers.pending(&mut self.outbox));
         match self.store.fields().wanting() {
@@ -126,6 +130,19 @@ impl Core {
         // landed; what that lets this device sign leaves in the turn this one owes.
         let answers = client.keyring_answers();
         let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
+        // docs/spec/sync/keys.yaml, Ordered: an answer this turn took may end the sealer's hold on
+        // the pushes, which no later event would otherwise lift.
+        if let Some((below, withheld, asked)) = shared {
+            match self.outbox.sealer.withheld(&self.store) {
+                Ok(now_withheld) if now_withheld != withheld => {
+                    client.share(now, below.into_iter().chain(now_withheld).min(), asked);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.failure.get_or_insert_with(|| error.into());
+                }
+            }
+        }
         let linked = turned.and_then(|turned| {
             let linked = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
             Ok(turned || linked)

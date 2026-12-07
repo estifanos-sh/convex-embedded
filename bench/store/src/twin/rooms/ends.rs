@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::link::room::{Lease, Named, Stream};
+use remote::link::room::{Lease, Named, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
 use value::{Hex, Writer};
@@ -748,6 +748,8 @@ impl Product {
                 removals: frame.rem,
             },
             body: Self::digest(frame.id),
+            writer: [0; 17],
+            counter: 0,
             deletes: Vec::new(),
             references: frame
                 .refs
@@ -765,6 +767,7 @@ impl End for Product {
         let written = self.room.write(
             Self::writes(record),
             digest,
+            Principal::default(),
             &mut |_| (digest, [0; 64]),
             &Delivered,
         );

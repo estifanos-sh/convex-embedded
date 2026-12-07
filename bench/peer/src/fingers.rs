@@ -70,6 +70,8 @@ fn body() -> usize {
         log: [1; 32],
         era: Era::default(),
         body: [2; 32],
+        writer: [0; 17],
+        counter: 0,
         deletes: Vec::new(),
         references: vec![reference; 2],
         digest: [3; 32],

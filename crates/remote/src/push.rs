@@ -295,24 +295,67 @@ impl PushEnvelope {
             "w",
             self.fields.iter().map(FieldRow::json).collect(),
         );
+        self.rooms(&mut entry);
+        Json::Object(entry)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames its commit built (`y`), each
+    /// its room's id, signed header and signature, and the claims its record makes (`z`), each the
+    /// claimed writer and counter, the claimed frame and the cells it overwrote in plain.
+    fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
+        let framed = |room: &str, header: &[u8], signature: &[u8; 64]| {
+            Json::Object(vec![
+                ("header", Json::Owned(Value::Bytes(header.to_vec()))),
+                ("room", Json::Owned(Value::String(room.to_owned()))),
+                ("signature", Json::Owned(Value::Bytes(signature.to_vec()))),
+            ])
+        };
         listed(
-            &mut entry,
+            entry,
             "y",
             self.frames
                 .iter()
-                .map(|frame| {
-                    Json::Object(vec![
-                        ("header", Json::Owned(Value::Bytes(frame.header.clone()))),
-                        ("room", Json::Owned(Value::String(Hex::encode(&frame.root)))),
-                        (
-                            "signature",
-                            Json::Owned(Value::Bytes(frame.signature.to_vec())),
-                        ),
-                    ])
+                .map(|frame| framed(&frame.room, &frame.header, &frame.signature))
+                .collect(),
+        );
+        listed(
+            entry,
+            "z",
+            self.frames
+                .iter()
+                .flat_map(|frame| {
+                    frame.claims.iter().map(|claim| {
+                        Json::Object(vec![
+                            (
+                                "cells",
+                                Json::Owned(Value::Array(
+                                    claim
+                                        .cells
+                                        .iter()
+                                        .map(|(table, row, field)| {
+                                            let mut cell = value::Object::with_capacity(3);
+                                            cell.insert("cell", Value::String(field.clone()));
+                                            cell.insert("rowId", Value::String(row.clone()));
+                                            cell.insert("table", Value::String(table.clone()));
+                                            Value::Object(cell)
+                                        })
+                                        .collect(),
+                                )),
+                            ),
+                            ("counter", Json::Owned(count(claim.counter))),
+                            (
+                                "frame",
+                                framed(&frame.room, &claim.header, &claim.signature),
+                            ),
+                            (
+                                "writer",
+                                Json::Owned(Value::String(Hex::encode(&claim.writer))),
+                            ),
+                        ])
+                    })
                 })
                 .collect(),
         );
-        Json::Object(entry)
     }
 
     /// The id it minted for each row it inserted, in order, joined by `,` (docs/spec/sync/push.yaml,

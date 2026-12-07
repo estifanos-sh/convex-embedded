@@ -99,10 +99,25 @@ impl Origin {
                 frames
                     .iter()
                     .fold(record.count(frames.len()), |record, frame| {
-                        record
-                            .bytes(&frame.root)
+                        let record = record
+                            .text(&frame.room)
                             .bytes(&frame.header)
                             .bytes(&frame.signature)
+                            .count(frame.claims.len());
+                        frame.claims.iter().fold(record, |record, claim| {
+                            let record = record
+                                .bytes(&claim.writer)
+                                .int(i64::try_from(claim.counter).unwrap_or(i64::MAX))
+                                .bytes(&claim.header)
+                                .bytes(&claim.signature)
+                                .count(claim.cells.len());
+                            claim
+                                .cells
+                                .iter()
+                                .fold(record, |record, (table, row, field)| {
+                                    record.text(table).text(row).text(field)
+                                })
+                        })
                     })
             }
             Self::QueuedRuntimes(runtimes) => {
@@ -204,14 +219,37 @@ impl Origin {
                 let count = values.count()?;
                 let mut frames = Vec::with_capacity(count.min(values.remaining()));
                 for _ in 0..count {
-                    let root = <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                    let room = values.text()?;
                     let header = values.bytes()?.to_vec();
                     let signature =
                         <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                    let claimed = values.count()?;
+                    let mut claims = Vec::with_capacity(claimed.min(values.remaining()));
+                    for _ in 0..claimed {
+                        let writer =
+                            <[u8; 17]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                        let counter = u64::try_from(values.int()?).map_err(|_| unframed())?;
+                        let header = values.bytes()?.to_vec();
+                        let signature =
+                            <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                        let cells = values.count()?;
+                        let mut named = Vec::with_capacity(cells.min(values.remaining()));
+                        for _ in 0..cells {
+                            named.push((values.text()?, values.text()?, values.text()?));
+                        }
+                        claims.push(crate::room::Claimed {
+                            writer,
+                            counter,
+                            header,
+                            signature,
+                            cells: named,
+                        });
+                    }
                     frames.push(crate::room::Pushed {
-                        root,
+                        room,
                         header,
                         signature,
+                        claims,
                     });
                 }
                 Self::PushFrames(frames)

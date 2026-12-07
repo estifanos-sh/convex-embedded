@@ -148,8 +148,9 @@ export class Room {
 
   /**
    * {@link SupersededLaw}: each claim of the applied record `by` that stands, one `superseded` row a
-   * cell: the claimed header verifies under its writer's directory key, its record is above its
-   * writer's `readyThrough`, and the claimant wrote the cell and read none of the claimed cells.
+   * cell: the claimed header verifies under its writer's directory key and states the claimed
+   * writer and counter, its record is above its writer's `readyThrough`, and the claimant wrote the
+   * cell and read none of the claimed cells.
    */
   async claim(
     by: { writer: string; counter: number },
@@ -161,7 +162,12 @@ export class Room {
     for (const { writer, counter, frame, cells } of claims) {
       if (cells.some((cell) => read.has(Room.cell(cell)))) continue;
       const verified = await this.#verify(writer, frame);
-      if (verified === undefined) continue;
+      if (
+        verified === undefined ||
+        Hex.encode(verified.header.writer) !== writer ||
+        verified.header.counter !== BigInt(counter)
+      )
+        continue;
       const admission = await Replicas.row(this.ctx.db, writer);
       if (admission !== null && counter <= admission.readyThrough) continue;
       for (const cell of cells) {
@@ -233,8 +239,9 @@ export class Room {
    * {@link Audience}: refuses a record whose sealed write carries an envelope sealed to a keyring
    * other than the one its row's audience, as its run leaves it, roots now, `EMBEDDED_REJECTED`
    * `moved`. The envelope names its keyring only by its sender handle, so the keyring is the one
-   * whose filed sender records the handle names: a handle of the current root's, or of none filed
-   * yet, admits; one of other keyrings' alone refuses. What a device states never decides it.
+   * whose filed sender records the handle names: a handle of the current root's admits; one of
+   * other keyrings' alone, or of none filed, refuses, for a device appends its sender record before
+   * any push that seals under it (sync/keys.yaml, Ordered). What a device states never decides it.
    */
   async moved(sealed: readonly SealedHandle[]): Promise<void> {
     for (const { table, row, handle } of sealed) {
@@ -249,7 +256,7 @@ export class Room {
         .query("senders")
         .withIndex("by_sender", (q) => q.gte("sender", handle).lt("sender", `${handle}g`))
         .collect();
-      if (named.length > 0 && !named.some(({ keyring }) => keyring === current._id))
+      if (!named.some(({ keyring }) => keyring === current._id))
         throw new ConvexError({
           code: "EMBEDDED_REJECTED",
           reason: "moved",

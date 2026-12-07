@@ -43,9 +43,10 @@
 //! - heals: `[Keyrings][14][principal][table][row]` → the root this account's own add used there
 //!   and the root a direct pin names, until the pinned root's `Add` is ordered
 //!   (docs/spec/sync/keys.yaml, Added);
-//! - predecessor: `[Keyrings][15][principal]` → a restore's predecessor device and the newest
-//!   commit sequence the queue held at the open that found it, until its `Remove` is ordered
-//!   (docs/spec/sync/keys.yaml, Slot).
+//! - predecessors: `[Keyrings][15][principal][device]` → the newest commit sequence the queue
+//!   held at the open that found the restore's predecessor `device`, one for each device the
+//!   keys were held under whose `Remove` is not yet ordered, so a second restore before the
+//!   first's `Remove` lands removes both (docs/spec/sync/keys.yaml, Slot).
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -248,8 +249,8 @@ pub struct KeyringsHeld {
     pub confirmed: Option<[u8; 32]>,
     pub heals: Vec<KeyringHeal>,
     pub healed: Vec<KeyringAudience>,
-    pub predecessor: Option<KeyringPredecessor>,
-    pub unpredecessor: bool,
+    pub predecessors: Vec<KeyringPredecessor>,
+    pub unpredecessors: Vec<[u8; 32]>,
 }
 
 #[cold]
@@ -545,18 +546,23 @@ impl Keys<'_> {
     pub(crate) fn keyrings_predecessor(
         &mut self,
         principal: &str,
-        predecessor: Option<&KeyringPredecessor>,
+        predecessor: &KeyringPredecessor,
     ) {
-        let key = self.keyrings(PREDECESSOR, principal).into_bytes();
-        match predecessor {
-            Some(predecessor) => {
-                let record = Record::with_capacity(48)
-                    .bytes(&predecessor.device)
-                    .int(i64::try_from(predecessor.queued).unwrap_or(i64::MAX));
-                self.write(key, record.into_bytes());
-            }
-            None => self.delete(key),
-        }
+        let key = self
+            .keyrings(PREDECESSOR, principal)
+            .fixed(&predecessor.device)
+            .into_bytes();
+        let record =
+            Record::with_capacity(12).int(i64::try_from(predecessor.queued).unwrap_or(i64::MAX));
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unpredecessor(&mut self, principal: &str, device: &[u8; 32]) {
+        let key = self
+            .keyrings(PREDECESSOR, principal)
+            .fixed(device)
+            .into_bytes();
+        self.delete(key);
     }
 
     pub(crate) fn keyrings_answered(&mut self, principal: &str, root: &[u8; 32]) {
@@ -589,6 +595,25 @@ impl Keys<'_> {
             },
         )?;
         failed.map_or(Ok(()), Err)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: whether `principal`'s partition holds a sender record of
+    /// this device's that the deployment has not answered: one seek.
+    pub(crate) fn keyrings_unsent_held(&self, principal: &str) -> Result<bool, StorageError> {
+        let prefix = self.keyrings(UNSENT, principal);
+        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
+        let mut held = false;
+        self.visit(
+            Bound::Included(&lower),
+            Bound::Excluded(&upper),
+            lsm::Order::Asc,
+            1,
+            &mut |_, _| {
+                held = true;
+                ControlFlow::Break(())
+            },
+        )?;
+        Ok(held)
     }
 
     /// Every log, wrap and sender record `principal`'s partition holds.
@@ -725,11 +750,10 @@ impl Keys<'_> {
             });
             Ok(())
         })?;
-        self.keyrings_visit(PREDECESSOR, principal, &mut |_, bytes| {
-            let mut values = Values::new(bytes);
-            held.predecessor = Some(KeyringPredecessor {
-                device: root_of(values.bytes()?)?,
-                queued: u64::try_from(values.int()?).map_err(|_| malformed())?,
+        self.keyrings_visit(PREDECESSOR, principal, &mut |mut fields, bytes| {
+            held.predecessors.push(KeyringPredecessor {
+                device: root_of(fields.fixed(32)?)?,
+                queued: u64::try_from(Values::new(bytes).int()?).map_err(|_| malformed())?,
             });
             Ok(())
         })

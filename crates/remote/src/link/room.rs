@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::room::Header;
-pub use sequence::room::{Author, Marks, Reference};
+pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::push::{Image, Push};
 use storage::room::{Effect, Frame, Room, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
@@ -80,6 +80,48 @@ impl Named {
         })
     }
 }
+
+/// docs/spec/sync/peers.yaml, Ranked, Superseded: the principal record a room frame projects, its
+/// writer (the sequence writer its replica derives) and its counter, which its signed header
+/// states.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Principal {
+    pub writer: [u8; 17],
+    pub counter: u64,
+}
+
+impl Principal {
+    /// The record `counter` of the replica `replica`, under the writer it derives.
+    #[must_use]
+    pub fn replica(replica: &[u8; 16], counter: u64) -> Self {
+        Self {
+            writer: sequence::Writer::replica(&value::Hex::encode(replica)).0,
+            counter,
+        }
+    }
+
+    const fn of(header: &Header) -> Self {
+        Self {
+            writer: header.writer,
+            counter: header.counter,
+        }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: a foreign room record this end placed undecided whose
+/// cells a record of this device's overwrote: its principal, its signed header's bytes and
+/// signature, and the cells overwritten in plain, each `(table, row, field)`, which the record's
+/// push names so the deployment can refuse the foreign record should it arrive later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub principal: Principal,
+    pub header: Vec<u8>,
+    pub signature: [u8; 64],
+    pub cells: Vec<Place>,
+}
+
+/// A cell in plain: its table, its row and its field.
+pub type Place = (String, String, String);
 
 /// A room member device as the verified logs name it: its key and its room author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,6 +784,13 @@ impl Stream {
     /// key's signature of a digest), withholds every frame from that account at once and rides
     /// every frame this end writes until the log orders the `Remove`.
     pub fn deleted(&mut self, root: &Key, at: u32, sign: &mut dyn FnMut(&Digest) -> [u8; 64]) {
+        let held = self
+            .roots
+            .get(root)
+            .is_some_and(|account| self.deletes.values().any(|(removed, _)| removed == account));
+        if held {
+            return;
+        }
         let statement = Deletion::statement(&self.name, root, at, self.me);
         let deletion = Deletion {
             root: *root,
@@ -842,11 +891,18 @@ impl Stream {
         &mut self,
         writes: Vec<Write>,
         body: [u8; 32],
+        principal: Principal,
         sign: &mut Sign<'_>,
         lease: &dyn Lease,
     ) -> Frame {
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
-        let frame = self.room.write(writes, body, deletes, sign);
+        let frame = self.room.write(
+            writes,
+            body,
+            (principal.writer, principal.counter),
+            deletes,
+            sign,
+        );
         self.keep(&frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
@@ -883,7 +939,8 @@ impl Stream {
             self.out.push(Out::Fence);
         }
         let named = self.cells.named(&frame.writes);
-        let writes = if lease.covers(account, &named) {
+        let bodied = self.room.bodied(frame.header.author, frame.header.turn);
+        let writes = if bodied && lease.covers(account, &named) {
             self.counts.bodies += 1;
             Some(frame.writes.clone())
         } else {
@@ -908,7 +965,7 @@ impl Stream {
         let header = &frame.header;
         match taken {
             Taken::Placed | Taken::Waits => self.keep(frame),
-            Taken::Held => return taken,
+            Taken::Held | Taken::Headed => return taken,
             Taken::Convicted => {
                 self.keep(frame);
                 self.counts.refused += 1;
@@ -966,6 +1023,48 @@ impl Stream {
         taken
     }
 
+    /// docs/spec/sync/peers.yaml, Projected: a frame whose body this end's lease did not cover, its
+    /// signed header alone: kept for the body that a later take brings, placing nothing and
+    /// waited on by nothing, and streamed on as a header to the links that take its author.
+    fn headed(&mut self, header: &Header, signature: [u8; 64], lease: &dyn Lease) {
+        self.counts.headers += 1;
+        let taken = self.room.take_header(header, signature);
+        if matches!(taken, Taken::Headed | Taken::Convicted) {
+            self.unkept.push(
+                Wired::Frame {
+                    header: header.clone(),
+                    signature,
+                    writes: None,
+                }
+                .encode(),
+            );
+        }
+        if taken != Taken::Headed {
+            if matches!(taken, Taken::Convicted | Taken::Split) {
+                self.counts.refused += 1;
+            }
+            return;
+        }
+        self.carry(header);
+        if !self.room.relays(header) {
+            return;
+        }
+        let frame = Frame {
+            header: header.clone(),
+            signature,
+            writes: Vec::new(),
+        };
+        let takers: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(_, far)| far.takes.contains(&header.author))
+            .map(|(link, _)| *link)
+            .collect();
+        for link in takers {
+            self.cross(link, &frame, lease);
+        }
+    }
+
     /// A message over `link`.
     pub fn received(&mut self, link: u32, message: Message, lease: &dyn Lease) {
         if !self.links.contains_key(&link) {
@@ -987,20 +1086,18 @@ impl Stream {
                 header,
                 signature,
                 writes,
-            } => match writes {
-                Some(writes) => {
-                    self.take(
-                        Some(link),
-                        &Frame {
-                            header,
-                            signature,
-                            writes,
-                        },
-                        lease,
-                    );
+            } => {
+                if let Some(writes) = writes {
+                    let frame = Frame {
+                        header,
+                        signature,
+                        writes,
+                    };
+                    self.take(Some(link), &frame, lease);
+                } else {
+                    self.headed(&header, signature, lease);
                 }
-                None => self.counts.headers += 1,
-            },
+            }
             Message::Lease { lease } => {
                 if let Some(far) = self.links.get(&link) {
                     let account = far.author.account;
@@ -1133,6 +1230,7 @@ impl Stream {
     pub fn frame(
         &mut self,
         named: &[Named],
+        principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
         lease: &dyn Lease,
     ) -> Frame {
@@ -1142,6 +1240,7 @@ impl Stream {
         self.write(
             writes,
             body,
+            principal,
             &mut |header| {
                 let digest = digest(&name, &header_bytes(header));
                 (digest, sign(&digest))
@@ -1312,15 +1411,57 @@ impl Stream {
             else {
                 return Err(undecoded());
             };
-            let writes = self.cells.numbered(&writes.unwrap_or_default());
-            self.room.take(&Frame {
-                header,
-                signature,
-                writes,
-            });
+            match writes {
+                Some(writes) => {
+                    let writes = self.cells.numbered(&writes);
+                    self.room.take(&Frame {
+                        header,
+                        signature,
+                        writes,
+                    });
+                }
+                None => {
+                    self.room.take_header(&header, signature);
+                }
+            }
         }
         self.kept = kept.len() as u64;
         Ok(self.kept)
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: the foreign records this end holds placed and
+    /// undecided at the cells `named` writes, a record of another account's each, with the cells it
+    /// overwrites; called at this device's write's commit, before its own frame places. The
+    /// deployment keeps only the claims whose cells the record's run read none of.
+    #[must_use]
+    pub fn claims(&self, named: &[Named]) -> Vec<Claim> {
+        let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
+        for write in named {
+            if write.field.is_empty() {
+                continue;
+            }
+            let key = (write.table.clone(), write.row.clone(), write.field.clone());
+            let Some((_, cell)) = self.cells.numbers.get(&key) else {
+                continue;
+            };
+            for record in self.room.placed(*cell) {
+                if record.0.account != self.me.account {
+                    claimed.entry(record).or_default().push(key.clone());
+                }
+            }
+        }
+        claimed
+            .into_iter()
+            .filter_map(|((author, turn), cells)| {
+                let (header, signature) = self.room.header(author, turn)?;
+                Some(Claim {
+                    principal: Principal::of(header),
+                    header: header_bytes(header),
+                    signature: *signature,
+                    cells,
+                })
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Observed: each author's route.
@@ -1459,18 +1600,48 @@ impl Cells {
         let fielded = push
             .fields
             .iter()
-            .map(|field| (&field.table, &field.row_id, &field.field))
+            .map(|field| {
+                (
+                    &field.table,
+                    &field.row_id,
+                    &field.field,
+                    Self::sum(&field.row),
+                )
+            })
             .chain(
                 push.held
                     .iter()
-                    .map(|held| (&held.table, &held.row_id, &held.field)),
+                    .map(|held| (&held.table, &held.row_id, &held.field, None)),
             );
-        for (table, row, field) in fielded {
+        for (table, row, field, sum) in fielded {
             if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None) {
-                writes.push(self.reset(table, row, field, true));
+                self.cell(table, row, field, true);
+                writes.push(Named {
+                    table: table.clone(),
+                    row: row.clone(),
+                    field: field.clone(),
+                    own: true,
+                    effect: sum.map_or(Effect::Reset, Effect::Sum),
+                });
             }
         }
         writes
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: a count's write crosses as the sum of its differences,
+    /// which adds over whatever reset stands; any other collaborative write resets its cell.
+    fn sum(row: &[u8]) -> Option<i64> {
+        let row = sequence::fold::Row::decode(row).ok()?;
+        let mut sum: i64 = 0;
+        for op in &row.ops {
+            match op.form {
+                sequence::fold::Form::Count { diff } if op.path.is_empty() => {
+                    sum = sum.checked_add(diff)?;
+                }
+                _ => return None,
+            }
+        }
+        (!row.ops.is_empty()).then_some(sum)
     }
 
     fn reset(&mut self, table: &str, row: &str, field: &str, own: bool) -> Named {

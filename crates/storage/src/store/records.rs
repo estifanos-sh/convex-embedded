@@ -327,9 +327,16 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         OriginKind::PushFrames => vec![
             Origin::PushFrames(Vec::new()),
             Origin::PushFrames(vec![crate::room::Pushed {
-                root: [7; 32],
+                room: "spaces:1".to_owned(),
                 header: vec![1, 2, 3],
                 signature: [9; 64],
+                claims: vec![crate::room::Claimed {
+                    writer: [5; 17],
+                    counter: 4,
+                    header: vec![4, 5],
+                    signature: [6; 64],
+                    cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
+                }],
             }]),
         ],
         OriginKind::PushReads => vec![

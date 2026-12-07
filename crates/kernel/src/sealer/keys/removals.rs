@@ -24,7 +24,8 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added: the newest commit sequence a record may hold and still be
     /// pushed while a `Remove` this device owes is unordered, none while it owes none it can
     /// append: its own delete's push, the queue as it stood when a delete it holds was delivered,
-    /// or, after a restore, the queue the open found.
+    /// or, after a restore, the queue the open found; and while a sender record of its own is
+    /// unanswered, the queue before the first push that may seal under it (Ordered).
     pub(crate) fn withheld(&self) -> Option<u64> {
         let own = self.account.as_ref()?.root;
         let removals = self
@@ -44,56 +45,60 @@ impl Keys {
         removals
             .map(|owed| owed.push)
             .chain(holders)
-            .chain(self.predecessor.map(|(_, queued)| queued))
+            .chain(self.predecessors.values().copied())
+            .chain(self.sealing)
             .min()
     }
 
     /// docs/spec/sync/keys.yaml, Slot: the queue a restore's open found, `queued` its newest commit
     /// sequence, pushed ahead of the predecessor's `Remove`.
     pub(crate) fn restored(&mut self, queued: u64) {
-        if !std::mem::take(&mut self.restoring) {
-            return;
-        }
-        if let Some((device, at)) = self.predecessor.as_mut() {
-            *at = queued;
-            self.unkept.predecessor = Some(KeyringPredecessor {
-                device: *device,
-                queued,
-            });
+        for (device, at) in &mut self.predecessors {
+            if *at == 0 {
+                *at = queued;
+                self.unkept.predecessors.push(KeyringPredecessor {
+                    device: *device,
+                    queued,
+                });
+            }
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Slot: the predecessor's `Remove`, appended once this device
-    /// unlocked: `None` while none is owed, else whether this turn appended it. Once its account's
-    /// log no longer names the predecessor, the store keeps this device as the one its keys are
-    /// held under.
+    /// docs/spec/sync/keys.yaml, Slot: the predecessors' `Remove`s, appended one at a time once
+    /// this device unlocked: `None` while none is owed, else whether this turn appended one. A
+    /// predecessor its account's log no longer names is owed no more.
     pub(super) fn unpredecessor(&mut self, entropy: &mut Entropy) -> Option<bool> {
-        let (device, _) = self.predecessor?;
-        if !self.unlocked() {
+        if self.predecessors.is_empty() || !self.unlocked() {
             return None;
         }
         let root = self.account.as_ref()?.root;
-        let named = self.holdings.accounts.get(&root).is_some_and(|log| {
-            log.members()
-                .any(|member| member.kind == Kind::Device && member.key == device)
-        });
-        if !named {
-            self.predecessor = None;
-            self.unkept.device = Some(self.device.key());
-            self.unkept.unpredecessor = true;
-            return None;
+        let named = |device: &[u8; 32]| {
+            self.holdings.accounts.get(&root).is_some_and(|log| {
+                log.members()
+                    .any(|member| member.kind == Kind::Device && member.key == *device)
+            })
+        };
+        let (owed, gone): (Vec<[u8; 32]>, Vec<[u8; 32]>) =
+            self.predecessors.keys().partition(|device| named(device));
+        for device in gone {
+            self.predecessors.remove(&device);
+            self.unkept.unpredecessors.push(device);
         }
-        Some(self.revoke(entropy, &device).unwrap_or(false))
+        let device = owed.first()?;
+        Some(self.revoke(entropy, device).unwrap_or(false))
     }
 
-    /// What the store keeps beside the logs at an open: the link pins, the owed anchors, and the
-    /// device its keys were held under, a predecessor where it is not this one.
+    /// What the store keeps beside the logs at an open: the link pins, the owed anchors, the
+    /// device its keys were last held under, a predecessor where it is not this one, and the
+    /// predecessors an earlier restore found whose `Remove`s are owed still. This device is kept
+    /// as the one the keys are held under at once, beside its predecessors, so a restore of this
+    /// store before their `Remove`s land finds every one of them, this device among them.
     pub(super) fn beside(
         &mut self,
         links: Vec<KeyringLink>,
         anchors: Vec<KeyringAudience>,
         device: Option<[u8; 32]>,
-        predecessor: Option<KeyringPredecessor>,
+        predecessors: Vec<KeyringPredecessor>,
     ) {
         for link in links {
             self.links.insert((link.table, link.row), link.root);
@@ -102,17 +107,26 @@ impl Keys {
             self.anchors.insert((anchor.table, anchor.row));
         }
         let own = self.device.key();
-        match (device, predecessor) {
-            (_, Some(kept)) if kept.device != own => {
-                self.predecessor = Some((kept.device, kept.queued));
-                self.restoring = false;
+        for kept in predecessors {
+            if kept.device != own {
+                self.predecessors.insert(kept.device, kept.queued);
             }
-            (Some(held), _) if held != own => {
-                self.predecessor = Some((held, 0));
-                self.restoring = true;
+        }
+        match device {
+            Some(held) if held == own => {}
+            Some(held) => {
+                if let std::collections::btree_map::Entry::Vacant(found) =
+                    self.predecessors.entry(held)
+                {
+                    found.insert(0);
+                    self.unkept.predecessors.push(KeyringPredecessor {
+                        device: held,
+                        queued: 0,
+                    });
+                }
+                self.unkept.device = Some(own);
             }
-            (Some(_), _) => {}
-            (None, _) => self.unkept.device = Some(own),
+            None => self.unkept.device = Some(own),
         }
     }
 
@@ -148,13 +162,13 @@ impl Keys {
 
     #[cfg(feature = "counters")]
     pub(crate) fn restored_at(&self) -> Option<u64> {
-        self.predecessor.map(|(_, queued)| queued)
+        self.predecessors.values().copied().min()
     }
 
-    /// The device a restore found the store's keys held under, while its `Remove` is owed.
+    /// The devices restores found the store's keys held under, while their `Remove`s are owed.
     #[cfg(feature = "counters")]
-    pub(crate) fn predecessor(&self) -> Option<&[u8; 32]> {
-        self.predecessor.as_ref().map(|(device, _)| device)
+    pub(crate) fn predecessors(&self) -> Vec<[u8; 32]> {
+        self.predecessors.keys().copied().collect()
     }
 
     /// docs/spec/sync/keys.yaml, Added and Trusted: a direct pin of a user, a root this account's

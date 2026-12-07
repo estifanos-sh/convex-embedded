@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
 use remote::Home;
 use remote::link::lease::Leased;
-use remote::link::room::{Author, Lease, Member, Named, Out, Stream, Unit, units};
+use remote::link::room::{Author, Era, Lease, Member, Named, Out, Principal, Stream, Unit, units};
 use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
@@ -179,6 +179,10 @@ impl Rooms {
                         secret,
                         &seat.members,
                     );
+                    for _ in 0..seat.successions {
+                        stream.order().succeed([0; 32]);
+                    }
+                    Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
                     stream.dial();
                     Room {
@@ -189,11 +193,18 @@ impl Rooms {
                     }
                 }
             };
+            Self::grow(&mut room.stream, &seat.log);
             for root in &seat.removed {
                 room.stream.removed_root(root);
             }
             for account in seat.withheld {
                 room.stream.withhold(account);
+            }
+            if let Some(seed) = &self.seed {
+                for (root, at) in &seat.deleted {
+                    room.stream
+                        .deleted(root, *at, &mut |digest| seed.roomed(digest));
+                }
             }
             kept.insert(seat.audience, room);
         }
@@ -293,6 +304,15 @@ impl Rooms {
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
         if link.is_none() {
             self.dialing.remove(key);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the audience log grew past what the room order holds: each
+    /// entry's chain digest and era, the frames anchored there placing as it lands.
+    fn grow(stream: &mut Stream, log: &[(Digest, Era)]) {
+        let held = usize::try_from(stream.room().length()).unwrap_or(usize::MAX);
+        for (digest, era) in log.iter().skip(held.saturating_add(1)) {
+            stream.order().extend(*era, *digest);
         }
     }
 
@@ -464,20 +484,24 @@ impl Rooms {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the commit of the record `push` wrote these rows; each
-    /// room it wrote rows of frames its projection, signed by the device key in this commit, and
-    /// the store keeps each frame for the record's push to carry (`y`). `ours` answers whether a
-    /// row, given its value where the record holds it, is the room's.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `push`, written by
+    /// the replica `replica`, wrote these rows; each room it wrote rows of frames its projection,
+    /// signed by the device key in this commit, and claims the foreign records placed undecided
+    /// at the cells it overwrote; the store keeps each frame and its claims for the record's push
+    /// to carry (`y`, `z`) until its settle. `ours` answers whether a row, given its value where
+    /// the record holds it, is the room's.
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
         push: &Push,
+        replica: [u8; 16],
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
         let Some(seed) = &self.seed else {
             return Ok(());
         };
         let mut pushed = Vec::new();
+        let principal = Principal::replica(&replica, push.counter);
         for (audience, room) in &mut self.held {
             let named = room
                 .stream
@@ -485,18 +509,31 @@ impl Rooms {
             if named.is_empty() {
                 continue;
             }
+            let claims = room
+                .stream
+                .claims(&named)
+                .into_iter()
+                .map(|claim| storage::room::Claimed {
+                    writer: claim.principal.writer,
+                    counter: claim.principal.counter,
+                    header: claim.header,
+                    signature: claim.signature,
+                    cells: claim.cells,
+                })
+                .collect();
             let lease = Covered {
                 leases: self.leases.get(audience),
             };
-            let frame = room
-                .stream
-                .frame(&named, &mut |digest| seed.roomed(digest), &lease);
+            let frame =
+                room.stream
+                    .frame(&named, principal, &mut |digest| seed.roomed(digest), &lease);
             let mut header = Writer::new();
             frame.header.encode(&mut header);
             pushed.push(storage::room::Pushed {
-                root: room.root,
+                room: audience.1.clone(),
                 header: header.finish(),
                 signature: frame.signature,
+                claims,
             });
         }
         if pushed.is_empty() {
@@ -772,6 +809,9 @@ impl Bench {
             members,
             withheld: Vec::new(),
             removed: Vec::new(),
+            log: Vec::new(),
+            successions: 0,
+            deleted: Vec::new(),
         };
         rooms.stand(store, vec![seated], key, secret)?;
         Ok(Self {
@@ -779,6 +819,20 @@ impl Bench {
             outbox: Outbox::default(),
             rows: BTreeMap::new(),
         })
+    }
+
+    /// The commit of `push`, written by the replica `replica`, every row it wrote the room's.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn committed(
+        &mut self,
+        store: &EmbeddedStore,
+        push: &Push,
+        replica: [u8; 16],
+    ) -> Result<(), StorageError> {
+        self.rooms
+            .committed(store, push, replica, &|_, _, _, _| true)
     }
 
     /// Bytes of the room stream `channel` on `link`.

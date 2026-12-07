@@ -658,7 +658,11 @@ Slot:
     push, so every frame the device before sent and never pushed, which no answer will decide, is
     decided by the ordered `Remove` and leaves every end's view (sync/peers.yaml, Room); it signs no
     room frame under the predecessor's room authors. A device before that is still in use is so
-    removed, and unlocks as a new device in its turn, its queued records pushing as these did.
+    removed, and unlocks as a new device in its turn, its queued records pushing as these did. The
+    store names the new device the one its keys are held under at the open that found the
+    predecessor, and keeps every predecessor whose `Remove` is not yet ordered beside it, so a
+    second restore of that store before the first's `Remove` lands finds and removes every device
+    before it, one `Remove` an append, the first restore's device among them.
     A slot is emptied by the host's
     `empty`, which an absent slot answers as done (`errSecItemNotFound`, `ENOENT`, OPFS's
     `NotFoundError`), a file's directory synced after; a `recovery` slot as Recovery says.
@@ -1091,7 +1095,15 @@ Ordered:
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open; a sender record an append's error answered is sent
     again with the deployment's next answer; the component files a sender record sent again with
-    the bytes it holds as the one it holds.
+    the bytes it holds as the one it holds. A device's sender record is ordered before any push
+    that seals under it: from the commit after the device filed one until the deployment answers
+    its append, no record that commit or a later one queued is pushed, and a store a reopen finds
+    holding one unanswered pushes nothing until its append is answered: the record is signed and
+    kept already, so a device whose keys are not loaded appends it again from the bytes its store
+    holds, and the answer ends the hold whether or not the keys ever load. So the
+    deployment refuses an envelope whose sender handle names no filed record as `moved`
+    (sync/peers.yaml, Departed; fields/sealed.yaml, Audience) and no honest seal meets that
+    refusal.
   from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]
 
 Held:

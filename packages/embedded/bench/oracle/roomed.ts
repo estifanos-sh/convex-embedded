@@ -11,8 +11,9 @@
  * its last record's source, and every cell no frame made, a device's record or the deployment's own
  * mutation, takes a synthesized source of the reserved author one depth above what it replaced,
  * moving no mark. A frame its writer's directory key did not sign is refused. A late sealed write whose
- * envelope's sender handle names only another audience's filed sender records is refused `moved`,
- * from the envelope and the deployment's own records, never a device's word. A run again of a
+ * envelope's sender handle names only another audience's filed sender records, or none, is refused
+ * `moved`, from the envelope and the deployment's own records, never a device's word: a device
+ * appends its sender record before any push that seals under it. A run again of a
  * room's rows carries their units whenever it runs, so a mark that moves where the rows do not
  * reaches the device; and a keyless `e.audience` table is a room table as a sealed one is. A lease lists exactly the rows
  * read and not returned, the streams with their index, filters and whether the handler touched
@@ -238,7 +239,7 @@ export class Roomed {
     return { replica, key: Hex.encode(raw), writer: Writer.replica(replica).hex, author, keys };
   }
 
-  async #frame(device: Device, turn: number) {
+  async #frame(device: Device, turn: number, counter = 0) {
     const header = new Header(
       device.author,
       turn,
@@ -246,6 +247,8 @@ export class Roomed {
       new Uint8Array(32),
       { successions: 0, removals: 0 },
       new Uint8Array(32).fill(turn),
+      Hex.decode(device.writer) ?? new Uint8Array(17),
+      BigInt(counter),
       [],
       [],
       new Uint8Array(32),
@@ -514,7 +517,7 @@ export class Roomed {
       "EMBEDDED_INVALID_ARGUMENT undefined",
     );
 
-    const late = await this.#frame(a, 8);
+    const late = await this.#frame(a, 8, 4);
     const title = { ...row, cell: "title" };
     this.#expect(
       "a blind overwrite's claim of the late record stands",
@@ -530,6 +533,18 @@ export class Roomed {
     );
     this.#cost("claim");
     this.#expect(
+      "a claim whose writer and counter its signed header does not state claims nothing",
+      await this.#act({
+        op: "claim",
+        writer: r.writer,
+        counter: 7,
+        frames: [late],
+        claimed: { writer: a.writer, counter: 7 },
+        cells: [title],
+      }),
+      "ok 0",
+    );
+    this.#expect(
       "a claimant that read the claimed cell claims nothing",
       await this.#act({
         op: "claim",
@@ -542,7 +557,7 @@ export class Roomed {
       }),
       "ok 0",
     );
-    const apart = await this.#frame(a, 10);
+    const apart = await this.#frame(a, 10, 6);
     this.#expect(
       "a claimant that read only another field of the row claims the cell",
       await this.#act({
@@ -574,7 +589,7 @@ export class Roomed {
       "ok 0",
     );
     this.#cost("supersede committed");
-    const later = await this.#frame(a, 9);
+    const later = await this.#frame(a, 9, 5);
     await this.#act({
       op: "claim",
       writer: r.writer,
@@ -607,9 +622,9 @@ export class Roomed {
       "EMBEDDED_REJECTED moved",
     );
     this.#expect(
-      "an envelope whose handle no filed sender record names yet",
+      "an envelope whose handle no filed sender record names, which its device appends first",
       await this.#act({ op: "moved", writer: a.writer, counter: 0, root: "33".repeat(8) }),
-      "ok 0",
+      "EMBEDDED_REJECTED moved",
     );
     this.#cost("moved");
 
@@ -620,7 +635,7 @@ export class Roomed {
       op: "claim",
       writer: r.writer,
       counter: 7,
-      frames: [await this.#frame(z, 1)],
+      frames: [await this.#frame(z, 1, 1)],
       claimed: { writer: z.writer, counter: 1 },
       cells: [{ ...row, cell: "title" }],
     });

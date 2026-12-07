@@ -8,6 +8,11 @@
 //!   to account 2 as bytes and places there; the wire carries its writes by name.
 //! - `forged`: a frame naming account 1's author signed by account 3's key, and account 1's frame
 //!   with its body altered after signing, each fault their link and place nothing.
+//! - `principal`: a frame's principal record, its writer and counter, is in the header its device
+//!   key signs: one whose counter a relayer altered faults its link and places nothing, and the
+//!   unaltered one places with the counter its author wrote.
+//! - `claimed`: account 1's write over a cell account 2's placed, undecided frame holds claims that
+//!   record, kept with the push's frame in its frames record (`z`) until the push settles.
 //! - `restart`: account 2's store keeps every frame it holds; reopened, the room holds them again
 //!   in the same order, and its own next frame takes the turn past those it wrote before.
 //! - `removed`: an ordered `Remove` of account 1's root, as the logs hold it, decides account 1's
@@ -34,7 +39,7 @@ use std::process::ExitCode;
 use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
-use remote::link::room::{Author, Device, Lease, Member, Message, Named, Out, Stream};
+use remote::link::room::{Author, Device, Lease, Member, Message, Named, Out, Principal, Stream};
 use storage::room::Effect;
 use storage::{EmbeddedStore, StorageError};
 
@@ -236,7 +241,12 @@ fn exchange() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(&[named("n1", "title")], &mut sign(1), &All);
+        end.frame(
+            &[named("n1", "title")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        );
     }
     world.pump();
     let held = world.holds(1, author(1));
@@ -260,7 +270,12 @@ fn forged() -> Result<String, String> {
     world.pump();
     // Account 3 signs a frame as account 1's author: its own key, not the one the logs give it.
     let mut liar = end(1, 3);
-    let frame = liar.frame(&[named("n1", "title")], &mut sign(3), &All);
+    let frame = liar.frame(
+        &[named("n1", "title")],
+        Principal::default(),
+        &mut sign(3),
+        &All,
+    );
     let message = Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -279,7 +294,12 @@ fn forged() -> Result<String, String> {
     }
     // Account 1's own frame, its body altered after signing.
     let mut honest = end(1, 3);
-    let frame = honest.frame(&[named("n2", "title")], &mut sign(1), &All);
+    let frame = honest.frame(
+        &[named("n2", "title")],
+        Principal::default(),
+        &mut sign(1),
+        &All,
+    );
     let message = Message::Frame {
         header: frame.header,
         signature: frame.signature,
@@ -317,9 +337,24 @@ fn restart(dir: &Path) -> Result<String, String> {
         let (Some(a), Some(b)) = (a.first_mut(), b.first_mut()) else {
             return Err("two ends".to_owned());
         };
-        a.frame(&[named("n1", "title")], &mut sign(1), &All);
-        b.frame(&[named("n2", "title")], &mut sign(2), &All);
-        b.frame(&[named("n3", "title")], &mut sign(2), &All);
+        a.frame(
+            &[named("n1", "title")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        );
+        b.frame(
+            &[named("n2", "title")],
+            Principal::default(),
+            &mut sign(2),
+            &All,
+        );
+        b.frame(
+            &[named("n3", "title")],
+            Principal::default(),
+            &mut sign(2),
+            &All,
+        );
         world.pump();
         let Some(b) = world.ends.get_mut(1) else {
             return Err("account 2".to_owned());
@@ -337,7 +372,12 @@ fn restart(dir: &Path) -> Result<String, String> {
     let shown = reopened
         .render("notes", "n1", "title")
         .is_some_and(|shown| shown.standing.is_some());
-    let next = reopened.frame(&[named("n4", "title")], &mut sign(2), &All);
+    let next = reopened.frame(
+        &[named("n4", "title")],
+        Principal::default(),
+        &mut sign(2),
+        &All,
+    );
     if after != before || next.header.turn != 2 || !shown {
         return Err(format!(
             "reopened: {taken} frame(s) taken again, vector {after:?} against {before:?}, the next own turn {}",
@@ -354,7 +394,12 @@ fn removed() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(&[named("n1", "title")], &mut sign(1), &All);
+        end.frame(
+            &[named("n1", "title")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        );
     }
     world.pump();
     if !world.shows(1, "n1", "title") {
@@ -416,7 +461,12 @@ fn deleted() -> Result<String, String> {
     }
     world.pump();
     if let Some(end) = world.ends.get_mut(1) {
-        end.frame(&[named("n5", "title")], &mut sign(2), &All);
+        end.frame(
+            &[named("n5", "title")],
+            Principal::default(),
+            &mut sign(2),
+            &All,
+        );
     }
     world.pump();
     let to_removed = world.holds(2, author(2));
@@ -531,6 +581,151 @@ fn dial(dir: &Path) -> Result<String, String> {
     ))
 }
 
+/// docs/spec/sync/peers.yaml, Superseded: account 1's write over the cell account 2's frame holds
+/// placed and undecided claims that record, kept with the push's frame until it settles.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one seed: the link, the foreign frame, the commit and the record read back"
+)]
+fn claimed(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-claimed");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    let mut peer = end(2, 2);
+    let open = kernel::Reach::Open(None);
+    device.linked(7, key(2), true);
+    device
+        .turn(&store, open)
+        .map_err(|error| error.to_string())?;
+    device.streamed(7, Some(4), true);
+    peer.linked(9, &key(1));
+    let mut naming = true;
+    let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
+        loop {
+            let effects = device
+                .turn(&store, open)
+                .map_err(|error| error.to_string())?;
+            let mut moved = false;
+            for effect in effects {
+                if let CoreEffect::Transmit { link: 7, bytes, .. } = effect {
+                    // The stream's first bytes name the room to the far end's core, not its stream.
+                    if std::mem::take(&mut naming) {
+                        continue;
+                    }
+                    peer.bytes(9, &bytes, &All);
+                    moved = true;
+                }
+            }
+            let sends: Vec<Vec<u8>> = peer
+                .effects()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|out| match out {
+                    Out::Send { link: 9, message } => Some(message),
+                    _ => None,
+                })
+                .map(|message| peer.encode(&message))
+                .collect();
+            for bytes in sends {
+                device.received(7, 4, &bytes);
+                moved = true;
+            }
+            if !moved {
+                return Ok(());
+            }
+        }
+    };
+    pump(&mut device, &mut peer)?;
+    let theirs = Principal {
+        writer: [0xcd; 17],
+        counter: 9,
+    };
+    peer.frame(&[named("n1", "title")], theirs, &mut sign(2), &All);
+    pump(&mut device, &mut peer)?;
+    let mut title = value::Object::with_capacity(1);
+    title.insert("title", value::Value::String("ours".to_owned()));
+    let push = storage::push::Push {
+        mutation_id: "m1".to_owned(),
+        logical_fingerprint: String::new(),
+        commit_seq: 1,
+        runtime: storage::push::Runtime {
+            schema_hash: String::new(),
+            module_graph_hash: String::new(),
+            contract_id: String::new(),
+        },
+        runtime_at: 0,
+        function_name: "f".to_owned(),
+        args: value::Value::Null,
+        id_paths: Vec::new(),
+        mutation_time: 0.0,
+        local_schedules: Vec::new(),
+        inserts: Vec::new(),
+        counter: 3,
+        clock: 0,
+        minted: 0,
+        fields: Vec::new(),
+        held: Vec::new(),
+        uploads: 0,
+        files: Vec::new(),
+        after_images: vec![storage::push::Image::Value {
+            table: "notes".to_owned(),
+            row_id: "n1".to_owned(),
+            value: value::Value::Object(title),
+            collaborative: Vec::new(),
+            creation_time: 0.0,
+        }],
+        unset: Vec::new(),
+        revision_checkpoints: Vec::new(),
+    };
+    device
+        .committed(&store, &push, [1; 16])
+        .map_err(|error| error.to_string())?;
+    let pushed = store
+        .rooms()
+        .pushed("m1")
+        .map_err(|error| error.to_string())?;
+    let claims: Vec<Claimed> = pushed
+        .iter()
+        .flat_map(|frame| {
+            frame.claims.iter().map(|claim| {
+                (
+                    frame.room.clone(),
+                    claim.writer,
+                    claim.counter,
+                    claim.cells.clone(),
+                )
+            })
+        })
+        .collect();
+    let expected = vec![(
+        NAME.to_owned(),
+        [0xcd; 17],
+        9,
+        vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
+    )];
+    if pushed.len() != 1 || claims != expected {
+        return Err(format!(
+            "{} frame(s) kept for the push, claims {claims:?}",
+            pushed.len()
+        ));
+    }
+    Ok("the push's frames record keeps its frame and one claim of account 2's record (counter 9) over notes/n1.title".to_owned())
+}
+
+/// A claim as the push's frames record keeps it: its room, the claimed writer and counter, and the
+/// cells in plain.
+type Claimed = (String, [u8; 17], u64, Vec<(String, String, String)>);
+
 fn early(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-early");
     std::fs::remove_dir_all(&home).ok();
@@ -590,7 +785,12 @@ fn early(dir: &Path) -> Result<String, String> {
         }
     };
     pump(&mut device, &mut peer)?;
-    peer.frame(&[named("n1", "title")], &mut sign(2), &All);
+    peer.frame(
+        &[named("n1", "title")],
+        Principal::default(),
+        &mut sign(2),
+        &All,
+    );
     pump(&mut device, &mut peer)?;
     let placed = device.shows("notes", "n1", "title");
     let mut marks = sequence::room::Marks::default();
@@ -622,6 +822,62 @@ fn early(dir: &Path) -> Result<String, String> {
     Ok("the frame placed; its deciding marks, arriving before the row, kept it shown until the row landed, then decided it".to_owned())
 }
 
+fn principal() -> Result<String, String> {
+    let stated = Principal {
+        writer: [0xab; 17],
+        counter: 7,
+    };
+    let mut altered = World::new(2);
+    altered.link(0, 1);
+    altered.pump();
+    let mut writer = end(1, 2);
+    let frame = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All);
+    let message = Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(frame.writes),
+    };
+    let honest = writer.encode(&message);
+    let mut bytes = honest.clone();
+    let at = bytes
+        .windows(17)
+        .position(|window| window == [0xab; 17])
+        .ok_or("the header states no writer")?;
+    if let Some(byte) = bytes.get_mut(at + 17) {
+        *byte ^= 1;
+    }
+    altered.inject(0, 1, &bytes);
+    altered.pump();
+    let forged = altered.ends.get(1).map_or(0, |end| end.counts.forged);
+    if forged != 1 || altered.faults.len() != 1 || altered.holds(1, author(1)) != 0 {
+        return Err(format!(
+            "a counter altered after signing: {forged} forged, {} fault(s), held through {}",
+            altered.faults.len(),
+            altered.holds(1, author(1))
+        ));
+    }
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    world.inject(0, 1, &honest);
+    world.pump();
+    let counter = world
+        .ends
+        .get(1)
+        .and_then(|end| end.room().header(author(1), 0))
+        .map(|(header, _)| (header.writer, header.counter));
+    if counter != Some(([0xab; 17], 7)) || !world.faults.is_empty() {
+        return Err(format!(
+            "the unaltered frame's principal held as {counter:?}, {} fault(s)",
+            world.faults.len()
+        ));
+    }
+    Ok(
+        "a counter altered after signing faulted its link; the signed one placed with counter 7"
+            .to_owned(),
+    )
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
@@ -630,23 +886,27 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let rows: Vec<(&str, Result<String, String>)> = match args.first().map(String::as_str) {
         Some("exchange") => vec![("exchange", exchange())],
         Some("forged") => vec![("forged", forged())],
+        Some("principal") => vec![("principal", principal())],
         Some("restart") => vec![("restart", restart(&dir))],
         Some("removed") => vec![("removed", removed())],
         Some("deleted") => vec![("deleted", deleted())],
         Some("dial") => vec![("dial", dial(&dir))],
         Some("early") => vec![("early", early(&dir))],
+        Some("claimed") => vec![("claimed", claimed(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
+            ("principal", principal()),
             ("restart", restart(&dir)),
             ("removed", removed()),
             ("deleted", deleted()),
             ("dial", dial(&dir)),
             ("early", early(&dir)),
+            ("claimed", claimed(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | restart [dir] | removed | deleted | dial [dir] | early [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | claimed [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

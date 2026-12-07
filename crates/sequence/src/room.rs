@@ -103,8 +103,9 @@ pub struct Rank {
 
 /// What a room frame's header states of its order (docs/spec/sync/peers.yaml, Ranked): its author
 /// and turn, its anchor and the audience log's chain digest there, its era, its body's digest,
-/// the membership deletes it carries by digest, and its references. `digest` is the signed
-/// header's own, which its namers copy.
+/// its principal record (its writer, as its replica derives it, and its counter), the membership
+/// deletes it carries by digest, and its references. `digest` is the signed header's own, which
+/// its namers copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub author: Author,
@@ -113,6 +114,8 @@ pub struct Header {
     pub log: [u8; 32],
     pub era: Era,
     pub body: [u8; 32],
+    pub writer: [u8; 17],
+    pub counter: u64,
     pub deletes: Vec<[u8; 32]>,
     pub references: Vec<Reference>,
     pub digest: [u8; 32],
@@ -168,8 +171,8 @@ impl Header {
             })
     }
 
-    /// The header's order fields as they travel; the principal, the record id and its parts go
-    /// beside them in the frame.
+    /// The header's order fields and its principal record as they travel and are signed; the
+    /// record id and its parts go beside them in the frame.
     pub fn encode(&self, out: &mut Writer) {
         out.raw(&self.author.account.to_le_bytes());
         out.raw(&self.author.device.to_le_bytes());
@@ -179,6 +182,8 @@ impl Header {
         out.raw(&self.era.successions.to_le_bytes());
         out.raw(&self.era.removals.to_le_bytes());
         out.raw(&self.body);
+        out.raw(&self.writer);
+        out.raw(&self.counter.to_le_bytes());
         out.count(self.deletes.len());
         for delete in &self.deletes {
             out.raw(delete);
@@ -205,6 +210,8 @@ impl Header {
             removals: word(&mut input)?,
         };
         let body = input.array()?;
+        let writer = input.array()?;
+        let counter = u64::from_le_bytes(input.array()?);
         let count = input.count()?;
         let mut deletes = input.reserve(count);
         for _ in 0..count {
@@ -223,6 +230,8 @@ impl Header {
             log,
             era,
             body,
+            writer,
+            counter,
             deletes,
             references,
             digest,

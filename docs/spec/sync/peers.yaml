@@ -1518,7 +1518,9 @@ Projected:
   rule: >-
     A record's room frame is the room's projection of its writes: its writes to rows whose room is
     that room, and to the audience row itself, their sealed fields as envelopes (Sealed), their
-    plain fields and their field-log rows, and nothing of another table or room. A row's room is the
+    plain fields and their field-log rows, a count's row as the sum of its differences, which adds
+    over the cell's standing reset (Ranked), any other as a reset of its cell, and nothing of
+    another table or room. A row's room is the
     one its audience field names as its author's own write set it, an insert or a move it made, else
     as the deployment last answered it, never as another member's cell shows it, so a move another
     member wrote offline discloses nothing to the room it names; a move frames as Departed states.
@@ -1595,7 +1597,8 @@ Fingers:
     its own account's; a link is in the set while either end fingers the other. The successor links
     alone are a cycle through every device, each account's devices one run of it, so removing any
     one account leaves the rest a path: no single account, however much it withholds, cuts two
-    honest ends apart. A larger coalition cuts the cycle into arcs, and two arcs stay joined while
+    honest ends apart (`lean/Embedded/Room.lean`, `successor_cycle`, where eight accounts at hash
+    places stay joined around any two withholders, `fingers_live`). A larger coalition cuts the cycle into arcs, and two arcs stay joined while
     any finger between them avoids it; an end's fingers land at about `log₂ n` accounts whose
     places are digests, each costing an invite the deployment orders, so none is ground offline and
     a coalition of k accounts holds every finger leaving an arc with a probability that falls with
@@ -1603,8 +1606,8 @@ Fingers:
     and the witness below passes any coalition regardless. Fingers are dialed on Dialed's events. A
     membership change of the account at place p, the account before it at q, moves only the fingers
     of its own devices, of the device before them, and of each end whose place plus 2^i falls in
-    `(q, p]`, the targets whose successor it becomes or stops being, each found by a binary search
-    on the ring's places, never ordering the ring again; the gap holds one account in expectation,
+    `(q, p]`, the targets whose successor it becomes or stops being (`join_local`), each found by a
+    binary search on the ring's places, never ordering the ring again; the gap holds one account in expectation,
     so a change moves a logarithm of links in expectation, each an amortized logarithm to Tree: 8,
     20 and 29 links a join and 8, 19 and 32 a leave at 10, 100 and 1000 accounts, against 22, 259
     and 2054 when fingers stood at ring offsets, where one insert shifted every position.
@@ -1697,10 +1700,13 @@ Superseded:
     A record R's push names each foreign room record A it placed that is not yet admitted and whose
     cells R overwrote, with A's signed header and its `(writer, counter)`, 24 B, and the cells
     overwritten in plain: table, row, and field or held key, for A's header names what it writes
-    only as keyed tags the deployment cannot read. In a run with such a claim the replicated wrapper
+    only as keyed tags the deployment cannot read; the device builds R's claims at R's commit and
+    keeps them with R's room frames in its store until R's push settles, so a restart before the
+    push loses none. In a run with such a claim the replicated wrapper
     counts R's field reads, every field accessed, each index and filter field, and every field of a
     document used whole, and a claimed cell stands, in a `superseded` row of the component, only
-    where A's header verifies under its author's directory device key, A is above `readyThrough`, R
+    where A's header verifies under its author's directory device key and states the claimed
+    writer and counter, A is above `readyThrough`, R
     applied and wrote that cell, and R read none of the claimed cells, each checked against R's run
     at R's admission; A's own writes are checked against the standing claims at A's admission, so no
     check reads A's tags. A runs at its admission as any record, and is refused only where every

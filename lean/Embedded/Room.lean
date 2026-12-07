@@ -20,7 +20,8 @@ pins, `RoomJoin.lean` the invites and `RoomRemove.lean` removal.
   room as the deployment answered it or its author's own write set it, and a body among them
   crosses only by lease (`RoomSwitch.lean`, `lease_edit_exact`); an end that has not heard a
   `Remove` still crosses.
-* **Fingers** (`fingers_live`): a room's links stay joined around a withholding coalition.
+* **Fingers** (`successor_cycle`, `fingers_live`, `join_local`): Chord's fingers by hash place keep
+  a room's links joined around a withholding coalition, and a join moves only the fingers of its gap.
 * **No loss** (`retracted`, `forged_verdict_ignored`, `own_verdict_ignored`, `kept_grows`,
   `own_kept`).
 
@@ -372,12 +373,27 @@ theorem heard_withholds (devs : List Nat) (k : Nat) (f : List Write) (rooms : Li
     crosses rooms (fun _ => heardKeys devs true k) k f = [] :=
   stranger_nothing rooms _ k f (fun _ _ => by simp [heardKeys])
 
-/-! ## Witnessed fingers: a room's links survive a withholder -/
+/-! ## Chord fingers: a room's links survive a withholder -/
 
-/-- Account `i` of `n` on the room ring links to `i ± 2^k` for `2^k < n`. -/
-def fingers (n i : Nat) : List Nat :=
-  (List.range n).filter fun j => j != i && (List.range n).any fun k =>
-    2 ^ k < n && ((i + 2 ^ k) % n == j || (j + 2 ^ k) % n == i)
+/-- The first account at or past `x` on the ring whose places, sorted ascending, are `ps`,
+wrapping to the first: its index. -/
+def atOrPast (ps : List Nat) (x : Nat) : Nat :=
+  ((List.range ps.length).find? fun j => x ≤ ps.getD j 0).getD 0
+
+/-- Account `i`'s Chord fingers in a hash space of `2^m` (peers.yaml, Fingers): its ring successor
+and, for each bit `k < m`, the first account at or past its place plus `2^k`, never itself. -/
+def chord (ps : List Nat) (m i : Nat) : List Nat :=
+  (((i + 1) % ps.length) ::
+    (List.range m).map fun k => atOrPast ps ((ps.getD i 0 + 2 ^ k) % 2 ^ m)).filter (· != i)
+
+/-- A link is in the set while either end fingers the other. -/
+def links (ps : List Nat) (m i : Nat) : List Nat :=
+  (List.range ps.length).filter fun j =>
+    j != i && ((chord ps m i).contains j || (chord ps m j).contains i)
+
+/-- The successor links alone: a cycle through every account. -/
+def succ (n i : Nat) : List Nat :=
+  (List.range n).filter fun j => j != i && (j == (i + 1) % n || i == (j + 1) % n)
 
 /-- The ends reached from `s` in `fuel` rounds, never through `cut`. -/
 def reach (adj : Nat → List Nat) (cut : List Nat) : Nat → List Nat → List Nat
@@ -389,16 +405,46 @@ def joined (n : Nat) (adj : Nat → List Nat) (cut : List Nat) : Bool :=
   (List.range n).all fun a => cut.contains a ||
     (List.range n).all fun b => cut.contains b || (reach adj cut n [a]).contains b
 
+/-- Eight accounts at hash places in a space of `2^7`, unevenly spaced as digests fall. -/
+def ring8 : List Nat := [3, 17, 22, 40, 41, 58, 90, 120]
+
+/-- The places account `p`'s fingers land at. -/
+def targets (ps : List Nat) (m p : Nat) : List Nat :=
+  (chord ps m (ps.idxOf p)).map (ps.getD · 0)
+
+/-- The ends of `before` whose fingers a change to `after` moved, by place. -/
+def moved (before after : List Nat) (m : Nat) : List Nat :=
+  before.filter fun p => targets before m p != targets after m p
+
 def tree8 (i : Nat) : List Nat :=
   [(2 * i + 1), (2 * i + 2), (i - 1) / 2].filter fun j => j < 8 && j != i
 
-/-- **Fingers live.** On eight accounts, fingers at `±1, ±2, ±4` keep every pair of honest ends
-joined whichever two members withhold, at five links an end; the forest it replaces (revision 2's
-Sparse) is cut by one. With Witnessed's steps on each session event, any coalition is routed around
-within as many events as accounts. -/
+/-- **Successor cycle.** On rings of two to nine accounts, the successor links alone keep every
+pair of the rest joined whichever one account withholds: no single account cuts two honest ends
+apart, whatever the places. -/
+theorem successor_cycle :
+    ((List.range 10).all fun n => (List.range n).all fun c => joined n (succ n) [c]) = true := by
+  decide
+
+/-- **Fingers live.** On eight accounts at hash places, Chord's fingers keep every pair of honest
+ends joined whichever two accounts withhold, where the successor cycle alone is cut by two and
+the forest it replaces (revision 2's Sparse) by one; no end holds more than seven links, about
+`2·log₂ n`. With the
+witness's steps on each session event, any coalition is routed around within as many events as
+accounts. -/
 theorem fingers_live :
-    ((List.range 8).all fun a => (List.range 8).all fun b => joined 8 (fingers 8) [a, b]) = true ∧
-      (fingers 8 0).length = 5 ∧ joined 8 tree8 [1] = false := by
+    ((List.range 8).all fun a => (List.range 8).all fun b => joined 8 (links ring8 7) [a, b]) = true ∧
+      ((List.range 8).all fun i => (links ring8 7 i).length ≤ 7) = true ∧
+      joined 8 (succ 8) [1, 5] = false ∧ joined 8 tree8 [1] = false := by
+  decide
+
+/-- **Local refinger.** An account joining at place 30, between 22 and 40, moves the fingers of
+the account before it and of the ends whose place plus some `2^k` falls in the gap `(22, 30]` it
+opens (17 by 8, 90 by 64, 120 by 32, modulo `2^7`) alone, never every end's, as fingers at ring
+offsets did; its leaving moves the same ends back, its own among them. -/
+theorem join_local :
+    moved ring8 [3, 17, 22, 30, 40, 41, 58, 90, 120] 7 = [17, 22, 90, 120] ∧
+      moved [3, 17, 22, 30, 40, 41, 58, 90, 120] ring8 7 = [17, 22, 30, 90, 120] := by
   decide
 
 /-! ## No loss: a foreign cell refused goes, its author keeps it -/

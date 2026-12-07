@@ -12,6 +12,15 @@ impl Keyrings<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.keyrings_held(principal)))
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered: whether `principal`'s partition holds a sender record of
+    /// this device's the deployment has not answered.
+    pub fn unsent(&self, principal: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.keyrings_unsent_held(principal))
+        })
+    }
+
     /// Keeps what the device verified or signed since, in one commit: each log's entries after
     /// those the partition holds of it, every wrap and sender record, and the owes and unsent
     /// marks begun and ended, each pin taken, the pending deletes and membership rows begun and
@@ -91,8 +100,11 @@ impl Keyrings<'_> {
                     for healed in &kept.healed {
                         keys.keyrings_healed(principal, healed);
                     }
-                    if kept.predecessor.is_some() || kept.unpredecessor {
-                        keys.keyrings_predecessor(principal, kept.predecessor.as_ref());
+                    for predecessor in &kept.predecessors {
+                        keys.keyrings_predecessor(principal, predecessor);
+                    }
+                    for device in &kept.unpredecessors {
+                        keys.keyrings_unpredecessor(principal, device);
                     }
                     Ok(())
                 })

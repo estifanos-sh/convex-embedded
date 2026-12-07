@@ -18,11 +18,18 @@
 //! - **reseated**: a device the logs seat as a new author writes from turn 0 under it, its first
 //!   frame naming its last as `prev`;
 //! - **logged**: a verified audience log holds the digest of every entry, which its members'
-//!   room frames anchor at.
+//!   room frames anchor at;
+//! - **headed**: a frame whose body crossed outside the far end's lease is held there as its
+//!   signed header alone, placing nothing, and places once its body arrives;
+//! - **summed**: a count's write frames as the sum of its differences, not as a reset;
+//! - **claimed**: a write over a cell another account's frame holds placed and undecided claims
+//!   that record, by its principal, signed header and the cell in plain, and no other cell.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use remote::link::room::{Author, Cells, Device, Lease, Member, Message, Named, Out, Stream};
+use remote::link::room::{
+    Author, Cells, Device, Lease, Member, Message, Named, Out, Principal, Stream,
+};
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
 use sequence::room::Era;
@@ -207,6 +214,7 @@ impl World {
                     effect: Effect::Reset,
                 }],
                 [u8::try_from(cell).unwrap_or(0); 32],
+                Principal::default(),
                 &mut |header| {
                     let mut digest = [0; 32];
                     digest[0] = u8::try_from(header.author.account).unwrap_or(0);
@@ -430,7 +438,13 @@ fn reseated() -> Result<String, String> {
     let members = members(2);
     let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
     let write = |stream: &mut Stream, digest: u8| {
-        stream.write(Vec::new(), [0; 32], &mut |_| ([digest; 32], [0; 64]), &All)
+        stream.write(
+            Vec::new(),
+            [0; 32],
+            Principal::default(),
+            &mut |_| ([digest; 32], [0; 64]),
+            &All,
+        )
     };
     let first = write(&mut stream, 1);
     let renamed = Author {
@@ -607,6 +621,152 @@ fn projected() -> Result<String, String> {
     ))
 }
 
+fn headed() -> Result<String, String> {
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump(&All);
+    world.write(0, 0, &Only(99));
+    let writer = author(1);
+    let reader = world.ends.get(1).ok_or("no reader")?;
+    let held = reader.room().header(writer, 0).is_some();
+    let unplaced = reader.room().render(0).standing.is_none();
+    if !held || !unplaced {
+        return Err(format!(
+            "after the header alone: held {held}, nothing placed {unplaced} (both expected)"
+        ));
+    }
+    let frames = world
+        .ends
+        .first()
+        .ok_or("no writer")?
+        .room()
+        .chain(writer, 0);
+    let frame = frames.first().ok_or("the writer holds no frame")?;
+    let reader = world.ends.get_mut(1).ok_or("no reader")?;
+    let taken = reader.take(None, frame, &All);
+    let standing = reader.room().render(0).standing;
+    if taken != storage::room::Taken::Placed || standing != Some((writer, 0, 0)) {
+        return Err(format!(
+            "the body that arrived after its header was {taken:?}, standing {standing:?}"
+        ));
+    }
+    Ok("the header held alone placed nothing; its body placed on arrival".to_owned())
+}
+
+fn summed() -> Result<String, String> {
+    let count = sequence::fold::Row {
+        writer: sequence::Writer([1; sequence::WRITER]),
+        counter: 1,
+        stamp: 0,
+        frontier: sequence::fold::Frontier::default(),
+        ops: vec![
+            sequence::fold::Op {
+                path: Vec::new(),
+                form: sequence::fold::Form::Count { diff: 3 },
+            },
+            sequence::fold::Op {
+                path: Vec::new(),
+                form: sequence::fold::Form::Count { diff: -1 },
+            },
+        ],
+    };
+    let push = Push {
+        mutation_id: "m".to_owned(),
+        logical_fingerprint: String::new(),
+        commit_seq: 1,
+        runtime: Runtime {
+            schema_hash: String::new(),
+            module_graph_hash: String::new(),
+            contract_id: String::new(),
+        },
+        runtime_at: 0,
+        function_name: "f".to_owned(),
+        args: Value::Null,
+        id_paths: Vec::new(),
+        mutation_time: 0.0,
+        local_schedules: Vec::new(),
+        inserts: Vec::new(),
+        counter: 1,
+        clock: 0,
+        minted: 0,
+        fields: vec![FieldRow {
+            table: "notes".to_owned(),
+            row_id: "n1".to_owned(),
+            field: "likes".to_owned(),
+            row: count.encode(),
+            digest: String::new(),
+            argument: None,
+            expected: None,
+        }],
+        held: Vec::new(),
+        uploads: 0,
+        files: Vec::new(),
+        after_images: Vec::new(),
+        unset: Vec::new(),
+        revision_checkpoints: Vec::new(),
+    };
+    let mut cells = Cells::default();
+    let writes = cells.project(&push, &|table, _, _| table == "notes");
+    let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();
+    if effects != [Effect::Sum(2)] {
+        return Err(format!(
+            "a count's +3 and -1 framed as {effects:?}, not one sum of 2"
+        ));
+    }
+    Ok("a count's +3 and -1 framed as one sum of 2".to_owned())
+}
+
+fn claimed() -> Result<String, String> {
+    let members = members(2);
+    let mut ours = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
+    let mut theirs = Stream::new(NAME, ROOM, key(2), author(2), &[2; 32], &members);
+    ours.linked(1, &key(2));
+    theirs.linked(2, &key(1));
+    let title = |row: &str| Named {
+        table: "notes".to_owned(),
+        row: row.to_owned(),
+        field: "title".to_owned(),
+        own: false,
+        effect: Effect::Reset,
+    };
+    let signer = seal::Seed::take(vec![2; 32]).ok_or("no seed")?;
+    let principal = Principal {
+        writer: [2; 17],
+        counter: 7,
+    };
+    theirs.frame(
+        &[title("n1")],
+        principal,
+        &mut |digest| signer.roomed(digest),
+        &All,
+    );
+    let sent: Vec<Out> = theirs.effects().collect();
+    for out in sent {
+        if let Out::Send { message, .. } = out
+            && matches!(*message, Message::Frame { .. })
+        {
+            let bytes = theirs.encode(&message);
+            ours.bytes(1, &bytes, &All);
+        }
+    }
+    let claims = ours.claims(&[title("n1"), title("n2")]);
+    let cells: Vec<(String, String, String)> = claims
+        .iter()
+        .flat_map(|claim| claim.cells.iter().cloned())
+        .collect();
+    let named = claims.first().map(|claim| claim.principal);
+    if claims.len() != 1
+        || named != Some(principal)
+        || cells != [("notes".to_owned(), "n1".to_owned(), "title".to_owned())]
+    {
+        return Err(format!(
+            "{} claim(s), principal {named:?}, cells {cells:?}; one of (writer 2, counter 7) over notes/n1.title expected",
+            claims.len()
+        ));
+    }
+    Ok("one claim of the foreign record by its principal, over the one cell it held".to_owned())
+}
+
 pub(super) fn run() -> bool {
     let mut green = true;
     for (name, outcome) in [
@@ -619,6 +779,9 @@ pub(super) fn run() -> bool {
         ("relayed", relayed()),
         ("reseated", reseated()),
         ("logged", logged()),
+        ("headed", headed()),
+        ("summed", summed()),
+        ("claimed", claimed()),
     ] {
         match outcome {
             Ok(said) => println!("rooms session {name}: green, {said}"),

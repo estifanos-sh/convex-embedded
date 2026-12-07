@@ -60,6 +60,9 @@ pub enum Taken {
     Split,
     /// A proof against its author's chain: the chain is cut from the proof's turn on.
     Convicted,
+    /// Held as its signed header alone: checked as any header and kept for its body, it places
+    /// nothing, and nothing waits on it (docs/spec/sync/peers.yaml, Projected).
+    Headed,
 }
 
 /// The work every room's paths did, which the bench reads: frames taken, lookups of the
@@ -98,6 +101,7 @@ struct Held {
     header: Header,
     signature: [u8; 64],
     writes: Vec<Write>,
+    bodied: bool,
     depth: u64,
 }
 
@@ -176,13 +180,28 @@ impl Tops {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: one room frame a queued push carries to the deployment: its
-/// room's keyring root, its header's bytes and the device key's signature of its digest.
+/// docs/spec/sync/peers.yaml, Ranked, Superseded: one room frame a queued push carries to the
+/// deployment (`y`): its room's id, the audience row's, which its signature covers, its header's
+/// bytes and the device key's signature of its digest; and the claims its record makes in that
+/// room (`z`), kept with it until the push settles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {
-    pub root: [u8; 32],
+    pub room: String,
     pub header: Vec<u8>,
     pub signature: [u8; 64],
+    pub claims: Vec<Claimed>,
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: a foreign record a push claims: the writer and counter
+/// its signed header states, that header's bytes and signature, and the cells it overwrote in
+/// plain, each `(table, row, field)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub writer: [u8; 17],
+    pub counter: u64,
+    pub header: Vec<u8>,
+    pub signature: [u8; 64],
+    pub cells: Vec<(String, String, String)>,
 }
 
 /// What signs this end's own header: its digest, and the device key's signature of it.
@@ -243,6 +262,21 @@ impl Room {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Superseded: the records whose writes stand placed and undecided
+    /// at `cell`, each once.
+    #[must_use]
+    pub fn placed(&self, cell: u32) -> Vec<(Author, u32)> {
+        let mut placed: Vec<(Author, u32)> = self
+            .cells
+            .get(&cell)
+            .into_iter()
+            .flat_map(|held| held.authored.keys())
+            .map(|(author, turn, _)| (*author, *turn))
+            .collect();
+        placed.dedup();
+        placed
+    }
+
     /// The newest root's audience log length this end verified.
     #[must_use]
     pub fn length(&self) -> u32 {
@@ -272,13 +306,14 @@ impl Room {
     }
 
     /// This end's own write, built in the commit of its write: its author's next turn, anchored
-    /// at the log it holds, naming its previous frame and the deepest of its era it knows
-    /// (docs/spec/sync/peers.yaml, Ranked). `sign` gives the header's digest and the device key's
-    /// signature of it.
+    /// at the log it holds, naming its previous frame and the deepest of its era it knows, and its
+    /// principal record `(writer, counter)` (docs/spec/sync/peers.yaml, Ranked). `sign` gives the
+    /// header's digest and the device key's signature of it.
     pub fn write(
         &mut self,
         writes: Vec<Write>,
         body: [u8; 32],
+        principal: ([u8; 17], u64),
         deletes: Vec<[u8; 32]>,
         sign: &mut Sign<'_>,
     ) -> Frame {
@@ -292,6 +327,8 @@ impl Room {
             log,
             era,
             body,
+            writer: principal.0,
+            counter: principal.1,
             deletes,
             references,
             digest: [0; 32],
@@ -323,16 +360,45 @@ impl Room {
     /// A frame this end wrote or another end sent or relayed (docs/spec/sync/peers.yaml, Checked):
     /// checked against every header it holds, then placed, held to wait for its anchor, or refused.
     pub fn take(&mut self, frame: &Frame) -> Taken {
+        self.admit(frame, true)
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: a frame whose body crossed outside this end's lease,
+    /// its signed header alone: checked and held as any header, kept for the body a later take
+    /// brings, placing nothing until then.
+    pub fn take_header(&mut self, header: &Header, signature: [u8; 64]) -> Taken {
+        self.admit(
+            &Frame {
+                header: header.clone(),
+                signature,
+                writes: Vec::new(),
+            },
+            false,
+        )
+    }
+
+    /// Whether this end holds `author`'s frame at `turn` with its body.
+    #[must_use]
+    pub fn bodied(&self, author: Author, turn: u32) -> bool {
+        self.frames
+            .get(&(author, turn))
+            .is_some_and(|held| held.bodied)
+    }
+
+    fn admit(&mut self, frame: &Frame, bodied: bool) -> Taken {
         let header = &frame.header;
         let key = (header.author, header.turn);
         count(TAKEN, 1);
         count(LOOKED, 1 + header.references.len());
         if let Some(held) = self.frames.get(&key) {
-            if held.header.digest == header.digest {
+            if held.header.digest != header.digest {
+                self.convict(header.author, header.turn);
+                return Taken::Convicted;
+            }
+            if held.bodied || !bodied {
                 return Taken::Held;
             }
-            self.convict(header.author, header.turn);
-            return Taken::Convicted;
+            return self.body(key, &frame.writes);
         }
         if header.author == self.me && header.turn >= self.turn {
             // A frame of this end's own the store kept, taken again as the store reopens: its
@@ -347,7 +413,7 @@ impl Room {
                 return Taken::Split;
             }
             if era != header.era {
-                self.hold(frame);
+                self.hold(frame, bodied);
                 self.convict(header.author, header.turn);
                 return Taken::Convicted;
             }
@@ -376,7 +442,7 @@ impl Room {
                 })
             })
             .collect();
-        self.hold(frame);
+        self.hold(frame, bodied);
         for (author, turn) in refuted {
             self.convict(author, turn);
         }
@@ -391,16 +457,46 @@ impl Room {
                 header.author,
                 header.turn,
             ));
-            return Taken::Waits;
+            return if bodied { Taken::Waits } else { Taken::Headed };
         }
         if self.cut(header.author, header.turn) {
             return Taken::Convicted;
+        }
+        if !bodied {
+            return Taken::Headed;
         }
         self.place(key);
         Taken::Placed
     }
 
-    fn hold(&mut self, frame: &Frame) {
+    /// The body of a frame held as its header alone arrived: placed now, or as its anchor lands.
+    fn body(&mut self, key: (Author, u32), writes: &[Write]) -> Taken {
+        let cut = self.cut(key.0, key.1);
+        let waits = self.frames.get(&key).is_some_and(|held| {
+            self.waiting.contains(&(
+                held.header.era.successions,
+                held.header.anchor,
+                key.0,
+                key.1,
+            ))
+        });
+        if let Some(held) = self.frames.get_mut(&key) {
+            held.bodied = true;
+            if !cut {
+                held.writes = writes.to_vec();
+            }
+        }
+        if cut {
+            return Taken::Convicted;
+        }
+        if waits {
+            return Taken::Waits;
+        }
+        self.place(key);
+        Taken::Placed
+    }
+
+    fn hold(&mut self, frame: &Frame, bodied: bool) {
         let header = &frame.header;
         let key = (header.author, header.turn);
         for reference in &header.references {
@@ -419,6 +515,7 @@ impl Room {
                 header: header.clone(),
                 signature: frame.signature,
                 writes,
+                bodied,
                 depth: header.depth(),
             },
         );
@@ -440,7 +537,7 @@ impl Room {
     /// Places a checked frame's undecided writes; it is now one a later write of this end may
     /// name as `top`.
     fn place(&mut self, key: (Author, u32)) {
-        let Some(held) = self.frames.get(&key) else {
+        let Some(held) = self.frames.get(&key).filter(|held| held.bodied) else {
             return;
         };
         self.tops

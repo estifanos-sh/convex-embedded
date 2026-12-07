@@ -414,12 +414,19 @@ impl Core {
         match self.store.remote().envelope().push(mutation) {
             Ok(Some(push)) => {
                 let (store, sealer) = (&self.store, &self.outbox.sealer);
-                let framed =
-                    self.peers
-                        .rooms
-                        .committed(store, &push, &|audience, table, row, value| {
-                            sealer.ours(store, audience, table, row, value)
-                        });
+                let replica = match store.replica().writer_of(push.commit_seq) {
+                    Ok(replica) => replica,
+                    Err(error) => {
+                        self.failure.get_or_insert_with(|| error.into());
+                        return;
+                    }
+                };
+                let framed = self.peers.rooms.committed(
+                    store,
+                    &push,
+                    replica,
+                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
+                );
                 if let Err(error) = framed {
                     self.failure.get_or_insert_with(|| error.into());
                 }
