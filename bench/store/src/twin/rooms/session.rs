@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use remote::link::room::{
-    Author, Cells, Device, Lease, Member, Message, Named, Out, Principal, Stream,
+    Author, Cells, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
 };
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
@@ -607,7 +607,7 @@ fn projected() -> Result<String, String> {
                 && matches!(value, Some(Value::Object(object))
                     if object.get("space") == Some(&Value::String("s1".to_owned()))))
     };
-    let mut cells = Cells::default();
+    let cells = Cells::default();
     let writes = cells.project(&push, &ours);
     let expected = 4;
     if writes.len() != expected {
@@ -705,7 +705,7 @@ fn summed() -> Result<String, String> {
         unset: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
-    let mut cells = Cells::default();
+    let cells = Cells::default();
     let writes = cells.project(&push, &|table, _, _| table == "notes");
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();
     if effects != [Effect::Sum(2)] {
@@ -728,6 +728,8 @@ fn claimed() -> Result<String, String> {
         field: "title".to_owned(),
         own: false,
         effect: Effect::Reset,
+        epoch: None,
+        motion: Motion::Stay,
     };
     let signer = seal::Seed::take(vec![2; 32]).ok_or("no seed")?;
     let principal = Principal {

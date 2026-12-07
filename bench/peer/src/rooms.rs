@@ -39,7 +39,9 @@ use std::process::ExitCode;
 use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
-use remote::link::room::{Author, Device, Lease, Member, Message, Named, Out, Principal, Stream};
+use remote::link::room::{
+    Author, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
+};
 use storage::room::Effect;
 use storage::{EmbeddedStore, StorageError};
 
@@ -104,6 +106,8 @@ fn named(row: &str, field: &str) -> Named {
         field: field.to_owned(),
         own: false,
         effect: Effect::Reset,
+        epoch: None,
+        motion: Motion::Stay,
     }
 }
 

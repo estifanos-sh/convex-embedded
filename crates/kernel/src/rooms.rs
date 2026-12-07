@@ -23,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
 use remote::Home;
 use remote::link::lease::Leased;
-use remote::link::room::{Author, Era, Lease, Member, Named, Out, Principal, Stream, Unit, units};
+use remote::link::room::{
+    Author, Era, Lease, Member, Named, Out, Principal, Stream, Unit, frames, units,
+};
 use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
@@ -502,16 +504,24 @@ impl Rooms {
         };
         let mut pushed = Vec::new();
         let principal = Principal::replica(&replica, push.counter);
-        for (audience, room) in &mut self.held {
-            let named = room
-                .stream
-                .project(push, &|table, row, value| ours(audience, table, row, value));
-            if named.is_empty() {
-                continue;
-            }
-            let claims = room
-                .stream
-                .claims(&named)
+        let audiences: Vec<Audience> = self.held.keys().cloned().collect();
+        let mut streams: Vec<&mut Stream> = self
+            .held
+            .values_mut()
+            .map(|room| &mut room.stream)
+            .collect();
+        let leases = &self.leases;
+        let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
+            audiences
+                .get(at)
+                .is_some_and(|audience| ours(audience, table, row, value))
+        };
+        frames(&mut streams, push, &ours, &mut |at, stream, named| {
+            let Some(audience) = audiences.get(at) else {
+                return [0; 32];
+            };
+            let claims = stream
+                .claims(named)
                 .into_iter()
                 .map(|claim| storage::room::Claimed {
                     writer: claim.principal.writer,
@@ -522,11 +532,9 @@ impl Rooms {
                 })
                 .collect();
             let lease = Covered {
-                leases: self.leases.get(audience),
+                leases: leases.get(audience),
             };
-            let frame =
-                room.stream
-                    .frame(&named, principal, &mut |digest| seed.roomed(digest), &lease);
+            let frame = stream.frame(named, principal, &mut |digest| seed.roomed(digest), &lease);
             let mut header = Writer::new();
             frame.header.encode(&mut header);
             pushed.push(storage::room::Pushed {
@@ -535,7 +543,8 @@ impl Rooms {
                 signature: frame.signature,
                 claims,
             });
-        }
+            frame.header.digest
+        });
         if pushed.is_empty() {
             return Ok(());
         }
@@ -646,6 +655,7 @@ impl Rooms {
                 room.stream.dial();
             }
         }
+        self.withdraw();
         let mut asked = false;
         for (audience, room) in &mut self.held {
             room.stream.persist(store)?;
@@ -690,6 +700,28 @@ impl Rooms {
             self.dial(store, relay, principal, outbox)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: each own departure a room found lost withdraws this
+    /// device's arrival naming it, in whichever room holds that arrival.
+    fn withdraw(&mut self) {
+        let Some(seed) = &self.seed else {
+            return;
+        };
+        let lost: Vec<[u8; 32]> = self
+            .held
+            .values_mut()
+            .flat_map(|room| room.stream.lost())
+            .collect();
+        for departure in lost {
+            for (audience, room) in &mut self.held {
+                let lease = Covered {
+                    leases: self.leases.get(audience),
+                };
+                room.stream
+                    .withdraw(&departure, &mut |digest| seed.roomed(digest), &lease);
+            }
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Homes, Dialed: each key the streams asked dialed that no link

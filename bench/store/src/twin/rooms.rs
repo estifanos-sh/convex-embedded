@@ -47,6 +47,7 @@
 
 mod ends;
 mod hostile;
+mod moves;
 mod probes;
 mod session;
 
@@ -1856,7 +1857,7 @@ fn growth(writes: usize) -> bool {
 
 /// `twin rooms [from] [count] [design]`, `twin rooms probes [design] [probe]`,
 /// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`,
-/// `twin rooms session`.
+/// `twin rooms session`, `twin rooms moves`.
 pub(super) fn command(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
     let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
@@ -1868,6 +1869,9 @@ pub(super) fn command(args: &[String]) -> bool {
     }
     if text(0) == Some("session") {
         return session::run();
+    }
+    if text(0) == Some("moves") {
+        return moves::run(true);
     }
     if text(0) == Some("growth") {
         return growth(usize::try_from(number(1, 100)).unwrap_or(100));
@@ -1886,5 +1890,6 @@ pub(super) fn command(args: &[String]) -> bool {
 pub(super) fn seeded(from: u32, count: u32) -> bool {
     let hostile = hostile::run();
     let session = session::run();
-    rooms(from, count, &[Design::Product], false) && hostile && session
+    let moves = moves::run(false);
+    rooms(from, count, &[Design::Product], false) && hostile && session && moves
 }

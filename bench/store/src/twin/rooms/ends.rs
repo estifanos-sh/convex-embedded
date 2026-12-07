@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::link::room::{Lease, Named, Principal, Stream};
+use remote::link::room::{Lease, Motion, Named, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
 use value::{Hex, Writer};
@@ -625,6 +625,8 @@ impl Product {
                 field: NAMES.get(cell).copied().unwrap_or("?").to_owned(),
                 own: false,
                 effect: Effect::Reset,
+                epoch: None,
+                motion: Motion::Stay,
             })
             .collect();
         room.number(&named);

@@ -1658,16 +1658,27 @@ Departed:
     it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends then
     hold the row as withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get`
     loads online and is refused `EMBEDDED_PENDING` offline; the old room learns only that the row
-    left, and a rejection of the move restores it (Released). While a row has an undecided move its
-    room writes state their epoch, about 48 B, and an end folds only the current epoch's writes over
-    the arrival's base, ranked in its one room: a departed epoch's writes are relayed and pushed,
-    never rendered (`lean/Embedded/RoomOrder.lean`, `departed_unrendered`), ends holding one base
-    and one set of the epoch's writes render one value (`epoch_agree`), and the mover's later edits
-    name its arrival, so they stand above the state it carried at every end (`moved_own_wins`); a
-    move back opens a fresh epoch, and no rank crosses rooms. Concurrent moves of one row rank as
-    departures in A, so every A end picks one; the losing mover, on placing the winner, signs a
-    verdict withdrawing its arrival, and an end holding two live arrivals of one row renders it in
-    neither until a withdrawal or the answer, as a rejection takes an advisory write back. An
+    left, and a rejection of the move restores it (Released). The record's commit frames each room
+    it moves a row out of first, the departure in that room's one frame beside the rest of the
+    record's writes there, so the arrival elsewhere names that frame's digest; a row moves out of a
+    room only where the store met it there, and arrives only where the store holds it in no epoch.
+    A write to a row that arrived in its room states the epoch its author holds the row in, 44 B
+    (author 8, turn 4, digest 32), decided or not, for an unstated write after the move is decided
+    and one from before it would be one write to every end; the arrival's own writes state none and
+    are in the epoch they open. An end keeps each epoch's cells apart, `(cell, epoch)` as
+    `lean/Embedded/RoomOrder.lean`'s `cellIn` spells them, and renders the row's current epoch
+    alone over the arrival's base, ranked in its one room: a departed epoch's writes are relayed
+    and pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the
+    epoch's writes render one value (`epoch_agree`), and the mover's later edits name its arrival,
+    so they stand above the state it carried at every end (`moved_own_wins`); a move back opens a
+    fresh epoch, and no rank crosses rooms. A row's current epoch is its one standing arrival no
+    standing departure of that epoch left and its unit's marks leave undecided, else its greatest
+    such decided one; a row every arrival of which departed, or that never arrived and departed,
+    is withheld. Concurrent moves of one row rank as departures in A, so every A end picks one;
+    the losing mover, on placing the winner, signs a verdict withdrawing its arrival, a frame of its
+    own in the arrival's room naming it, which an end honours only from the arrival's author; and
+    an end holding two live arrivals of one row renders it in neither until a withdrawal or the
+    answer, as a rejection takes an advisory write back. An
     arrival renders only from a verified device of a member of B; a move by someone outside B is a
     send the deployment delivers, and its device's run refuses one of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, for it holds no generation of B to seal again
@@ -1678,7 +1689,8 @@ Departed:
     `data.reason` `moved` (mutations/admission.yaml, Superseded), kept as a `rejected` revision, so
     no envelope of A stays on a row of B (fields/sealed.yaml, Audience); co-members' later edits
     reach B through the deployment. A departure costs about 100 B, an arrival the row's size once,
-    and an epoch's tag only writes to a row with an undecided move.
+    a withdrawal one frame a lost concurrent move, and an epoch's tag only writes to a row that
+    arrived in the room.
   from:
     [
       Projected,

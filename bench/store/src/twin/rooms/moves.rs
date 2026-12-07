@@ -1,0 +1,530 @@
+//! Rows moving between rooms over the device's own room streams (docs/spec/sync/peers.yaml,
+//! Departed, Projected, Ranked): each end a device of its own account holding one
+//! `remote::link::room::Stream` a room it is a member of, frames crossing between ends as the wire
+//! carries them, verified under the senders' device keys, in an order each seed chooses.
+//! `twin rooms moves [seed]`. Seeds:
+//!
+//! - **committed**: a record whose after-image names the row's new room departs the old room the
+//!   store's own commit met the row in, and arrives in the new one naming that departure, the
+//!   row's other fields its whole state; a record leaving the row where it was frames no move;
+//! - **departed**: a move frames into the old room the row's id alone, a write naming no field;
+//!   an end of the old room that takes it withholds the row, and the move's rejection restores it;
+//! - **edited** (move then edit): the mover's later edit names its arrival, so it stands above
+//!   the state the arrival carried at every end of the new room, whichever order each took them in;
+//! - **epoch** (`epoch_agree`, `departed_unrendered`): two ends of the new room holding one arrival
+//!   and one set of the epoch's writes render one value in any arrival order, and a write stated in
+//!   a departed epoch, however deep, renders at neither;
+//! - **concurrent**: two members move one row at once; an end holding both arrivals renders the row
+//!   in neither, every end of the old room picks one departure, the loser withdraws its arrival,
+//!   and the end renders the winner's;
+//! - **sealed**: a move of a row with a sealed field re-seals it to the new room's newest
+//!   generation, and the deployment swaps the envelope in after the handler's replay, a swap naming
+//!   an envelope the row no longer holds refused `moved`.
+
+use std::collections::BTreeMap;
+
+use remote::link::room::{
+    Author, Device, Lease, Member, Message, Motion, Named, Presence, Principal, Stream, frames,
+};
+use storage::push::{Image, Push, Runtime};
+use storage::room::{Effect, Frame};
+use value::{Object, Value};
+
+const TABLE: &str = "notes";
+const ROW: &str = "n1";
+
+struct All;
+
+impl Lease for All {
+    fn covers(&self, _: u32, _: &[Named]) -> bool {
+        true
+    }
+}
+
+fn seed(account: u8) -> Option<seal::Seed> {
+    seal::Seed::take(vec![account; 32])
+}
+
+fn key(account: u8) -> [u8; 32] {
+    seed(account).map_or([account; 32], |seed| seed.key())
+}
+
+const fn author(account: u8) -> Author {
+    Author {
+        account: account as u32,
+        device: 1,
+    }
+}
+
+fn write(field: &str) -> Named {
+    Named {
+        table: TABLE.to_owned(),
+        row: ROW.to_owned(),
+        field: field.to_owned(),
+        own: false,
+        effect: Effect::Reset,
+        epoch: None,
+        motion: Motion::Stay,
+    }
+}
+
+/// The ends, each one account's device, and the rooms each holds a stream of; a link between two
+/// ends of one room numbered `1 + far account` at each end.
+struct World {
+    ends: BTreeMap<u8, BTreeMap<&'static str, Stream>>,
+}
+
+impl World {
+    /// `rooms`, each its name and its member accounts.
+    fn new(rooms: &[(&'static str, &[u8])]) -> Self {
+        let mut ends: BTreeMap<u8, BTreeMap<&'static str, Stream>> = BTreeMap::new();
+        for (name, accounts) in rooms {
+            let members: Vec<Member> = accounts
+                .iter()
+                .map(|account| Member {
+                    root: [100 + account; 32],
+                    admitted: [200 + account; 32],
+                    devices: vec![Device {
+                        key: key(*account),
+                        author: author(*account),
+                    }],
+                })
+                .collect();
+            for account in *accounts {
+                let mut stream = Stream::new(
+                    name,
+                    [7; 32],
+                    key(*account),
+                    author(*account),
+                    &[*account; 32],
+                    &members,
+                );
+                for far in *accounts {
+                    if far != account {
+                        stream.linked(1 + u32::from(*far), &key(*far));
+                    }
+                }
+                stream.effects().for_each(drop);
+                ends.entry(*account).or_default().insert(name, stream);
+            }
+        }
+        Self { ends }
+    }
+
+    fn stream(&mut self, account: u8, room: &str) -> Result<&mut Stream, String> {
+        self.ends
+            .get_mut(&account)
+            .and_then(|rooms| rooms.get_mut(room))
+            .ok_or_else(|| format!("account {account} holds no stream of {room}"))
+    }
+
+    fn held(&self, account: u8, room: &str) -> Result<&Stream, String> {
+        self.ends
+            .get(&account)
+            .and_then(|rooms| rooms.get(room))
+            .ok_or_else(|| format!("account {account} holds no stream of {room}"))
+    }
+
+    /// `account`'s own frame of `named` in `room`, signed by its device key.
+    fn frame(&mut self, account: u8, room: &str, named: &[Named]) -> Result<Frame, String> {
+        let signer = seed(account).ok_or("no seed")?;
+        let stream = self.stream(account, room)?;
+        let frame = stream.frame(
+            named,
+            Principal::default(),
+            &mut |digest| signer.roomed(digest),
+            &All,
+        );
+        stream.effects().for_each(drop);
+        Ok(frame)
+    }
+
+    /// `account` moves the row from `from` to `to`: a departure into `from`, then an arrival into
+    /// `to` naming it, carrying `fields`; answers the departure and the arrival.
+    fn moved(
+        &mut self,
+        account: u8,
+        from: &str,
+        to: &str,
+        fields: &[&str],
+    ) -> Result<(Frame, Frame), String> {
+        let departure = self
+            .held(account, from)?
+            .departure(TABLE, ROW)
+            .ok_or_else(|| format!("account {account} holds the row in no epoch of {from}"))?;
+        let departed = self.frame(account, from, &[departure])?;
+        let mut named: Vec<Named> = fields.iter().map(|field| write(field)).collect();
+        Stream::arrival(TABLE, ROW, departed.header.digest, &mut named);
+        let arrived = self.frame(account, to, &named)?;
+        Ok((departed, arrived))
+    }
+
+    /// `frame`, as `from`'s stream of `room` holds it, carried to `to` over the wire.
+    fn carry(&mut self, from: u8, to: u8, room: &str, frame: &Frame) -> Result<(), String> {
+        let message = Message::Frame {
+            header: frame.header.clone(),
+            signature: frame.signature,
+            writes: Some(frame.writes.clone()),
+        };
+        let bytes = self.stream(from, room)?.encode(&message);
+        let stream = self.stream(to, room)?;
+        stream.bytes(1 + u32::from(from), &bytes, &All);
+        stream.effects().for_each(drop);
+        Ok(())
+    }
+
+    /// `frame`'s bytes on the wire as `account`'s stream of `room` sends it, its body whole.
+    fn bytes(&mut self, account: u8, room: &str, frame: &Frame) -> Result<usize, String> {
+        let message = Message::Frame {
+            header: frame.header.clone(),
+            signature: frame.signature,
+            writes: Some(frame.writes.clone()),
+        };
+        Ok(self.stream(account, room)?.encode(&message).len())
+    }
+
+    /// The standing reset of the row's `field` at `account`'s end of `room`, as `(account, turn)`.
+    fn standing(&self, account: u8, room: &str, field: &str) -> Result<Option<(u32, u32)>, String> {
+        Ok(self
+            .held(account, room)?
+            .render(TABLE, ROW, field)
+            .and_then(|rendered| rendered.standing)
+            .map(|(author, turn, _)| (author.account, turn)))
+    }
+
+    fn presence(&self, account: u8, room: &str) -> Result<Presence, String> {
+        Ok(self.held(account, room)?.presence(TABLE, ROW))
+    }
+}
+
+/// A record committing the row with its audience field `space` naming `room`.
+fn push(counter: u64, room: &str) -> Push {
+    let mut object = Object::with_capacity(2);
+    object.insert("space", Value::String(room.to_owned()));
+    object.insert("title", Value::String(format!("t{counter}")));
+    Push {
+        mutation_id: format!("m{counter}"),
+        logical_fingerprint: String::new(),
+        commit_seq: i64::try_from(counter).unwrap_or(0),
+        runtime: Runtime {
+            schema_hash: String::new(),
+            module_graph_hash: String::new(),
+            contract_id: String::new(),
+        },
+        runtime_at: 0,
+        function_name: "f".to_owned(),
+        args: Value::Null,
+        id_paths: Vec::new(),
+        mutation_time: 0.0,
+        local_schedules: Vec::new(),
+        inserts: Vec::new(),
+        counter,
+        clock: 0,
+        minted: 0,
+        fields: Vec::new(),
+        held: Vec::new(),
+        uploads: 0,
+        files: Vec::new(),
+        after_images: vec![Image::Value {
+            table: TABLE.to_owned(),
+            row_id: ROW.to_owned(),
+            value: Value::Object(object),
+            collaborative: Vec::new(),
+            creation_time: 0.0,
+        }],
+        unset: Vec::new(),
+        revision_checkpoints: Vec::new(),
+    }
+}
+
+/// What the commit of `push` frames at `account`'s end, through `remote::link::room::frames` as
+/// `kernel::Rooms::committed` calls it: each room's frame.
+fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Frame)>, String> {
+    let signer = seed(account).ok_or("no seed")?;
+    let held = world
+        .ends
+        .get_mut(&account)
+        .ok_or_else(|| format!("no account {account}"))?;
+    let names: Vec<&'static str> = held.keys().copied().collect();
+    let mut streams: Vec<&mut Stream> = held.values_mut().collect();
+    let ours = |at: usize, table: &str, _: &str, value: Option<&Value>| {
+        table == TABLE
+            && names.get(at).is_some_and(|room| {
+                matches!(value, Some(Value::Object(object))
+                    if object.get("space") == Some(&Value::String((*room).to_owned())))
+            })
+    };
+    let mut framed = Vec::new();
+    frames(&mut streams, push, &ours, &mut |at, stream, named| {
+        let frame = stream.frame(
+            named,
+            Principal::default(),
+            &mut |digest| signer.roomed(digest),
+            &All,
+        );
+        stream.effects().for_each(drop);
+        let digest = frame.header.digest;
+        framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
+        digest
+    });
+    Ok(framed)
+}
+
+fn committed() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 3])]);
+    let first = commit(&mut world, 1, &push(1, "sA"))?;
+    let stayed = commit(&mut world, 1, &push(2, "sA"))?;
+    let moved = commit(&mut world, 1, &push(3, "sB"))?;
+    let rooms = |frames: &[(String, Frame)]| -> Vec<(String, usize)> {
+        frames
+            .iter()
+            .map(|(room, frame)| (room.clone(), frame.writes.len()))
+            .collect()
+    };
+    let seen = (rooms(&first), rooms(&stayed), rooms(&moved));
+    let expected = (
+        vec![("sA".to_owned(), 2)],
+        vec![("sA".to_owned(), 2)],
+        vec![("sA".to_owned(), 1), ("sB".to_owned(), 3)],
+    );
+    if seen != expected {
+        return Err(format!(
+            "frames by room and writes: {seen:?}; {expected:?} expected (the move a departure of the row alone into sA, an arrival with its space and title into sB)"
+        ));
+    }
+    let arrival = moved
+        .iter()
+        .find(|(room, _)| room == "sB")
+        .map(|(_, frame)| frame.clone())
+        .ok_or("no arrival")?;
+    world.carry(1, 3, "sB", &arrival)?;
+    let here = world.presence(3, "sB")?;
+    let shown = world.standing(3, "sB", "title")?;
+    let left = world.presence(1, "sA")?;
+    if !matches!(here, Presence::Here(Some(_)))
+        || shown != Some((1, arrival.header.turn))
+        || left != Presence::Departed
+    {
+        return Err(format!(
+            "the new room's end holds the row {here:?} showing {shown:?}, the mover's old room {left:?}"
+        ));
+    }
+    let departure = moved
+        .iter()
+        .find(|(room, _)| room == "sA")
+        .map(|(_, frame)| frame.clone())
+        .ok_or("no departure")?;
+    let bytes = (
+        world.bytes(1, "sA", &stayed.first().ok_or("no stay")?.1)?,
+        world.bytes(1, "sA", &departure)?,
+        world.bytes(1, "sB", &arrival)?,
+    );
+    let wide = World::new(&[("sA", &[1]), ("sB", &(1..=40).collect::<Vec<u8>>())]);
+    let mut wide = wide;
+    commit(&mut wide, 1, &push(1, "sA"))?;
+    let far = commit(&mut wide, 1, &push(2, "sB"))?;
+    let widened: Vec<usize> = far
+        .iter()
+        .map(|(room, frame)| wide.bytes(1, room, frame))
+        .collect::<Result<_, String>>()?;
+    let tagged = commit(&mut world, 1, &push(4, "sB"))?;
+    let tag = world.bytes(1, "sB", &tagged.first().ok_or("no edit")?.1)?;
+    Ok(format!(
+        "the move's commit framed the departure (1 write) into sA and the arrival (3 writes) into sB; a commit leaving the row in sA framed no move; wire bytes: a plain edit of space and title {}, the departure {}, the arrival {}, the same move into a room of 40 accounts {widened:?}, an edit of space and title stating the epoch {tag}",
+        bytes.0, bytes.1, bytes.2
+    ))
+}
+
+fn departed() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1, 2]), ("sB", &[1])]);
+    let edit = world.frame(2, "sA", &[write("title")])?;
+    world.carry(2, 1, "sA", &edit)?;
+    let (departure, _) = world.moved(1, "sA", "sB", &["title", "body"])?;
+    let named = world.held(1, "sA")?.departure(TABLE, ROW);
+    if named.is_some() {
+        return Err("the mover still holds the row in the old room after its departure".to_owned());
+    }
+    let written = departure.writes.len();
+    world.carry(1, 2, "sA", &departure)?;
+    let withheld = world.presence(2, "sA")?;
+    let shown = world.standing(2, "sA", "title")?;
+    if written != 1 || withheld != Presence::Departed || shown.is_some() {
+        return Err(format!(
+            "the departure wrote {written} cell(s) (1 expected, the row's id alone); the old room's end holds the row {withheld:?} showing {shown:?} (Departed, none expected)"
+        ));
+    }
+    world
+        .stream(2, "sA")?
+        .order()
+        .reject(departure.header.author, departure.header.turn);
+    let restored = world.presence(2, "sA")?;
+    let shown = world.standing(2, "sA", "title")?;
+    if restored != (Presence::Here(None)) || shown != Some((2, 0)) {
+        return Err(format!(
+            "after the move's rejection the old room's end holds the row {restored:?} showing {shown:?} (Here, account 2's title expected)"
+        ));
+    }
+    Ok("the departure wrote the row's id alone; the old room withheld the row, and its rejection restored it".to_owned())
+}
+
+fn edited() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 3, 4])]);
+    let (_, arrival) = world.moved(1, "sA", "sB", &["title", "body"])?;
+    let edit = world.frame(1, "sB", &[write("title")])?;
+    world.carry(1, 3, "sB", &arrival)?;
+    world.carry(1, 3, "sB", &edit)?;
+    world.carry(1, 4, "sB", &edit)?;
+    world.carry(1, 4, "sB", &arrival)?;
+    let mover = author(1).account;
+    let edited = Some((mover, edit.header.turn));
+    let carried = Some((mover, arrival.header.turn));
+    let shown = [
+        world.standing(3, "sB", "title")?,
+        world.standing(4, "sB", "title")?,
+        world.standing(3, "sB", "body")?,
+        world.standing(4, "sB", "body")?,
+    ];
+    if shown != [edited, edited, carried, carried] {
+        return Err(format!(
+            "title and body at the two ends of the new room: {shown:?}; the mover's edit {edited:?} over the arrival's {carried:?} expected at both"
+        ));
+    }
+    Ok(
+        "the mover's later edit stood above its arrival's state at both ends, in either order"
+            .to_owned(),
+    )
+}
+
+fn epoch() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 3, 4])]);
+    let (_, first) = world.moved(1, "sA", "sB", &["title"])?;
+    world.carry(1, 3, "sB", &first)?;
+    let mut deep = Vec::new();
+    for _ in 0..5 {
+        deep.push(world.frame(3, "sB", &[write("body")])?);
+    }
+    let stale = world.frame(3, "sB", &[write("title")])?;
+    let (back, _) = world.moved(1, "sB", "sA", &["title"])?;
+    let (_, second) = world.moved(1, "sA", "sB", &["title"])?;
+    let mut orders: [Vec<(u8, &Frame)>; 2] = [Vec::new(), Vec::new()];
+    for frame in [&first, &back, &second] {
+        orders[0].push((1, frame));
+    }
+    for frame in &deep {
+        orders[0].push((3, frame));
+    }
+    orders[0].push((3, &stale));
+    orders[1] = orders[0].iter().rev().copied().collect();
+    for (end, order) in [4, 3].into_iter().zip(&orders) {
+        for (from, frame) in order {
+            if end != *from {
+                world.carry(*from, end, "sB", frame)?;
+            }
+        }
+    }
+    let shown = [
+        world.standing(3, "sB", "title")?,
+        world.standing(4, "sB", "title")?,
+    ];
+    let opened = Some((author(1).account, second.header.turn));
+    let depth = stale.header.depth();
+    if shown != [opened, opened] {
+        return Err(format!(
+            "the title at the two ends: {shown:?}; the second arrival's {opened:?} expected at both over the departed epoch's write at depth {depth}"
+        ));
+    }
+    Ok(format!(
+        "both ends rendered the second arrival's title in opposite orders; the departed epoch's write at depth {depth} rendered at neither"
+    ))
+}
+
+fn concurrent() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1, 2]), ("sB", &[1, 2, 3])]);
+    let (one, arrived_one) = world.moved(1, "sA", "sB", &["title"])?;
+    let (two, arrived_two) = world.moved(2, "sA", "sB", &["title"])?;
+    world.carry(1, 3, "sB", &arrived_one)?;
+    world.carry(2, 3, "sB", &arrived_two)?;
+    let held = world.presence(3, "sB")?;
+    let shown = world.standing(3, "sB", "title")?;
+    if held != Presence::HeldOut || shown.is_some() {
+        return Err(format!(
+            "an end holding two live arrivals holds the row {held:?} showing {shown:?} (HeldOut, none expected)"
+        ));
+    }
+    world.carry(1, 2, "sA", &one)?;
+    world.carry(2, 1, "sA", &two)?;
+    let lost: Vec<(u8, Vec<[u8; 32]>)> = [1, 2]
+        .into_iter()
+        .map(|account| Ok((account, world.stream(account, "sA")?.lost())))
+        .collect::<Result<_, String>>()?;
+    let losers: Vec<u8> = lost
+        .iter()
+        .filter(|(_, lost)| !lost.is_empty())
+        .map(|(account, _)| *account)
+        .collect();
+    let [loser] = losers[..] else {
+        return Err(format!("{losers:?} lost; exactly one mover expected"));
+    };
+    let winner: u8 = if loser == 1 { 2 } else { 1 };
+    let digest = lost
+        .iter()
+        .find(|(account, _)| *account == loser)
+        .and_then(|(_, lost)| lost.first().copied())
+        .ok_or("no lost departure")?;
+    let signer = seed(loser).ok_or("no seed")?;
+    let withdrawal = world
+        .stream(loser, "sB")?
+        .withdraw(&digest, &mut |digest| signer.roomed(digest), &All)
+        .ok_or("the loser holds no arrival naming its lost departure")?;
+    world.stream(loser, "sB")?.effects().for_each(drop);
+    world.carry(loser, 3, "sB", &withdrawal)?;
+    let won = if winner == 1 {
+        &arrived_one
+    } else {
+        &arrived_two
+    };
+    let here = world.presence(3, "sB")?;
+    let shown = world.standing(3, "sB", "title")?;
+    let expected = Some((u32::from(winner), won.header.turn));
+    if !matches!(here, Presence::Here(Some(_))) || shown != expected {
+        return Err(format!(
+            "after the loser's withdrawal the end holds the row {here:?} showing {shown:?} ({expected:?} expected)"
+        ));
+    }
+    Ok(format!(
+        "two live arrivals held the row out; account {loser} lost in the old room, withdrew, and account {winner}'s arrival rendered"
+    ))
+}
+
+/// Red by absence: no device path re-seals a moved row's sealed fields to the new room's newest
+/// generation, no push carries an envelope swap, and the replicated wrapper applies none, so the
+/// moved row keeps the old room's envelopes, which the new room's members cannot open.
+fn sealed() -> Result<String, String> {
+    Err("not built: a move of a sealed row frames its arrival with the old room's envelopes; no re-seal to the new room's newest generation, no swap in the push, no swap at the deployment".to_owned())
+}
+
+/// Every seed; `sealed` too where `all`, which `twin rooms moves` runs and the oracle's seeded run
+/// does not until the swap is built.
+pub(super) fn run(all: bool) -> bool {
+    let mut green = true;
+    let mut seeds = vec![
+        ("committed", committed()),
+        ("departed", departed()),
+        ("edited", edited()),
+        ("epoch", epoch()),
+        ("concurrent", concurrent()),
+    ];
+    if all {
+        seeds.push(("sealed", sealed()));
+    }
+    for (name, outcome) in seeds {
+        match outcome {
+            Ok(said) => println!("rooms moves {name}: green, {said}"),
+            Err(why) => {
+                println!("rooms moves {name}: RED {why}");
+                green = false;
+            }
+        }
+    }
+    green
+}

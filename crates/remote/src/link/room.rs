@@ -37,9 +37,49 @@ pub trait Lease {
     fn covers(&self, account: u32, writes: &[Named]) -> bool;
 }
 
+/// docs/spec/sync/peers.yaml, Departed: a row's epoch in a room, named by the arrival frame that
+/// opened it, `(room author, room turn, digest)`; a row that never arrived is in none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Epoch {
+    pub author: Author,
+    pub turn: u32,
+    pub digest: [u8; 32],
+}
+
+impl Epoch {
+    fn encode(&self, out: &mut Writer) {
+        author_encode(out, self.author);
+        out.u32(self.turn);
+        out.raw(&self.digest);
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            author: author_decode(input)?,
+            turn: input.u32()?,
+            digest: input.array()?,
+        })
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Departed: what a write of a row's own cell does to the row's room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Stay,
+    /// The row left this room: the departure, its id alone.
+    Depart,
+    /// The row arrived whole from the departure of this digest, opening the frame's epoch.
+    Arrive([u8; 32]),
+    /// The arrival of this digest withdrawn by its author, whose departure lost.
+    Withdraw([u8; 32]),
+}
+
 /// One write of a frame's body by its cell's name, as the wire carries it and every end names it
 /// alike: its table and row, the field (none for the row itself), whether the field is a
-/// collaborative field's own fold unit, and its effect.
+/// collaborative field's own fold unit, its effect, the row's epoch its author held it in (none
+/// for a row that never arrived, and for the arrival's own writes, which are in the epoch it
+/// opens), and its motion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub table: String,
@@ -47,6 +87,8 @@ pub struct Named {
     pub field: String,
     pub own: bool,
     pub effect: Effect,
+    pub epoch: Option<Epoch>,
+    pub motion: Motion,
 }
 
 impl Named {
@@ -62,6 +104,19 @@ impl Named {
                 out.i64(amount);
             }
         }
+        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
+        match self.motion {
+            Motion::Stay => out.byte(0),
+            Motion::Depart => out.byte(1),
+            Motion::Arrive(departure) => {
+                out.byte(2);
+                out.raw(&departure);
+            }
+            Motion::Withdraw(arrival) => {
+                out.byte(3);
+                out.raw(&arrival);
+            }
+        }
     }
 
     fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -71,12 +126,22 @@ impl Named {
             1 => Effect::Sum(input.i64()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
         };
+        let epoch = input.option(&mut Epoch::decode)?;
+        let motion = match input.byte()? {
+            0 => Motion::Stay,
+            1 => Motion::Depart,
+            2 => Motion::Arrive(input.array()?),
+            3 => Motion::Withdraw(input.array()?),
+            _ => return Err(input.refusal_at(input.at(), "a room write's motion")),
+        };
         Ok(Self {
             table,
             row,
             field,
             own,
             effect,
+            epoch,
+            motion,
         })
     }
 }
@@ -515,6 +580,109 @@ struct Far {
     buffer: Vec<u8>,
 }
 
+/// docs/spec/sync/peers.yaml, Departed: where a row stands in this room at this end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// The row renders here in its current epoch, none for a row that never arrived.
+    Here(Option<Epoch>),
+    /// A departure stands in the row's current epoch: the row is withheld here
+    /// (fields/disclosure.yaml, Withheld).
+    Departed,
+    /// Two live arrivals of the row, neither decided: it renders in neither until a withdrawal or
+    /// the deployment's answer.
+    HeldOut,
+}
+
+/// docs/spec/sync/peers.yaml, Departed: one row's moves this room's frames hold.
+#[derive(Default)]
+struct Moves {
+    /// Each arrival by its frame: the epoch it opened, the departure it names, and the plain fold
+    /// unit its marks decide it at.
+    arrivals: BTreeMap<(Author, u32), (Epoch, [u8; 32], u32)>,
+    /// Each departure by its frame: the epoch it left and its op index there.
+    departures: BTreeMap<(Author, u32), (Option<Epoch>, u32)>,
+    /// Each arrival digest withdrawn, by the authors that withdrew it.
+    withdrawn: BTreeMap<[u8; 32], BTreeSet<Author>>,
+}
+
+/// docs/spec/sync/peers.yaml, Departed: each row's moves, the motion each frame's write of a
+/// row's own cell made, the rows whose departures moved since [`Stream::lost`] last read them,
+/// this end's own departures it found lost, and its own arrivals by the departure each names.
+#[derive(Default)]
+struct Moved {
+    rows: BTreeMap<(String, String), Moves>,
+    motions: BTreeMap<(Author, u32, u32), Motion>,
+    contested: BTreeSet<(String, String)>,
+    lost: BTreeSet<[u8; 32]>,
+    own: BTreeMap<[u8; 32], (String, String, Epoch)>,
+}
+
+impl Moved {
+    /// A frame's named writes numbered in `cells`, each in the epoch it states, an arrival's own
+    /// writes of its row in the epoch the arrival opens; its motions noted. `me` is this end's
+    /// author, whose arrivals a lost departure withdraws.
+    fn admit(
+        &mut self,
+        cells: &mut Cells,
+        me: Author,
+        header: &Header,
+        named: &[Named],
+    ) -> Vec<Write> {
+        let key = (header.author, header.turn);
+        let opened = Epoch {
+            author: header.author,
+            turn: header.turn,
+            digest: header.digest,
+        };
+        let arrived: BTreeSet<(&str, &str)> = named
+            .iter()
+            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+            .map(|write| (write.table.as_str(), write.row.as_str()))
+            .collect();
+        let mut writes = Vec::with_capacity(named.len());
+        for (op, write) in named.iter().enumerate() {
+            let epoch = if arrived.contains(&(write.table.as_str(), write.row.as_str())) {
+                Some(opened)
+            } else {
+                write.epoch
+            };
+            let (unit, cell) = cells.cell(&write.table, &write.row, &write.field, write.own, epoch);
+            writes.push(Write {
+                unit,
+                cell,
+                effect: write.effect,
+            });
+            if write.motion == Motion::Stay {
+                continue;
+            }
+            self.motions.insert((key.0, key.1, cell), write.motion);
+            let row = (write.table.clone(), write.row.clone());
+            let held = self.rows.entry(row.clone()).or_default();
+            match write.motion {
+                Motion::Arrive(departure) => {
+                    held.arrivals.insert(key, (opened, departure, unit));
+                    if header.author == me {
+                        self.own.insert(departure, (row.0, row.1, opened));
+                    }
+                }
+                Motion::Depart => {
+                    held.departures
+                        .insert(key, (write.epoch, u32::try_from(op).unwrap_or(u32::MAX)));
+                    self.contested.insert(row);
+                }
+                Motion::Withdraw(arrival) => {
+                    held.withdrawn
+                        .entry(arrival)
+                        .or_default()
+                        .insert(header.author);
+                }
+                Motion::Stay => {}
+            }
+        }
+        writes
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
 pub struct Stream {
     room: Room,
@@ -554,6 +722,7 @@ pub struct Stream {
     carriers: BTreeMap<[u8; 32], BTreeSet<Author>>,
     out: Vec<Out>,
     pub counts: Counts,
+    moved: Moved,
 }
 
 fn packed(author: Author) -> u64 {
@@ -606,6 +775,7 @@ impl Stream {
             carriers: BTreeMap::new(),
             out: Vec::new(),
             counts: Counts::default(),
+            moved: Moved::default(),
         };
         stream.seat(me, members);
         stream
@@ -903,13 +1073,50 @@ impl Stream {
             deletes,
             sign,
         );
-        self.keep(&frame);
+        self.sent(&frame, lease);
+        frame
+    }
+
+    /// This end's own frame, written: kept, and crossed to every link.
+    fn sent(&mut self, frame: &Frame, lease: &dyn Lease) {
+        self.keep(frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
-            self.cross(link, &frame, lease);
+            self.cross(link, frame, lease);
         }
-        frame
+    }
+
+    /// `writes` of the frame `header` heads by their cells' names, as its author signed them: each
+    /// with the motion it made, and an arrival's writes of its row stating no epoch.
+    fn spoken(&self, header: &Header, writes: &[Write]) -> Vec<Named> {
+        let mut named: Vec<Named> = Vec::with_capacity(writes.len());
+        for write in writes {
+            let Some(mut name) = self.cells.name(write) else {
+                continue;
+            };
+            if let Some(motion) = self
+                .moved
+                .motions
+                .get(&(header.author, header.turn, write.cell))
+            {
+                name.motion = *motion;
+            }
+            named.push(name);
+        }
+        let arrived: BTreeSet<(String, String)> = named
+            .iter()
+            .filter(|name| matches!(name.motion, Motion::Arrive(_)))
+            .map(|name| (name.table.clone(), name.row.clone()))
+            .collect();
+        if !arrived.is_empty() {
+            for name in &mut named {
+                if arrived.contains(&(name.table.clone(), name.row.clone())) {
+                    name.epoch = None;
+                }
+            }
+        }
+        named
     }
 
     fn carry(&mut self, header: &Header) {
@@ -938,7 +1145,7 @@ impl Stream {
         if self.room.send(frame.header.author, frame.header.turn) {
             self.out.push(Out::Fence);
         }
-        let named = self.cells.named(&frame.writes);
+        let named = self.spoken(&frame.header, &frame.writes);
         let bodied = self.room.bodied(frame.header.author, frame.header.turn);
         let writes = if bodied && lease.covers(account, &named) {
             self.counts.bodies += 1;
@@ -1174,9 +1381,255 @@ impl Stream {
     /// never numbered it.
     #[must_use]
     pub fn render(&self, table: &str, row: &str, field: &str) -> Option<storage::room::Rendered> {
-        let key = (table.to_owned(), row.to_owned(), field.to_owned());
-        let (_, cell) = self.cells.numbers.get(&key)?;
-        Some(self.room.render(*cell))
+        let Presence::Here(epoch) = self.presence(table, row) else {
+            return None;
+        };
+        let cell = self.cells.number(table, row, field, epoch)?;
+        Some(self.room.render(cell))
+    }
+
+    fn rank(&self, author: Author, turn: u32, op: u32) -> Option<sequence::room::Rank> {
+        self.room
+            .header(author, turn)
+            .map(|(header, _)| header.rank(op))
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: where the row `(table, row)` stands in this room, and
+    /// the epoch this end's writes of it state. Its arrivals that stand, none withdrawn by its own
+    /// author, are its epochs; one a standing departure left is closed. Two open and undecided at
+    /// the row's unit hold it out; else the undecided one, or the greatest decided one, is its
+    /// epoch; a row every arrival of which departed, or that never arrived and departed, is
+    /// withheld.
+    fn stands(&self, table: &str, row: &str) -> (Presence, Option<Epoch>) {
+        let Some(moves) = self.moved.rows.get(&(table.to_owned(), row.to_owned())) else {
+            return (Presence::Here(None), None);
+        };
+        let departed = |epoch: Option<Epoch>| {
+            moves
+                .departures
+                .iter()
+                .any(|((author, turn), (left, _))| *left == epoch && self.room.live(*author, *turn))
+        };
+        let mut arrived = false;
+        let mut open: Vec<(bool, Option<sequence::room::Rank>, Epoch)> = Vec::new();
+        for ((author, turn), (epoch, _, unit)) in &moves.arrivals {
+            let withdrawn = moves
+                .withdrawn
+                .get(&epoch.digest)
+                .is_some_and(|by| by.contains(author));
+            if withdrawn || !self.room.live(*author, *turn) {
+                continue;
+            }
+            arrived = true;
+            if departed(Some(*epoch)) {
+                continue;
+            }
+            open.push((
+                self.room.decided(*unit, *author, *turn),
+                self.rank(*author, *turn, 0),
+                *epoch,
+            ));
+        }
+        let undecided: Vec<&(bool, Option<sequence::room::Rank>, Epoch)> =
+            open.iter().filter(|(decided, ..)| !decided).collect();
+        match undecided[..] {
+            [(_, _, epoch)] => (Presence::Here(Some(*epoch)), Some(*epoch)),
+            [_, _, ..] => {
+                let newest = undecided.iter().max_by_key(|(_, rank, _)| *rank);
+                (Presence::HeldOut, newest.map(|(_, _, epoch)| *epoch))
+            }
+            [] => match open.iter().max_by_key(|(_, rank, _)| *rank) {
+                Some((_, _, epoch)) => (Presence::Here(Some(*epoch)), Some(*epoch)),
+                None if arrived || departed(None) => (Presence::Departed, None),
+                None => (Presence::Here(None), None),
+            },
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: where the row `(table, row)` stands in this room.
+    #[must_use]
+    pub fn presence(&self, table: &str, row: &str) -> Presence {
+        self.stands(table, row).0
+    }
+
+    /// Whether this end met the row `(table, row)` in this room: a frame or a landing numbered a
+    /// cell of it, or a move named it.
+    #[must_use]
+    pub fn holds(&self, table: &str, row: &str) -> bool {
+        self.moved
+            .rows
+            .contains_key(&(table.to_owned(), row.to_owned()))
+            || self
+                .cells
+                .units
+                .range((table.to_owned(), row.to_owned(), None, None)..)
+                .next()
+                .is_some_and(|((held, at, _, _), _)| held == table && at == row)
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: the departure of the row `(table, row)` from this room,
+    /// its id alone, stating the epoch it leaves; none where the row is not here.
+    #[must_use]
+    pub fn departure(&self, table: &str, row: &str) -> Option<Named> {
+        let Presence::Here(epoch) = self.presence(table, row) else {
+            return None;
+        };
+        Some(Named {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            field: String::new(),
+            own: false,
+            effect: Effect::Reset,
+            epoch,
+            motion: Motion::Depart,
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected, Departed: the departures of the rows `push` moved out
+    /// of this room: each row this end met here and holds here whose image `ours` no longer
+    /// answers is this room's, its id alone.
+    #[must_use]
+    pub fn departures(
+        &self,
+        push: &Push,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        push.after_images
+            .iter()
+            .filter_map(|image| match image {
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } if !ours(table, row_id, Some(value)) && self.holds(table, row_id) => {
+                    self.departure(table, row_id)
+                }
+                Image::Value { .. } | Image::Deleted { .. } => None,
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: `named`, a record's projection into this room, made
+    /// the arrival of each row it writes that the record's departures, by row and digest, moved
+    /// out of another room and that this end does not hold here.
+    pub fn arrivals(
+        &self,
+        departed: &BTreeMap<(String, String), [u8; 32]>,
+        named: &mut Vec<Named>,
+    ) {
+        let arrived: Vec<(String, String, [u8; 32])> = departed
+            .iter()
+            .filter(|((table, row), _)| {
+                (!self.holds(table, row) || self.presence(table, row) == Presence::Departed)
+                    && named
+                        .iter()
+                        .any(|write| write.table == *table && write.row == *row)
+            })
+            .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
+            .collect();
+        for (table, row, departure) in arrived {
+            Self::arrival(&table, &row, departure, named);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: `named`, the row's whole state as its mover holds it,
+    /// made the arrival of `(table, row)` from the departure `departure`: led by the row's own
+    /// cell naming that departure, its writes of the row in the epoch the arrival opens.
+    pub fn arrival(table: &str, row: &str, departure: [u8; 32], named: &mut Vec<Named>) {
+        for write in named
+            .iter_mut()
+            .filter(|write| write.table == table && write.row == row)
+        {
+            write.epoch = None;
+        }
+        named.insert(
+            0,
+            Named {
+                table: table.to_owned(),
+                row: row.to_owned(),
+                field: String::new(),
+                own: false,
+                effect: Effect::Reset,
+                epoch: None,
+                motion: Motion::Arrive(departure),
+            },
+        );
+    }
+
+    /// `named` with each staying write stating the epoch this end holds its row in, an arrival's
+    /// writes of its row and every motion as given.
+    fn stated(&self, named: &[Named]) -> Vec<Named> {
+        let arrived: BTreeSet<(&str, &str)> = named
+            .iter()
+            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+            .map(|write| (write.table.as_str(), write.row.as_str()))
+            .collect();
+        named
+            .iter()
+            .map(|write| {
+                let mut stated = write.clone();
+                if write.motion == Motion::Stay
+                    && !arrived.contains(&(write.table.as_str(), write.row.as_str()))
+                {
+                    stated.epoch = self.stands(&write.table, &write.row).1;
+                }
+                stated
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: this end's own departures a standing departure of the
+    /// same epoch outranks, each once, whose arrivals elsewhere it withdraws; only rows whose
+    /// departures moved since the last read are judged.
+    pub fn lost(&mut self) -> Vec<[u8; 32]> {
+        let mut lost = Vec::new();
+        for row in std::mem::take(&mut self.moved.contested) {
+            let Some(moves) = self.moved.rows.get(&row) else {
+                continue;
+            };
+            for ((author, turn), (left, op)) in &moves.departures {
+                if *author != self.me || !self.room.live(*author, *turn) {
+                    continue;
+                }
+                let Some(rank) = self.rank(*author, *turn, *op) else {
+                    continue;
+                };
+                let beaten = moves.departures.iter().any(|((other, at), (epoch, by))| {
+                    epoch == left
+                        && self.room.live(*other, *at)
+                        && self.rank(*other, *at, *by).is_some_and(|held| held > rank)
+                });
+                let Some((header, _)) = self.room.header(*author, *turn) else {
+                    continue;
+                };
+                if beaten && self.moved.lost.insert(header.digest) {
+                    lost.push(header.digest);
+                }
+            }
+        }
+        lost
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: this end's verdict withdrawing its own arrival that
+    /// names the lost departure `departure`, framed and sent; none where it holds no such arrival.
+    pub fn withdraw(
+        &mut self,
+        departure: &[u8; 32],
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+        lease: &dyn Lease,
+    ) -> Option<Frame> {
+        let (table, row, epoch) = self.moved.own.get(departure).cloned()?;
+        let withdrawal = Named {
+            table,
+            row,
+            field: String::new(),
+            own: false,
+            effect: Effect::Reset,
+            epoch: Some(epoch),
+            motion: Motion::Withdraw(epoch.digest),
+        };
+        Some(self.frame(&[withdrawal], Principal::default(), sign, lease))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
@@ -1194,11 +1647,12 @@ impl Stream {
         marks: Marks,
     ) {
         let own = !unit.is_empty();
-        let number = self.cells.unit(table, row, own.then_some(unit));
+        let epoch = self.stands(table, row).1;
+        let number = self.cells.unit(table, row, own.then_some(unit), epoch);
         let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
             .iter()
             .map(|(name, source)| {
-                let (_, cell) = self.cells.cell(table, row, name, own);
+                let (_, cell) = self.cells.cell(table, row, name, own, epoch);
                 (
                     cell,
                     source.map(|reference| (reference, self.room.op(&reference, cell))),
@@ -1217,11 +1671,11 @@ impl Stream {
     /// A record's writes to rows `ours` answers are this room's, by name
     /// (docs/spec/sync/peers.yaml, Projected).
     pub fn project(
-        &mut self,
+        &self,
         push: &Push,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        self.cells.project(push, ours)
+        self.stated(&self.cells.project(push, ours))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
@@ -1234,19 +1688,23 @@ impl Stream {
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
         lease: &dyn Lease,
     ) -> Frame {
-        let writes = self.cells.numbered(named);
-        let body = body(&self.name, named);
+        let named = self.stated(named);
+        let body = body(&self.name, &named);
         let name = self.name.clone();
-        self.write(
-            writes,
+        let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
+        let (moved, cells, me) = (&mut self.moved, &mut self.cells, self.me);
+        let frame = self.room.compose(
+            &mut |header| moved.admit(cells, me, header, &named),
             body,
-            principal,
+            (principal.writer, principal.counter),
+            deletes,
             &mut |header| {
                 let digest = digest(&name, &header_bytes(header));
                 (digest, sign(&digest))
             },
-            lease,
-        )
+        );
+        self.sent(&frame, lease);
+        frame
     }
 
     /// docs/spec/sync/peers.yaml, Projected: this device's leases, each as its answer carried it,
@@ -1288,7 +1746,7 @@ impl Stream {
             } => Wired::Frame {
                 header: header.clone(),
                 signature: *signature,
-                writes: writes.as_deref().map(|writes| self.cells.named(writes)),
+                writes: writes.as_deref().map(|writes| self.spoken(header, writes)),
             }
             .encode(),
             other => Wired::Message(other.clone()).encode(),
@@ -1352,8 +1810,10 @@ impl Stream {
                         fault = true;
                         break;
                     }
+                    let writes = writes
+                        .map(|writes| self.moved.admit(&mut self.cells, self.me, &header, &writes));
                     Message::Frame {
-                        writes: writes.map(|writes| self.cells.numbered(&writes)),
+                        writes,
                         header,
                         signature,
                     }
@@ -1373,7 +1833,7 @@ impl Stream {
         let wired = Wired::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
-            writes: Some(self.cells.named(&frame.writes)),
+            writes: Some(self.spoken(&frame.header, &frame.writes)),
         };
         self.unkept.push(wired.encode());
     }
@@ -1413,7 +1873,7 @@ impl Stream {
             };
             match writes {
                 Some(writes) => {
-                    let writes = self.cells.numbered(&writes);
+                    let writes = self.moved.admit(&mut self.cells, self.me, &header, &writes);
                     self.room.take(&Frame {
                         header,
                         signature,
@@ -1436,15 +1896,25 @@ impl Stream {
     #[must_use]
     pub fn claims(&self, named: &[Named]) -> Vec<Claim> {
         let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
+        let arrived: BTreeSet<(&str, &str)> = named
+            .iter()
+            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+            .map(|write| (write.table.as_str(), write.row.as_str()))
+            .collect();
         for write in named {
-            if write.field.is_empty() {
+            if write.field.is_empty()
+                || arrived.contains(&(write.table.as_str(), write.row.as_str()))
+            {
                 continue;
             }
             let key = (write.table.clone(), write.row.clone(), write.field.clone());
-            let Some((_, cell)) = self.cells.numbers.get(&key) else {
+            let Some(cell) = self
+                .cells
+                .number(&write.table, &write.row, &write.field, write.epoch)
+            else {
                 continue;
             };
-            for record in self.room.placed(*cell) {
+            for record in self.room.placed(cell) {
                 if record.0.account != self.me.account {
                     claimed.entry(record).or_default().push(key.clone());
                 }
@@ -1487,69 +1957,143 @@ impl Stream {
     }
 }
 
+/// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
+pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
+
+/// What frames a room's writes at a place of [`frames`]' streams, answering the frame's digest.
+pub type Framer<'a> = dyn FnMut(usize, &mut Stream, &[Named]) -> [u8; 32] + 'a;
+
+/// A cell by its name: its table, row and field, and the row's epoch it is a cell of.
+type Name = (String, String, String, Option<Epoch>);
+
+/// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push` projected into the room of
+/// each of `streams`, `ours` answering whether a row, given its image, is the room's at that place,
+/// framed by `frame` (given the room's place, its stream and its writes, it answers the frame's
+/// digest). A room the record moves a row out of frames first, its departures and the rest of its
+/// projection in its one frame, so the arrival of that row elsewhere names that frame's digest; a
+/// room the record writes nothing of frames nothing.
+pub fn frames(streams: &mut [&mut Stream], push: &Push, ours: &Ours<'_>, frame: &mut Framer<'_>) {
+    let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
+    let mut framed: BTreeSet<usize> = BTreeSet::new();
+    for leaving in [true, false] {
+        for (at, stream) in streams.iter_mut().enumerate() {
+            if framed.contains(&at) {
+                continue;
+            }
+            let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
+            let mut named = stream.departures(push, &ours);
+            if leaving == named.is_empty() {
+                continue;
+            }
+            framed.insert(at);
+            let left: Vec<(String, String)> = named
+                .iter()
+                .map(|departure| (departure.table.clone(), departure.row.clone()))
+                .collect();
+            named.extend(stream.project(push, &ours));
+            if named.is_empty() {
+                continue;
+            }
+            stream.arrivals(&departed, &mut named);
+            let digest = frame(at, stream, &named);
+            for row in left {
+                departed.insert(row, digest);
+            }
+        }
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Projected: the cells of one room's rows, each a fold unit's: a row's
 /// plain fields one unit, each collaborative field its own. Each end numbers them in the order it
 /// meets them, so the wire names them and each end maps the names to its own numbers.
 #[derive(Default)]
 pub struct Cells {
-    units: BTreeMap<(String, String, Option<String>), u32>,
-    numbers: BTreeMap<(String, String, String), (u32, u32)>,
-    /// Each cell's name by its number, and whether its unit is a collaborative field's own.
-    names: Vec<(String, String, String, bool)>,
+    units: BTreeMap<(String, String, Option<String>, Option<Epoch>), u32>,
+    numbers: BTreeMap<Name, (u32, u32)>,
+    /// Each cell's name by its number, whether its unit is a collaborative field's own, and the
+    /// row's epoch it is a cell of (docs/spec/sync/peers.yaml, Departed).
+    names: Vec<(String, String, String, bool, Option<Epoch>)>,
 }
 
 impl Cells {
-    fn unit(&mut self, table: &str, row: &str, field: Option<&str>) -> u32 {
+    fn unit(&mut self, table: &str, row: &str, field: Option<&str>, epoch: Option<Epoch>) -> u32 {
         let next = u32::try_from(self.units.len()).unwrap_or(u32::MAX);
         *self
             .units
-            .entry((table.to_owned(), row.to_owned(), field.map(str::to_owned)))
+            .entry((
+                table.to_owned(),
+                row.to_owned(),
+                field.map(str::to_owned),
+                epoch,
+            ))
             .or_insert(next)
     }
 
-    fn cell(&mut self, table: &str, row: &str, field: &str, own: bool) -> (u32, u32) {
-        let key = (table.to_owned(), row.to_owned(), field.to_owned());
+    fn cell(
+        &mut self,
+        table: &str,
+        row: &str,
+        field: &str,
+        own: bool,
+        epoch: Option<Epoch>,
+    ) -> (u32, u32) {
+        let key = (table.to_owned(), row.to_owned(), field.to_owned(), epoch);
         if let Some(held) = self.numbers.get(&key) {
             return *held;
         }
-        let unit = (
-            table.to_owned(),
-            row.to_owned(),
-            own.then(|| field.to_owned()),
-        );
-        let next = u32::try_from(self.units.len()).unwrap_or(u32::MAX);
-        let unit = *self.units.entry(unit).or_insert(next);
+        let unit = self.unit(table, row, own.then_some(field), epoch);
         let cell = u32::try_from(self.numbers.len()).unwrap_or(u32::MAX);
         self.numbers.insert(key, (unit, cell));
-        self.names
-            .push((table.to_owned(), row.to_owned(), field.to_owned(), own));
+        self.names.push((
+            table.to_owned(),
+            row.to_owned(),
+            field.to_owned(),
+            own,
+            epoch,
+        ));
         (unit, cell)
+    }
+
+    /// The number of the cell `(table, row, field)` in `epoch`, where this end numbered it.
+    fn number(&self, table: &str, row: &str, field: &str, epoch: Option<Epoch>) -> Option<u32> {
+        self.numbers
+            .get(&(table.to_owned(), row.to_owned(), field.to_owned(), epoch))
+            .map(|(_, cell)| *cell)
+    }
+
+    /// One write by its cell's name, the epoch it is in stated; none for a cell this end never
+    /// numbered.
+    fn name(&self, write: &Write) -> Option<Named> {
+        let (table, row, field, own, epoch) = self.names.get(usize::try_from(write.cell).ok()?)?;
+        Some(Named {
+            table: table.clone(),
+            row: row.clone(),
+            field: field.clone(),
+            own: *own,
+            effect: write.effect,
+            epoch: *epoch,
+            motion: Motion::Stay,
+        })
     }
 
     /// `writes` by their cells' names; a write of a cell this end never numbered names nothing.
     #[must_use]
     pub fn named(&self, writes: &[Write]) -> Vec<Named> {
-        writes
-            .iter()
-            .filter_map(|write| {
-                let (table, row, field, own) = self.names.get(usize::try_from(write.cell).ok()?)?;
-                Some(Named {
-                    table: table.clone(),
-                    row: row.clone(),
-                    field: field.clone(),
-                    own: *own,
-                    effect: write.effect,
-                })
-            })
-            .collect()
+        writes.iter().filter_map(|write| self.name(write)).collect()
     }
 
-    /// `named` by this end's numbers, numbering a cell it meets first.
+    /// `named` by this end's numbers, each in the epoch it states, numbering a cell it meets first.
     pub fn numbered(&mut self, named: &[Named]) -> Vec<Write> {
         named
             .iter()
             .map(|write| {
-                let (unit, cell) = self.cell(&write.table, &write.row, &write.field, write.own);
+                let (unit, cell) = self.cell(
+                    &write.table,
+                    &write.row,
+                    &write.field,
+                    write.own,
+                    write.epoch,
+                );
                 Write {
                     unit,
                     cell,
@@ -1564,7 +2108,7 @@ impl Cells {
     /// fields reset their cells, a deleted row its row cell, and a collaborative field's rows its
     /// field's cell.
     pub fn project(
-        &mut self,
+        &self,
         push: &Push,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
@@ -1588,11 +2132,11 @@ impl Cells {
                         {
                             continue;
                         }
-                        writes.push(self.reset(table, row_id, field, false));
+                        writes.push(Self::reset(table, row_id, field, false));
                     }
                 }
                 Image::Deleted { table, row_id } if ours(table, row_id, None) => {
-                    writes.push(self.reset(table, row_id, "", false));
+                    writes.push(Self::reset(table, row_id, "", false));
                 }
                 Image::Value { .. } | Image::Deleted { .. } => {}
             }
@@ -1615,13 +2159,14 @@ impl Cells {
             );
         for (table, row, field, sum) in fielded {
             if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None) {
-                self.cell(table, row, field, true);
                 writes.push(Named {
                     table: table.clone(),
                     row: row.clone(),
                     field: field.clone(),
                     own: true,
                     effect: sum.map_or(Effect::Reset, Effect::Sum),
+                    epoch: None,
+                    motion: Motion::Stay,
                 });
             }
         }
@@ -1644,14 +2189,15 @@ impl Cells {
         (!row.ops.is_empty()).then_some(sum)
     }
 
-    fn reset(&mut self, table: &str, row: &str, field: &str, own: bool) -> Named {
-        self.cell(table, row, field, own);
+    fn reset(table: &str, row: &str, field: &str, own: bool) -> Named {
         Named {
             table: table.to_owned(),
             row: row.to_owned(),
             field: field.to_owned(),
             own,
             effect: Effect::Reset,
+            epoch: None,
+            motion: Motion::Stay,
         }
     }
 }

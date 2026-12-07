@@ -317,6 +317,26 @@ impl Room {
         deletes: Vec<[u8; 32]>,
         sign: &mut Sign<'_>,
     ) -> Frame {
+        let mut writes = Some(writes);
+        self.compose(
+            &mut |_| writes.take().unwrap_or_default(),
+            body,
+            principal,
+            deletes,
+            sign,
+        )
+    }
+
+    /// [`Self::write`] of writes that depend on the signed header, as an arrival's do on the epoch
+    /// its own digest opens (docs/spec/sync/peers.yaml, Departed).
+    pub fn compose(
+        &mut self,
+        writes: &mut dyn FnMut(&Header) -> Vec<Write>,
+        body: [u8; 32],
+        principal: ([u8; 17], u64),
+        deletes: Vec<[u8; 32]>,
+        sign: &mut Sign<'_>,
+    ) -> Frame {
         let (log, era) = self.head();
         let mut references: Vec<Reference> = self.prev.into_iter().collect();
         references.extend(self.tops.get(&era).and_then(|tops| tops.other(self.me)));
@@ -338,9 +358,9 @@ impl Room {
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
         let frame = Frame {
+            writes: writes(&header),
             header,
             signature,
-            writes,
         };
         self.take(&frame);
         frame
@@ -698,6 +718,25 @@ impl Room {
                 count(UNPLACED, 1);
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: whether `author`'s frame at `turn` stands here: held
+    /// with its body, and no `rejected`, ordered `Remove` or conviction taking it back.
+    #[must_use]
+    pub fn live(&self, author: Author, turn: u32) -> bool {
+        self.frames
+            .get(&(author, turn))
+            .is_some_and(|held| held.bodied)
+            && !self.rejected.contains(&(author, turn))
+            && !self.removed.contains(&author.account)
+            && !self.cut(author, turn)
+    }
+
+    /// Whether `author`'s frame at `turn` is decided at the fold unit `unit`: its `rejected`, its
+    /// account's `Remove`, or the unit's landed marks.
+    #[must_use]
+    pub fn decided(&self, unit: u32, author: Author, turn: u32) -> bool {
+        self.decides(unit, author, turn)
     }
 
     /// docs/spec/sync/peers.yaml, Forked: two headers `author` signed at `turn`, which another end
