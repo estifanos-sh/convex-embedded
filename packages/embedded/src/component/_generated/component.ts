@@ -147,7 +147,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           refused?: string;
           rest: number;
-          room?: true;
+          room?: string;
           rowId: string;
           table: string;
           value?: any;
@@ -204,7 +204,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               read?: any;
               rest: number;
-              room?: true;
+              room?: string;
               rowId: string;
               stood?: number;
               table: string;
@@ -751,7 +751,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           job?: string;
           limit?: number;
-          room?: true;
+          room?: string;
           rowId: string;
           table: string;
         },
