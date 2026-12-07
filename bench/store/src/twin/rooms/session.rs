@@ -13,8 +13,9 @@
 //!   table or room;
 //! - **silenced**: heads queued for a member behind an unacknowledged message are dropped when a
 //!   delete removes it, not sent on its acknowledgement;
-//! - **relayed**: a frame anchored past the log an end holds is placed by none and relayed to no
-//!   one at once, as a chain relays none;
+//! - **relayed**: a frame anchored past the log an end's `hello` showed is held back from it by
+//!   its writer; sent regardless, it is placed by none there and relayed to no one at once, as a
+//!   chain relays none;
 //! - **reseated**: a device the logs seat as a new author writes from turn 0 under it, its first
 //!   frame naming its last as `prev`;
 //! - **logged**: a verified audience log holds the digest of every entry, which its members'
@@ -465,6 +466,34 @@ fn relayed() -> Result<String, String> {
         end.order().extend(Era::default(), [1; 32]);
     }
     world.write(0, 1, &All);
+    let held_back = world.got(1, author(1));
+    if held_back > 0 {
+        return Err(format!(
+            "the writer streamed {held_back} frame(s) anchored past the log the relayer's hello showed"
+        ));
+    }
+    let (Some(frame), Some(link)) = (
+        world
+            .ends
+            .first()
+            .and_then(|end| end.room().frame(author(1), 0)),
+        world
+            .links
+            .iter()
+            .find_map(|((end, link), (far, _))| (*end == 0 && *far == 1).then_some(*link)),
+    ) else {
+        return Err("the writer holds no frame or no link to the relayer".to_owned());
+    };
+    world.flight.push_back((
+        0,
+        link,
+        Message::Frame {
+            header: frame.header,
+            signature: frame.signature,
+            writes: Some(frame.writes),
+        },
+    ));
+    world.pump(&All);
     let waits = world.ends.get(1).map_or(0, |end| end.room().waits());
     if waits != 1 {
         return Err(format!("the relayer holds {waits} waiting frame(s), not 1"));
@@ -475,7 +504,7 @@ fn relayed() -> Result<String, String> {
             "the relayer sent {relayed} frame(s) anchored past the log it holds"
         ));
     }
-    Ok("a frame anchored past the held log waits at the relayer and crosses to no one".to_owned())
+    Ok("the writer holds back a frame anchored past the relayer's log; sent regardless, it waits at the relayer and crosses to no one".to_owned())
 }
 
 fn reseated() -> Result<String, String> {
@@ -776,6 +805,13 @@ fn claimed() -> Result<String, String> {
     let mut theirs = Stream::new(NAME, ROOM, key(2), author(2), &[2; 32], &members);
     ours.linked(1, &key(2));
     theirs.linked(2, &key(1));
+    let hello: Vec<Out> = ours.effects().collect();
+    for out in hello {
+        if let Out::Send { message, .. } = out {
+            let bytes = ours.encode(&message);
+            theirs.bytes(2, &bytes, &All);
+        }
+    }
     let title = |row: &str| Named {
         table: "notes".to_owned(),
         row: row.to_owned(),

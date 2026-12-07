@@ -1023,12 +1023,6 @@ impl Room {
         std::mem::take(&mut self.proved)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: the proofs of authors the logs no longer seat are let go;
-    /// their cuts stand.
-    pub fn unprove(&mut self, seated: &BTreeSet<Author>) {
-        self.proofs.retain(|author, _| seated.contains(author));
-    }
-
     /// Whether a proof convicted `author` here.
     #[must_use]
     pub fn convicts(&self, author: Author) -> bool {
@@ -1617,6 +1611,19 @@ impl Room {
             && !self.cut(header.author, header.turn)
             && !self.rejected.contains(&(header.author, header.turn))
             && self.entry(header).is_some_and(|(log, _)| log == header.log)
+    }
+
+    /// `author`'s frame at `turn`, where this end holds it and may relay it.
+    #[must_use]
+    pub fn frame(&self, author: Author, turn: u32) -> Option<Frame> {
+        self.frames
+            .get(&(author, turn))
+            .filter(|held| self.relays(&held.header))
+            .map(|held| Frame {
+                header: held.header.clone(),
+                signature: held.signature,
+                writes: held.writes.clone(),
+            })
     }
 
     /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none

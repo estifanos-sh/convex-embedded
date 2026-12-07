@@ -1266,9 +1266,14 @@ Room:
     log refuses one, its author unconvicted (Checked), so it waits on nothing; an end relays no frame anchored past the log it holds, or on a
     log whose digest there is not the frame's, for it cannot tell whether that log removed the far
     end (`lean/Embedded/RoomRemove.lean`, whose `ordered_withheld` holds over one unsplit log, each
-    frame held at or below its holder's log); a relayer streams the log's entries before the first
-    frame anchored past what the far end's `hello` showed held, so on an honest link no frame
-    waits (`lean/Embedded/RoomSwitch.lean`, `anchor_no_wait`, `entry_releases`,
+    frame held at or below its holder's log); a room stream's `hello` states the successions and
+    the newest audience log's length its end holds, and an end holds back from a link every frame,
+    its own or one it relays, anchored past the log the far end's `hello` showed, or its tips
+    showed as that log moved (Keyrings), streaming each once those tips show the log reaching its
+    anchor, in anchor order, which keeps each author's in turn order, so the entries a frame
+    stands on cross before it, through the keyring exchange, and on an honest link no frame waits
+    and none is refused while its entry may still arrive: the refusal above meets only a frame a
+    link sent regardless (`lean/Embedded/RoomSwitch.lean`, `anchor_no_wait`, `entry_releases`,
     `read_ends_wait`). The directory's
     author index, unique within a principal alone, never names a room author. A room's frames, notes
     and proofs are signed by the device key under the domain `sync/room-frame` over the room's id,
@@ -1616,8 +1621,10 @@ Forked:
     Slot), and every reference is copied whole, no honest device is convicted (Checked), so the
     removal reaches only a memory clone resumed twice, a copy that carried its key store, a store a
     restore resumed at an older turn on a host whose backups carry its key (Node, Bun, a browser),
-    or a lying device (sync/reclaim.yaml, Copies), and keeps the proof with its frames and sends it
-    once on each room link, the convicted device's own among them before that link is refused, and
+    or a lying device (sync/reclaim.yaml, Copies), and keeps the proof with its frames, in its
+    store as long as the room, the device's removal from the logs included (sync/keys.yaml, Leave),
+    so a reopen convicts it again, and sends it, while the logs seat the device and a far end can
+    verify it, once on each room link, the convicted device's own among them before that link is refused, and
     in answer to a `hello` whose vector names the chain, a proof of a lower cut going again: its
     frames below the cut are one copy at every end and stay; the membership
     deletes its frames at or past the cut carried stay held, fail-closed, for each stands on its

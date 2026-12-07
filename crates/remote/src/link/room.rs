@@ -285,9 +285,12 @@ impl Deletion {
 )]
 pub enum Message {
     /// The turn past the greatest this end holds of each author, with the author's chain before
-    /// that turn (docs/spec/sync/peers.yaml, Forked).
+    /// that turn (docs/spec/sync/peers.yaml, Forked), and the successions and newest audience log
+    /// length this end holds, past which no frame is streamed to it (docs/spec/sync/peers.yaml,
+    /// Room).
     Hello {
         vector: Vec<(Author, u32, [u8; 32])>,
+        log: (u32, u32),
     },
     /// A membership delete this end holds, in its signed form.
     Delete { deletion: Deletion },
@@ -469,7 +472,7 @@ impl Wired {
             Self::Message(message) => message,
         };
         match message {
-            Message::Hello { vector } => {
+            Message::Hello { vector, log } => {
                 out.u64(HELLO);
                 out.count(vector.len());
                 for (author, turn, chain) in vector {
@@ -477,6 +480,8 @@ impl Wired {
                     out.u32(*turn);
                     out.raw(chain);
                 }
+                out.u32(log.0);
+                out.u32(log.1);
             }
             Message::Delete { deletion } => {
                 out.u64(DELETE);
@@ -550,6 +555,7 @@ impl Wired {
                 vector: input.list(&mut |input| {
                     Ok((author_decode(input)?, input.u32()?, input.array::<32>()?))
                 })?,
+                log: (input.u32()?, input.u32()?),
             }),
             DELETE => Self::Message(Message::Delete {
                 deletion: Deletion::decode(&mut input)?,
@@ -728,19 +734,6 @@ impl Kept {
         }
     }
 
-    /// The proofs of authors not in `seated` kept no more.
-    fn unprove(&mut self, seated: &BTreeSet<Author>) {
-        let gone: Vec<Author> = self
-            .proofs
-            .keys()
-            .filter(|author| !seated.contains(author))
-            .copied()
-            .collect();
-        for author in gone {
-            self.dropped.extend(self.proofs.remove(&author));
-        }
-    }
-
     fn undelete(&mut self, digest: &[u8; 32]) {
         if let Some(at) = self.deletes.remove(digest) {
             self.dropped.push(at);
@@ -866,6 +859,9 @@ pub struct Counts {
     pub headers: u64,
     /// Frames this end would have sent to an account a delete or `Remove` it holds removed.
     pub withheld: u64,
+    /// docs/spec/sync/peers.yaml, Room: frames held back from a link whose far end's log their
+    /// anchor is past.
+    pub ahead: u64,
     pub heads: u64,
     pub taken: u64,
     /// Frames the room refused or convicted.
@@ -897,6 +893,11 @@ struct Far {
     vector: BTreeMap<Author, u32>,
     /// docs/spec/sync/peers.yaml, Forked: the cut of each proof sent on this link.
     proved: BTreeMap<Author, u32>,
+    /// docs/spec/sync/peers.yaml, Room: the successions and newest audience log length the far
+    /// end's `hello` or tips showed it holds, none before its `hello`; and the frames held back
+    /// from it, anchored past that log, by successions, anchor, author and turn.
+    log: Option<(u32, u32)>,
+    ahead: BTreeSet<(u32, u32, Author, u32)>,
     inbound: Inbound,
 }
 
@@ -1177,8 +1178,6 @@ impl Stream {
         self.witness = Witness::new(&self.secret, &roots);
         self.stepping = None;
         let seated: BTreeSet<Author> = self.members.values().copied().collect();
-        self.room.unprove(&seated);
-        self.kept.unprove(&seated);
         let gone: Vec<u32> = self
             .links
             .iter()
@@ -1272,6 +1271,8 @@ impl Stream {
                 takes: BTreeSet::new(),
                 vector: BTreeMap::new(),
                 proved: BTreeMap::new(),
+                log: None,
+                ahead: BTreeSet::new(),
                 inbound: Inbound::default(),
             },
         );
@@ -1311,6 +1312,7 @@ impl Stream {
                         (author, turn, chain)
                     })
                     .collect(),
+                log: (self.room.successions(), self.room.length()),
             }),
         });
         let me = self.me;
@@ -1402,13 +1404,43 @@ impl Stream {
         )
     }
 
-    fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool) {
+    /// docs/spec/sync/peers.yaml, Room: a link's tips of the room's audience keyring, which show
+    /// how far the far end's log reaches, releasing the frames held back from it there.
+    fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool, lease: &dyn Lease) {
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.ring)
             .collect();
+        let successions = self.room.successions();
+        if let Some(length) = tips.iter().map(|tip| tip.length).max()
+            && let Some(far) = self.links.get_mut(&link)
+        {
+            let length = u32::try_from(length).unwrap_or(u32::MAX);
+            far.log = far.log.max(Some((successions, length)));
+            self.release(link, lease);
+        }
         if !tips.is_empty() {
             self.asked.push((link, tips, reply));
+        }
+    }
+
+    /// The frames held back from `link` that the log its far end showed now reaches, streamed in
+    /// anchor order, so each author's in turn order.
+    fn release(&mut self, link: u32, lease: &dyn Lease) {
+        let Some(far) = self.links.get_mut(&link) else {
+            return;
+        };
+        let Some((successions, length)) = far.log else {
+            return;
+        };
+        let past =
+            far.ahead
+                .split_off(&(successions, length.saturating_add(1), Author::default(), 0));
+        let reached = std::mem::replace(&mut far.ahead, past);
+        for (_, _, author, turn) in reached {
+            if let Some(frame) = self.room.frame(author, turn) {
+                self.cross(link, &frame, lease);
+            }
         }
     }
 
@@ -1691,15 +1723,24 @@ impl Stream {
         }
     }
 
-    /// `frame` to `link`'s far end: nothing to an account this end withholds from, else the body
-    /// within the far end's lease and the header alone outside it; an own frame first behind the
-    /// fence of its burst.
+    /// `frame` to `link`'s far end: nothing to an account this end withholds from, held back while
+    /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else the
+    /// body within the far end's lease and the header alone outside it; an own frame first behind
+    /// the fence of its burst.
     fn cross(&mut self, link: u32, frame: &Frame, lease: &dyn Lease) {
-        let Some(far) = self.links.get(&link) else {
+        let Some(far) = self.links.get_mut(&link) else {
             return;
         };
         if self.withheld.contains(&far.author.account) {
             self.counts.withheld += 1;
+            return;
+        }
+        let header = &frame.header;
+        let anchor = (header.era.successions, header.anchor);
+        if far.log.is_none_or(|log| anchor > log) {
+            far.ahead
+                .insert((anchor.0, anchor.1, header.author, header.turn));
+            self.counts.ahead += 1;
             return;
         }
         let account = far.author.account;
@@ -1882,7 +1923,7 @@ impl Stream {
 
     fn message(&mut self, link: u32, message: Message, lease: &dyn Lease) {
         match message {
-            Message::Hello { vector } => self.hello(link, vector, lease),
+            Message::Hello { vector, log } => self.hello(link, vector, log, lease),
             Message::Chain { headers } => self.compare(link, headers),
             Message::Undecided { records } => self.undecided(link, records),
             Message::Rejected {
@@ -1911,7 +1952,7 @@ impl Stream {
                     self.headed(&header, signature, lease);
                 }
             }
-            Message::Tips { tips, reply } => self.told(link, tips, reply),
+            Message::Tips { tips, reply } => self.told(link, tips, reply, lease),
             Message::Keys { records } => self.brought(link, records),
             Message::Lease { lease } => {
                 if let Some(far) = self.links.get(&link) {
@@ -1986,11 +2027,25 @@ impl Stream {
     /// its chain there is compared with the far end's, and a difference answered with the headers
     /// this end holds of that chain up to the turn; a proof this end holds of an author the vector
     /// names is sent, once on the link.
-    fn hello(&mut self, link: u32, vector: Vec<(Author, u32, [u8; 32])>, lease: &dyn Lease) {
+    ///
+    /// docs/spec/sync/peers.yaml, Room: the frames anchored past the log the far end holds are held
+    /// back until its tips show that log reaching them, so the entries they stand on cross first
+    /// and no honest frame waits there.
+    fn hello(
+        &mut self,
+        link: u32,
+        vector: Vec<(Author, u32, [u8; 32])>,
+        log: (u32, u32),
+        lease: &dyn Lease,
+    ) {
         let held: BTreeMap<Author, u32> = vector
             .iter()
             .map(|(author, turn, _)| (*author, *turn))
             .collect();
+        if let Some(far) = self.links.get_mut(&link) {
+            far.log = far.log.max(Some(log));
+            far.ahead.clear();
+        }
         for frame in self.room.lacks(&held) {
             self.cross(link, &frame, lease);
         }
@@ -2036,6 +2091,9 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Forked: the proof this end holds against `author`, sent on `link`
     /// unless a proof of that cut or a lower one went on it already.
     fn prove(&mut self, link: u32, author: Author) {
+        if !self.keys.contains_key(&author) {
+            return;
+        }
         let Some(proof) = self.room.proof(author) else {
             return;
         };

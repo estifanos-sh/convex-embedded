@@ -1897,7 +1897,10 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     end.linked(9, &key(author(3)));
     end.received(
         9,
-        remote::link::room::Message::Hello { vector: Vec::new() },
+        remote::link::room::Message::Hello {
+            vector: Vec::new(),
+            log: (end.room().successions(), end.room().length()),
+        },
         &All,
     );
     let (mut bodies, mut hello) = (0, 0);

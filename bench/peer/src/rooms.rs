@@ -60,10 +60,17 @@
 //!   (docs/spec/sync/peers.yaml, Keyrings; principles.Cost). `reused` beside it: a member's
 //!   sender key id reused under a second generation reaches the other end too, so two records
 //!   never share a reconciled id.
-//! - `anchored`: account 2's frame anchored past the audience log account 1's device holds waits
-//!   while that log is not read through the deployment's answer, kept in the store; once it is,
-//!   the turn refuses the frame, its author unconvicted, and the store drops it, so a reopen holds
-//!   no wait (docs/spec/sync/peers.yaml, Room).
+//! - `anchored`: account 2's frame anchored past the audience log account 1's device holds is held
+//!   back by account 2's end; sent regardless, it waits while that log is not read through the
+//!   deployment's answer, kept in the store; once it is, the turn refuses the frame, its author
+//!   unconvicted, and the store drops it, so a reopen holds no wait (docs/spec/sync/peers.yaml,
+//!   Room).
+//! - `lagged`: account 2's frame anchored one entry past the log account 1 holds read through
+//!   the deployment's answer is held back until account 1's tips show the entry, so it never waits
+//!   or is refused there, and shows once the entry lands (docs/spec/sync/peers.yaml, Room).
+//! - `convicted`: a conviction by a relayed proof outlives the device's removal from the logs: a
+//!   reopen still convicts it and shows none of its forked turn (docs/spec/sync/peers.yaml,
+//!   Forked).
 //! - `succeeded`: account 2's frame anchored on the audience's first root, past its first entry,
 //!   places at a device seated after a succession, which holds that root's log as the keys verified
 //!   it (docs/spec/sync/keys.yaml, Succeeded).
@@ -1145,14 +1152,16 @@ fn early(dir: &Path) -> Result<String, String> {
 
 /// Account 1's device seated under `logs` (oldest root first), read through the deployment's
 /// answer where `read`, in a store of its own under `label`; account 2's end, its newest log
-/// grown by `ahead` entries past `logs`' last, writes one frame there, carried to the device.
+/// grown by `ahead` entries past `logs`' last, writes one frame there, carried to the device as a
+/// relayer that holds back nothing past the far end's log would send it. Answers how many frames
+/// account 2's end held back from the device, as an honest end does.
 fn anchored_at(
     dir: &Path,
     label: &str,
     logs: Vec<Vec<([u8; 32], Era)>>,
     read: bool,
     ahead: &[([u8; 32], Era)],
-) -> Result<(EmbeddedStore, kernel::Rooms), String> {
+) -> Result<(EmbeddedStore, kernel::Rooms, u64), String> {
     let home = dir.join(format!("rooms-{label}"));
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
@@ -1184,7 +1193,18 @@ fn anchored_at(
         &All,
     );
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    Ok((store, device))
+    let frame = peer
+        .room()
+        .frame(author(2), 0)
+        .ok_or("account 2 wrote no frame")?;
+    let bytes = peer.encode(&Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(frame.writes),
+    });
+    device.received(7, 4, &bytes);
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    Ok((store, device, peer.counts.ahead))
 }
 
 /// docs/spec/sync/peers.yaml, Room: a frame anchored past the log this end holds waits only while
@@ -1200,9 +1220,9 @@ fn anchored(dir: &Path) -> Result<String, String> {
             .read(NAME)
             .map_or(usize::MAX, |kept| kept.len())
     };
-    let (unread, waiting) = anchored_at(dir, "unread", vec![held.clone()], false, &ahead)?;
+    let (unread, waiting, back) = anchored_at(dir, "unread", vec![held.clone()], false, &ahead)?;
     let (unread_waits, unread_kept) = (waiting.waits(), kept(&unread));
-    let (read, refusing) = anchored_at(dir, "anchored", vec![held.clone()], true, &ahead)?;
+    let (read, refusing, _) = anchored_at(dir, "anchored", vec![held.clone()], true, &ahead)?;
     let (read_waits, read_kept) = (refusing.waits(), kept(&read));
     drop(refusing);
     let reopened = kernel::Rooms::logged(
@@ -1219,10 +1239,11 @@ fn anchored(dir: &Path) -> Result<String, String> {
     )
     .map_err(|error| error.to_string())?;
     let said = format!(
-        "a frame anchored at 3 past a log of 1: log unread {unread_waits} wait(s), {unread_kept} frame(s) kept; log read through {read_waits} wait(s), {read_kept} kept, {} wait(s) after a reopen",
+        "a frame anchored at 3 past a log of 1, held back {back} time(s) by its writer and sent regardless: log unread {unread_waits} wait(s), {unread_kept} frame(s) kept; log read through {read_waits} wait(s), {read_kept} kept, {} wait(s) after a reopen",
         reopened.waits()
     );
-    if unread_waits != 1
+    if back == 0
+        || unread_waits != 1
         || unread_kept != 1
         || read_waits != 0
         || read_kept != 0
@@ -1246,13 +1267,154 @@ fn succeeded(dir: &Path) -> Result<String, String> {
         vec![([0; 32], first), ([1; 32], first)],
         vec![([0; 32], second)],
     ];
-    let (_store, device) = anchored_at(dir, "succeeded", logs, true, &[([1; 32], first)])?;
+    let (_store, device, _) = anchored_at(dir, "succeeded", logs, true, &[([1; 32], first)])?;
     let shown = device.shows("notes", "n1", "title");
     let said = format!(
         "a frame anchored at 1 on the first root, at a device seated on the second: shown {shown}, {} wait(s)",
         device.waits()
     );
     if !shown || device.waits() != 0 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Room: account 2's audience log is one entry past the log account 1
+/// holds read through the deployment's last answer, an `Add` made while account 1 was away.
+/// Account 2's frame anchored at that entry is held back from account 1 until account 1's tips
+/// show its log reaching it, so it never waits there and no turn's end refuses it: it shows once
+/// the entry lands, as does account 2's next frame, and a relink finds account 1's vector past
+/// both.
+fn lagged(dir: &Path) -> Result<String, String> {
+    let era = Era::default();
+    let mut world = World::new(2);
+    let home = dir.join("rooms-lagged");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    if let Some(device) = world.ends.get_mut(0) {
+        device.order().extend(era, [1; 32]);
+        device.order().answer(true);
+    }
+    if let Some(peer) = world.ends.get_mut(1) {
+        peer.order().extend(era, [1; 32]);
+        peer.order().extend(era, [2; 32]);
+    }
+    world.link(0, 1);
+    world.pump();
+    world.writes(1, 2, "n1");
+    world.pump();
+    let waited = world.ends.first().map_or(0, |end| end.room().waits());
+    if let Some(device) = world.ends.get_mut(0) {
+        device.persist(&store).map_err(|error| error.to_string())?;
+    }
+    let after_turn = world.ends.first().map_or(0, |end| end.room().waits());
+    if let Some(device) = world.ends.get_mut(0) {
+        device.order().extend(era, [2; 32]);
+        device.keyrings(&[Tip {
+            length: 2,
+            tip: [2; 32],
+            ..tip(&[])
+        }]);
+    }
+    world.pump();
+    let entry = world.shows(0, "n1", "title");
+    world.writes(1, 2, "n2");
+    world.pump();
+    let next = world.shows(0, "n2", "title");
+    world.cut(0, 1);
+    world.link(0, 1);
+    world.pump();
+    let relinked = world.shows(0, "n1", "title");
+    let held = world.holds(0, author(2));
+    let said = format!(
+        "a frame anchored one entry past a log read through: {waited} wait(s) before the turn's end, {after_turn} after; once the entry lands it shows {entry}, the next frame {next}; after a relink it shows {relinked}, the vector holding account 2 to {held}"
+    );
+    if waited != 0 || after_turn != 0 || !entry || !next || !relinked || held != 2 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Forked: account 3 convicts account 1's device of a fork by the proof
+/// account 2 relays, never holding the other branch itself. Account 1's log then replaces the
+/// device (docs/spec/sync/keys.yaml, Leave), so the logs seat it no more; the conviction outlives
+/// that: reopened from its store, account 3 still convicts the device and shows none of its
+/// forked turn.
+fn convicted(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-convicted");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(1, 2);
+    world.pump();
+    world.writes(0, 1, "n0");
+    world.pump();
+    let mut copy = copy(3);
+    let (header, signature) = world
+        .ends
+        .first()
+        .and_then(|end| end.room().header(author(1), 0))
+        .map(|(header, signature)| (header.clone(), *signature))
+        .ok_or("account 1 holds no turn 0")?;
+    copy.order().take_header(&header, signature);
+    world.writes(0, 1, "n1");
+    world.pump();
+    let before = world.shows(2, "n1", "title");
+    copy.frame(
+        &[named("n1'", "title")],
+        Principal::default(),
+        &mut sign(1),
+        &All,
+    );
+    let (header, signature) = copy
+        .room()
+        .header(author(1), 1)
+        .map(|(header, signature)| (header.clone(), *signature))
+        .ok_or("the copy wrote no turn 1")?;
+    let bytes = copy.encode(&Message::Frame {
+        header,
+        signature,
+        writes: None,
+    });
+    world.inject(2, 1, &bytes);
+    world.pump();
+    let proved = world.convicts(2, author(1));
+    let mut seated = members(3);
+    if let Some(first) = seated.first_mut() {
+        first.devices = vec![Device {
+            key: key(9),
+            author: Author {
+                account: 1,
+                device: 2,
+            },
+        }];
+    }
+    let end = world.ends.get_mut(2).ok_or("no account 3")?;
+    end.persist(&store).map_err(|error| error.to_string())?;
+    end.seat(author(3), &seated);
+    end.persist(&store).map_err(|error| error.to_string())?;
+    let memory = (
+        end.room().convicts(author(1)),
+        end.render("notes", "n1", "title")
+            .is_some_and(|rendered| rendered.standing.is_some()),
+    );
+    drop(store);
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut reopened = Stream::new(NAME, RING, key(3), author(3), &[3; 32], &seated);
+    let taken = reopened
+        .restore(&store)
+        .map_err(|error| error.to_string())?;
+    let after = (
+        reopened.room().convicts(author(1)),
+        reopened
+            .render("notes", "n1", "title")
+            .is_some_and(|rendered| rendered.standing.is_some()),
+    );
+    let said = format!(
+        "turn 1 shown before the fork {before}; convicted by the relayed proof {proved}; once the logs replace the device (convicts, turn 1 shown) {memory:?}; reopened over {taken} entries {after:?}"
+    );
+    if !before || !proved || memory != (true, false) || after != (true, false) {
         return Err(said);
     }
     Ok(said)
@@ -2168,6 +2330,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("senders") => vec![("senders", senders()), ("reused", reused())],
         Some("forked") => vec![("forked", forked()), ("chained", chained())],
         Some("observed") => vec![("observed", observed(&dir))],
+        Some("lagged") => vec![("lagged", lagged(&dir))],
+        Some("convicted") => vec![("convicted", convicted(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
@@ -2194,10 +2358,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("forked", forked()),
             ("chained", chained()),
             ("observed", observed(&dir)),
+            ("lagged", lagged(&dir)),
+            ("convicted", convicted(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }
