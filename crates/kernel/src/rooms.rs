@@ -669,10 +669,14 @@ impl Rooms {
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: a room's order opened with each root the audience
-    /// succeeded, oldest first, its log as the keys verified it, then the newest root's `log`.
+    /// succeeded that the keys hold, oldest first, its log as they verified it, then the newest
+    /// root's `log`, the first at the era it states.
     fn logged(stream: &mut Stream, before: &[Vec<(Digest, Era)>], log: &[(Digest, Era)]) {
         for (at, held) in before.iter().map(Vec::as_slice).chain([log]).enumerate() {
-            if at > 0 {
+            if at == 0 {
+                let successions = held.first().map_or_default(|(_, era)| era.successions);
+                stream.order().root(successions);
+            } else {
                 let first = held.first().map_or([0; 32], |(digest, _)| *digest);
                 stream.order().succeed(first);
             }

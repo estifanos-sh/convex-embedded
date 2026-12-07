@@ -20,7 +20,7 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Staged } from "../../../../docs/spec/sync/keys.yaml";
+import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * A room frame a record's push carries ({@link Ranked}): its room's id, the audience row's id,
@@ -625,23 +625,16 @@ export class Room {
   }
 
   /**
-   * {@link Ranked}: the era the audience log `audience` states at `anchor`: the roots it succeeded,
-   * each one hop of `succeeds`, and the `Remove`s among its first `anchor` entries, a staged one
-   * counted once its generation's `Key` names its run ({@link Staged}). Reads the log's `Remove`s
-   * before the anchor and one root a succession, never the log's other entries.
+   * {@link Ranked}: the era the audience log `audience` states at `anchor`: the successions its
+   * `Succeeds` states, which its root was admitted only one past its predecessor's
+   * ({@link Succeeded}), and the `Remove`s among its first `anchor` entries, a staged one counted
+   * once its generation's `Key` names its run ({@link Staged}). Reads the log's second entry and its
+   * `Remove`s before the anchor, never its other entries.
    */
   async #era(audience: Doc<"keyrings">, anchor: number): Promise<Era> {
-    let successions = 0;
-    let succeeds = audience.succeeds;
-    while (succeeds !== undefined) {
-      successions += 1;
-      const root = succeeds;
-      const before = await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_root", (q) => q.eq("root", root))
-        .unique();
-      succeeds = before?.succeeds;
-    }
+    const stated =
+      audience.succeeds === undefined ? undefined : Room.#op(await this.#entry(audience._id, 1));
+    const successions = stated?.op === "succeeds" ? stated.successions : 0;
     let removals = 0;
     const runs = new Map<string, number | undefined>();
     for await (const entry of this.ctx.db

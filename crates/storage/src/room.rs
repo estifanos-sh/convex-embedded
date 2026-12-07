@@ -332,8 +332,10 @@ pub struct Room {
     /// next frame states.
     chain: [u8; 32],
     /// Each root's audience log as far as this end verified it, a succession starting the next
-    /// (docs/spec/sync/keys.yaml, Succeeded): its chain digest and era at each length, from 0.
+    /// (docs/spec/sync/keys.yaml, Succeeded): its chain digest and era at each length, from 0; the
+    /// first held at the successions `first`, the row's before it held by no log of this end's.
     logs: Vec<Vec<([u8; 32], Era)>>,
+    first: u32,
     frames: BTreeMap<(Author, u32), Held>,
     digests: BTreeMap<[u8; 32], (Author, u32)>,
     /// docs/spec/sync/peers.yaml, Carried: each held frame of this end's own account by the
@@ -395,6 +397,7 @@ impl Room {
             prev: None,
             chain: [0; 32],
             logs: vec![vec![([0; 32], Era::default())]],
+            first: 0,
             frames: BTreeMap::new(),
             digests: BTreeMap::new(),
             principals: BTreeMap::new(),
@@ -519,7 +522,24 @@ impl Room {
     /// The successions this end verified.
     #[must_use]
     pub fn successions(&self) -> u32 {
-        u32::try_from(self.logs.len().saturating_sub(1)).unwrap_or(u32::MAX)
+        let held = u32::try_from(self.logs.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        self.first.saturating_add(held)
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: the first log this end holds is its root's at the
+    /// successions its `Succeeds` states, as a device that first met the row past a succession
+    /// holds it, before any entry of it lands.
+    pub fn root(&mut self, successions: u32) {
+        if self.logs.len() == 1 && self.logs.first().is_some_and(|log| log.len() == 1) {
+            self.first = successions;
+            self.logs = vec![vec![(
+                [0; 32],
+                Era {
+                    successions,
+                    removals: 0,
+                },
+            )]];
+        }
     }
 
     fn head(&self) -> ([u8; 32], Era) {
@@ -532,7 +552,7 @@ impl Room {
 
     /// The log entry a header anchors at: the chain digest and era there, where this end holds it.
     fn entry(&self, header: &Header) -> Option<([u8; 32], Era)> {
-        let root = usize::try_from(header.era.successions).ok()?;
+        let root = usize::try_from(header.era.successions.checked_sub(self.first)?).ok()?;
         let at = usize::try_from(header.anchor).ok()?;
         self.logs.get(root)?.get(at).copied()
     }
@@ -1199,13 +1219,18 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Room: refuses every frame waiting past a log this end holds
-    /// whole, its author unconvicted: past a succeeded root's log, which grows no more, and past
-    /// the newest root's while that log is read through the deployment's answer. Each is
-    /// forgotten, so it waits on nothing and a far end's `hello` may bring it again.
+    /// whole, its author unconvicted: past a succeeded root's log, which grows no more, past the
+    /// newest root's while that log is read through the deployment's answer, and on a root before
+    /// the first this end holds, which it never reads. Each is forgotten, so it waits on nothing
+    /// and a far end's `hello` may bring it again.
     fn refuse(&mut self) {
         let newest = self.successions();
-        let mut refused = Vec::new();
-        for (root, log) in (0..=newest).zip(&self.logs) {
+        let mut refused: Vec<(u32, u32, Author, u32)> = self
+            .waiting
+            .range(..(self.first, 0, Author::default(), 0))
+            .copied()
+            .collect();
+        for (root, log) in (self.first..=newest).zip(&self.logs) {
             if root == newest && !self.read {
                 continue;
             }

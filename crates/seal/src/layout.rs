@@ -182,6 +182,8 @@ pub enum Op {
         root: [u8; 32],
         length: u32,
         tip: [u8; 32],
+        successions: u32,
+        generations: u32,
     },
     Approved {
         member: [u8; 32],
@@ -330,13 +332,22 @@ impl Op {
 
     #[inline(never)]
     fn encode_succeeds(&self, out: &mut Writer) {
-        let Self::Succeeds { root, length, tip } = self else {
+        let Self::Succeeds {
+            root,
+            length,
+            tip,
+            successions,
+            generations,
+        } = self
+        else {
             return;
         };
         out.u64(9);
         out.raw(root);
         out.u32(*length);
         out.raw(tip);
+        out.u32(*successions);
+        out.u32(*generations);
     }
 
     #[inline(never)]
@@ -474,6 +485,8 @@ impl Op {
             root: input.array::<32>()?,
             length: input.u32()?,
             tip: input.array::<32>()?,
+            successions: input.u32()?,
+            generations: input.u32()?,
         })
     }
 

@@ -483,11 +483,9 @@ struct Audience {
     /// A read of this keyring the deployment refused: what it waited on is not coming.
     failed: bool,
     /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment named, read and verified
-    /// until this device adopts it; the log this one succeeded, whose values keep opening; and the
-    /// ordinal among the row's generations of this log's first.
+    /// until this device adopts it, and the log this one succeeded, whose values keep opening.
     next: Option<Box<Self>>,
     prior: Option<Box<Self>>,
-    base: u32,
 }
 
 impl Audience {
@@ -523,8 +521,15 @@ impl Audience {
             failed: false,
             next: None,
             prior: None,
-            base: 0,
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: the successions the row passed through to this log's
+    /// root and the ordinal among the row's generations of its first, as its verified `Succeeds`
+    /// states them, so a device that first meets the row past a succession reads what one that
+    /// witnessed it counted.
+    fn succession(&self) -> (u32, u32) {
+        self.ring.log.as_ref().map_or_default(Log::succession)
     }
 
     /// This audience, its successor or a log it succeeded, whichever `root` roots.
@@ -547,7 +552,7 @@ impl Audience {
     /// The log of the row's generation `at`, an envelope's ordinal, and that generation's ordinal
     /// in it (docs/spec/sync/keys.yaml, Succeeded).
     fn era(&mut self, at: u32) -> Option<(&mut Self, u32)> {
-        match at.checked_sub(self.base) {
+        match at.checked_sub(self.succession().1) {
             Some(local) => Some((self, local)),
             None => self.prior.as_deref_mut().and_then(|prior| prior.era(at)),
         }
@@ -562,7 +567,7 @@ impl Audience {
     }
 
     fn era_of(&self, at: u32) -> Option<(&Self, u32)> {
-        match at.checked_sub(self.base) {
+        match at.checked_sub(self.succession().1) {
             Some(local) => Some((self, local)),
             None => self.prior.as_deref().and_then(|prior| prior.era_of(at)),
         }
@@ -652,8 +657,9 @@ pub(crate) struct Seated {
 }
 
 /// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's
-/// order reads it, its chain digest and era at each length from 0, and each root it succeeded,
-/// oldest first, read alike (docs/spec/sync/keys.yaml, Succeeded).
+/// order reads it, its chain digest and era at each length from 0, at the successions its
+/// `Succeeds` states, and each root it succeeded that this device holds, oldest first, one
+/// succession apart (docs/spec/sync/keys.yaml, Succeeded).
 fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
     let mut priors = Vec::new();
     let mut prior = held.prior.as_deref();
@@ -661,8 +667,10 @@ fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
         priors.push(before);
         prior = before.prior.as_deref();
     }
+    let newest = log.succession().0;
+    let first = newest.saturating_sub(u32::try_from(priors.len()).unwrap_or(u32::MAX));
     let mut chains = Vec::with_capacity(priors.len());
-    for (successions, before) in (0_u32..).zip(priors.iter().rev()) {
+    for (successions, before) in (first..).zip(priors.iter().rev()) {
         chains.push(before.ring.log.as_ref().map_or_else(
             || {
                 vec![(
@@ -676,8 +684,7 @@ fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
             |log| chain(before, log, successions),
         ));
     }
-    let successions = u32::try_from(priors.len()).unwrap_or(u32::MAX);
-    (chain(held, log, successions), chains)
+    (chain(held, log, newest), chains)
 }
 
 /// One root's audience log as a room's order reads it: its chain digest and era at each length.
@@ -1947,9 +1954,10 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: adopts the audience's verified successor when its
-    /// `Succeeds` names the log this device verified at its length and tip, its creator is a member
-    /// there whom this device trusts, and each account its entries before its first `Key` add is
-    /// a member there; the log it succeeds is kept, its values opening as before.
+    /// `Succeeds` names the log this device verified at its length and tip, one succession past it
+    /// and its generations past that log's, its creator is a member there whom this device trusts,
+    /// and each account its entries before its first `Key` add is a member there; the log it
+    /// succeeds is kept, its values opening as before.
     fn succeed(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -1960,10 +1968,13 @@ impl Keys {
         let Some(successor) = next.ring.log.as_ref().filter(|log| log.newest().is_some()) else {
             return;
         };
-        let Some((root, length, tip)) = successor.succeeds() else {
+        let Some(succeeds) = successor.succeeds() else {
             return;
         };
-        if root != log.root() || u64::from(*length) != log.length() || tip != log.tip() {
+        if succeeds.root != *log.root()
+            || u64::from(succeeds.length) != log.length()
+            || succeeds.tip != *log.tip()
+        {
             return;
         }
         let member = |key: &Digest| {
@@ -1995,9 +2006,13 @@ impl Keys {
         let generations = log
             .newest()
             .map_or_default(|newest| newest.saturating_add(1));
-        let Some(base) = audience.base.checked_add(generations).filter(|_| added) else {
+        let (successions, base) = log.succession();
+        let stated = successions
+            .checked_add(1)
+            .zip(base.checked_add(generations));
+        if !added || stated != Some(successor.succession()) {
             return;
-        };
+        }
         let Some(audience) = self.audiences.get_mut(name) else {
             return;
         };
@@ -2005,7 +2020,6 @@ impl Keys {
             return;
         };
         let prior = std::mem::replace(audience, *next);
-        audience.base = base;
         audience.prior = Some(Box::new(prior));
         self.counted.succeeded += 1;
         if let (Some(root), Some(length)) = (
@@ -2203,7 +2217,8 @@ impl Keys {
         let bound = Bound::new(&root, place.0, place.1)
             .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
         let at = held
-            .base
+            .succession()
+            .1
             .checked_add(newest)
             .ok_or(Unopened::Pending("generation within an ordinal"))?;
         Ok((bound, at, sender))
@@ -2267,7 +2282,8 @@ impl Keys {
             .root()
             .ok_or(Unopened::Pending("verified keyring"))?;
         let at = held
-            .base
+            .succession()
+            .1
             .checked_add(newest)
             .ok_or(Unopened::Pending("generation within an ordinal"))?;
         let key = Key::fresh(entropy).map_err(|_| Unopened::Pending("sender key"))?;
@@ -4842,6 +4858,10 @@ impl Keys {
                 .collect();
             let length = u32::try_from(log.length())
                 .map_err(|_| seal::SealError::Malformed("a log past an ordinal"))?;
+            let (successions, base) = log.succession();
+            let generations = log
+                .newest()
+                .map_or_default(|newest| newest.saturating_add(1));
             successors.push((
                 name.clone(),
                 members,
@@ -4849,6 +4869,8 @@ impl Keys {
                     root: *log.root(),
                     length,
                     tip: *log.tip(),
+                    successions: successions.saturating_add(1),
+                    generations: base.saturating_add(generations),
                 },
             ));
         }
@@ -7063,6 +7085,18 @@ impl Bench {
             .into_iter()
             .map(|seated| (seated.log.len(), seated.deleted.len()))
             .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the era a room frame anchored at the tip of the audience
+    /// row `row` of `table`'s newest verified log states, `(successions, removals)`.
+    #[must_use]
+    pub fn era(&self, (table, row): (&str, &str)) -> Option<(u32, u32)> {
+        let held = self
+            .keys
+            .audiences
+            .get(&(table.to_owned(), row.to_owned()))?;
+        let (chain, _) = eras(held, held.ring.log.as_ref()?);
+        chain.last().map(|(_, era)| (era.successions, era.removals))
     }
 
     /// A commit queued its push at the sequence `push`, as the core's commit tells the keys.

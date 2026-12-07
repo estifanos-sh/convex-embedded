@@ -1382,12 +1382,15 @@ Ranked:
     digest, era, depth)`, 60 B, copied from the header or from the answer's source, which carries the
     same fields, so a frame known only as a source names the era it is in and its namer needs no
     header to state it (`lean/Embedded/RoomOrder.lean`, `p2_unconvicted`). A frame's era is
-    `(successions, removals)`: the audience's successions (sync/keys.yaml, Succeeded) before its
-    anchor, then the `Remove`s of the log its anchor is on, which a succession starts again from 0;
-    an end checks it against the log it holds that far where that log's digest there is the
-    header's (Room; Checked), and the deployment admits a pushed frame only where it is the era
-    its audience log states at the anchor, the roots that log's root succeeded and the log's
-    ordered `Remove`s before the anchor, so no member's forged era raises a synthesized source's. Eras compare by successions, then removals, so a frame anchored past a
+    `(successions, removals)`: the successions the `Succeeds` of the log its anchor is on states
+    (sync/keys.yaml, Succeeded), 0 on a row's first root, then the `Remove`s of that log, which a
+    succession starts again from 0, so an end that first met the row past a succession and one that
+    witnessed it state one era; an end checks it against the log it holds that far where that log's
+    digest there is the header's (Room; Checked), a frame on a root before the first it holds
+    refused as one past a log it holds whole, and the deployment admits a pushed frame only where
+    it is the era its audience log states at the anchor, the successions its `Succeeds` states,
+    admitted only one past its predecessor's, and the log's ordered `Remove`s before the anchor,
+    so no member's forged era raises a synthesized source's. Eras compare by successions, then removals, so a frame anchored past a
     succession stands above every frame before it, whatever count the old log reached, and an era's
     place among the eras its room passed through keeps that order (`place_mono`), the count every
     theorem below reads. Its depth is one past the greatest depth its references carry in its own

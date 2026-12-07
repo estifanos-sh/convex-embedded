@@ -32,7 +32,7 @@ pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
-pub use log::{Coded, Held, Labeled, Log, Recipient, committed};
+pub use log::{Coded, Held, Labeled, Log, Recipient, Succession, committed};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, framed_by, leased_by, roomed_by, said_by};

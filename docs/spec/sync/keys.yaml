@@ -318,7 +318,10 @@ Succeeded:
   rule: >-
     A split audience ends in a successor, never in a wait: a device of a current member, holding a
     log split (Split), appends a new root naming the same row, then `Succeeds` naming the old root
-    at its kept, verified length and tip, an `Add` of each account member at that length but those
+    at its kept, verified length and tip, with the successions the row passed through to the new
+    root, one past the old root's, and the generations the row's roots before it held, the old
+    root's ordinal of its first generation plus that log's generations, an `Add` of each account
+    member at that length but those
     whose devices signed the entries the answer held in their place, and a `Key` wrapped to them, in
     one call or, past what one holds, in pages (Paged). The old root names its successor only once
     the successor's first `Key` lands, and another successor root of the same old root is admitted
@@ -334,12 +337,18 @@ Succeeded:
     audience's log the deployment has not answered as it sent it, with the owes it settles, and an
     open sends those bytes again while the log's tip is the one they were signed on, signing nothing
     else there, so its two sends are one entry (Ordered). The deployment answers the old
-    log's reads naming its successor, and a device holding the old log adopts it only when its
-    `Succeeds` names that log at the length and tip this device verified it to, its creator is a
-    member there whom this device trusts (Trusted), and every account its entries before its first
-    `Key` add is a member there; a successor without that entry is never adopted. Values sealed
-    under the old log keep opening from its generations, whose ordinals the successor's follow, and
-    new ones seal under the successor's newest; until one is adopted, a seal to the row waits online
+    log's reads naming its successor, and admits a successor root only where its `Succeeds` states
+    one succession past the old root's own; a device holding the old log adopts it only when its
+    `Succeeds` names that log at the length and tip this device verified it to, states the
+    successions and generations that log's own and its generations give, its creator is a member
+    there whom this device trusts (Trusted), and every account its entries before its first `Key`
+    add is a member there; a successor without that entry is never adopted. A device that first
+    meets the row at a successor, holding no log of a root before it (a member added past the
+    split, a new device), reads the successions and the ordinal of its first generation from its
+    `Succeeds`, which the device that witnessed the succession verified alike, so both state one
+    era (sync/peers.yaml, Ranked) and seal under one ordinal. Values sealed under the old log keep
+    opening from its generations, whose ordinals the successor's follow, and new ones seal under
+    the successor's newest; until one is adopted, a seal to the row waits online
     and refuses `EMBEDDED_PENDING` offline (fields/sealed.yaml, Pending).
   from: [Split, Trusted, Rooted, Appended]
 

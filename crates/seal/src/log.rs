@@ -280,9 +280,9 @@ pub struct Log {
     /// The members an audience removed past its newest `Key` and not added since, whom no
     /// generation is re-keyed past yet (docs/spec/sync/keys.yaml, Generation).
     removing: BTreeSet<Digest>,
-    /// The log an audience succeeds, at the length and tip its creator verified it to
-    /// (docs/spec/sync/keys.yaml, Succeeded).
-    succeeds: Option<(Digest, u32, Digest)>,
+    /// The log an audience succeeds, as its `Succeeds` states it (docs/spec/sync/keys.yaml,
+    /// Succeeded).
+    succeeds: Option<Succession>,
     /// An account's current link, and each device's label of itself.
     coded: Option<Coded>,
     labels: BTreeMap<[u8; 32], Labeled>,
@@ -310,6 +310,19 @@ pub struct Coded {
     pub key: [u8; 32],
     pub nonce: [u8; 12],
     pub sealed: [u8; 32],
+}
+
+/// An audience's `Succeeds` entry: the log it succeeds, at the length and tip its creator verified
+/// it to, the successions the row passed through to this root, and the generations the roots
+/// before it held, the ordinal of this log's first; a device that first meets the row at this root
+/// reads its era and ordinals from them (docs/spec/sync/keys.yaml, Succeeded).
+#[derive(Clone, Copy)]
+pub struct Succession {
+    pub root: Digest,
+    pub length: u32,
+    pub tip: Digest,
+    pub successions: u32,
+    pub generations: u32,
 }
 
 /// A device's `Labeled` entry, at the generation newest at its place.
@@ -875,11 +888,22 @@ impl Log {
             )?,
             // docs/spec/sync/keys.yaml, Succeeded: only an audience's second entry, signed by its
             // root's signer.
-            Op::Succeeds { root, length, tip }
-                if self.length == 1
-                    && self.pending.first().map(|(first, _)| first) == Some(&signer) =>
+            Op::Succeeds {
+                root,
+                length,
+                tip,
+                successions,
+                generations,
+            } if self.length == 1
+                && self.pending.first().map(|(first, _)| first) == Some(&signer) =>
             {
-                self.succeeds = Some((*root, *length, *tip));
+                self.succeeds = Some(Succession {
+                    root: *root,
+                    length: *length,
+                    tip: *tip,
+                    successions: *successions,
+                    generations: *generations,
+                });
             }
             // docs/spec/sync/keys.yaml, Keyring: no device writes `Named`, so none is admitted.
             _ => return Err(SealError::unadmitted("an audience entry")),
@@ -1493,11 +1517,20 @@ impl Log {
         self.members.get(key) == Some(&Kind::Device)
     }
 
-    /// The log this audience succeeds, and the length and tip of it its creator verified
-    /// (docs/spec/sync/keys.yaml, Succeeded).
+    /// The log this audience succeeds, as its `Succeeds` states it (docs/spec/sync/keys.yaml,
+    /// Succeeded).
     #[must_use]
-    pub const fn succeeds(&self) -> Option<&(Digest, u32, Digest)> {
+    pub const fn succeeds(&self) -> Option<&Succession> {
         self.succeeds.as_ref()
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: the successions the row passed through to this log's
+    /// root, and the ordinal among the row's generations of this log's first, as its `Succeeds`
+    /// states them; both 0 for a row's first root.
+    #[must_use]
+    pub fn succession(&self) -> (u32, u32) {
+        self.succeeds
+            .map_or_default(|succeeds| (succeeds.successions, succeeds.generations))
     }
 
     /// The member account the device `signer` signs for under the newest generation.

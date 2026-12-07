@@ -24,7 +24,14 @@ export type Op =
   | { op: "named"; row: string }
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
-  | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array }
+  | {
+      op: "succeeds";
+      root: Uint8Array;
+      length: number;
+      tip: Uint8Array;
+      successions: number;
+      generations: number;
+    }
   | { op: "approved"; member: Uint8Array; proof: Uint8Array }
   | { op: "invite"; key: Uint8Array; recipient: Uint8Array }
   | {
@@ -217,6 +224,8 @@ export function writeOp(out: Writer, value: Op): void {
       out.raw(value.root);
       out.u32(value.length);
       out.raw(value.tip);
+      out.u32(value.successions);
+      out.u32(value.generations);
       return;
     case "approved":
       out.u32(10);
@@ -318,11 +327,15 @@ export function readOp(input: Reader): Op {
       const $root = input.take(32);
       const $length = input.u32();
       const $tip = input.take(32);
+      const $successions = input.u32();
+      const $generations = input.u32();
       const result: Extract<Op, { op: "succeeds" }> = {
         op: "succeeds",
         root: $root,
         length: $length,
         tip: $tip,
+        successions: $successions,
+        generations: $generations,
       };
       return result;
     }

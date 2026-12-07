@@ -1372,7 +1372,8 @@ const MEMBERS: &str = "vaultMembers";
 /// The `rooms` row alone: the keys half of rooms' seeds (`rooms.rs`).
 pub(crate) fn rooms() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    if rooms::run(&mut lines)? {
+    let held = rooms::run(&mut lines)?;
+    if succession::newcomer(&mut lines)? && held {
         Ok(lines)
     } else {
         for line in &lines {

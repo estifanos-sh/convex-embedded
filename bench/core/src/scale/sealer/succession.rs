@@ -378,11 +378,13 @@ struct Succeeded {
     /// sealed under the successor.
     opened: u64,
     /// The successors a device must not adopt, taken: not on its kept tip, adding a non-member,
-    /// by a creator it does not trust, and one with no `Succeeds`; and the trusted control.
+    /// by a creator it does not trust, one with no `Succeeds`, and one stating successions the log
+    /// it names does not give; and the trusted control.
     tip: u64,
     stranger: u64,
     untrusted: u64,
     unbound: u64,
+    miscounted: u64,
     trusted: u64,
 }
 
@@ -528,6 +530,16 @@ fn race(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     Ok(())
 }
 
+/// docs/spec/sync/keys.yaml, Succeeded: the generations a row's first log `entries` holds, its
+/// `Key`s, which a successor's `Succeeds` states.
+fn generations(entries: &[KeyringEntry]) -> Result<u32, String> {
+    let mut keys = 0_u32;
+    for held in entries {
+        keys += u32::from(matches!(decoded(&held.bytes)?.body.op, Op::Key { .. }));
+    }
+    Ok(keys)
+}
+
 /// A successor of the audience `succeeded` by `creator` adding `members`, its second entry
 /// `succeeds`, held and named by the deployment and wrapped to `observer`'s account.
 fn forged(
@@ -574,6 +586,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
         ("stranger", true),
         ("untrusted", false),
         ("unbound", true),
+        ("miscounted", true),
         ("trusted", true),
     ] {
         let mut vault = vault(seed, ROW, n)?;
@@ -602,11 +615,19 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
         if case == "stranger" {
             members.push(&stranger);
         }
-        let succeeds = |length: u32, tip: Digest| Op::Succeeds { root, length, tip };
+        let generations = generations(&vault.deployment.entries)?;
+        let succeeds = |length: u32, tip: Digest, successions: u32| Op::Succeeds {
+            root,
+            length,
+            tip,
+            successions,
+            generations,
+        };
         let bound = match case {
-            "tip" => Some(succeeds(length - 1, earlier)),
+            "tip" => Some(succeeds(length - 1, earlier, 1)),
             "unbound" => None,
-            _ => Some(succeeds(length, tip)),
+            "miscounted" => Some(succeeds(length, tip, 2)),
+            _ => Some(succeeds(length, tip, 1)),
         };
         let mut entropy = seal::Entropy::new(seed);
         let mut held = member(
@@ -643,6 +664,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     at.stranger = taken("stranger");
     at.untrusted = taken("untrusted");
     at.unbound = taken("unbound");
+    at.miscounted = taken("miscounted");
     at.trusted = taken("trusted");
     Ok(())
 }
@@ -685,7 +707,13 @@ pub(super) fn carried(seed: Digest) -> Result<u64, String> {
         (&mut entropy, &mut chain),
         root,
         (creator, &members),
-        Some(Op::Succeeds { root, length, tip }),
+        Some(Op::Succeeds {
+            root,
+            length,
+            tip,
+            successions: 1,
+            generations: generations(&vault.deployment.entries)?,
+        }),
         observer,
     )?;
     chain.served(&mut device, "member2");
@@ -695,6 +723,189 @@ pub(super) fn carried(seed: Digest) -> Result<u64, String> {
         root_of(&device) == Some(successor)
             && device.fits((TABLE, ROW), &added) == Some(vec![owner]),
     ))
+}
+
+/// A device's era at a log's tip, `(successions, removals)`, where it holds the log.
+type Stated = Option<(u32, u32)>;
+
+/// docs/spec/sync/keys.yaml, Trusted: member2's account pins `creator` direct, as a device that
+/// holds no log the owner admitted the creator in trusts it, and the vault's copy of that account
+/// log follows.
+fn pinned(vault: &mut Vault, creator: Digest) -> Result<(), String> {
+    let Some(observer) = vault.others.get_mut(2) else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    observer.pin(&[creator]).map_err(fail)?;
+    let pinned = observer.root().map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    observer
+        .held(&mut vault.entropy, false, &mut held)
+        .map_err(fail)?;
+    for (root, entries) in held.logs {
+        if let Some((_, kept)) = vault.held.logs.iter_mut().find(|(each, _)| *each == root)
+            && root == pinned
+        {
+            *kept = entries;
+        }
+    }
+    Ok(())
+}
+
+/// What a device that first met the row at its successor holds beside the owner's, which
+/// witnessed the succession: each one's era at the successor's tip and the ordinal it seals under,
+/// whether each holds the successor, and whether the owner opens the newcomer's value.
+struct Joined {
+    eras: (Stated, Stated),
+    ordinals: (Option<u32>, Option<u32>),
+    rooted: bool,
+    opened: bool,
+}
+
+/// docs/spec/sync/keys.yaml, Succeeded; docs/spec/sync/peers.yaml, Ranked: member2's device first
+/// meets the row once member0 succeeded it, its store holding no log of the row's first root, as a
+/// member invited past the split or a new device of a member holds it; the owner's device holds
+/// the first root and adopts the successor. A frame's era and a value's ordinal are functions of
+/// the logs both verified, so the two read one era at the successor's tip, seal under one ordinal,
+/// and the owner opens what the newcomer sealed.
+fn joined(seed: Digest, n: usize) -> Result<Joined, String> {
+    let mut vault = vault(seed, ROW, n)?;
+    let creator = vault
+        .others
+        .first()
+        .ok_or("an audience with no members")?
+        .root()
+        .map_err(fail)?;
+    pinned(&mut vault, creator)?;
+    let mut chain = Chain::new(&mut vault)?;
+    let root = vault.deployment.root;
+    let entries = &vault.deployment.entries;
+    let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
+    let tip = decoded(&entries.last().ok_or("an audience with no entries")?.bytes)?
+        .digest()
+        .map_err(fail)?;
+    let generations = generations(entries)?;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let [first, _, observer, ..] = vault.others.as_slice() else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    let members: Vec<&Account> = accounts
+        .iter()
+        .copied()
+        .filter(|account| account.root().ok() != Some(creator))
+        .collect();
+    let mut entropy = seal::Entropy::new(seed);
+    let mut owner = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    chain.served(&mut owner, "owner");
+    let mut held = member(
+        &mut entropy,
+        observer,
+        Some(&vault.owner),
+        &accounts,
+        &KeyringsHeld::default(),
+        (root, &vault.key),
+    )?;
+    held.wraps.retain(|wrap| wrap.root != root);
+    let mut newcomer = Sealing::load(&observer.seed, "member2", held)?;
+    let mut successors = KeyringsHeld::default();
+    let (log, key) = audience_with(
+        &mut entropy,
+        ROW,
+        (
+            first,
+            Some(Op::Succeeds {
+                root,
+                length,
+                tip,
+                successions: 1,
+                generations,
+            }),
+        ),
+        &members,
+        &mut successors,
+    )
+    .map_err(fail)?;
+    let successor = log
+        .first()
+        .ok_or("a successor with no root")?
+        .digest()
+        .map_err(fail)?;
+    let logged = successors
+        .logs
+        .into_iter()
+        .find(|(held, _)| *held == successor)
+        .map(|(_, entries)| entries)
+        .ok_or("the successor's log")?;
+    chain.succeed(root, logged)?;
+    chain.wrap(&mut entropy, successor, &key, &vault.owner)?;
+    chain.wrap(&mut entropy, successor, &key, observer)?;
+    chain.served(&mut owner, "owner");
+    waits(&mut newcomer, ROW);
+    chain.served(&mut newcomer, "member2");
+    let rooted = root_of(&owner) == Some(successor) && root_of(&newcomer) == Some(successor);
+    let eras = (owner.era((TABLE, ROW)), newcomer.era((TABLE, ROW)));
+    let ordinals = (sealed(&mut owner, ROW), sealed(&mut newcomer, ROW));
+    chain.served(&mut owner, "owner");
+    chain.served(&mut newcomer, "member2");
+    let envelope = newcomer
+        .seal((TABLE, ROW), FIELD, &Value::Null.encode())
+        .ok();
+    chain.served(&mut newcomer, "member2");
+    let opened = envelope.is_some_and(|envelope| {
+        if owner.open((TABLE, ROW), FIELD, &envelope).is_err() {
+            chain.served(&mut owner, "owner");
+        }
+        owner.open((TABLE, ROW), FIELD, &envelope).is_ok()
+    });
+    Ok(Joined {
+        eras,
+        ordinals,
+        rooted,
+        opened,
+    })
+}
+
+/// The newcomer's row, which `bench-core scale rooms` gates (docs/spec/sync/keys.yaml,
+/// Succeeded): at an audience of `n` and `10n`, whether the device that first met the row past its
+/// succession reads the era and seals under the ordinal the device that witnessed it does.
+pub(super) fn newcomer(lines: &mut Vec<String>) -> Result<bool, String> {
+    let sizes = (joined([96; 32], 10)?, joined([97; 32], 100)?);
+    let wrong = |at: &Joined| {
+        u64::from(!at.rooted)
+            + u64::from(at.eras.0.is_none() || at.eras.0 != at.eras.1)
+            + u64::from(at.ordinals.0.is_none() || at.ordinals.0 != at.ordinals.1)
+            + u64::from(!at.opened)
+    };
+    let missed = (wrong(&sizes.0), wrong(&sizes.1));
+    lines.push(super::super::gate(
+        "sealer: a device that first meets a row past its succession, beside one that witnessed it",
+        "differs",
+        "checks",
+        (10, 100),
+        missed,
+        "= 0: both hold the successor, read one era at its tip, seal under one ordinal, and the witness opens the newcomer's value",
+        missed == (0, 0),
+    ));
+    let shown = |era: Option<(u32, u32)>| {
+        era.map_or_else(
+            || "none".to_owned(),
+            |(successions, removals)| format!("({successions}, {removals})"),
+        )
+    };
+    let numbered = |at: Option<u32>| at.map_or_else(|| "none".to_owned(), |at| at.to_string());
+    for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
+        lines.push(format!(
+            "sealer: newcomer past a succession at {label}: both on the successor {}, era witness {} newcomer {}, ordinal witness {} newcomer {}, the witness opened the newcomer's value {}",
+            at.rooted,
+            shown(at.eras.0),
+            shown(at.eras.1),
+            numbered(at.ordinals.0),
+            numbered(at.ordinals.1),
+            at.opened,
+        ));
+    }
+    Ok(missed == (0, 0))
 }
 
 /// One entry of a split's answer: the account whose device signs it, and the signer it names
@@ -821,7 +1032,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 3 (the two racing successors' devices and one never split), the split device's seal 0 then 1",
         held,
     ));
-    let taken = |at: &Succeeded| at.tip + at.stranger + at.untrusted + at.unbound;
+    let taken = |at: &Succeeded| at.tip + at.stranger + at.untrusted + at.unbound + at.miscounted;
     let refused = (taken(&sizes.0), taken(&sizes.1));
     let controls = sizes.0.trusted == 1 && sizes.1.trusted == 1;
     lines.push(super::super::gate(
@@ -866,7 +1077,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     }
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: not on the kept tip {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}; the trusted control {}",
+            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: not on the kept tip {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}, stating another succession {}; the trusted control {}",
             at.before,
             at.waited,
             at.after,
@@ -883,6 +1094,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.stranger,
             at.untrusted,
             at.unbound,
+            at.miscounted,
             at.trusted,
         ));
     }

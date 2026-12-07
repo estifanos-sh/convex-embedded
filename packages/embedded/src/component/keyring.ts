@@ -951,6 +951,11 @@ export class Keyrings {
         }
         if (!(await this.#joined(call.principal, newest)))
           throw refused(`keyring ${newest.root} does not name the caller a member`);
+        const successions = (await this.#successions(newest)) + 1;
+        if (op.successions !== successions)
+          throw refused(
+            `a successor of ${named} stating ${op.successions} successions, not ${successions}`,
+          );
         succeeds = newest.root;
       } else if (call.entries[1] !== undefined) {
         const op = Keyrings.#entry(call.entries[1]).entry.body.op;
@@ -973,6 +978,21 @@ export class Keyrings {
     const head = await ctx.db.get("keyrings", id);
     if (head === null) throw refused(`keyring ${root} was not written`);
     return head;
+  }
+
+  /**
+   * {@link Succeeded}: the successions the audience `head`'s row passed through to its root, as its
+   * `Succeeds` states them, which the append that rooted it admitted only one past its
+   * predecessor's; 0 for a row's first root.
+   */
+  async #successions(head: Head): Promise<number> {
+    if (head.succeeds === undefined) return 0;
+    const row = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", 1))
+      .unique();
+    const op = row === null ? undefined : Keyrings.#entry(row.bytes).entry.body.op;
+    return op?.op === "succeeds" ? op.successions : 0;
   }
 
   /** The keyring `#admitted` lets the caller read, whichever seat it holds there. */
