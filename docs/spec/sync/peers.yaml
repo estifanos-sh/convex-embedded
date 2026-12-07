@@ -1643,7 +1643,7 @@ Projected:
     would make every room answer observe time and leave Convex's query cache as a timed one
     does. A
     body crosses only where each of its writes is an edit to an unread field of a row returned
-    whole, or an insert, edit or delete inside an untouched stream that meets its range and filter,
+    whole, a collaborative field's unit named by its top field, or an insert, edit or delete inside an untouched stream that meets its range and filter,
     a row leaving it crossing as a bare drop, or is a departure or a withdrawn arrival, the row's id
     alone, of a row the answer returned or read (Departed), and touches no read outside the streams
     and no read field: so the end's answer with the body applied is its query over the new state

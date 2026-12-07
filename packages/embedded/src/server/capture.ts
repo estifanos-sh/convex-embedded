@@ -1277,7 +1277,9 @@ export class Capture implements HostedWriter {
       }
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
       const descriptors = Object.getOwnPropertyDescriptors(next);
-      const id = descriptors._id?.value;
+      // A room row's `_id` is an accessor too ({@link Projected}); the capture is sealed, so its
+      // read counts nothing.
+      const id: unknown = descriptors._id?.get?.call(next) ?? descriptors._id?.value;
       const key = typeof id === "string" && this.#members.has(id) ? id : undefined;
       for (const [name, descriptor] of Object.entries(descriptors))
         if (descriptor.get === undefined) stack.push(descriptor.value);

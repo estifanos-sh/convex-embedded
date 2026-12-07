@@ -101,7 +101,7 @@ impl Leased {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: whether an edit to the plain field `field` of the row
+    /// docs/spec/sync/peers.yaml, Projected: whether an edit to the top field `field` of the row
     /// `(table, row)` leaves this answer its query over the new state: the row returned whole, the
     /// field unread, and the row read nowhere else.
     #[must_use]

@@ -18,6 +18,9 @@
 //! - **deleted**: a co-member's delete hides the row, its rejection brings it back;
 //! - **withheld**: a co-member's move out of the room withholds the row: no read finds it and a
 //!   run naming it is refused `EMBEDDED_PENDING` offline;
+//! - **audience**: the audience row itself, its own room's row (Projected): a co-member's offline
+//!   edit of its field shows at the reading end, and the reading end's own offline edit of it
+//!   frames into the room, which the co-member reads;
 //! - **own under**: this end's own write, outranked by a later co-member frame, shows again at
 //!   that frame's rejection (Superseded), not the rejected value;
 //! - **own other field**: this end's own write of another field of a row showing a co-member's
@@ -76,6 +79,8 @@ use super::super::shown::{Note, Shape, rich, texted};
 const ROOM: [u8; 32] = [7; 32];
 const NAME: &str = "s1";
 const NOTES: &str = "notes";
+/// The audience table, whose one row is the room's audience row.
+const SPACES: &str = "spaces";
 const TITLE: &str = "title";
 const REVISIONS: &str = "__e_revisions";
 
@@ -145,6 +150,15 @@ fn schema() -> StoreSchema {
                 search_indexes: Vec::new(),
             }),
             Arc::new(TableDef {
+                name: SPACES.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
+            Arc::new(TableDef {
                 name: REVISIONS.to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: vec![ColumnDef {
@@ -187,6 +201,11 @@ fn land(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
 /// The page [`land`] writes, without the core's landing of its rows after it: the store as a
 /// crash between the two leaves it.
 fn page(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
+    page_of(store, NOTES, rows, clock)
+}
+
+/// [`page`] of rows of `table`.
+fn page_of(store: &EmbeddedStore, table: &str, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
     let projections = rows
         .iter()
         .map(|(id, title)| {
@@ -196,7 +215,7 @@ fn page(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
             };
             fields.insert("_creationTime", Value::Float64(1.0));
             AuthoritativeRow {
-                table: NOTES.to_owned(),
+                table: table.to_owned(),
                 local_document_id: None,
                 server_document_id: (*id).to_owned(),
                 plain_hash: format!("{clock:064x}"),
@@ -215,7 +234,7 @@ fn page(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
             members: Membership::Whole(
                 rows.iter()
                     .map(|(id, _)| RemoteMember {
-                        table: NOTES.to_owned(),
+                        table: table.to_owned(),
                         server_document_id: (*id).to_owned(),
                     })
                     .collect(),
@@ -266,8 +285,12 @@ fn push(images: Vec<Image>, counter: u64) -> Push {
 }
 
 fn edit(id: &str, title: &str) -> Image {
+    edit_of(NOTES, id, title)
+}
+
+fn edit_of(table: &str, id: &str, title: &str) -> Image {
     Image::Value {
-        table: NOTES.to_owned(),
+        table: table.to_owned(),
         row_id: id.to_owned(),
         value: image(title),
         collaborative: Vec::new(),
@@ -392,7 +415,7 @@ impl Room {
             frames(
                 &mut [stream],
                 (record, written, held),
-                &|_, table, id, _| table == NOTES && !left.contains(id),
+                &|_, table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
                 &mut |_, stream, named| {
                     framed += named.len();
                     stream
@@ -474,7 +497,12 @@ impl Room {
     /// What the co-member (end 1) reads of `field` of row `id`: the value of the reading end's
     /// write standing there, none where none does.
     fn far(&mut self, id: &str, field: &str) -> Option<String> {
-        let again = BTreeSet::from([(NOTES.to_owned(), id.to_owned())]);
+        self.far_of(NOTES, id, field)
+    }
+
+    /// [`Self::far`] of row `id` of `table`.
+    fn far_of(&mut self, table: &str, id: &str, field: &str) -> Option<String> {
+        let again = BTreeSet::from([(table.to_owned(), id.to_owned())]);
         let end = self.ends.get_mut(1)?;
         end.shown(&again, &|_, _| false)
             .into_iter()
@@ -628,6 +656,62 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
     inserted(&store, &mut room, &mut failed)?;
     summed(&store, &mut room, &mut failed, &x)?;
     Ok(failed)
+}
+
+/// What the reading end's query reads of the audience row's `field`.
+fn spaced(store: &EmbeddedStore, field: &str) -> Ran<Option<String>> {
+    Ok(store
+        .doc()
+        .image(SPACES, &bench_trace::fixture::minted(SPACES, 0))
+        .map_err(held)?
+        .and_then(|row| match row {
+            Value::Object(fields) => match fields.get(field) {
+                Some(Value::String(text)) => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        }))
+}
+
+/// `audience`: the audience row is its own room's row (docs/spec/sync/peers.yaml, Projected):
+/// landed online, then a co-member's offline edit of its title shows at the reading end, and the
+/// reading end's own offline edit of its tag, framed into the room, is what the co-member reads.
+fn audience(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("audience.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        &EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let mut room = Room::new(2);
+    let failed = &mut Vec::new();
+    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+    let space = bench_trace::fixture::minted(SPACES, 0);
+    page_of(store, SPACES, &[(&space, "s0")], 1)?;
+    store.rooms().landed(SPACES, &space).map_err(held)?;
+    room.write(1, vec![edit_of(SPACES, &space, "s1")]);
+    room.show(store, &none, &switched)?;
+    expect(
+        failed,
+        "audience shown",
+        spaced(store, TITLE)?.as_deref(),
+        Some("s1"),
+    );
+    let (record, written) = queued_in(store, (SPACES, &space), ("tag", "a1"), "own-audience")?;
+    room.committed(0, (&record, &written));
+    room.show(store, &none, &switched)?;
+    expect(
+        failed,
+        "audience own",
+        spaced(store, "tag")?.as_deref(),
+        Some("a1"),
+    );
+    expect(
+        failed,
+        "audience framed",
+        room.far_of(SPACES, &space, "tag").as_deref(),
+        Some("a1"),
+    );
+    Ok(std::mem::take(failed))
 }
 
 /// A co-member's insert of a row this end lacks, its edit and its delete.
@@ -1031,6 +1115,16 @@ fn queued(
     (field, title): (&str, &str),
     mutation: &str,
 ) -> Ran<(Push, Writes)> {
+    queued_in(store, (NOTES, id), (field, title), mutation)
+}
+
+/// [`queued`] of row `id` of `table`.
+fn queued_in(
+    store: &EmbeddedStore,
+    (table, id): (&str, &str),
+    (field, title): (&str, &str),
+    mutation: &str,
+) -> Ran<(Push, Writes)> {
     use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
     store
         .run()
@@ -1054,7 +1148,7 @@ fn queued(
         .run()
         .write(
             &RunWrite::Patch {
-                table: NOTES.to_owned(),
+                table: table.to_owned(),
                 id: id.to_owned(),
                 unset: Vec::new(),
                 time: None,
@@ -1650,6 +1744,7 @@ pub(super) fn run() -> bool {
         failed.extend(view(&dir)?);
         failed.extend(held_rows(&dir)?);
         failed.extend(owned_rows(&dir)?);
+        failed.extend(audience(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));

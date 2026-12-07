@@ -203,13 +203,14 @@ struct Covered<'a> {
 }
 
 impl Lease for Covered<'_> {
-    /// A body crosses where each of its writes is an edit to a plain field one of the member's
-    /// leases returned its row whole with, unread, and read nowhere else; an insert one of those
-    /// leases places inside a stream its handler left untouched and inside no other it read, with
-    /// the rest of that row's writes, which the inserted image holds; or a row leaving the room or
-    /// an arrival withdrawn, its id alone, of a row one of those leases disclosed: the member's
-    /// answer then holds a row its query no longer returns, which its ends withhold
-    /// (docs/spec/sync/peers.yaml, Departed; docs/spec/fields/disclosure.yaml, Withheld).
+    /// A body crosses where each of its writes is an edit to a field, plain or collaborative (its
+    /// fold unit, named by its top field), one of the member's leases returned its row whole with,
+    /// unread, and read nowhere else; an insert one of those leases places inside a stream its
+    /// handler left untouched and inside no other it read, with the rest of that row's writes,
+    /// which the inserted image holds; or a row leaving the room or an arrival withdrawn, its id
+    /// alone, of a row one of those leases disclosed: the member's answer then holds a row its
+    /// query no longer returns, which its ends withhold (docs/spec/sync/peers.yaml, Departed;
+    /// docs/spec/fields/disclosure.yaml, Withheld).
     fn covers(&self, account: u32, writes: &[Named]) -> bool {
         let Some(presented) = self.leases.and_then(|leases| leases.get(&account)) else {
             return false;
@@ -243,11 +244,18 @@ impl Lease for Covered<'_> {
                 if inserted.contains(&(write.table.as_str(), write.row.as_str())) {
                     return true;
                 }
-                !write.own
-                    && !write.field.is_empty()
+                let field = if write.own {
+                    write
+                        .field
+                        .split_once('.')
+                        .map_or(write.field.as_str(), |(top, _)| top)
+                } else {
+                    write.field.as_str()
+                };
+                !field.is_empty()
                     && leases
                         .iter()
-                        .any(|lease| lease.leased.covers(&write.table, &write.row, &write.field))
+                        .any(|lease| lease.leased.covers(&write.table, &write.row, field))
             })
     }
 }
