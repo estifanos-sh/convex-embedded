@@ -14,6 +14,7 @@ export type Route =
   | { readonly kind: "approve"; readonly request: string }
   | { readonly kind: "recovery" }
   | { readonly kind: "share"; readonly space: Id<"spaces"> }
+  | { readonly kind: "join"; readonly text: string }
   | { readonly kind: "history"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
   | { readonly kind: "comments"; readonly space: Id<"spaces">; readonly page: Id<"pages"> };
 

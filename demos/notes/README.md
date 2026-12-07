@@ -19,7 +19,17 @@ the text files their join and answers the same token, by which the page reads th
 and Join runs `spaces.join`, which checks that row and inserts their `members` and `readers` rows.
 Each link adds one person; turning it off deletes its row.
 
-While a space's page is open with no internet, its line names the members this browser is linked
+On iOS and Android (`native/`) the link goes out through the platform's share sheet (AirDrop,
+Messages, Nearby Share), and opening it lands on the app's join screen directly. The link is
+`<NOTES_URL>/join#<text>` when the repository's `.env.local` names `NOTES_URL`, the web app's
+public origin: the app claims that origin's `/join` as a universal link and a verified app link
+(`native/app.config.js`), so one link opens the app where it is installed and the web app
+elsewhere. The origin serves `/.well-known/apple-app-site-association` (an `applinks` entry for
+`<TEAM_ID>.dev.convex.embedded.demo` on `/join`) and `/.well-known/assetlinks.json` (the package
+`dev.convex.embedded.demo` and its signing certificate's SHA-256). Without `NOTES_URL` the link is
+`convex-embedded-demo://join#<text>`, which only a device with Notes installed opens.
+
+While a space's page is open with no internet, its line names the members this device is linked
 to directly and those who get its edits once it is back online, from `client.peers()`: each member
 by the user id the space's verified keyring log names, never the deployment's word.
 

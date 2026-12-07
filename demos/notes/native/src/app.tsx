@@ -12,6 +12,7 @@ import { CommentsSheet } from "./comments";
 import { createPage, createSpace } from "./commands";
 import { said } from "./failure";
 import { HistorySheet } from "./history";
+import { JoinScreen } from "./join";
 import {
   barRoom,
   ComposeFab,
@@ -206,6 +207,8 @@ function Routed({ screen }: { screen: Screen }) {
       return <RecoveryScreen screen={key} />;
     case "share":
       return <ShareSheet screen={key} space={route.space} />;
+    case "join":
+      return <JoinScreen screen={key} text={route.text} />;
     case "history":
       return <HistorySheet page={route.page} screen={key} space={route.space} />;
     case "comments":

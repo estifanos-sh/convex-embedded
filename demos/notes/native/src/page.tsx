@@ -45,6 +45,7 @@ import {
   type Palette,
 } from "./theme";
 import { Banner, Empty, IconButton, Loading } from "./ui";
+import { Together } from "./together";
 import { ago } from "./when";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
@@ -400,6 +401,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
           </Fragment>
         ))}
       </Text>
+      <Together me={space.member.user} space={space.space._id} />
       {failure === null ? null : (
         <View style={styles.failure}>
           <Banner action="Try again" message={failure} onPress={() => body.retry()} />

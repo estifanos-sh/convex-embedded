@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef } from "react";
 import { Linking } from "react-native";
 
 import { Shelf } from "./bodies";
-import { drill, navigator } from "./client";
+import { drill, joins, navigator } from "./client";
 import type { Route } from "./navigator";
 import { useWide } from "./theme";
 
@@ -23,9 +23,17 @@ function decodeSpace(spaces: readonly Space[], text: string | undefined) {
 }
 
 /**
+ * An invite link's text, from `<origin>/join#<text>` or `convex-embedded-demo://join#<text>`: what
+ * `keys.invite` handed the share, the text in the fragment no server receives.
+ */
+function decodeInvite(url: string): string | undefined {
+  return /^[a-z-]+:\/\/(?:[^/?#]+\/)?join\/?#(.*)$/.exec(url)?.[1];
+}
+
+/**
  * Where a link lands, `convex-embedded-demo://<where>/<id>`: a page (`page`, or its `history` or
  * `comments`), a space's `share`, `search?q=`, `trash`, `settings`, `devices`, or the workspace
- * (`home`). An id this device holds no space or page of lands nowhere.
+ * (`home`); an invite link lands on its join. An id this device holds no space or page of lands nowhere.
  */
 function routes(spaces: readonly Space[], url: string): readonly Route[] | undefined {
   const match = /^[a-z-]+:\/\/([a-z]+)(?:\/([^?#]+))?(?:\?q=([^#]*))?/.exec(url);
@@ -62,20 +70,40 @@ function routes(spaces: readonly Space[], url: string): readonly Route[] | undef
   }
 }
 
-/** Follows the link the app opened with and each one after, once the spaces have answered. */
+/**
+ * Follows the link the app opened with and each one after. A drill or an invite needs no space,
+ * so it is followed at once, offline on a store that has never synced too; a link to a space or a
+ * page once the spaces have answered.
+ */
 export function Links() {
   const wide = useWide();
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const ready = spaces.status !== "LoadingFirstPage";
   const held = spaces.results;
   const bodies = useContext(Shelf);
+  const launched = useRef(false);
   const opened = useRef(false);
+  useEffect(() => {
+    drill.launch(bodies);
+    const follow = (url: string | null | undefined) => {
+      if (url == null) return;
+      drill.follow(url, bodies);
+      const invite = decodeInvite(url);
+      if (invite === undefined) return;
+      if (invite !== "") joins.open(invite);
+      navigator.reset([{ kind: "join", text: invite }]);
+    };
+    if (!launched.current) {
+      launched.current = true;
+      void Linking.getInitialURL().then(follow);
+    }
+    const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
+    return () => subscription.remove();
+  }, [bodies]);
   useEffect(() => {
     if (!ready) return;
     drill.spaces.write(held);
-    drill.launch(bodies);
     const follow = (url: string | null | undefined) => {
-      drill.follow(url ?? null, bodies);
       const landed = url == null ? undefined : routes(held, url);
       if (landed === undefined) return;
       const shown = landed.find((route) => route.kind === "page");
@@ -92,6 +120,6 @@ export function Links() {
     }
     const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
     return () => subscription.remove();
-  }, [bodies, held, ready, wide]);
+  }, [held, ready, wide]);
   return null;
 }

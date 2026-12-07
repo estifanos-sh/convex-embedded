@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 
 import { Account } from "./account";
 import { Drill } from "./drill";
+import { Joins } from "./joins";
 import { Linked } from "./linked";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
@@ -18,6 +19,15 @@ const deploymentUrl =
     ? configured.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost)(?=[:/]|$)/, "$110.0.2.2")
     : configured;
 
+/**
+ * Where an invite link points (docs/spec/sync/keys.yaml, Invited): the web app's `/join` on the
+ * origin the repository's `.env.local` names as `NOTES_URL`, which this app claims as a universal
+ * and app link (`app.config.js`), so the one link opens on whichever the person has; without one,
+ * the app's own scheme, which only a device with Notes installed opens.
+ */
+const notes = process.env.EXPO_PUBLIC_NOTES_URL?.trim().replace(/\/+$/, "");
+const joinUrl = notes ? `${notes}/join` : "convex-embedded-demo://join";
+
 /** The demo's one composition site: the client and the owners every screen reads. */
 class Composition {
   readonly client = new ConvexEmbeddedClient(deploymentUrl, { path: "embedded-demo.store" });
@@ -25,7 +35,8 @@ class Composition {
   readonly linked = Linked.open(this.client);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
-  readonly drill = new Drill(this.client, this.account, this.navigator);
+  readonly joins = new Joins(this.client);
+  readonly drill = new Drill(this.client, this.account, this.navigator, this.joins);
 
   constructor() {
     void this.client.open().catch(() => undefined);
@@ -38,4 +49,5 @@ const scope = globalThis as typeof globalThis & { __convexEmbeddedDemo?: Composi
 // Fast Refresh re-evaluates this module; the store and its session outlive it.
 const composed = scope.__convexEmbeddedDemo ?? (scope.__convexEmbeddedDemo = new Composition());
 
-export const { client, account, linked, navigator, menus, drill } = composed;
+export const { client, account, linked, navigator, menus, drill, joins } = composed;
+export { joinUrl };

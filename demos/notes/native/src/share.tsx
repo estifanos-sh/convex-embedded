@@ -1,26 +1,32 @@
 import { api } from "$convex/_generated/api";
-import type { Id } from "$convex/_generated/dataModel";
+import type { Doc, Id } from "$convex/_generated/dataModel";
+import { EmbeddedError } from "@estifanos-sh/convex-embedded/native";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { account, menus } from "./client";
+import { joinUrl, menus } from "./client";
 import { said, saidOfCode } from "./failure";
 import { Icon } from "./icon";
-import { state as keysState, unlock } from "./keys";
+import { invite as mint, state as keysState, unlock } from "./keys";
 import { Person } from "./mark";
 import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Sheet } from "./screens";
 import { useSpaceName } from "./space-name";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
-import { Banner, Field, Footnote, Group, Loading, Row, Section } from "./ui";
+import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
+import { ago } from "./when";
 
 import { decodeScanned } from "../../lib/devices";
 
 type Role = "owner" | "editor" | "viewer";
 
+type Linked = Doc<"invites">["role"];
+
 const ROLES: readonly Role[] = ["owner", "editor", "viewer"];
+
+const LINKED: readonly Linked[] = ["editor", "viewer"];
 
 function roleName(role: Role): string {
   return role === "owner" ? "Owner" : role === "editor" ? "Editor" : "Viewer";
@@ -54,38 +60,28 @@ function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; 
 }
 
 /**
- * Who a space is shared with (§8.2 Share): invite by name, the members and a role menu on each,
- * and in a private space whether each person was verified in person, by their code. iOS: a sheet
- * with Cancel, the space's name and Invite. Android: a full-screen dialog.
+ * Who a space is shared with (§8.2 Share, rooms.html Inviting): the members and a role menu on
+ * each, an owner's invite links, and in a private space whether each person was verified in
+ * person, by their code. iOS: a sheet with the space's name and Done. Android: a full-screen
+ * dialog.
  */
 export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
-  const styles = sheets[useScheme()];
   const held = useQuery(api.spaces.get, { id: space });
   const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const entry = listed.results.find((each) => each.space._id === space);
   const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: 64 });
   const keys = useQuery(keysState, {});
-  const invite = useMutation(api.members.create);
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
-  const me = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<Role>("editor");
   const [failure, setFailure] = useState<string | null>(null);
   const fail = (error: unknown) => setFailure(said(error));
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
-  const send = () => {
-    const shown = name.trim();
-    if (shown === "") return;
-    setName("");
-    invite({ space, name: shown, role }).catch(fail);
-  };
   return (
     <Sheet
-      action={owner ? { label: "Invite", disabled: name.trim() === "", run: send } : undefined}
       detents={[1]}
+      done
       full
       screen={screen}
       title={entry === undefined ? "Share" : <Title space={entry} />}
@@ -93,37 +89,13 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
       {failure === null ? null : (
         <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
       )}
-      {owner ? (
-        <View style={styles.invite}>
-          <Field
-            autoCapitalize="words"
-            autoCorrect={false}
-            onChangeText={setName}
-            onSubmitEditing={send}
-            placeholder="Invite by name"
-            returnKeyType="send"
-            style={styles.field}
-            value={name}
-          />
-          <RoleMenu
-            label={`Joins as ${roleName(role)}`}
-            onPress={() =>
-              menus.show(
-                "Joins as",
-                ROLES.map((each) => ({ label: roleName(each), run: () => setRole(each) })),
-              )
-            }
-            role={role}
-          />
-        </View>
-      ) : null}
       <Section title="Members" />
       {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
         <Group inset={44}>
           {members.results.map((member) => {
-            const you = member.name.toLowerCase() === me.toLowerCase();
+            const you = member.user === held?.member.user;
             const verified = !unverified.has(member.user);
             const change =
               owner && !you
@@ -180,17 +152,110 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
       <Footnote>
         Editors write pages. Viewers read them. Sealed pages open only on members’ own devices.
       </Footnote>
+      {owner ? <Links onFailed={setFailure} space={space} /> : null}
       {sealed ? (
         <>
           <Section title="Verify in person" />
           <Verify fingerprint={keys?.fingerprint ?? null} onFailed={setFailure} />
           <Footnote>
-            Before you invite someone to a private space, each of you scans the other’s code, so
-            nobody else can join in their place.
+            Each of you scans the other’s code in person, so you know their devices are theirs and a
+            key changed behind them shows here.
           </Footnote>
         </>
       ) : null}
     </Sheet>
+  );
+}
+
+/** A refusal of an invite link as the person reads it. */
+function refusal(error: unknown): string {
+  if (!(error instanceof EmbeddedError)) return said(error);
+  switch (error.code) {
+    case "EMBEDDED_PENDING":
+      return "You’re offline. Share a link once you’re back online.";
+    case "EMBEDDED_INVALID_ARGUMENT":
+      return "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.";
+    default:
+      return said(error);
+  }
+}
+
+/**
+ * The invite section: the role whoever opens the link joins as, one button that hands a fresh link
+ * to the platform's share sheet (the package presents it), and the links nobody has joined by yet,
+ * each of which turns off. The app's row of a link is keyed by the token the mint answers, which
+ * the joiner's `keys.unlock` of the link answers too (docs/spec/sync/keys.yaml, Invited).
+ */
+function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: string) => void }) {
+  const styles = sheets[useScheme()];
+  const open = usePaginatedQuery(api.invites.list, { space }, { initialNumItems: 16 });
+  const share = useMutation(mint);
+  const create = useMutation(api.invites.create);
+  const remove = useMutation(api.invites.remove);
+  const [role, setRole] = useState<Linked>("editor");
+  const [sharing, setSharing] = useState(false);
+  const send = () => {
+    setSharing(true);
+    share({ audience: space, url: joinUrl })
+      .then(({ token }) => create({ space, token, role }))
+      .catch((error: unknown) => onFailed(refusal(error)))
+      .finally(() => setSharing(false));
+  };
+  const now = Date.now();
+  return (
+    <>
+      <Section title="Invite with a link" />
+      <Group>
+        <Row
+          title="Anyone with the link joins as"
+          trailing={
+            <RoleMenu
+              label={`Joins as ${roleName(role)}`}
+              onPress={() =>
+                menus.show(
+                  "Joins as",
+                  LINKED.map((each) => ({ label: roleName(each), run: () => setRole(each) })),
+                )
+              }
+              role={role}
+            />
+          }
+        />
+      </Group>
+      <View style={styles.share}>
+        <Button busy={sharing} glyph="share" label="Share link" onPress={send} />
+      </View>
+      <Footnote>
+        {ios
+          ? "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it."
+          : "Share link opens Nearby Share and your messaging apps. Each link adds one person. Turn a link off to stop anyone joining with it."}
+      </Footnote>
+      {open.results.length === 0 ? null : (
+        <>
+          <Section title="Open links" />
+          <Group>
+            {open.results.map((each) => (
+              <Row
+                detail={`Made ${ago(each._creationTime, now)}`}
+                key={each._id}
+                title={`Joins as ${roleName(each.role)}`}
+                trailing={
+                  <Pressable
+                    accessibilityRole="button"
+                    hitSlop={8}
+                    onPress={() =>
+                      void remove({ id: each._id }).catch((error: unknown) => onFailed(said(error)))
+                    }
+                  >
+                    <Text style={[ios ? text.body : text.button, styles.ink]}>Turn off</Text>
+                  </Pressable>
+                }
+              />
+            ))}
+          </Group>
+        </>
+      )}
+    </>
   );
 }
 
@@ -240,7 +305,7 @@ function Verify({
         />
         <Row
           chevron
-          detail={done ? "Verified. They can be invited now." : undefined}
+          detail={done ? "Verified." : undefined}
           onPress={() => setScanning(true)}
           title="Scan their code"
         />
@@ -286,17 +351,7 @@ function sheet(colors: Palette) {
   return StyleSheet.create({
     ink: { color: colors.content.primary },
     muted: { color: colors.content.secondary },
-    invite: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: space.md,
-      marginHorizontal: ios ? space.lg : space.xl,
-      paddingRight: ios ? space.lg : 0,
-      backgroundColor: ios ? colors.background.secondary : "transparent",
-      borderRadius: ios ? corner.field : 0,
-      borderCurve: "continuous",
-    },
-    field: { flex: 1 },
+    share: { marginHorizontal: ios ? space.lg : space.xl, marginTop: space.md },
     roleIos: { flexDirection: "row", alignItems: "center", gap: 4 },
     roleChip: {
       height: 32,

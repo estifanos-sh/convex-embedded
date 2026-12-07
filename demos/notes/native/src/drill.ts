@@ -7,6 +7,7 @@ import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
+import type { Joins } from "./joins";
 import type { Navigator } from "./navigator";
 
 import { solid } from "../../lib/kinds";
@@ -18,6 +19,7 @@ import type { Space } from "../../lib/workspace";
  * owners a person's keys drive, so a simulator or emulator run with no hand on it shows the
  * editor's writes, as the Swift and Android apps' drills do (`demos/notes/swift/Notes/Drill.swift`):
  * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, its home page blank;
+ * `join:<text>` opens an invite link's text, as its link would;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `open:<page>` opens the page; `enter:<page>:<text>`
  * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
@@ -37,6 +39,7 @@ export class Drill {
     private readonly client: ConvexEmbeddedClient,
     private readonly account: Account,
     private readonly navigator: Navigator,
+    private readonly joins: Joins,
   ) {}
 
   /** Runs the link's steps after those of every link before it; a link that is no drill is ignored. */
@@ -60,6 +63,11 @@ export class Drill {
   async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {
     if (verb === "name") {
       if (this.account.state.get().name !== id) this.account.signIn(id);
+      return;
+    }
+    if (verb === "join") {
+      if (id !== "") this.joins.open(id);
+      this.navigator.reset([{ kind: "join", text: id }]);
       return;
     }
     if (verb === "space") {
