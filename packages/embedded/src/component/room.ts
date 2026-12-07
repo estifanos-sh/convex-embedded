@@ -497,7 +497,7 @@ export class Room {
   }
 
   /** A frame's digest, what its author's device key signs: `sync/room-frame` over the room's id
-   * and the header, as `crates/remote/src/link/room.rs` builds it ({@link RoomLaw}). */
+   * and the header, as `crates/remote/src/link/room/wired.rs` builds it ({@link RoomLaw}). */
   static digest(this: void, room: string, header: Uint8Array): Uint8Array {
     return new Hasher(Domain.ROOM_FRAME).text(room).bytes(header).finish();
   }

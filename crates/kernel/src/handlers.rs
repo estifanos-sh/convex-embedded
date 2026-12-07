@@ -549,12 +549,12 @@ pub(crate) fn pack_schema(root: &Root) -> Result<Option<binding::Schema>, Failur
     let name = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
     let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
-    let lease =
+    let bytes =
         pack::Pack::read(&mut pack, &name).map_err(|error| definition(&error.to_string()))?;
-    if lease.is_empty() {
+    if bytes.is_empty() {
         return Ok(None);
     }
-    let mut reader = value::Reader::new(&lease);
+    let mut reader = value::Reader::new(&bytes);
     let schema = binding::Schema::decode(&mut reader).map_err(Failure::from)?;
     reader.finish().map_err(Failure::from)?;
     Ok(Some(schema))

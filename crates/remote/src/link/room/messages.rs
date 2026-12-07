@@ -1,0 +1,470 @@
+//! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
+
+use super::types::{Message, Principal, statement};
+use super::wired::Wired;
+use super::{Author, BTreeMap, Frame, Header, Out, Stream, unpacked};
+
+impl Stream {
+    /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
+    pub fn received(&mut self, link: u32, message: Message) {
+        if !self.links.contains_key(&link) {
+            return;
+        }
+        self.message(link, message);
+        self.proving();
+    }
+
+    pub(super) fn message(&mut self, link: u32, message: Message) {
+        match message {
+            Message::Hello { vector, log } => self.hello(link, vector, log),
+            Message::Chain { headers } => self.compare(link, headers),
+            Message::Undecided { records } => self.undecided(link, records),
+            Message::Rejected {
+                author,
+                turn,
+                signature,
+            } => self.heard(link, author, turn, signature),
+            Message::Delete { deletion } => {
+                if !self.delete(&deletion) {
+                    self.counts.refused += 1;
+                }
+            }
+            Message::Frame {
+                header,
+                signature,
+                writes,
+            } => {
+                if let Some(writes) = writes {
+                    let frame = Frame {
+                        header,
+                        signature,
+                        writes,
+                    };
+                    self.taking(Some(link), &frame);
+                } else {
+                    self.headed(&header, signature);
+                }
+            }
+            Message::Tips { tips, reply } => self.told(link, tips, reply),
+            Message::Keys { records } => self.brought(link, records),
+            Message::Proof { proof } => {
+                let (first, second) = (&proof.first, &proof.second);
+                if proof.cut().is_some()
+                    && self.signed(&first.0, &first.1)
+                    && self.signed(&second.0, &second.1)
+                {
+                    if self.room.prove(*proof) {
+                        self.counts.proofs += 1;
+                    }
+                } else {
+                    self.counts.forged += 1;
+                    self.out.push(Out::Fault { link });
+                }
+            }
+            Message::Heads { heads } => {
+                for head in heads {
+                    if let Some(moved) = self.routes.heard(link, head) {
+                        self.out.push(Out::Send {
+                            link: moved.link,
+                            message: Box::new(Message::Take {
+                                author: unpacked(moved.author),
+                                from: moved.from,
+                            }),
+                        });
+                    }
+                }
+                self.out.push(Out::Send {
+                    link,
+                    message: Box::new(Message::Acked),
+                });
+            }
+            Message::Acked => {
+                if let Some(heads) = self.heads.acked(link) {
+                    self.out.push(Out::Send {
+                        link,
+                        message: Box::new(Message::Heads { heads }),
+                    });
+                }
+            }
+            Message::Take { author, from } => {
+                if let Some(far) = self.links.get_mut(&link) {
+                    far.takes.insert(author);
+                }
+                for frame in self.room.chain(author, from) {
+                    self.cross(link, &frame);
+                }
+            }
+        }
+    }
+
+    /// A link's `hello`: the frames its vector shows it lacks, streamed, and the vector kept for its
+    /// `Undecided` (docs/spec/sync/peers.yaml, Link, Released).
+    ///
+    /// docs/spec/sync/peers.yaml, Forked: where this end holds an author's turn the far end named,
+    /// its chain there is compared with the far end's, and a difference answered with the headers
+    /// this end holds of that chain up to the turn; a proof this end holds of an author the vector
+    /// names is sent, once on the link.
+    ///
+    /// docs/spec/sync/peers.yaml, Room: the frames anchored past the log the far end holds are held
+    /// back until its tips show that log reaching them, so the entries they stand on cross first
+    /// and no honest frame waits there.
+    pub(super) fn hello(
+        &mut self,
+        link: u32,
+        vector: Vec<(Author, u32, [u8; 32])>,
+        log: (u32, u32),
+    ) {
+        let held: BTreeMap<Author, u32> = vector
+            .iter()
+            .map(|(author, turn, _)| (*author, *turn))
+            .collect();
+        if let Some(far) = self.links.get_mut(&link) {
+            far.log = far.log.max(Some(log));
+            far.ahead.clear();
+        }
+        let lacked = self.room.lacks(&held);
+        if let Some(far) = self.links.get_mut(&link) {
+            far.vector = held;
+        }
+        for frame in lacked {
+            self.cross(link, &frame);
+        }
+        self.verdicts(link);
+        for (author, turn, chain) in vector {
+            if self
+                .room
+                .chained(author, turn)
+                .is_some_and(|held| held != chain)
+            {
+                let headers = self.room.headers(author, turn);
+                for page in headers.chunks(value::Limits::ARRAY_ITEMS) {
+                    self.out.push(Out::Send {
+                        link,
+                        message: Box::new(Message::Chain {
+                            headers: page.to_vec(),
+                        }),
+                    });
+                }
+            }
+            self.prove(link, author);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: a link's chain exchange, each header verified under its
+    /// author's key and checked against the frames this end holds; one that does not verify is
+    /// forged and faults the link.
+    pub(super) fn compare(&mut self, link: u32, headers: Vec<(Header, [u8; 64])>) {
+        for (header, signature) in headers {
+            if !self.signed(&header, &signature) {
+                self.counts.forged += 1;
+                self.out.push(Out::Fault { link });
+                return;
+            }
+            if self.room.check(&header, signature) {
+                self.counts.proofs += 1;
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: the proof this end holds against `author`, sent on `link`
+    /// unless a proof of that cut or a lower one went on it already.
+    pub(super) fn prove(&mut self, link: u32, author: Author) {
+        if !self.keys.contains_key(&author) {
+            return;
+        }
+        let Some(proof) = self.room.proof(author) else {
+            return;
+        };
+        let Some((_, cut)) = proof.cut() else {
+            return;
+        };
+        let Some(far) = self.links.get_mut(&link) else {
+            return;
+        };
+        if far.proved.get(&author).is_some_and(|sent| *sent <= cut) {
+            return;
+        }
+        far.proved.insert(author, cut);
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(Message::Proof {
+                proof: Box::new(proof.clone()),
+            }),
+        });
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: each proof the room order took since this last ran, kept
+    /// for the store and sent once on every link; the links of a device it convicts, other than
+    /// this end's own, then refused, the proof against it sent first, so it is no member here,
+    /// Fingers routes around it, and it holds the proof against itself.
+    pub(super) fn proving(&mut self) {
+        let proved = self.room.proved();
+        for author in proved {
+            if let Some(proof) = self.room.proof(author) {
+                let entry = Wired::Message(Message::Proof {
+                    proof: Box::new(proof.clone()),
+                })
+                .encode();
+                self.kept.proof(author, entry);
+            }
+            let links: Vec<u32> = self.links.keys().copied().collect();
+            for link in links {
+                let convicted = author != self.me
+                    && self
+                        .links
+                        .get(&link)
+                        .is_some_and(|far| far.author == author);
+                self.prove(link, author);
+                if convicted {
+                    self.links.remove(&link);
+                    self.heads.closed(link);
+                    self.out.push(Out::Refuse { link });
+                }
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a link's `Undecided`, the records its far end shows,
+    /// answered with the verdict this end holds of each, one page at most.
+    pub(super) fn undecided(&mut self, link: u32, mut records: Vec<(Author, u32)>) {
+        if !self.links.contains_key(&link) {
+            return;
+        }
+        records.truncate(value::Limits::ARRAY_ITEMS);
+        for (author, turn) in records {
+            self.held_by(link, author, turn);
+            if self.rejections.contains_key(&(author, turn)) {
+                self.counts.answered += 1;
+                self.verdict(link, author, turn);
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: each verdict this end holds of a frame `link`'s far end
+    /// holds, sent once to its device, so a member away while it went round holds it at its next
+    /// link and the verdict can retire.
+    pub(super) fn verdicts(&mut self, link: u32) {
+        let Some(far) = self.links.get(&link) else {
+            return;
+        };
+        let owed: Vec<(Author, u32)> = self
+            .rejections
+            .keys()
+            .filter(|(author, turn)| {
+                far.vector.get(author).is_some_and(|held| turn < held)
+                    && !self
+                        .told
+                        .get(&(*author, *turn))
+                        .is_some_and(|told| told.contains(&far.author))
+            })
+            .copied()
+            .collect();
+        for (author, turn) in owed {
+            self.verdict(link, author, turn);
+        }
+    }
+
+    /// The verdict of `author`'s frame at `turn` sent on `link`, its far end's device told.
+    pub(super) fn verdict(&mut self, link: u32, author: Author, turn: u32) {
+        let Some(signature) = self.rejections.get(&(author, turn)).copied() else {
+            return;
+        };
+        let Some(far) = self.links.get(&link) else {
+            return;
+        };
+        if self.withheld.contains(&far.author.account) {
+            return;
+        }
+        let device = far.author;
+        self.out.push(Out::Send {
+            link,
+            message: Box::new(Message::Rejected {
+                author,
+                turn,
+                signature,
+            }),
+        });
+        self.told.entry((author, turn)).or_default().insert(device);
+        self.retire((author, turn));
+    }
+
+    /// `link`'s far end holds `author`'s frame at `turn`: it sent it, asked of it, or was sent it.
+    pub(super) fn held_by(&mut self, link: u32, author: Author, turn: u32) {
+        if let Some(far) = self.links.get_mut(&link) {
+            let held = far.vector.entry(author).or_default();
+            *held = (*held).max(turn.saturating_add(1));
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a frame taken of which this end holds a verdict,
+    /// pruned since or taken again, is decided by it again.
+    pub(super) fn verdicted(&mut self, author: Author, turn: u32) {
+        if self.rejections.contains_key(&(author, turn)) && self.room.header(author, turn).is_some()
+        {
+            self.room.reject(author, turn);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a foreign frame placed here asked of every other link
+    /// whose far end holds it, so a verdict that went round before this end held the frame comes
+    /// now.
+    pub(super) fn ask(&mut self, from: Option<u32>, author: Author, turn: u32) {
+        if author == self.me {
+            return;
+        }
+        let links: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(link, far)| {
+                Some(**link) != from
+                    && !self.withheld.contains(&far.author.account)
+                    && far.vector.get(&author).is_some_and(|held| turn < *held)
+            })
+            .map(|(link, _)| *link)
+            .collect();
+        for link in links {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Undecided {
+                    records: vec![(author, turn)],
+                }),
+            });
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a verdict whose frame this end let go retires once
+    /// every device the logs seat, its frame's author and this end aside, was told it.
+    pub(super) fn retire(&mut self, key: (Author, u32)) {
+        if !self.rejections.contains_key(&key) || self.room.header(key.0, key.1).is_some() {
+            return;
+        }
+        let me = self.me;
+        let told = self.told.get(&key);
+        let owed = self.keys.keys().any(|device| {
+            *device != me && *device != key.0 && !told.is_some_and(|told| told.contains(device))
+        });
+        if owed {
+            return;
+        }
+        self.rejections.remove(&key);
+        self.told.remove(&key);
+        self.kept.unverdict(key);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the verdicts this end holds, of frames it holds and of
+    /// frames pruned while a seated device may not hold them.
+    #[must_use]
+    pub fn rejections(&self) -> usize {
+        self.rejections.len()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Signed: a `rejected` a link brought, taken only as its
+    /// author's account's: signed, of the frame this end holds, by a device key the room's logs
+    /// seat under the author's account, the author's own or, for a restored device's
+    /// predecessor, its successor's (docs/spec/sync/keys.yaml, Slot); one of a frame this end
+    /// does not hold is dropped, and one of this device's own records is not taken, for its own
+    /// deployment's answer alone decides it. A signature that does not verify is forged and
+    /// faults the link.
+    pub(super) fn heard(&mut self, link: u32, author: Author, turn: u32, signature: [u8; 64]) {
+        if author == self.me {
+            return;
+        }
+        let Some((header, _)) = self.room.header(author, turn) else {
+            if self.rejections.contains_key(&(author, turn)) {
+                self.told_by(link, author, turn);
+            } else {
+                self.counts.dropped += 1;
+            }
+            return;
+        };
+        let said = statement(&header.digest);
+        let vouched = self
+            .accounts
+            .get(&author.account)
+            .is_some_and(|keys| keys.iter().any(|key| seal::said_by(key, &said, &signature)));
+        if !vouched {
+            self.counts.forged += 1;
+            self.out.push(Out::Fault { link });
+            return;
+        }
+        self.decide(Some(link), author, turn, signature);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: `author`'s `rejected` of its frame at `turn`, which this
+    /// end holds (with its body, its header alone, or waiting on its anchor), signed by its device
+    /// key: its writes leave every cell, so a decided frame never places again, offline or online;
+    /// the verdict is kept beside the frame in the store, and goes round once, to every link but
+    /// `from` this end does not withhold from. Whether it was new here.
+    pub fn decide(
+        &mut self,
+        from: Option<u32>,
+        author: Author,
+        turn: u32,
+        signature: [u8; 64],
+    ) -> bool {
+        if let Some(from) = from {
+            self.told_by(from, author, turn);
+        }
+        if self.rejections.contains_key(&(author, turn)) || self.room.header(author, turn).is_none()
+        {
+            return false;
+        }
+        self.counts.verdicts += 1;
+        self.rejections.insert((author, turn), signature);
+        self.room.reject(author, turn);
+        let message = Message::Rejected {
+            author,
+            turn,
+            signature,
+        };
+        self.kept
+            .verdict((author, turn), Wired::Message(message.clone()).encode());
+        let links: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(link, far)| {
+                Some(**link) != from && !self.withheld.contains(&far.author.account)
+            })
+            .map(|(link, _)| *link)
+            .collect();
+        for link in links {
+            let device = self.links.get(&link).and_then(|far| {
+                far.vector
+                    .get(&author)
+                    .is_some_and(|held| turn < *held)
+                    .then_some(far.author)
+            });
+            if let Some(device) = device {
+                self.told.entry((author, turn)).or_default().insert(device);
+            }
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(message.clone()),
+            });
+        }
+        true
+    }
+
+    /// `link`'s far end sent the verdict of `author`'s frame at `turn`: its device holds it.
+    pub(super) fn told_by(&mut self, link: u32, author: Author, turn: u32) {
+        if let Some(far) = self.links.get(&link) {
+            let device = far.author;
+            self.told.entry((author, turn)).or_default().insert(device);
+        }
+        self.retire((author, turn));
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: this device's deployment answered its own record
+    /// `principal` rejected. The frame of it this end holds, which this device or its predecessor
+    /// wrote under its account (docs/spec/sync/keys.yaml, Slot), is decided, the device key
+    /// signing the verdict that goes round.
+    pub fn rejected(&mut self, principal: Principal, sign: &mut dyn FnMut(&[u8]) -> [u8; 64]) {
+        let Some((header, _)) = self.room.principal(&principal.writer, principal.counter) else {
+            return;
+        };
+        let (author, turn) = (header.author, header.turn);
+        let signature = sign(&statement(&header.digest));
+        self.decide(None, author, turn, signature);
+        self.answered(principal);
+    }
+}
