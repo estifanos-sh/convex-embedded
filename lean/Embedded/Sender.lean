@@ -2,7 +2,8 @@
 # A value's wait for its sender record and its signer's log
 
 The executable model of `docs/spec/sync/keys.yaml, Sender` as one audience generation's handle
-keeps it (`crates/kernel/src/sealer/keys.rs`, `Keys::sender` and `senders_answered`, over
+keeps it (`crates/kernel/src/sealer/keys/senders.rs`, `Keys::sender`, and
+`crates/kernel/src/sealer/keys/answers.rs`, `senders_answered`, over
 `crates/seal/src/log.rs`, `Log::sender`): the records held whose id the value's handle prefixes,
 whether the value waits on them (its handle held for the deployment's read), whether that read,
 asked after the value was met, answered without a new one, and whether the logs that admit a
