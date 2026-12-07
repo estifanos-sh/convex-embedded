@@ -473,15 +473,21 @@ fn offline(seed: Digest) -> Result<(u64, u64), String> {
 
 /// What the anchored void seed held: whether a verifier holding the inviter's log before its
 /// device's removal and one holding it after agree on an `Invited` anchored at either prefix, and
-/// whether the fresh one refuses the one anchored past the removal.
+/// whether the fresh one refuses the one anchored past the removal, and whether a verifier that
+/// read the inviter's log whole refuses one anchored past its end as forged, never waits on it.
 struct Voided {
     agree: u64,
     refused: u64,
+    dangling: u64,
 }
 
 /// docs/spec/sync/keys.yaml, Invited: alice's device signs an `Invite`, her other device removes
 /// it, and bob's `Invited` names alice's log before or after that removal; a stale verifier,
 /// holding her log before it, and a fresh one read the void at the anchor, never at their tips.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one invite's joins at each anchor, beside the one past the inviter's log"
+)]
 fn anchored_void(seed: Digest) -> Result<Voided, SealError> {
     let mut entropy = Entropy::new(seed);
     let alice = Account::with(&mut entropy, "alice", 1)?;
@@ -539,7 +545,7 @@ fn anchored_void(seed: Digest) -> Result<Voided, SealError> {
     let bob_root = bob.root()?;
     let mut agree = 1;
     let mut refused = 0;
-    for (inviter, removal) in [(before, false), (after, true)] {
+    for (inviter, removal) in [(before, false), (after.clone(), true)] {
         let mut joined = room.clone();
         append(
             &mut joined,
@@ -557,7 +563,33 @@ fn anchored_void(seed: Digest) -> Result<Voided, SealError> {
         agree &= u64::from(old == new && new != removal);
         refused += u64::from(removal && !new);
     }
-    Ok(Voided { agree, refused })
+    let mut joined = room.clone();
+    append(
+        &mut joined,
+        &bob.device,
+        bob.anchor()?,
+        invited(
+            &bob,
+            bob_root,
+            (
+                invite,
+                Anchor {
+                    length: after.length + 4,
+                    tip: [9; 32],
+                },
+            ),
+            &invitation,
+        )?,
+    )?;
+    let dangling = u64::from(matches!(
+        Log::verify(&joined, &fresh),
+        Err(SealError::Forged(_))
+    ));
+    Ok(Voided {
+        agree,
+        refused,
+        dangling,
+    })
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -577,6 +609,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
         ("offline removal", sealed),
         ("anchored invite void", voided.agree * voided.refused),
+        ("dangling inviter anchor", voided.dangling),
     ];
     let mut pass = true;
     for (name, held) in seeds {

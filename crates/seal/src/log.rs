@@ -208,6 +208,9 @@ impl Invite {
         match log.anchors(inviter, &self.signer) {
             Ok(()) => Ok(false),
             Err(SealError::Unadmitted(_)) => Ok(true),
+            Err(SealError::Behind(_)) if held.read(&self.by) => {
+                Err(SealError::forged("an invited entry's inviter anchor"))
+            }
             Err(error) => Err(error),
         }
     }
