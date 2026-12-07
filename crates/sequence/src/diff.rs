@@ -597,42 +597,6 @@ impl<'a> Diff<'a> {
         Ok(trim.changes(written))
     }
 
-    /// A rich text's write against its base's rendering `{ text, marks }`: the text's window,
-    /// then per key in byte order each maximal run of the written text whose written mark
-    /// differs from what renders there after the window (the base's mark on a kept scalar, none
-    /// on an inserted one), as the per-scalar law (`rich`) has it, computed over the marks'
-    /// stretches so it costs the text once and the marks a logarithm each. The base is its
-    /// text's chunks and its marks as they render, each `(from, to, key, value)`.
-    pub fn rich_changes<'t>(
-        (base, held): (
-            (
-                usize,
-                impl Iterator<Item = &'t str>,
-                impl Iterator<Item = &'t str>,
-            ),
-            &[crate::marks::Rendered],
-        ),
-        written: &Value,
-    ) -> Result<Vec<Change>, Error> {
-        Fits::check(&Kind::Rich, written)?;
-        if !matches!(written, Value::Object(_)) {
-            return Err(Error::invalid("a rich text's value is { text, marks }"));
-        }
-        let text = Values::text(Values::get(written, "text").unwrap_or(&Value::Null));
-        let trim = Trim::chunked(base, text);
-        let mut changes = trim.changes(text);
-        for (from, to, key, value) in Self::marked(&trim, held, written)? {
-            changes.push(Change::Mark {
-                from: u32::try_from(from).unwrap_or(u32::MAX),
-                to: u32::try_from(to).unwrap_or(u32::MAX),
-                key: key.to_owned(),
-                value,
-                covers: Vec::new(),
-            });
-        }
-        Ok(changes)
-    }
-
     /// Per key in byte order, each maximal run of the written text whose written mark differs
     /// from what renders there after `trim`'s window (the base's mark on a kept scalar, none on
     /// an inserted one): `(from, to, key, value)`, computed over the marks' stretches so it

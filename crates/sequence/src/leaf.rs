@@ -180,11 +180,6 @@ impl Leaf {
     pub fn data(&self) -> Option<&[u8]> {
         (self.data_at != NO_DATA).then(|| &self.buf[self.data_at as usize..self.end as usize])
     }
-
-    /// The leaf with `data` in place of its own.
-    pub fn with_data(&self, data: Option<&[u8]>) -> Result<Self, value::Refusal> {
-        Self::new(self.key(), self.bytes(), self.weight, data.map(Data::bytes))
-    }
 }
 
 impl PartialEq for Leaf {

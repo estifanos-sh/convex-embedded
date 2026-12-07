@@ -112,12 +112,12 @@ pub struct At {
     pub item: u32,
 }
 
-/// Which end of its range a search answers from: the first run a test accepts (passing over one
-/// the range enters in its middle, with `starts`), or the last.
-#[derive(Clone, Copy)]
-enum Toward {
-    First { starts: bool },
-    Last,
+/// What [`Tree::search`] looks for within its range.
+struct Find<'a, U: Unit> {
+    range: (u64, u64),
+    test: &'a dyn Fn(&U::Sum) -> bool,
+    hit: &'a dyn Fn(&U) -> bool,
+    starts: bool,
 }
 
 /// A slot of the tree: a leaf or a node.
@@ -684,13 +684,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Change the run at `at` in place with `change`, which adds `delta` to the tree's sums.
-    pub fn widen(&mut self, at: At, change: &mut dyn FnMut(&mut U), delta: U::Sum) {
-        self.unfold(at.leaf);
-        change(&mut self.leaves[wide(at.leaf)].units[wide(at.span)]);
-        self.bump(at.leaf, delta);
-    }
-
     /// Change the run at `at` in place with `change`, its sums read again.
     pub fn reshape(&mut self, at: At, change: &mut dyn FnMut(&mut U)) {
         self.unfold(at.leaf);
@@ -956,74 +949,31 @@ impl<U: Unit> Tree<U> {
         hit: &dyn Fn(&U) -> bool,
         starts: bool,
     ) -> Option<u64> {
-        self.searched(range, test, hit, Toward::First { starts })
-    }
-
-    /// The end, within `from..to`, of the last run there `hit` accepts: [`Self::search`] from
-    /// the range's other end.
-    pub fn search_last(
-        &self,
-        range: (u64, u64),
-        test: &dyn Fn(&U::Sum) -> bool,
-        hit: &dyn Fn(&U) -> bool,
-    ) -> Option<u64> {
-        self.searched(range, test, hit, Toward::Last)
-    }
-
-    fn searched(
-        &self,
-        (from, to): (u64, u64),
-        test: &dyn Fn(&U::Sum) -> bool,
-        hit: &dyn Fn(&U) -> bool,
-        toward: Toward,
-    ) -> Option<u64> {
-        let to = to.min(self.total().items());
+        let (from, to) = (range.0, range.1.min(self.total().items()));
         if from >= to || !test(&self.total()) {
             return None;
         }
-        self.scan(
-            Slot::Node(self.root),
-            &self.tag,
-            0,
-            (from, to),
+        let find = Find {
+            range: (from, to),
             test,
             hit,
-            toward,
-        )
+            starts,
+        };
+        self.scan(Slot::Node(self.root), &self.tag, 0, &find)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one recursive descent")]
-    fn scan(
-        &self,
-        slot: Slot,
-        tag: &U::Tag,
-        start: u64,
-        (from, to): (u64, u64),
-        test: &dyn Fn(&U::Sum) -> bool,
-        hit: &dyn Fn(&U) -> bool,
-        toward: Toward,
-    ) -> Option<u64> {
+    fn scan(&self, slot: Slot, tag: &U::Tag, start: u64, find: &Find<'_, U>) -> Option<u64> {
         #[cfg(feature = "counters")]
         self.step();
-        let last = matches!(toward, Toward::Last);
+        let (from, to) = find.range;
+        let mut at = start;
         match slot {
             Slot::Node(node) => {
                 let held = &self.nodes[wide(node)];
-                let count = held.children.len();
-                let mut at = if last {
-                    start + held.sums.iter().map(Total::items).sum::<u64>()
-                } else {
-                    start
-                };
-                for step in 0..count {
-                    let index = if last { count - 1 - step } else { step };
+                for index in 0..held.children.len() {
                     let sum = &held.sums[index];
-                    let (low, high) = if last {
-                        (at - sum.items(), at)
-                    } else {
-                        (at, at + sum.items())
-                    };
-                    if high > from && low < to && test(&tag.under(*sum)) {
+                    let (low, high) = (at, at + sum.items());
+                    if high > from && low < to && (find.test)(&tag.under(*sum)) {
                         let mut inner = held.tags[index];
                         inner.absorb(tag);
                         let child = held.children[index];
@@ -1032,48 +982,33 @@ impl<U: Unit> Tree<U> {
                         } else {
                             Slot::Node(child)
                         };
-                        if let Some(found) =
-                            self.scan(slot, &inner, low, (from, to), test, hit, toward)
-                        {
+                        if let Some(found) = self.scan(slot, &inner, low, find) {
                             return Some(found);
                         }
                     }
-                    at = if last { low } else { high };
-                    if (last && at <= from) || (!last && at >= to) {
+                    at = high;
+                    if at >= to {
                         break;
                     }
                 }
             }
             Slot::Leaf(leaf) => {
-                let units = &self.leaves[wide(leaf)].units;
-                let count = units.len();
-                let mut at = if last {
-                    start + units.iter().map(|unit| u64::from(unit.len())).sum::<u64>()
-                } else {
-                    start
-                };
-                for step in 0..count {
-                    let unit = &units[if last { count - 1 - step } else { step }];
-                    let (low, high) = if last {
-                        (at - u64::from(unit.len()), at)
-                    } else {
-                        (at, at + u64::from(unit.len()))
-                    };
-                    let entered = matches!(toward, Toward::First { starts: true }) && low < from;
-                    if high > from && low < to && !entered {
+                for unit in &self.leaves[wide(leaf)].units {
+                    let (low, high) = (at, at + u64::from(unit.len()));
+                    if high > from && low < to && !(find.starts && low < from) {
                         let found = if tag.empty() {
-                            hit(unit)
+                            (find.hit)(unit)
                         } else {
                             let mut unit = unit.clone();
                             tag.apply(&mut unit);
-                            hit(&unit)
+                            (find.hit)(&unit)
                         };
                         if found {
-                            return Some(if last { high.min(to) } else { low.max(from) });
+                            return Some(low.max(from));
                         }
                     }
-                    at = if last { low } else { high };
-                    if (last && at <= from) || (!last && at >= to) {
+                    at = high;
+                    if at >= to {
                         break;
                     }
                 }
@@ -1592,22 +1527,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Mark `slot` changed, and every node above it, so its owner writes them out again.
-    pub fn soil(&mut self, slot: Slot) {
-        let mut node = match slot {
-            Slot::Leaf(leaf) => {
-                let held = &mut self.leaves[wide(leaf)];
-                held.dirty = true;
-                held.parent
-            }
-            Slot::Node(node) => node,
-        };
-        while node != NIL {
-            let held = &mut self.nodes[wide(node)];
-            held.dirty = true;
-            node = held.parent;
-        }
-    }
 
     pub fn clean(&mut self, slot: Slot) {
         match slot {

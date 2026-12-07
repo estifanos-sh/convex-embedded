@@ -13,16 +13,6 @@ use crate::dir::Dir;
 #[cfg(feature = "counters")]
 pub const ARC: usize = 2 * size_of::<usize>();
 
-/// The heap a `BTreeMap` of `count` entries allocates: each node has room for `2 * B - 1`
-/// entries beside its links, and a tree built by keys that only rise leaves its nodes about `B`
-/// full.
-#[cfg(feature = "counters")]
-#[must_use]
-pub const fn btree<K, V>(count: usize) -> usize {
-    const B: usize = 6;
-    count.div_ceil(B) * (2 * size_of::<usize>() + (2 * B - 1) * (size_of::<K>() + size_of::<V>()))
-}
-
 /// A tree's slots, by handle.
 pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> {
     /// A slab of `value` alone, holding room for no more.

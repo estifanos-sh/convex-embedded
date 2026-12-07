@@ -195,11 +195,6 @@ impl Containers {
         fold::render(&self.kind, &self.under(windowed)).map_err(crate::fields::engine)
     }
 
-    /// The field's value as the deployment last answered it.
-    pub fn head_value(&self) -> Result<Value, StorageError> {
-        fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)
-    }
-
     /// Whether `client` sees a call of `of` committed at `sequence` in its base at `version`.
     pub(super) const fn sees(version: u64, client: u32, of: u32, sequence: u64) -> bool {
         sequence <= version || of == client

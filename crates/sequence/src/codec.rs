@@ -4,7 +4,7 @@
 use crate::chunk::Chosen;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{ID, Id, SAFE, WRITER, Writer};
+use crate::id::{Id, SAFE, WRITER, Writer};
 
 /// The writers one message names (a record's field, an entry, a step, a text's lists), which its
 /// ids are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers
@@ -148,13 +148,6 @@ impl Writers {
     pub fn read_opt_id(&mut self, reader: &mut Reader<'_>) -> Result<Option<Id>, Refusal> {
         reader.option(&mut |reader| self.read_id(reader))
     }
-}
-
-/// An id as a key spells it: its 25 bytes, which order and compare as the id.
-pub fn read_key_id(reader: &mut Reader<'_>) -> Result<Id, Refusal> {
-    let at = reader.at();
-    let bytes = reader.take(ID)?;
-    Id::decode(bytes).ok_or_else(|| reader.refusal_at(at, "an id"))
 }
 
 pub fn opt_value(out: &mut Bytes, value: Option<&Value>) {
