@@ -113,6 +113,9 @@ private struct WorkspaceScreen: View {
       case .approve(let request): ScanSheet(workspace: workspace, scanning: .add, request: request)
       }
     }
+    .fullScreenCover(item: Binding(get: { app.invitation }, set: { app.invitation = $0 })) { invitation in
+      JoinScreen(app: app, workspace: workspace, invitation: invitation)
+    }
   }
 }
 

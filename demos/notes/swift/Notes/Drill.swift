@@ -21,7 +21,8 @@ import SwiftUI
 /// types on, in the one field that holds the title and the line under it,
 /// `-drill lead:<title>|<offset>|<keys>` types into that field at a UTF-16 offset (`⏎` Enter, `⌫`
 /// backspace), `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
-/// page's title and block texts in order, and a block's `text` where it differs from its content.
+/// page's title and block texts in order, and a block's `text` where it differs from its content;
+/// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does.
 /// Several steps are joined by `,`.
 @MainActor
 enum Drill {
@@ -72,6 +73,8 @@ enum Drill {
       await page(String(step.dropFirst("page:".count)), workspace)
     } else if step.hasPrefix("open:") {
       await open(String(step.dropFirst("open:".count)), workspace)
+    } else if step.hasPrefix("join:") {
+      app.invitation = Invitation(text: String(step.dropFirst("join:".count)))
     } else if step.hasPrefix("screen:") {
       await screen(String(step.dropFirst("screen:".count)), workspace)
     }

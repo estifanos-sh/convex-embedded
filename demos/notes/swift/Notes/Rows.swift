@@ -187,6 +187,44 @@ struct Invite: Decodable, Equatable {
   let token: String
 }
 
+/// What `_embedded/keys:unlock` answers for an invite's text: the audience row it joins and the
+/// token the application's invite row is read by. Any other text answers null.
+struct Unlocked: Decodable, Equatable {
+  let audience: String
+  let token: String
+}
+
+/// An invite link nobody has joined by yet, as `invites:list` and `invites:get` answer it: `name`
+/// is who made it.
+struct InviteRow: Decodable, Equatable, Identifiable {
+  let _id: String
+  @ConvexFloat var _creationTime: Double
+  let space: String
+  let token: String
+  let role: Role
+  let name: String
+  let joined: String?
+
+  var id: String { _id }
+}
+
+/// The invite a token names, as `invites:get` answers it: a private space's title is sealed, so
+/// null, as is the home of a space with none.
+struct InviteRead: Decodable, Equatable {
+  let invite: InviteRow
+  let title: String?
+  let home: String?
+  let member: Bool
+}
+
+/// Someone in the space an invite names, as `invites:members` answers them.
+struct InvitedMember: Decodable, Equatable, Identifiable {
+  let user: String
+  let name: String
+
+  var id: String { user }
+}
+
 /// One of the account's devices, as `_embedded/keys:devices` lists it.
 struct DeviceRow: Decodable, Equatable, Identifiable {
   let device: String

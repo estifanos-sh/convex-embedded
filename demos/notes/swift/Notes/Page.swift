@@ -9,6 +9,7 @@ struct PageScreen: View {
   let app: AppModel
   let workspace: Workspace
   @Bindable var page: PageModel
+  @State private var together: Together?
   @Environment(\.horizontalSizeClass) private var size
 
   var body: some View {
@@ -35,6 +36,13 @@ struct PageScreen: View {
       }
     }
     .animation(.easeOut(duration: Theme.motionStandard), value: page.loaded)
+    .onAppear {
+      if together == nil { together = Together(workspace: workspace, space: page.space) }
+    }
+    .onDisappear {
+      together?.close()
+      together = nil
+    }
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -52,6 +60,7 @@ struct PageScreen: View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
         PageNotice(workspace: workspace, page: page)
+        TogetherLine(connection: app.connection, together: together)
         Meta(page: page)
         if let icon = page.row?.icon, !icon.isEmpty {
           Text(icon).font(.system(size: 40))

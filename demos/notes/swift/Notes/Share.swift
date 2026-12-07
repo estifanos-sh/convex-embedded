@@ -1,31 +1,23 @@
 import ConvexMobile
 import SwiftUI
 
-/// Who a space is shared with (arch/demo-workspace.md §8.2, Share): a name to invite, then each
-/// member under their mark with their role. In a private space each member is verified in person,
-/// or offers to be: their account is pinned once each person scans the other's code
-/// (docs/spec/sync/keys.yaml, Trusted), and the space seals to them from then on.
+/// Who a space is shared with (arch/demo-workspace.md §8.2, Share): each member under their mark
+/// with their role, and for an owner an invite link. A link goes out through the library's share
+/// sheet, its text in the fragment no server receives, and whoever opens it first joins in the
+/// role it names (docs/spec/sync/keys.yaml, Invited). In a private space each member is verified
+/// in person, or offers to be: their account is pinned once each person scans the other's code
+/// (Trusted), and the space seals to them from then on.
 struct ShareSheet: View {
   let workspace: Workspace
   let space: SpaceModel
   @Environment(\.dismiss) private var dismiss
   @State private var members: Pages<MemberRow>?
-  @State private var name = ""
+  @State private var links: Pages<InviteRow>?
   @State private var verifying = false
 
   var body: some View {
-    let owner = space.role == .owner
     NavigationStack {
       List {
-        if owner {
-          Section {
-            TextField("Invite by name", text: $name)
-              .autocorrectionDisabled()
-              .submitLabel(.send)
-              .onSubmit(invite)
-          }
-          .paper()
-        }
         Section {
           rows
         } header: {
@@ -34,11 +26,14 @@ struct ShareSheet: View {
           Footer(
             space.kind == .private
               ? "Editors write pages. Viewers read them. These pages are sealed: they open only on members' own devices, so verify each member in person."
-              : "Editors write pages. Viewers read them. New members join as editors.")
+              : "Editors write pages. Viewers read them.")
         }
         .paper()
         if let failure = workspace.failure {
           Section { FailureRow(message: failure) { workspace.failure = nil } }.paper()
+        }
+        if space.role == .owner {
+          Links(workspace: workspace, space: space, open: links)
         }
       }
       .grouped()
@@ -46,12 +41,7 @@ struct ShareSheet: View {
       .navigationTitle(space.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-        if owner {
-          ToolbarItem(placement: .confirmationAction) {
-            Button("Invite", action: invite).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-          }
-        }
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
       }
       .navigationDestination(isPresented: $verifying) { VerifyCard(workspace: workspace) }
     }
@@ -61,8 +51,14 @@ struct ShareSheet: View {
       if members == nil {
         members = Pages(workspace.client, "members:list", ["space": space.id], numItems: 64)
       }
+      if links == nil, space.role == .owner {
+        links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: 16)
+      }
     }
-    .onDisappear { members?.close() }
+    .onDisappear {
+      members?.close()
+      links?.close()
+    }
   }
 
   @ViewBuilder private var rows: some View {
@@ -80,12 +76,98 @@ struct ShareSheet: View {
       ProgressView().frame(maxWidth: .infinity)
     }
   }
+}
 
-  private func invite() {
-    let invited = name.trimmingCharacters(in: .whitespaces)
-    guard !invited.isEmpty else { return }
-    name = ""
-    Task { await workspace.run("members:create", ["space": space.id, "name": invited, "role": Role.editor.rawValue]) }
+/// The invite section: the role a link joins as, one button that hands a fresh link to the
+/// library's share sheet, and the links nobody has joined by yet, each of which turns off. The
+/// app's row of a link is keyed by the token `keys.invite` answers, which the joiner's
+/// `keys.unlock` of the link answers too, so the app draws no code of its own.
+private struct Links: View {
+  let workspace: Workspace
+  let space: SpaceModel
+  let open: Pages<InviteRow>?
+  @State private var role = Role.editor
+  @State private var sharing = false
+  @State private var failure: String?
+
+  var body: some View {
+    Section {
+      Picker("Anyone with the link joins as", selection: $role) {
+        Text(Role.editor.label).tag(Role.editor)
+        Text(Role.viewer.label).tag(Role.viewer)
+      }
+      .pickerStyle(.menu)
+      .foregroundStyle(Theme.contentPrimary)
+      if let failure {
+        FailureRow(message: failure) { self.failure = nil }
+      }
+    } header: {
+      Header("Invite with a link")
+    }
+    .paper()
+    Section {
+      Button(action: share) {
+        if sharing {
+          ProgressView().tint(Theme.contentOnAccent)
+        } else {
+          Label("Share link", systemImage: "square.and.arrow.up")
+        }
+      }
+      .buttonStyle(Ink())
+      .disabled(sharing || workspace.app?.site == nil)
+      .listRowInsets(EdgeInsets())
+      .listRowBackground(Color.clear)
+    } footer: {
+      Footer(
+        workspace.app?.site == nil
+          ? "This build of Notes names no web address for links, so it can't make one."
+          : "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it.")
+    }
+    if let open, !open.results.isEmpty {
+      Section {
+        ForEach(open.results) { link in
+          HStack(spacing: Theme.spaceMd) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Joins as \(link.role.label)").foregroundStyle(Theme.contentPrimary)
+              Text("Made \(when(link._creationTime))").font(.subheadline).foregroundStyle(Theme.contentSecondary)
+            }
+            Spacer(minLength: 0)
+            Button("Turn off") {
+              Task { await workspace.run("invites:remove", ["id": link.id]) }
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Theme.contentPrimary)
+          }
+        }
+      } header: {
+        Header("Open links")
+      }
+      .paper()
+    }
+  }
+
+  private func share() {
+    guard let site = workspace.app?.site else { return }
+    sharing = true
+    failure = nil
+    Task {
+      do {
+        try await workspace.invite(space.id, as: role, site: site)
+      } catch {
+        failure = Self.refusal(error)
+      }
+      sharing = false
+    }
+  }
+
+  /// A refusal of an invite link as the person reads it.
+  private static func refusal(_ error: Error) -> String {
+    switch Failure(error).code {
+    case .pending?: "You're offline. Share a link once you're back online."
+    case .invalidArgument?:
+      "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can."
+    default: describe(error)
+    }
   }
 }
 

@@ -23,6 +23,35 @@ While a space's page is open with no internet, its line names the members this b
 to directly and those who get its edits once it is back online, from `client.peers()`: each member
 by the user id the space's verified keyring log names, never the deployment's word.
 
+On iOS (`swift/`) the flow is the same. Share link calls
+`keys.invite` with `<site>/join`, where `<site>` is `VITE_CONVEX_SITE_URL` (the build writes it into
+the bundle beside the deployment), and the library presents the share sheet itself; a build with
+no site URL shows the button disabled. The link opens the app as a universal link
+(`onOpenURL`), and the join screen runs the unlock, the read and the join in that order. A
+universal link needs two things the repository can't set up for you:
+
+- the app's entitlement `com.apple.developer.associated-domains` holding `applinks:<site host>`
+  (for example `applinks:happy-animal-123.convex.site`), under a team whose App ID has Associated
+  Domains turned on;
+- the site serving `https://<site host>/.well-known/apple-app-site-association` as
+  `application/json`, with no redirect:
+
+  ```json
+  {
+    "applinks": {
+      "details": [
+        {
+          "appIDs": ["<TEAM_ID>.dev.convex.embedded.notes"],
+          "components": [{ "/": "/join", "comment": "Invite links" }]
+        }
+      ]
+    }
+  }
+  ```
+
+Until both are in place, a link opens the web app in Safari, and a simulator run opens the join
+screen with `-drill join:<text>`.
+
 Only spaces made on a device (New space) are rooms. The sample spaces the deployment seeds at
 first sign-in have no `readers` rows and no keyring: a keyring's every entry is signed by a member's
 device, so the deployment's own seed can root none and decides none of its members

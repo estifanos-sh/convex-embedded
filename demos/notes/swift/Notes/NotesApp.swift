@@ -3,26 +3,40 @@ import ConvexMobile
 import CryptoKit
 import SwiftUI
 
-/// The deployment the build wrote into the bundle from the repository's `.env.local`, empty for a
-/// device with none.
-private let deploymentUrl =
-  Bundle.main.url(forResource: "deployment", withExtension: "txt")
-  .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
-  .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+/// A value the build wrote into the bundle from the repository's `.env.local`, empty for none.
+private func bundled(_ name: String) -> String {
+  Bundle.main.url(forResource: name, withExtension: "txt")
+    .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
+    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+}
 
 @main
 struct NotesApp: App {
-  @State private var app = AppModel(deploymentUrl: deploymentUrl)
+  @State private var app = AppModel(deploymentUrl: bundled("deployment"), siteUrl: bundled("site"))
 
   var body: some Scene {
     WindowGroup {
       RootScreen(app: app)
         .tint(Theme.accentBase)
+        .onOpenURL { app.opened($0) }
         .task {
           await app.start()
           await Drill.run(app)
         }
     }
+  }
+}
+
+/// An invite link opened: the text after its `#`, which no server receives.
+struct Invitation: Identifiable, Equatable {
+  let text: String
+
+  var id: String { text }
+
+  /// The invite a universal link `<site>/join#<text>` carries, nil for any other link.
+  static func decode(_ url: URL) -> Invitation? {
+    guard url.path == "/join", let text = url.fragment(percentEncoded: false) else { return nil }
+    return Invitation(text: text)
   }
 }
 
@@ -113,6 +127,11 @@ final class AppModel {
 
   let client: ConvexClientWithAuth<Account>
   let connection: Connection
+  /// Where the web app is served, and so the origin of every invite link this device makes, nil
+  /// for a build that names none.
+  let site: String?
+  /// An invite link opened and not yet answered with Join or Not now, kept through sign-in.
+  var invitation: Invitation?
   let perf = Perf()
   private(set) var auth: Auth = .restoring
   private(set) var workspace: Workspace?
@@ -123,9 +142,10 @@ final class AppModel {
   @ObservationIgnored private var shared: Session?
   @ObservationIgnored private var following: AnyCancellable?
 
-  init(deploymentUrl: String) {
+  init(deploymentUrl: String, siteUrl: String) {
     let provider = SignIn()
     self.provider = provider
+    site = siteUrl.isEmpty ? nil : siteUrl
     client = ConvexClientWithAuth(deploymentUrl: deploymentUrl, authProvider: provider)
     connection = Connection(client, deployed: !deploymentUrl.isEmpty)
     connection.opened = { [weak self] in self?.workspace?.reopen() }
@@ -154,6 +174,10 @@ final class AppModel {
     case .success(let account): signedIn(account)
     case .failure: auth = .signedOut
     }
+  }
+
+  func opened(_ url: URL) {
+    if let invitation = Invitation.decode(url) { self.invitation = invitation }
   }
 
   func signIn(_ name: String) async {

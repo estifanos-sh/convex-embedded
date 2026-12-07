@@ -232,18 +232,25 @@ final class Workspace {
     await run("_embedded/keys:remove", ["device": device])
   }
 
-  /// Mints an invite to the audience row `audience`: the platform's share sheet carries the link
-  /// `<url>#<text>`, and the token answered links the application's invite row to it; nil when
-  /// refused, its failure shown.
-  func invite(audience: String, url: String) async -> String? {
-    do {
-      let invite: Invite = try await client.mutation(
-        "_embedded/keys:invite", with: ["audience": audience, "url": url])
-      return invite.token
-    } catch {
-      failure = describe(error)
-      return nil
-    }
+  /// Mints an invite to `space` and writes the application's row of it, which whoever opens the
+  /// link first joins by as `role` (docs/spec/sync/keys.yaml, Invited): the library's share sheet
+  /// carries the link `<site>/join#<text>`, and the token `keys.invite` answers keys the row.
+  func invite(_ space: String, as role: Role, site: String) async throws {
+    let invite: Invite = try await client.mutation(
+      "_embedded/keys:invite", with: ["audience": space, "url": "\(site)/join"])
+    try await client.mutation(
+      "invites:create", with: ["space": space, "token": invite.token, "role": role.rawValue])
+  }
+
+  /// Files the join an invite's text names (`keys.unlock`), answering the token its row is read
+  /// by; nil for a text that is no invite.
+  func open(invite text: String) async throws -> Unlocked? {
+    try await client.mutation("_embedded/keys:unlock", with: ["value": text])
+  }
+
+  /// Joins the space the invite `token` names (`spaces.join`), answering the space.
+  func join(_ token: String) async throws -> String {
+    try await client.mutation("spaces:join", with: ["token": token])
   }
 
   func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
