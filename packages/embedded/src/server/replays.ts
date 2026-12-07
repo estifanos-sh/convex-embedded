@@ -793,10 +793,9 @@ export class Replays {
     const sealed = [];
     for (const [key, cells] of written) {
       const [table = "", rowId = ""] = key.split("\u0000");
-      const field = installation.audiences[table];
-      if (field === undefined) continue;
+      if (!installation.roomed(table)) continue;
       const left = capture.left(table, rowId);
-      const room = left?.[field];
+      const room = installation.room(table, rowId, left);
       units.push({
         table,
         rowId,

@@ -16,7 +16,8 @@ fn invalid(message: impl Into<String>) -> StorageError {
     StorageError::Convex(message.into())
 }
 
-/// A filter expression as the shim serializes it (`runtime/context/expression.ts`).
+/// A filter expression as the shim serializes it (`runtime/context/expression.ts`), or as
+/// convex-js does (`client/filter.ts`), whose literals a lease carries.
 pub(crate) fn expression(value: &Value) -> Result<Expression, StorageError> {
     let Value::Object(node) = value else {
         return Err(invalid("an expression is an object"));
@@ -64,7 +65,13 @@ pub(crate) fn expression(value: &Value) -> Result<Expression, StorageError> {
                 .map_err(StorageError::from),
             _ => Err(invalid("$field takes a path")),
         },
-        "$literal" => Ok(Expression::Literal(Some(operand.clone()))),
+        // convex-js serializes an `undefined` operand so, where the shim writes `$undefined`.
+        "$literal" => Ok(Expression::Literal(match operand {
+            Value::Object(fields) if fields.len() == 1 && fields.get("$undefined").is_some() => {
+                None
+            }
+            _ => Some(operand.clone()),
+        })),
         "$undefined" => Ok(Expression::Literal(None)),
         _ => Err(invalid(format!("no expression {key}"))),
     }

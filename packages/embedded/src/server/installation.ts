@@ -8,6 +8,7 @@ import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 import type { Filed } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
 /** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
@@ -39,6 +40,7 @@ class Derived {
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
   #named: ReadonlySet<string> | undefined;
+  #audienced: ReadonlySet<string> | undefined;
 
   constructor(private readonly schema: Analyzed) {
     const names = () => schema.names;
@@ -89,6 +91,19 @@ class Derived {
     }
     this.#named = named;
     return named;
+  }
+
+  /** {@link Projected}: the tables some membership table's `e.readers` field names as its
+   * audience, each of whose rows is its own room. */
+  get audienced(): ReadonlySet<string> {
+    if (this.#audienced !== undefined) return this.#audienced;
+    const audienced = new Set<string>();
+    for (const table of this.tableNames) {
+      const readers = this.memberships.get(table);
+      if (readers !== undefined) audienced.add(readers.table);
+    }
+    this.#audienced = audienced;
+    return audienced;
   }
 
   get tableNames(): string[] {
@@ -161,6 +176,21 @@ export class Installation {
   /** The field naming each room table's audience row, by table. */
   get audiences(): Readonly<Record<string, string>> {
     return this.derived.placements.audiences;
+  }
+
+  /** {@link Projected}: whether `table`'s rows are in rooms: a table naming an audience, or an
+   * audience table, whose rows are their own rooms. */
+  roomed(table: string): boolean {
+    return this.audiences[table] !== undefined || this.derived.audienced.has(table);
+  }
+
+  /** {@link Projected}: the room the row `rowId` of `table`, holding `row`, is in, by its audience
+   * row's id: its audience field's value, or its own id for an audience table's row; `undefined`
+   * for a row of no room. */
+  room(table: string, rowId: string, row: Record<string, unknown> | undefined): unknown {
+    const field = this.audiences[table];
+    if (field !== undefined) return row?.[field];
+    return this.derived.audienced.has(table) ? rowId : undefined;
   }
 
   /** The sealed fields of each table that declares one, each with its audience field. */

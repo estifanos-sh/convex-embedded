@@ -17,13 +17,16 @@
 //! - `dialed`: each room asks the directory for its co-member's home (`homes`), and a link between
 //!   the two devices carries the room's stream.
 //! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
-//!   on its own device, and its frame's header crosses the link (an insert's body crosses under no
-//!   lease, docs/spec/sync/peers.yaml, Projected).
+//!   on its own device, and its frame crosses the link with its body: the insert lands inside the
+//!   untouched stream the co-member's `vaults:list` answer read (its lease), so each device shows
+//!   both rows (docs/spec/sync/peers.yaml, Projected).
 //! - `online`: both return. Each push carries its frame (`y`), named by the room's id, which the
 //!   component's signature check admits and renders; no record is rejected, both devices and the
 //!   deployment hold the same rows, and every answer's room units decode where they land.
 //! - `deployed`: the deployment's own write of the last row's audience field, a second source in
 //!   its unit (`paired.ts`): the answers carrying it land, the last cell naming that source.
+//! - `audience`: the deployment's own write of the vault row itself, the audience row, which is its
+//!   own room (Projected): its unit is rendered, and the answers carrying it land on both devices.
 //! - `restarted`: Bob's core ends and a fresh one opens his store offline: every row stands.
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
@@ -930,11 +933,16 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let crossed = world.transmitted - before;
     judged.check(
         "offline",
-        refused.is_empty() && world.peers.iter().all(own) && crossed > 0,
+        refused.is_empty() && world.peers.iter().all(own) && world.peers.iter().all(both) && crossed > 0,
         format!(
-            "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link",
+            "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link; their lists last refused {:?}",
             world.peers.first().map_or_else(String::new, shows),
             world.peers.get(1).map_or_else(String::new, shows),
+            world
+                .peers
+                .iter()
+                .map(|peer| peer.driven.refused(LIST).unwrap_or("nothing"))
+                .collect::<Vec<_>>(),
         ),
     );
     let failed_before = world.socket.failed.len();
@@ -1001,6 +1009,45 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         format!(
             "the deployment's own write of the last secret's vault {}: {units_after} unit(s), traced {traced:?}; alice shows {}, bob shows {}",
             touched.as_ref().map_or_else(Clone::clone, |()| "committed".to_owned()),
+            world.peers.first().map_or_else(String::new, shows),
+            world.peers.get(1).map_or_else(String::new, shows),
+        ),
+    );
+    let units_before = world
+        .socket
+        .rows("roomUnits")?
+        .iter()
+        .filter(|unit| unit["table"] == "vaults")
+        .count();
+    let renamed = match &vault {
+        Value::String(id) => world
+            .socket
+            .write("paired:rename", &serde_json::json!({ "id": id }))
+            .map(drop)
+            .and_then(|()| world.settle()),
+        _ => Err("the vault's id is no string".to_owned()),
+    };
+    let audienced = world
+        .socket
+        .rows("roomUnits")?
+        .iter()
+        .filter(|unit| unit["table"] == "vaults")
+        .count();
+    let traced: Vec<String> = world
+        .peers
+        .iter()
+        .flat_map(|peer| {
+            peer.traces
+                .iter()
+                .map(move |trace| format!("{} {trace}", peer.user))
+        })
+        .collect();
+    judged.check(
+        "audience",
+        renamed.is_ok() && audienced > 0 && traced.is_empty() && world.peers.iter().all(both),
+        format!(
+            "the deployment's own write of the vault row {}: {units_before} -> {audienced} unit(s) of the audience row, traced {traced:?}; alice shows {}, bob shows {}",
+            renamed.as_ref().map_or_else(Clone::clone, |()| "committed".to_owned()),
             world.peers.first().map_or_else(String::new, shows),
             world.peers.get(1).map_or_else(String::new, shows),
         ),
@@ -1227,17 +1274,50 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     for line in &judged.lines {
         println!("{line}");
     }
-    match ran {
-        Err(error) => {
-            eprintln!("paired: {error}");
-            ExitCode::FAILURE
-        }
-        Ok(()) if judged.failures.is_empty() => ExitCode::SUCCESS,
-        Ok(()) => {
-            for (step, said) in &judged.failures {
-                eprintln!("paired red: {step}: {said}");
-            }
-            ExitCode::FAILURE
+    if let Err(error) = ran {
+        eprintln!("paired: {error}");
+        return ExitCode::FAILURE;
+    }
+    let Some(listed) = listed() else {
+        eprintln!("paired red: packages/embedded/bench/oracle/reds.json does not decode");
+        return ExitCode::FAILURE;
+    };
+    let mut failed = false;
+    for (step, said) in &judged.failures {
+        if let Some((_, owner, cause)) = listed.iter().find(|(listed, ..)| listed == step) {
+            println!("paired listed: {step} (owner {owner}: {cause}): {said}");
+        } else {
+            eprintln!("paired red: {step}: {said}");
+            failed = true;
         }
     }
+    for (step, owner, _) in &listed {
+        if !judged.failures.iter().any(|(failed, _)| failed == step) {
+            eprintln!(
+                "paired red: {step} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
+            );
+            failed = true;
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The paired steps `reds.json` lists (a `paired` row naming its `step`, its owner and cause): a
+/// listed step's red is reported, not failed, and a listed step that held fails, its row stale.
+/// Only the integrator adds a row; its owner's fix deletes it.
+fn listed() -> Option<Vec<(String, String, String)>> {
+    let rows = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../../packages/embedded/bench/oracle/reds.json"
+    ))
+    .ok()?;
+    let text = |row: &serde_json::Value, key: &str| row.get(key)?.as_str().map(str::to_owned);
+    rows.as_array()?
+        .iter()
+        .filter(|row| row.get("side").and_then(serde_json::Value::as_str) == Some("paired"))
+        .map(|row| Some((text(row, "step")?, text(row, "owner")?, text(row, "cause")?)))
+        .collect()
 }

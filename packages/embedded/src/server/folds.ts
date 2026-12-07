@@ -548,7 +548,7 @@ export class Folds {
    * ({@link Replay}). */
   static async hold(
     ctx: Mutation,
-    installation: Pick<Installation, "component" | "audiences">,
+    installation: Pick<Installation, "component" | "roomed">,
     fields: readonly Holds[],
     marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
@@ -564,9 +564,7 @@ export class Folds {
         fields: Paged.encode(
           holding.map((each) => ({
             ...Folds.#asked(each, framed),
-            ...(installation.audiences[each.place.table] === undefined
-              ? {}
-              : { room: true as const }),
+            ...(installation.roomed(each.place.table) ? { room: true as const } : {}),
           })),
         ),
       })

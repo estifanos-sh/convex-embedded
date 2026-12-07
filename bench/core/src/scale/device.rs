@@ -119,6 +119,8 @@ pub(super) struct Driven {
     /// kept only for a gate that plays the host for them.
     pub(super) others: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
+    /// The failure the core last published for each watch, until a value replaces it.
+    refused: BTreeMap<u32, String>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
     pub(super) landed: Option<i64>,
@@ -351,6 +353,7 @@ impl Driven {
             peered: None,
             others: None,
             held: BTreeMap::new(),
+            refused: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
             settles: None,
@@ -407,6 +410,10 @@ impl Driven {
     }
 
     /// Whether the core is busy after `reply`, keeping the answers it settled.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one reply's effects, each kept where its gate reads it"
+    )]
     fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
         let answers = &mut self.answers;
         let wire = &mut self.wire;
@@ -415,6 +422,7 @@ impl Driven {
         let peered = &mut self.peered;
         let others = &mut self.others;
         let held = &mut self.held;
+        let refused = &mut self.refused;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
         let settles = &mut self.settles;
@@ -487,8 +495,22 @@ impl Driven {
                             }
                             (answer, _) => (answer, None),
                         };
-                        if let Some(CoreAnswer::Returned { value }) = &answer {
-                            held.insert(watch, value.clone());
+                        match &answer {
+                            Some(CoreAnswer::Returned { value }) => {
+                                held.insert(watch, value.clone());
+                                refused.remove(&watch);
+                            }
+                            Some(CoreAnswer::Failed { failure }) => {
+                                refused.insert(
+                                    watch,
+                                    format!(
+                                        "{} {}",
+                                        failure.code.as_deref().unwrap_or("uncoded"),
+                                        failure.message
+                                    ),
+                                );
+                            }
+                            _ => {}
                         }
                         if let Some(published) = published.as_mut() {
                             published.push(Publication {
@@ -508,6 +530,11 @@ impl Driven {
             Ok(busy)
         })
         .map_err(|failure| failure.message)
+    }
+
+    /// The failure the core last published for `watch`, none once a value replaced it.
+    pub(super) fn refused(&self, watch: u32) -> Option<&str> {
+        self.refused.get(&watch).map(String::as_str)
     }
 
     /// The value the core last published for `watch`.

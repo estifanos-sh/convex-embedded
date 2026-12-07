@@ -827,6 +827,19 @@ impl Room {
         self.convict(author, turn);
     }
 
+    /// The author, turn and cells, in op order, of the frame `reference` names, where this end
+    /// holds it.
+    #[must_use]
+    pub fn cells(&self, reference: &Reference) -> Option<(Author, u32, Vec<u32>)> {
+        let key = self.digests.get(&reference.digest)?;
+        let held = self.frames.get(key)?;
+        Some((
+            key.0,
+            key.1,
+            held.writes.iter().map(|write| write.cell).collect(),
+        ))
+    }
+
     /// The signed header this end holds of `author` at `turn`.
     #[must_use]
     pub fn header(&self, author: Author, turn: u32) -> Option<(&Header, &[u8; 64])> {

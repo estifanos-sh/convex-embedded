@@ -30,8 +30,10 @@ const TOP = Uint8Array.of(0xff).buffer;
  */
 export class Reads {
   readonly #reads = new Map<string, Read>();
-  /** The paginated reads this run made itself, by the key of its read, as its lease names them. */
+  /** The range reads this run made itself, by their read, index, filters and equality prefix, as
+   * its lease names them, and the paginated reads among them by the key of their read. */
   readonly #streams = new Map<string, Stream>();
+  readonly #paged = new Set<string>();
 
   constructor(private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>) {}
 
@@ -44,25 +46,22 @@ export class Reads {
   }
 
   /** The part of a range read of `index` bounded by `range` a paginated read covered, and the
-   * stream a lease names it by, `filters` as convex-js serializes them. */
+   * stream a lease names it by, `filters` as convex-js serializes them; a search's stream names
+   * no index. */
   range(
     table: string,
     index: string,
     range: Range,
     paged: Paged,
     filters: readonly JSONValue[] = [],
+    searched = false,
   ): Stream {
     const declared = this.indexes.get(table)?.get(index);
     if (declared === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
     const fields = IndexKey.fields(declared);
     const length = range.equal.length;
-    const lower = range.lower;
-    const upper = range.upper;
-    let lo = lower === undefined ? EMPTY : bytes(IndexKey.encode([lower.value]));
-    if (lower !== undefined && !lower.inclusive) lo = bytes(IndexKey.above(new Uint8Array(lo)));
-    let hi = upper === undefined ? TOP : bytes(IndexKey.encode([upper.value]));
-    if (upper !== undefined && upper.inclusive) hi = bytes(IndexKey.above(new Uint8Array(hi)));
+    const { lo, hi } = Reads.#bounds(range);
     const last = paged.rows.at(-1);
     const key =
       last === undefined
@@ -77,14 +76,41 @@ export class Reads {
       paged.order === "asc" ? { table, lo, hi: far ?? hi } : { table, lo: far ?? lo, hi };
     const added = { ...read, page: { order: paged.order, edge, rows: paged.rows.length } };
     const at = this.#add(added);
-    const stream = this.#streams.get(at) ?? new Stream(added, index, filters);
-    this.#streams.set(at, stream);
-    return stream;
+    this.#paged.add(at);
+    return this.#stream(at, added, searched ? "" : index, range, filters, false);
+  }
+
+  /**
+   * {@link Projected}: a read of the whole of `range` that places no page, as its lease names it:
+   * `collect`'s, untouched until its handler reads the array it hands on, and a read that hands
+   * none (`take`, `first`, `unique`, an iteration), `touched` as it is made.
+   */
+  whole(
+    table: string,
+    index: string,
+    range: Range,
+    order: "asc" | "desc",
+    filters: readonly JSONValue[],
+    touched: boolean,
+  ): Stream {
+    const { lo, hi } = Reads.#bounds(range);
+    const read = { table, lo, hi, page: { order, edge: null, rows: 0 } };
+    return this.#stream(
+      `${table}:${Hex.encode(lo)}:${Hex.encode(hi)}`,
+      read,
+      index,
+      range,
+      filters,
+      touched,
+    );
   }
 
   /** {@link Projected}: each read as its lease names it, a stream where this run made it. */
   streams(): (Stream | Read)[] {
-    return [...this.#reads].map(([key, read]) => this.#streams.get(key) ?? read);
+    const unstreamed = [...this.#reads]
+      .filter(([key]) => !this.#paged.has(key))
+      .map(([, read]) => read);
+    return [...unstreamed, ...this.#streams.values()];
   }
 
   /** The answer is sealed: no stream is touched by what reads it from now on. */
@@ -98,6 +124,36 @@ export class Reads {
 
   list(): Read[] {
     return [...this.#reads.values()];
+  }
+
+  #stream(
+    at: string,
+    read: Read,
+    index: string,
+    range: Range,
+    filters: readonly JSONValue[],
+    touched: boolean,
+  ): Stream {
+    const prefix = IndexKey.encode(range.equal);
+    const key = `${at}:${index}:${Hex.encode(prefix)}:${JSON.stringify(filters)}`;
+    const held = this.#streams.get(key);
+    if (held !== undefined) {
+      if (touched) held.touch();
+      return held;
+    }
+    const stream = new Stream(read, index, filters, prefix, touched);
+    this.#streams.set(key, stream);
+    return stream;
+  }
+
+  /** The bounds `range` places past its equality prefix, each the key of its one value. */
+  static #bounds(this: void, range: Range): { lo: ArrayBuffer; hi: ArrayBuffer } {
+    const { lower, upper } = range;
+    let lo = lower === undefined ? EMPTY : bytes(IndexKey.encode([lower.value]));
+    if (lower !== undefined && !lower.inclusive) lo = bytes(IndexKey.above(new Uint8Array(lo)));
+    let hi = upper === undefined ? TOP : bytes(IndexKey.encode([upper.value]));
+    if (upper !== undefined && upper.inclusive) hi = bytes(IndexKey.above(new Uint8Array(hi)));
+    return { lo, hi };
   }
 
   #add(read: Read): string {

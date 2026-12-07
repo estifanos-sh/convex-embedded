@@ -34,6 +34,7 @@ import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
 import { Reference } from "../../src/sequence/room/reference";
 import type { Author } from "../../src/sequence/room/rank";
+import { IndexKey } from "../../src/server/key";
 import { Lease } from "../../src/server/lease";
 import { Stream } from "../../src/server/stream";
 import { Page } from "../../src/server/page";
@@ -772,8 +773,14 @@ export class Roomed {
       page: { order: "asc" as const, edge: null, rows: 1 },
     };
     const filter: JSONValue = { $eq: [{ $field: "tag" }, { $literal: "x" }] };
-    const untouched = new Stream(read, "by_title", [filter]);
-    const touched = new Stream({ ...read, lo: Uint8Array.of(1).buffer }, "by_creation_time", []);
+    const prefix = IndexKey.encode(["s1"]);
+    const untouched = new Stream(read, "by_title", [filter], prefix);
+    const touched = new Stream(
+      { ...read, lo: Uint8Array.of(1).buffer },
+      "by_creation_time",
+      [],
+      new Uint8Array(0),
+    );
     const page = touched.watch([{ _id: "n1" }]);
     this.#expect("a stream whose page its handler read is touched", page[0]?._id, "n1");
     untouched.watch([{ _id: "n1" }]);
@@ -831,12 +838,12 @@ export class Roomed {
     const streams = Array.from({ length: input.count() }, () => {
       const table = input.str();
       const index = input.str();
-      input.bytes();
-      input.bytes();
+      const lo = Hex.encode(input.bytes());
+      const hi = Hex.encode(input.bytes());
       input.byte();
       const clean = input.byte();
       const filters = Array.from({ length: input.count() }, () => input.str());
-      return `${table}/${index}/${clean}/${filters.join("|")}`;
+      return `${table}/${index}/${lo}-${hi}/${clean}/${filters.join("|")}`;
     });
     const returned = Array.from({ length: input.count() }, () => {
       const table = input.str();
@@ -848,9 +855,9 @@ export class Roomed {
     this.#expect("the lease names its query", query, "notes:list");
     this.#expect("the lease's reads: the rows read, not returned", reads.join(" "), "notes/n2");
     this.#expect(
-      "the lease's streams: index, untouched, filters",
+      "the lease's streams: index, whole-key bounds after the equality prefix, untouched, filters",
       streams.join(" "),
-      `notes/by_title/1/${JSON.stringify(filter)} notes/by_creation_time/0/`,
+      `notes/by_title/${Hex.encode(prefix)}-${Hex.encode(prefix)}ff/1/${JSON.stringify(filter)} notes/by_creation_time/01-ff/0/`,
     );
     this.#expect(
       "the lease's returned rows: a room row's fields read, another table's every unlazy field",

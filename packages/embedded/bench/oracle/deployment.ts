@@ -65,7 +65,7 @@ export class Deployment {
   readonly installation: {
     readonly component: { readonly chunks: Record<string, unknown> };
     readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
-    readonly audiences: Readonly<Record<string, string>>;
+    readonly roomed: (table: string) => boolean;
   };
   readonly #handlers = new Map<string, Registered>();
   #jobs = 0;
@@ -93,7 +93,7 @@ export class Deployment {
     this.installation = {
       component: { chunks },
       kinds: new Map([[table, new Map(names.map((name) => [name, kind] as const))]]),
-      audiences: {},
+      roomed: () => false,
     };
     const folds: unknown = Reflect.construct(Folds, [this.installation]);
     for (const [reference, registration] of [

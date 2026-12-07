@@ -143,7 +143,7 @@ export class Mutation {
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
       const rooms = [...run.capture.cells].flatMap(([key, cells]) => {
         const [table = "", rowId = ""] = key.split("\u0000");
-        return this.installation.audiences[table] === undefined || cells.size === 0
+        return !this.installation.roomed(table) || cells.size === 0
           ? []
           : [{ table, rowId, cells: [...cells] }];
       });

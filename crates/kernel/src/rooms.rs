@@ -22,14 +22,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
 use remote::Home;
-use remote::link::lease::Leased;
+use remote::link::key::IndexKey;
+use remote::link::lease::{Leased, Range};
 use remote::link::room::{
     Author, Era, Lease, Member, Motion, Named, Out, Principal, Stream, Unit, frames, units,
 };
 use storage::push::Push;
+use storage::query::{Expression, Filters};
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
-use value::{Digest, Hex, Reader, RowId, Value, Writer};
+use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
+
+use crate::handlers::convert::{at, expression};
 
 use crate::outbox::Outbox;
 use crate::sealer::Seated;
@@ -69,34 +73,175 @@ fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
 /// Whether a row, given its value where the record holds it, is the audience's.
 pub(crate) type Ours<'a> = &'a dyn Fn(&Audience, &str, &str, Option<&Value>) -> bool;
 
+/// docs/spec/sync/peers.yaml, Projected: a member's lease, each of its streams made ready to place
+/// an inserted row as it is presented, so a crossing pays only the placing: the fields its index's
+/// keys hold before the id, from the store's schema, and its filters as the store evaluates them;
+/// none where this device cannot know them, a nested query's or a search's stream, or an index or
+/// filter the store does not hold.
+struct Shown {
+    leased: Leased,
+    streams: Vec<Option<Placing>>,
+}
+
+struct Placing {
+    fields: Vec<String>,
+    filters: Vec<Expression>,
+    /// Whether a filter reads the creation time, which an inserted image does not hold.
+    created: bool,
+}
+
+impl Shown {
+    fn new(store: &EmbeddedStore, leased: Leased) -> Self {
+        let streams = leased
+            .ranges
+            .iter()
+            .map(|range| Placing::new(store, range))
+            .collect();
+        Self { leased, streams }
+    }
+
+    /// Whether an insert of `image` as the row `row` of `table` leaves this answer its query over
+    /// the new state: inside a stream its handler left untouched, and inside no stream it read
+    /// otherwise, one this device cannot place the row out of among them.
+    fn places(&self, table: &str, row: &str, image: &Object) -> bool {
+        let mut inside = false;
+        for (range, placing) in self.leased.ranges.iter().zip(&self.streams) {
+            if range.table != table {
+                continue;
+            }
+            let held = placing
+                .as_ref()
+                .and_then(|placing| placing.holds(range, row, image));
+            match (range.untouched, held) {
+                (true, Some(true)) => inside = true,
+                (_, Some(false)) | (true, None) => {}
+                (false, _) => return false,
+            }
+        }
+        inside
+    }
+}
+
+impl Placing {
+    fn new(store: &EmbeddedStore, range: &Range) -> Option<Self> {
+        if range.index.is_empty() {
+            return None;
+        }
+        let def = store.table(&range.table).ok()?;
+        let mut fields = def
+            .indexes
+            .iter()
+            .find(|index| index.name == range.index)?
+            .fields
+            .clone();
+        while fields
+            .last()
+            .is_some_and(|field| field == "_id" || field == "_creationTime")
+        {
+            fields.pop();
+        }
+        let filters = range
+            .filters
+            .iter()
+            .map(|text| {
+                storage::json::value(text)
+                    .ok()
+                    .and_then(|filter| expression(&filter).ok())
+            })
+            .collect::<Option<Vec<Expression>>>()?;
+        let mut read = Vec::new();
+        for filter in &filters {
+            filter.fields(&mut read);
+        }
+        let created = read.iter().any(|path| path.root() == "_creationTime");
+        Some(Self {
+            fields,
+            filters,
+            created,
+        })
+    }
+
+    /// Whether the row `row` holding `image` is within `range` and passes its filters, its index
+    /// values before the store's implicit creation time and id placing it; none where its creation
+    /// time is absent where the index or a filter reads it, or a filter refuses it.
+    fn holds(&self, range: &Range, row: &str, image: &Object) -> Option<bool> {
+        let mut key = IndexKey::new();
+        let id = Value::String(row.to_owned());
+        for field in &self.fields {
+            match field.as_str() {
+                "_id" => key.push(Some(&id)),
+                "_creationTime" => key.push(Some(image.get("_creationTime")?)),
+                path => key.push(at(image, path)),
+            }
+        }
+        if !range.holds(&key) {
+            return Some(false);
+        }
+        let creation = match image.get("_creationTime") {
+            Some(Value::Float64(time)) => *time,
+            _ if self.created => return None,
+            _ => 0.0,
+        };
+        Filters::new(&self.filters, &[])
+            .passes(row, creation, image)
+            .ok()
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Projected: the leases each member account of one room presented,
-/// verified under the deployment's lease key.
+/// each verified under the key it names, and the deployment's lease key, as this device's own
+/// answers' leases name it: a lease under any other key is not the deployment's word.
 struct Covered<'a> {
-    leases: Option<&'a BTreeMap<u32, Vec<Leased>>>,
+    leases: Option<&'a BTreeMap<u32, Vec<Shown>>>,
+    deployment: Option<[u8; 32]>,
 }
 
 impl Lease for Covered<'_> {
     /// A body crosses where each of its writes is an edit to a plain field one of the member's
-    /// leases returned its row whole with, unread, and read nowhere else, or a row leaving the
-    /// room or an arrival withdrawn, its id alone, of a row one of those leases disclosed: the
-    /// member's answer then holds a row its query no longer returns, which its ends withhold
+    /// leases returned its row whole with, unread, and read nowhere else; an insert one of those
+    /// leases places inside a stream its handler left untouched and inside no other it read, with
+    /// the rest of that row's writes, which the inserted image holds; or a row leaving the room or
+    /// an arrival withdrawn, its id alone, of a row one of those leases disclosed: the member's
+    /// answer then holds a row its query no longer returns, which its ends withhold
     /// (docs/spec/sync/peers.yaml, Departed; docs/spec/fields/disclosure.yaml, Withheld).
     fn covers(&self, account: u32, writes: &[Named]) -> bool {
-        let Some(leases) = self.leases.and_then(|leases| leases.get(&account)) else {
+        let Some(presented) = self.leases.and_then(|leases| leases.get(&account)) else {
             return false;
         };
+        let leases: Vec<&Shown> = presented
+            .iter()
+            .filter(|lease| self.deployment == Some(lease.leased.key))
+            .collect();
+        let inserted: Vec<(&str, &str)> = writes
+            .iter()
+            .filter(|write| write.field.is_empty() && !write.own)
+            .filter(|write| matches!(write.motion, Motion::Stay))
+            .filter_map(|write| match &write.value {
+                Some(Value::Object(image))
+                    if leases
+                        .iter()
+                        .any(|lease| lease.places(&write.table, &write.row, image)) =>
+                {
+                    Some((write.table.as_str(), write.row.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
         !writes.is_empty()
             && writes.iter().all(|write| {
                 if matches!(write.motion, Motion::Depart | Motion::Withdraw(_)) {
                     return leases
                         .iter()
-                        .any(|lease| lease.discloses(&write.table, &write.row));
+                        .any(|lease| lease.leased.discloses(&write.table, &write.row));
+                }
+                if inserted.contains(&(write.table.as_str(), write.row.as_str())) {
+                    return true;
                 }
                 !write.own
                     && !write.field.is_empty()
                     && leases
                         .iter()
-                        .any(|lease| lease.covers(&write.table, &write.row, &write.field))
+                        .any(|lease| lease.leased.covers(&write.table, &write.row, &write.field))
             })
     }
 }
@@ -143,10 +288,11 @@ pub(crate) struct Rooms {
     /// What each link's parked streams hold, a byte for each stream and its name's and bytes'.
     parking: BTreeMap<u32, usize>,
     effects: Vec<CoreEffect>,
-    /// The leases each room's members presented, by room and account.
-    leases: BTreeMap<Audience, BTreeMap<u32, Vec<Leased>>>,
-    /// The deployment's lease key, as this device's own answers' leases name it: a member's lease
-    /// under any other key is not the deployment's word.
+    /// The leases each room's members presented, by room and account, whatever key they name: one
+    /// that reaches this end before its own answers name the deployment's key is held, and covers
+    /// once they name it.
+    leases: BTreeMap<Audience, BTreeMap<u32, Vec<Shown>>>,
+    /// The deployment's lease key, as this device's own answers' leases name it ([`Covered`]).
     deployment: Option<[u8; 32]>,
     seed: Option<seal::Seed>,
     /// Messages and dials the streams asked for that no link or book address carries: a member
@@ -559,6 +705,7 @@ impl Rooms {
         };
         let lease = Covered {
             leases: self.leases.get(&carried.audience),
+            deployment: self.deployment,
         };
         if let Some(room) = self.held.get_mut(&carried.audience) {
             room.stream.bytes(handle, bytes, &lease);
@@ -659,7 +806,7 @@ impl Rooms {
             .values_mut()
             .map(|room| &mut room.stream)
             .collect();
-        let leases = &self.leases;
+        let (leases, deployment) = (&self.leases, self.deployment);
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             audiences
                 .get(at)
@@ -683,6 +830,7 @@ impl Rooms {
                 .collect();
             let lease = Covered {
                 leases: leases.get(audience),
+                deployment,
             };
             let frame = stream.frame(named, principal, &mut |digest| seed.roomed(digest), &lease);
             let mut header = Writer::new();
@@ -904,13 +1052,14 @@ impl Rooms {
                         }
                     }
                     Out::Leased { account, lease } => {
-                        if self.deployment == Some(lease.key) {
-                            self.leases
-                                .entry(audience.clone())
-                                .or_default()
-                                .entry(account)
-                                .or_default()
-                                .push(*lease);
+                        let held = self
+                            .leases
+                            .entry(audience.clone())
+                            .or_default()
+                            .entry(account)
+                            .or_default();
+                        if !held.iter().any(|shown| shown.leased == *lease) {
+                            held.push(Shown::new(store, *lease));
                         }
                     }
                     Out::Dial { key } => {
@@ -941,6 +1090,7 @@ impl Rooms {
             for (audience, room) in &mut self.held {
                 let lease = Covered {
                     leases: self.leases.get(audience),
+                    deployment: self.deployment,
                 };
                 room.stream
                     .withdraw(&departure, &mut |digest| seed.roomed(digest), &lease);

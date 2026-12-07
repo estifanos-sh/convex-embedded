@@ -1805,7 +1805,10 @@ impl Stream {
     /// `cells` each cell's name and source, `marks` the unit's marks. A cell this end never numbered
     /// is numbered here, so a write reaching it later ranks against its floor; a source's op index is
     /// its write's place in the frame this end holds, the first where it holds none, whose turn the
-    /// marks decide.
+    /// marks decide. A source whose frame inserted the row under the id its author minted names the
+    /// row's hosted id landing (Released): the marks decide that frame's writes at every unit of
+    /// the minted row too, so the row its insert brought goes as the hosted one lands, never
+    /// showing twice.
     pub fn land(
         &mut self,
         table: &str,
@@ -1827,7 +1830,55 @@ impl Stream {
                 )
             })
             .collect();
+        let minted: BTreeSet<String> = if own {
+            BTreeSet::new()
+        } else {
+            cells
+                .iter()
+                .filter_map(|(_, source)| source.as_ref())
+                .flat_map(|reference| self.inserted(reference, table))
+                .filter(|minted| minted != row)
+                .collect()
+        };
+        for minted in minted {
+            let units: Vec<u32> = self
+                .cells
+                .units
+                .range((table.to_owned(), minted.clone(), None, None)..)
+                .take_while(|((at, id, _, _), _)| at == table && *id == minted)
+                .map(|(_, unit)| *unit)
+                .collect();
+            for unit in units {
+                self.room.land(unit, &[], marks.clone());
+            }
+        }
         self.room.land(number, &landed, marks);
+    }
+
+    /// The rows of `table` the frame `reference` names inserted, by the id its author minted, where
+    /// this end holds that frame.
+    fn inserted(&self, reference: &Reference, table: &str) -> Vec<String> {
+        let Some((author, turn, cells)) = self.room.cells(reference) else {
+            return Vec::new();
+        };
+        cells
+            .iter()
+            .enumerate()
+            .filter_map(|(op, cell)| {
+                let (at, id, field, ..) = self.cells.names.get(usize::try_from(*cell).ok()?)?;
+                let stays = self
+                    .moved
+                    .motions
+                    .get(&(author, turn, *cell))
+                    .is_none_or(|motion| *motion == Motion::Stay);
+                let image = self.payload(author, turn, u32::try_from(op).ok()?);
+                (at == table
+                    && field.is_empty()
+                    && stays
+                    && matches!(image, Some(Value::Object(_))))
+                .then(|| id.clone())
+            })
+            .collect()
     }
 
     /// `named` numbered as this end numbers cells, a cell met first numbered now: a harness

@@ -348,7 +348,7 @@ export class Settle {
         const folded = await ctx.runMutation(component.fields.fold, {
           table,
           rowId,
-          ...(installation.audiences[table] === undefined ? {} : { room: true as const }),
+          ...(installation.roomed(table) ? { room: true as const } : {}),
           fields: held.map(({ name, kind, value, seen }) => ({
             name,
             kind,

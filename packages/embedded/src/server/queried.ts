@@ -21,6 +21,7 @@ import { componentIdentity, QueryRun, type QueryRow, transportResultValidator } 
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Lease } from "./lease";
+import { Stream } from "./stream";
 import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import { Transport } from "./transport";
 
@@ -169,23 +170,23 @@ export class Queried {
     rows: readonly QueryRow[],
     { answered, caps }: { answered: Answered; caps: Uint8Array },
   ): Promise<Answered> {
-    const roomed = rows.filter(({ table }) => installation.audiences[table] !== undefined);
-    if (roomed.length === 0) return answered;
-    const units = await ctx.runQuery(installation.component.rooms.units, {
-      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
-    });
+    const roomed = rows.filter(({ table }) => installation.roomed(table));
+    const streams = capture.reads?.streams() ?? [];
+    const streamed = streams.some((each) =>
+      installation.roomed(each instanceof Stream ? each.read.table : each.table),
+    );
+    if (roomed.length === 0 && !streamed) return answered;
+    const units =
+      roomed.length === 0
+        ? []
+        : await ctx.runQuery(installation.component.rooms.units, {
+            rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
+          });
     const rooms = Answer.rooms(units);
-    const lease = await new Lease(
-      query,
-      args,
-      Lease.units(rooms),
-      capture.reads?.streams() ?? [],
-      rows,
-      {
-        fields: capture.fields,
-        roomed: (table) => installation.audiences[table] !== undefined,
-      },
-    ).sign(caps);
+    const lease = await new Lease(query, args, Lease.units(rooms), streams, rows, {
+      fields: capture.fields,
+      roomed: (table) => installation.roomed(table),
+    }).sign(caps);
     // The encoding's own bytes: `Writer.encode` answers a view of a buffer with room to spare.
     return { ...answered, lease, rooms: rooms.slice().buffer };
   }

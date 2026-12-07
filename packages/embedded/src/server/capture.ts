@@ -1053,7 +1053,7 @@ export class Capture implements HostedWriter {
     queried: boolean,
     met: readonly string[] = [],
   ): Promise<GenericDocument[]> {
-    const roomed = this.installation.audiences[table] !== undefined;
+    const roomed = this.installation.roomed(table);
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return queried ? values : values.map((value) => Value.clone(value));

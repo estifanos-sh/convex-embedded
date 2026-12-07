@@ -26,7 +26,7 @@ const PKCS8 = Uint8Array.of(
   0x04,
   0x20,
 );
-const VERSION = 2;
+const VERSION = 3;
 const ED25519 = { name: "Ed25519" } as const;
 
 /** A row a lease names: read outside every stream by version, or returned whole with the fields
@@ -44,7 +44,7 @@ interface Leased {
  *
  * ```text
  * lease   = body signature:64
- * body    = version:u8=2 key:32 units:32 query:str args:32
+ * body    = version:u8=3 key:32 units:32 query:str args:32
  *           count × read     (table:str id:str version:8)
  *           count × stream   (table:str index:str lo:bytes hi:bytes order:u8 untouched:u8
  *                             count × filter:str)
@@ -58,9 +58,11 @@ interface Leased {
  * Convex's query cache keeps it no longer than a timed one's. `args` is `sha256` under
  * `sync/room-source` of the query's name and its arguments' encoding, a read's `version` the first
  * eight bytes of its value's digest under the same domain. A read is a row the handler read and
- * did not return; a stream is a paginated range read, its index (empty for a nested query's,
- * whose index this run did not see) and each filter as convex-js serializes it, in JSON, untouched
- * where the handler made no `get` and no `ownKeys` on its page before returning; a returned row
+ * did not return; a stream is a range read, its bounds whole keys of its index (`IndexKey`, the
+ * equality prefix and then the bound), `lo <= key <= hi`, its index (empty for a nested query's,
+ * whose index this run did not see, and a search's, whose rows no range bounds) and each filter as
+ * convex-js serializes it, in JSON, untouched where the handler made no `get` and no `ownKeys` on
+ * the array it was handed before returning, and touched where the read handed none; a returned row
  * lists the top fields its handler read, every one of a row no room table holds.
  */
 export class Lease {
@@ -121,12 +123,12 @@ export class Lease {
       out.count(this.streams.length);
       for (const each of this.streams) {
         const stream = each instanceof Stream ? each : undefined;
-        const { table, lo, hi, page } = each instanceof Stream ? each.read : each;
-        out.str(table);
+        const read = each instanceof Stream ? each.read : each;
+        out.str(read.table);
         out.str(stream?.index ?? "");
-        out.bytes(new Uint8Array(lo));
-        out.bytes(new Uint8Array(hi));
-        out.byte(page.order === "asc" ? 0 : 1);
+        out.bytes(stream?.lo ?? new Uint8Array(read.lo));
+        out.bytes(stream?.hi ?? new Uint8Array(read.hi));
+        out.byte(read.page.order === "asc" ? 0 : 1);
         out.byte(stream?.untouched === true ? 1 : 0);
         out.count(stream?.filters.length ?? 0);
         for (const filter of stream?.filters ?? []) out.str(JSON.stringify(filter));

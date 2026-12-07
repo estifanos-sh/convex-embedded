@@ -5,12 +5,14 @@
 
 use value::{Reader, Refusal};
 
-const VERSION: u8 = 2;
+use super::key::IndexKey;
+
+const VERSION: u8 = 3;
 const SIGNATURE: usize = 64;
 
-/// A paginated range the handler read: its table, its index (empty for a nested query's), its
-/// bounds and order, whether the handler left its array untouched, and each filter as convex-js
-/// serializes it.
+/// A range the handler read: its table, its index (empty for a nested query's and a search's), its
+/// bounds as whole keys of the index ([`IndexKey`]), `lo <= key <= hi`, and order, whether the
+/// handler left its array untouched, and each filter as convex-js serializes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Range {
     pub table: String,
@@ -20,6 +22,16 @@ pub struct Range {
     pub descending: bool,
     pub untouched: bool,
     pub filters: Vec<String>,
+}
+
+impl Range {
+    /// Whether every key that starts with `prefix`, a row's key before its id, is within the
+    /// range: a row's place among the rows that share it is its creation time's and its id's,
+    /// which the deployment assigns.
+    #[must_use]
+    pub fn holds(&self, prefix: &IndexKey) -> bool {
+        self.lo.as_slice() <= prefix.bytes() && prefix.above() <= self.hi
+    }
 }
 
 /// One signed lease: the deployment's lease key, the digest of the room units its answer carried
@@ -51,7 +63,7 @@ impl Leased {
     fn body(body: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(body);
         if input.byte()? != VERSION {
-            return Err(input.refusal_at(0, "lease version 2"));
+            return Err(input.refusal_at(0, "lease version 3"));
         }
         let key = input.array::<32>()?;
         let units = input.array::<32>()?;

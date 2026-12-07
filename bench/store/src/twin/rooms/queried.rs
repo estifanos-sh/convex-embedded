@@ -29,7 +29,11 @@
 //!   answer, never what it held before it;
 //!
 //! - **inserted**: a co-member's insert of a row the reading end lacks shows the row whole, its
-//!   later edit overlays it, and its delete takes it away;
+//!   later edit overlays it, the insert landing under its hosted id (an answer whose unit names
+//!   the insert's frame as a source) retires the row its minted id showed, so it never shows
+//!   twice, and its delete takes it away;
+//! - **waiting**: a co-member's field-log row of a field the reading end has not landed waits,
+//!   and files once the field's feed lands it, no cell of the room moving;
 //! - **summed**: a co-member's count adds its sum over what the row holds, and its rejection takes
 //!   it back (fields/conflicts.yaml, Exact);
 //! - **logged** (rich text and a list): a co-member's field-log row files as its writer's pending
@@ -51,6 +55,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, Stream, frames};
+use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
     AuthoritativeRow, EmbeddedStore, Membership, Rejection, RemoteMember, RemotePageWrite,
@@ -558,6 +563,48 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
         title(store, &w)?.as_deref(),
         Some("n2"),
     );
+    let hosted = row(8);
+    let author = Room::author(1);
+    let next = room
+        .ends
+        .first_mut()
+        .and_then(|end| {
+            end.order()
+                .vector()
+                .into_iter()
+                .find(|(held, _)| *held == author)
+        })
+        .map_or(0, |(_, next)| next);
+    let reference = room.ends.first_mut().and_then(|end| {
+        end.order()
+            .header(author, next.saturating_sub(2))
+            .map(|(header, _)| header.reference())
+    });
+    land(store, &[(&hosted, "n2")], 9)?;
+    let mut marks = Marks::default();
+    marks.take(author, next.saturating_sub(1));
+    if let Some(end) = room.ends.first_mut() {
+        end.land(
+            NOTES,
+            &hosted,
+            "",
+            &[(TITLE.to_owned(), reference), ("tag".to_owned(), reference)],
+            marks,
+        );
+    }
+    room.show(store, &none, &BTreeSet::from([hosted.clone()]))?;
+    expect(
+        failed,
+        "inserted landed",
+        title(store, &hosted)?.as_deref(),
+        Some("n2"),
+    );
+    expect(
+        failed,
+        "inserted retired",
+        title(store, &w)?.as_deref(),
+        None,
+    );
     room.write(
         1,
         vec![Image::Deleted {
@@ -728,6 +775,53 @@ fn logged(dir: &Path, main: bool, shape: Shape, edits: [Value; 2]) -> Ran<Logged
         second: two.value()?,
         asked,
     })
+}
+
+/// A co-member's field-log row of a field the reading end has not landed: it waits, and files
+/// once the field's feed lands it, though no cell of the room moves.
+fn waiting(dir: &Path, failed: &mut Vec<String>) -> Ran<()> {
+    let shape = Shape::Rich;
+    let mut notes = notes(dir, "waiting", shape)?;
+    let (table, id, field) = notes
+        .first()
+        .ok_or_else(|| "queried: no reading end".to_owned())?
+        .place();
+    let sent = notes
+        .get_mut(1)
+        .ok_or_else(|| "queried: no co-member".to_owned())?
+        .put(rich("hi"))?;
+    let row = sent
+        .row
+        .ok_or_else(|| "queried: an edit carried no row".to_owned())?;
+    let reader = notes
+        .first_mut()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    reader.paged_with(&field, shape.empty())?;
+    let mut room = Room::new(2);
+    room.counter += 1;
+    let record = fielded(
+        notes
+            .get(1)
+            .ok_or_else(|| "queried: no co-member".to_owned())?,
+        &row,
+        room.counter,
+    );
+    room.framed(1, &record);
+    let reader = notes
+        .first_mut()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    room.show(&reader.store, &BTreeSet::new(), &BTreeSet::new())?;
+    let before = texted(&reader.value()?);
+    let fields = reader.store.fields();
+    fields.changed().map_err(held)?;
+    fields
+        .grant_all(&[(table, id, field, "cap".to_owned(), 5)])
+        .map_err(held)?;
+    reader.landed_at(5)?;
+    let after = texted(&reader.value()?);
+    expect(failed, "waiting unlanded", Some(before.as_str()), Some(""));
+    expect(failed, "waiting landed", Some(after.as_str()), Some("hi"));
+    Ok(())
 }
 
 /// The logged checks for rich text and a list.
@@ -1203,6 +1297,7 @@ pub(super) fn run() -> bool {
     let ran = history(&dir, false).and_then(|mut failed| {
         fields(&dir, false, &mut failed)?;
         failed.extend(written(&dir)?);
+        waiting(&dir, &mut failed)?;
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));

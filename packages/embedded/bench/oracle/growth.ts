@@ -181,6 +181,14 @@ interface Classed {
   readonly cause: string;
 }
 
+/** A paired step listed in `reds.json` (`bench-core scale paired` reads it): not a growth row. */
+interface Stepped {
+  readonly side: string;
+  readonly step: string;
+  readonly owner: string;
+  readonly cause: string;
+}
+
 /** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
  * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
  * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
@@ -189,8 +197,10 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed)[] = reds;
-    this.#listed = rows.flatMap((row) => ("class" in row || row.side !== side ? [] : [row]));
+    const rows: readonly (Listed | Classed | Stepped)[] = reds;
+    this.#listed = rows.flatMap((row) =>
+      "class" in row || "step" in row || row.side !== side ? [] : [row],
+    );
   }
 
   /** The row `red` stands within, or `undefined` where it fails: unlisted, or worse than listed. */

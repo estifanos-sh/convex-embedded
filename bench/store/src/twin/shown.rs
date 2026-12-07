@@ -782,6 +782,26 @@ impl Note {
             .map_err(|_| format!("shown: {}'s queued row does not decode", sent.mutation))
     }
 
+    /// The note's field lands: the last page of a feed answer asked through `up_to`, the bound
+    /// its grant holds, carrying no row.
+    pub(super) fn landed_at(&mut self, up_to: i64) -> Out<()> {
+        self.cursor += 1;
+        let tail = Tail {
+            rows: Vec::new(),
+            prefix: usize::MAX,
+            cursor: Some(Cursor {
+                ts: self.cursor,
+                seq: 0,
+            }),
+            more: false,
+        };
+        self.store
+            .fields()
+            .feed(&self.place(), &tail, Some(up_to))
+            .map_err(held)?;
+        Ok(())
+    }
+
     /// A feed page of `rows`, the last of its answer unless `more`
     /// (docs/spec/fields/log.yaml, Unrendered).
     pub(super) fn feed(&mut self, rows: &[&Row], more: bool) -> Out<()> {

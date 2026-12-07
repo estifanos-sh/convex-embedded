@@ -503,12 +503,14 @@ Released:
     `place_sorted`, `run_sorted`, `render_view`). The render is what the device's reads see: each
     plain cell another account's standing reset holds shows its value, a row another account's
     standing insert brought shows whole where the store holds none, from the image its frame
-    carries, and goes once that insert no longer stands, the row a delete of it or a departure
-    (Departed) hides, and each cell so written keeps what it held before, which it shows again once
+    carries, and goes once that insert no longer stands, or once its hosted id lands (an answer's
+    unit naming the insert's frame as a source decides that frame at the row its minted id named
+    too, so the row never shows twice), the row a delete of it or a departure (Departed) hides, and each cell so written keeps what it held before, which it shows again once
     no foreign write stands there; each collaborative field's cell files the field-log rows other
     accounts' records stand placed with there as its writers' pending rows, as Placed files a
     member's frame's rows, folded with the field whatever their rank (fields/conflicts.yaml,
-    Siblings), a row that cannot file yet offered again at the cell's next move and a row a verdict
+    Siblings), a row that cannot file yet offered again at the cell's next move or as a feed moves
+    the field it waits on, its landing or a row it names, and a row a verdict
     took back asked of the deployment's log (fields/log.yaml, Spent), and a count's cell adds over
     what the store holds the sums other accounts' records stand placed with above its standing reset
     (Ranked; fields/conflicts.yaml, Exact); a render costs the cells its event moved and the
@@ -1559,6 +1561,9 @@ Projected:
     one its audience field names as its author's own write set it, an insert or a move it made, else
     as the deployment last answered it, never as another member's cell shows it, so a move another
     member wrote offline discloses nothing to the room it names; a move frames as Departed states.
+    An audience row is its own room's row: its writes frame in that room, the deployment renders
+    its fold units as a room table's, and its answers carry them, so its frames are decided by
+    their marks as every room row's are.
     Its author builds and signs one room frame for each room the record wrote rows of in the commit
     of its write (Ranked); on its own principal's stream the room part rides inside the principal
     frame, and an end places a record's parts together, by its id (Placed), so no record is torn
@@ -1566,15 +1571,19 @@ Projected:
     frames (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`).
     A frame's header reaches every member, with the keyed tags `HMAC(room key, table|id|field)` of
     what it writes; its body crosses to an end only under that end's lease, for the deployment's
-    last answer is the disclosure. With each answer to a member's device the replicated wrapper, its
+    last answer is the disclosure. With each answer to a member's device that returns a room's row
+    or reads a range of a room table the replicated wrapper, its
     proxies extended to plain fields and page arrays (fields/disclosure.yaml, Accessors), signs a
     lease (Ed25519, under a key derived from Capability's secret by `sync/room-lease`, its bytes
     `packages/embedded/src/server/lease.ts`'s `Lease`; a device verifies a member's lease under
     the key it names and holds it only where that key is the one its own answers' leases name,
     the deployment's): the reads outside its streams as
-    `(table, id, version)`; each stream as `(table, index, range, filter)`, untouched where the
-    handler made no `get` and no `ownKeys` on its array or rows before returning, a `take(n)` or
-    `first()` stream never; the rows it returned whole with the fields it read, each field it
+    `(table, id, version)`; each stream as `(table, index, range, filter)`, its range the whole keys
+    of its index (`packages/embedded/src/server/key.ts`'s `IndexKey`, the equality prefix and then
+    the bound), a search's naming no index, untouched where the handler made no `get` and no
+    `ownKeys` on the array a `paginate` or `collect` handed it, or on its rows, before returning,
+    and a read that hands no array (`take(n)`, `first()`, `unique()`, an iteration) touched as it
+    is made; the rows it returned whole with the fields it read, each field it
     accessed and each index and filter field of the range that met the row; and the digest of the
     fold units the answer carries (Ranked), its room state, in place of a snapshot time, which
     would make every room answer observe time and leave Convex's query cache as a timed one
@@ -1585,7 +1594,13 @@ Projected:
     alone, of a row the answer returned or read (Departed), and touches no read outside the streams
     and no read field: so the end's answer with the body applied is its query over the new state
     (`lean/Embedded/RoomSwitch.lean`, `lease_edit_exact`, `lease_insert_exact`), and a write whose
-    inclusion a value decides never crosses (`touched_splits`, `take_splits`). A lease is void for a
+    inclusion a value decides never crosses (`touched_splits`, `take_splits`). An insert crosses
+    where one lease places its image inside an untouched stream, every key the row can take among
+    the rows sharing its index values (their creation time and id are the deployment's) within the
+    range and the image passing each filter as the store evaluates it, and inside no stream the
+    handler read otherwise, a stream whose index or filter the device cannot evaluate (a nested
+    query's, a search's) among them; the inserted row's other writes cross with it, for its image
+    holds them. Each stream's index fields and filters are read once, as its lease is presented. A lease is void for a
     record whose causal past holds an overlapping write, matched by tags, that the deciding end
     cannot certify. Bodies travel along certified links; an entitled end behind an uncertified
     relayer asks for a body, and a holder that certifies it answers with an HPKE box the relayer
