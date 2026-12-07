@@ -24,6 +24,8 @@ export class Stream {
     /** The key of the range's equality prefix, which `read`'s bounds follow. */
     readonly prefix: Uint8Array,
     touched = false,
+    /** The value the equality prefix holds of each field it names. */
+    readonly equal: ReadonlyMap<string, unknown> = new Map(),
   ) {
     this.#touched = touched;
   }

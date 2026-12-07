@@ -1422,7 +1422,26 @@ fn hostile(dir: &Path) -> Result<bool, StorageError> {
     held &= noted(dir)?;
     held &= undecoded();
     held &= collided();
+    held &= declared(dir)?;
     Ok(held)
+}
+
+/// docs/spec/sync/peers.yaml, Bounded: a message declaring 2^40 bytes, followed by 64 KiB of them,
+/// faults its link `Oversize` at once, never buffered toward the length it declares.
+fn declared(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "declared", 2)?;
+    let at = second(&mut session)?;
+    let mut head = value::Writer::new();
+    head.u64(1 << 40);
+    let mut bytes = head.finish();
+    bytes.resize(bytes.len() + (64 << 10), 9);
+    at.links.received(&at.store, 1, &bytes)?;
+    let faulted = faults(at);
+    let alive = alive(&mut session, 2, 1)?;
+    println!(
+        "link hostile declared: 2^40 bytes declared, 64 KiB sent: refused {faulted:?}, replication after {alive} ([Oversize], true is the law)"
+    );
+    Ok(faulted == [endpoint::peer::Fault::Oversize] && alive)
 }
 
 const MB: usize = 1 << 20;
@@ -1497,9 +1516,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("slots") => slots(),
         Some("spent") => spent(),
         Some("hostile") => hostile(&dir(1)),
+        Some("declared") => declared(&dir(1)),
         _ => {
             eprintln!(
-                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir]"
+                "usage: bench-peer link form [m] [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir]"
             );
             return ExitCode::FAILURE;
         }

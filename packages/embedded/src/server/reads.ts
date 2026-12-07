@@ -141,7 +141,10 @@ export class Reads {
       if (touched) held.touch();
       return held;
     }
-    const stream = new Stream(read, index, filters, prefix, touched);
+    const declared = this.indexes.get(read.table)?.get(index) ?? [];
+    const fields = IndexKey.fields(declared);
+    const equal = new Map(range.equal.map((value, at) => [fields[at] ?? "", value] as const));
+    const stream = new Stream(read, index, filters, prefix, touched, equal);
     this.#streams.set(key, stream);
     return stream;
   }

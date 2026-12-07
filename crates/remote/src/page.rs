@@ -254,7 +254,7 @@ impl Span {
             "withheld",
             "resultHash",
             "withholds",
-            "lease",
+            "leases",
             "rooms",
         ])?;
         let mut prints = Self::prints(&fields)?;
@@ -454,7 +454,7 @@ impl PageAnswer {
             "resultKeys",
             "withheld",
             "resultHash",
-            "lease",
+            "leases",
             "rooms",
         ])?;
         let members = fields

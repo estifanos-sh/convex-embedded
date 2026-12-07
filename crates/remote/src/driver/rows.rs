@@ -705,9 +705,9 @@ pub(crate) struct RowsLane {
     /// Boxed: a page is several times the size of its key, and a map node holds eleven slots
     /// whether or not they are filled.
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
-    /// docs/spec/sync/peers.yaml, Projected: the lease the last answer of each page carried, and
-    /// whether one moved since the core last took them.
-    leases: BTreeMap<String, Vec<u8>>,
+    /// docs/spec/sync/peers.yaml, Projected: the leases the last answer of each page carried, one
+    /// a room, and whether one moved since the core last took them.
+    leases: BTreeMap<String, Vec<Vec<u8>>>,
     leased: bool,
     /// docs/spec/sync/peers.yaml, Ranked: the room units each answer carried since they were last
     /// taken, in the order the answers landed.
@@ -1097,7 +1097,7 @@ impl RowsLane {
     /// docs/spec/sync/peers.yaml, Projected: every lease the held pages' last answers carried,
     /// where one moved since this was last asked.
     pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
-        std::mem::take(&mut self.leased).then(|| self.leases.values().cloned().collect())
+        std::mem::take(&mut self.leased).then(|| self.leases.values().flatten().cloned().collect())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the room units the answers landed since this was last
@@ -3133,11 +3133,11 @@ impl RowsLane {
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
         if let Some(roomed) = page.roomed.take() {
-            let pull::Roomed { lease, units } = *roomed;
-            if let Some(lease) = lease
-                && self.leases.get(page_id) != Some(&lease)
+            let pull::Roomed { leases, units } = *roomed;
+            if let Some(leases) = leases
+                && self.leases.get(page_id) != Some(&leases)
             {
-                self.leases.insert(page_id.to_owned(), lease);
+                self.leases.insert(page_id.to_owned(), leases);
                 self.leased = true;
             }
             if let Some(units) = units {

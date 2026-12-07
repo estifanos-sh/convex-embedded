@@ -7,7 +7,7 @@ use value::{Reader, Refusal};
 
 use super::key::IndexKey;
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const SIGNATURE: usize = 64;
 
 /// A range the handler read: its table, its index (empty for a nested query's and a search's), its
@@ -34,17 +34,19 @@ impl Range {
     }
 }
 
-/// One signed lease: the deployment's lease key, the digest of the room units its answer carried
-/// in place of a snapshot time, the query and its arguments' digest, the rows its answer withheld
-/// by version, whichever read met them, the ranges, and each row returned whole with the top fields
-/// its handler read.
+/// One signed lease: the deployment's lease key, the room it is of and the caller it was answered
+/// to, the digest of the room units its answer carried in place of a snapshot time, the query and
+/// its arguments' digest, the room's rows its answer withheld, whichever read met them, the ranges
+/// of room tables, and each of the room's rows returned whole with the top fields its handler read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leased {
     pub key: [u8; 32],
+    pub room: String,
+    pub principal: String,
     pub units: [u8; 32],
     pub query: String,
     pub args: [u8; 32],
-    pub reads: Vec<(String, String, [u8; 8])>,
+    pub reads: Vec<(String, String)>,
     pub ranges: Vec<Range>,
     pub returned: Vec<(String, String, Vec<String>)>,
 }
@@ -61,17 +63,26 @@ impl Leased {
         seal::leased_by(&leased.key, body, &signature).then_some(leased)
     }
 
+    /// The lease `bytes` holds, its signature unread: this device's own, as its answers carried
+    /// them, which it presents and never covers by.
+    #[must_use]
+    pub fn named(bytes: &[u8]) -> Option<Self> {
+        let split = bytes.len().checked_sub(SIGNATURE)?;
+        Self::body(bytes.get(..split)?).ok()
+    }
+
     fn body(body: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(body);
         if input.byte()? != VERSION {
-            return Err(input.refusal_at(0, "lease version 3"));
+            return Err(input.refusal_at(0, "lease version 4"));
         }
         let key = input.array::<32>()?;
+        let room = input.str()?;
+        let principal = input.str()?;
         let units = input.array::<32>()?;
         let query = input.str()?;
         let args = input.array::<32>()?;
-        let reads =
-            input.list(&mut |input| Ok((input.str()?, input.str()?, input.array::<8>()?)))?;
+        let reads = input.list(&mut |input| Ok((input.str()?, input.str()?)))?;
         let ranges = input.list(&mut |input| {
             Ok(Range {
                 table: input.str()?,
@@ -93,6 +104,8 @@ impl Leased {
         input.finish()?;
         Ok(Self {
             key,
+            room,
+            principal,
             units,
             query,
             args,
@@ -110,7 +123,7 @@ impl Leased {
         if self
             .reads
             .iter()
-            .any(|(read, id, _)| read == table && id == row)
+            .any(|(read, id)| read == table && id == row)
         {
             return false;
         }
@@ -125,7 +138,7 @@ impl Leased {
     pub fn discloses(&self, table: &str, row: &str) -> bool {
         self.reads
             .iter()
-            .any(|(read, id, _)| read == table && id == row)
+            .any(|(read, id)| read == table && id == row)
             || self
                 .returned
                 .iter()

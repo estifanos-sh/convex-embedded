@@ -1,6 +1,5 @@
-import { Hasher, Hex } from "../lib/digest";
+import { Hasher } from "../lib/digest";
 import { Domain, Keyed } from "../lib/domain";
-import { hashValue } from "../lib/hash";
 import { Writer } from "../lib/writer";
 import type { Read } from "./reads";
 import { Stream } from "./stream";
@@ -27,48 +26,66 @@ const PKCS8 = Uint8Array.of(
   0x04,
   0x20,
 );
-const VERSION = 3;
+const VERSION = 4;
 const ED25519 = { name: "Ed25519" } as const;
 
-/** A row a lease names: read and withheld by version, or returned whole with the fields its
- * handler read. */
+/** What a lease reads of the installation: which tables' rows are in rooms, the room a row is in,
+ * and the field naming each room table's audience row. */
+export interface Roomed {
+  roomed(table: string): boolean;
+  room(table: string, rowId: string, row: Record<string, unknown> | undefined): unknown;
+  readonly audiences: Readonly<Record<string, string>>;
+}
+
+/** A row a lease names: read and withheld, or returned whole with the fields its handler read. */
 interface Leased {
   readonly table: string;
   readonly rowId: string;
 }
 
+/** One room's part of an answer's reads: its rows, and the streams that can hold them. */
+interface Part {
+  readonly streams: (Stream | Read)[];
+  readonly rows: QueryRow[];
+}
+
 /**
- * {@link Projected}: what one answer of a replicated query disclosed to its caller, signed by the
- * deployment, so a member's device may cross a room frame's body to a peer exactly where the
- * peer's answer with that body applied is its query over the new state. Its wire form, every
- * number little-endian, `str` and `bytes` a count then the bytes:
+ * {@link Projected}: what one answer of a replicated query disclosed to its caller of one room,
+ * signed by the deployment, so a member's device may cross a room frame's body to a peer exactly
+ * where the peer's answer with that body applied is its query over the new state. Its wire form,
+ * every number little-endian, `str` and `bytes` a count then the bytes:
  *
  * ```text
  * lease   = body signature:64
- * body    = version:u8=3 key:32 units:32 query:str args:32
- *           count × read     (table:str id:str version:8)
+ * body    = version:u8=4 key:32 room:str principal:str units:32 query:str args:32
+ *           count × read     (table:str id:str)
  *           count × stream   (table:str index:str lo:bytes hi:bytes order:u8 untouched:u8
  *                             count × filter:str)
  *           count × returned (table:str id:str count × field:str)
  * ```
  *
  * `key` is the deployment's lease key, Ed25519 from the seed `HMAC(sync/room-lease, capability
- * key)`, which signs `body` and nothing else. `units` is `sha256` under `sync/room-source` of the
- * answer's room part (`Answer.rooms`): the marks and sources it carries are the answer's room
- * state, which a snapshot time would stand for only by making the answer observe time, so
- * Convex's query cache keeps it no longer than a timed one's. `args` is `sha256` under
- * `sync/room-source` of the query's name and its arguments' encoding, a read's `version` the first
- * eight bytes of its value's digest under the same domain. A read is a row the handler read and
- * its answer withheld ({@link Unreturned}), whatever fields it read; a stream is a range read,
- * its bounds whole keys of its index (`IndexKey`, the equality prefix and then the bound),
- * `lo <= key <= hi`, its index (empty for a nested query's, whose index this run did not see, and
- * a search's, whose rows no range bounds) and each filter as convex-js serializes it, in JSON,
- * untouched where the handler made no `get` and no `ownKeys` on the array it was handed before
- * returning, and touched where the read handed none; a returned row lists the top fields its
- * handler read, every one of a row no room table holds.
+ * key)`, which signs `body` and nothing else. `room` is the audience row's id the lease is of, and
+ * `principal` the caller its answer was answered to, as the keyrings name an account (its user, or
+ * its token's identifier): a device files a member's lease only where `principal` is the user of
+ * the account whose link presents it. `units` is `sha256` under `sync/room-source` of the answer's
+ * room part (`Answer.rooms`): the marks and sources it carries are the answer's room state, which a
+ * snapshot time would stand for only by making the answer observe time, so Convex's query cache
+ * keeps it no longer than a timed one's. `args` is `sha256` under `sync/room-source` of the query's
+ * name and its arguments' encoding. A read is a row of the room the handler read and its answer
+ * withheld ({@link Unreturned}), whatever fields it read; a stream is a range read of a room table
+ * whose equality prefix names the room as its audience, or names none, its bounds whole keys of its
+ * index (`IndexKey`, the equality prefix and then the bound), `lo <= key <= hi`, its index (empty
+ * for a nested query's, whose index this run did not see, and a search's, whose rows no range
+ * bounds) and each filter as convex-js serializes it, in JSON, untouched where the handler made no
+ * `get` and no `ownKeys` on the array it was handed before returning, and touched where the read
+ * handed none; a returned row is a row of the room with the top fields its handler read. Nothing of
+ * a table no room holds, and nothing of another room, is in it.
  */
 export class Lease {
   constructor(
+    readonly room: string,
+    readonly principal: string,
     readonly query: string,
     readonly args: unknown,
     readonly units: Uint8Array,
@@ -77,9 +94,8 @@ export class Lease {
     /** The rows of `rows` the answer returned ({@link Unreturned}, `Answer.disclosed`); every
      * other is a read. */
     readonly returned: ReadonlySet<QueryRow>,
-    /** The top fields the run read of each room row, `table\0rowId\0field`, and whether a
-     * table is a room table, whose reads alone are counted. */
-    readonly read: { fields: ReadonlySet<string>; roomed: (table: string) => boolean },
+    /** The top fields the run read of each room row, `table\0rowId\0field`. */
+    readonly read: ReadonlySet<string>,
   ) {}
 
   /** `units` of an answer's room part. */
@@ -87,27 +103,64 @@ export class Lease {
     return new Hasher(Domain.ROOM_SOURCE).text("units").bytes(rooms).finish();
   }
 
+  /**
+   * {@link Projected}: an answer's reads by the room each lease is of: each room's rows, by the
+   * room `rooms` places them in, and the streams of room tables whose equality prefix names that
+   * room as the audience, or names none; a room only such a stream names has a lease of its own.
+   */
+  static split(
+    this: void,
+    rooms: Roomed,
+    streams: readonly (Stream | Read)[],
+    rows: readonly QueryRow[],
+  ): Map<string, Part> {
+    const parts = new Map<string, Part>();
+    const open: (Stream | Read)[] = [];
+    for (const row of rows) {
+      const room = rooms.room(row.table, row.rowId, row.fields);
+      if (typeof room === "string") Lease.#part(parts, room).rows.push(row);
+    }
+    for (const each of streams) {
+      const table = each instanceof Stream ? each.read.table : each.table;
+      if (!rooms.roomed(table)) continue;
+      const field = rooms.audiences[table];
+      const room =
+        each instanceof Stream && field !== undefined ? each.equal.get(field) : undefined;
+      if (typeof room === "string") Lease.#part(parts, room).streams.push(each);
+      else open.push(each);
+    }
+    for (const part of parts.values()) part.streams.push(...open);
+    return parts;
+  }
+
+  static #part(this: void, parts: Map<string, Part>, room: string): Part {
+    const held = parts.get(room);
+    if (held !== undefined) return held;
+    const part = { streams: [], rows: [] };
+    parts.set(room, part);
+    return part;
+  }
+
   /** The lease's body: what the deployment signs. */
   body(key: Uint8Array): Uint8Array<ArrayBuffer> {
-    const reads: (Leased & { version: Uint8Array })[] = [];
+    const reads: Leased[] = [];
     const returned: (Leased & { fields: string[] })[] = [];
     for (const row of this.rows) {
       if (!this.returned.has(row)) {
-        const digest = Hex.decode(hashValue(Domain.ROOM_SOURCE, row.fields)) ?? new Uint8Array(8);
-        reads.push({ table: row.table, rowId: row.rowId, version: digest.slice(0, 8) });
+        reads.push({ table: row.table, rowId: row.rowId });
         continue;
       }
       const prefix = `${row.table}\u0000${row.rowId}\u0000`;
       const fields = Object.keys(row.fields)
-        .filter(
-          (field) => !this.read.roomed(row.table) || this.read.fields.has(`${prefix}${field}`),
-        )
+        .filter((field) => this.read.has(`${prefix}${field}`))
         .sort();
       returned.push({ table: row.table, rowId: row.rowId, fields });
     }
     return Writer.encode((out) => {
       out.byte(VERSION);
       out.raw(key);
+      out.str(this.room);
+      out.str(this.principal);
       out.raw(this.units);
       out.str(this.query);
       out.raw(
@@ -117,10 +170,9 @@ export class Lease {
           .finish(),
       );
       out.count(reads.length);
-      for (const { table, rowId, version } of reads) {
+      for (const { table, rowId } of reads) {
         out.str(table);
         out.str(rowId);
-        out.raw(version);
       }
       out.count(this.streams.length);
       for (const each of this.streams) {

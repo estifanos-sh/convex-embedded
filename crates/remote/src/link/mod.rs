@@ -25,6 +25,7 @@
 //!   naming it are dropped and its frames and records are taken from no one.
 
 pub mod fingers;
+mod inbound;
 pub mod key;
 pub mod lease;
 pub mod room;
@@ -39,6 +40,7 @@ use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
 use storage::{Decided, EmbeddedStore, Given, Prior, Signature, Stands, StorageError, Turn};
 
+use self::inbound::{Inbound, Next};
 use self::tree::Key;
 use self::wire::{Entry, Message, Note, Proof, Records, Replica, Tip, Verdict};
 
@@ -298,9 +300,7 @@ struct Link {
     sent: BTreeMap<u32, Turn>,
     queue: Queue,
     writable: bool,
-    /// The stream's bytes not yet read as whole messages: those from `read` on.
-    buffer: Vec<u8>,
-    read: usize,
+    inbound: Inbound,
     /// Records this end sent it to push.
     carried: BTreeSet<(u32, Turn)>,
     /// The far end takes records to push for this member while its lane is down, as it last told.
@@ -309,26 +309,24 @@ struct Link {
 
 impl Link {
     /// The whole messages the stream holds with `bytes` behind what it held, and the fault that
-    /// ends the reading: a partial message stays where it lies, and the read prefix goes once it
-    /// is at least half the buffer, so each byte moves at most once more than it arrived, its
-    /// moves counted in `copied` (docs/spec/principles.yaml, Cost).
+    /// ends the reading: a partial message stays where it lies, and a length past the bound faults
+    /// as soon as it arrives ([`Inbound`]), its moves counted in `copied`.
     fn read(&mut self, bytes: &[u8], copied: &mut u64) -> (Vec<Message>, Option<Fault>) {
-        self.buffer.extend_from_slice(bytes);
-        let mut at = self.read;
+        self.inbound.extend(bytes);
         let mut messages = Vec::new();
         let mut fault = None;
-        while at < self.buffer.len() {
-            let mut reader = value::Reader::new(self.buffer.get(at..).unwrap_or_default());
-            let Ok(length) = reader.count() else {
-                break;
-            };
-            if length > BOUND {
-                fault = Some(Fault::Oversize);
-                break;
-            }
-            let start = at + reader.at();
-            let Some(body) = self.buffer.get(start..start + length) else {
-                break;
+        loop {
+            let body = match self.inbound.next(BOUND) {
+                Next::Whole(body) => body,
+                Next::Partial => break,
+                Next::Past => {
+                    fault = Some(Fault::Oversize);
+                    break;
+                }
+                Next::Garbled => {
+                    fault = Some(Fault::Garbled);
+                    break;
+                }
             };
             let Ok(message) = Message::decode(body) else {
                 fault = Some(Fault::Garbled);
@@ -340,17 +338,8 @@ impl Link {
                 break;
             }
             messages.push(message);
-            at = start + length;
         }
-        if at == self.buffer.len() {
-            self.buffer.clear();
-            at = 0;
-        } else if at * 2 >= self.buffer.len() {
-            *copied += (self.buffer.len() - at) as u64;
-            self.buffer.drain(..at);
-            at = 0;
-        }
-        self.read = at;
+        self.inbound.settle(copied);
         (messages, fault)
     }
 }
@@ -738,8 +727,7 @@ impl Links {
                 sent: BTreeMap::new(),
                 queue: Queue::default(),
                 writable: true,
-                buffer: Vec::new(),
-                read: 0,
+                inbound: Inbound::default(),
                 carried: BTreeSet::new(),
                 carrier: false,
             },

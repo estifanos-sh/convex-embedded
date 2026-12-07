@@ -811,7 +811,9 @@ Bounded:
   rule: >-
     What a link brings is decoded within what it holds and trusted no further. A message is at
     most what a Convex mutation may write and take as arguments (runtime/limits), and a longer one,
-    or a frame stamped past 2^53 - 1 (Stamp), refuses its link `limit`; bytes that do not decode
+    or a frame stamped past 2^53 - 1 (Stamp), refuses its link `limit` as soon as its length has
+    arrived, never once the bytes it declares have, so a link holds at most a message and its
+    length unread, each byte moved at most twice before it is read; bytes that do not decode
     refuse it `contract`, for the far end does not speak the wire contract its handshake offered
     (Gated); a note or a `rejected` its author did not sign (Tree, Released) refuses it
     `identity`; none places or writes anything, nor ends another link. A count is what the sender
@@ -1657,14 +1659,21 @@ Projected:
     last answer is the disclosure. With each answer to a member's device that returns a room's row
     or reads a range of a room table the replicated wrapper, its
     proxies extended to plain fields and page arrays (fields/disclosure.yaml, Accessors), signs a
-    lease (Ed25519, under a key derived from Capability's secret by `sync/room-lease`, its bytes
-    `packages/embedded/src/server/lease.ts`'s `Lease`; a device verifies a member's lease under
-    the key it names and holds it only where that key is the one its own answers' leases name,
-    the deployment's, keeping of each member account the latest lease of each query and arguments,
-    a later answer of the same query and arguments superseding it, so what it holds grows with the
-    member's queries, never with its answers): each row its run read and its answer withheld
-    (sync/pages.yaml, Unreturned), whichever read met it and whatever fields it read, as
-    `(table, id, version)`, never among the rows it returned; each stream as `(table, index, range, filter)`, its range the whole keys
+    lease for each room the rows it read are in or its range reads of a room table name as their
+    audience in their equality prefix (Ed25519, under a key derived from Capability's secret by
+    `sync/room-lease`, its bytes `packages/embedded/src/server/lease.ts`'s `Lease`), naming its
+    room and its caller as the keyrings name the account, and holding only that room's rows and
+    the range reads of room tables that name that room or none, nothing of a table no room holds
+    and nothing of another room. A member presents each lease on its room's stream alone, so a
+    lease reaches only the members whose crossings it decides; a device verifies a member's lease
+    under the key it names, holds it only where that key is the one its own answers' leases name,
+    the deployment's, and files it only where it names the stream's room and, as its caller, the
+    user the keyrings give the account whose link presents it, so no member replays another's,
+    keeping of each member account the latest lease of each query and arguments, a later answer of
+    the same query and arguments superseding it, so what it holds grows with the member's queries,
+    never with its answers. A lease holds each of the room's rows its run read and its answer
+    withheld (sync/pages.yaml, Unreturned), whichever read met it and whatever fields it read, as
+    `(table, id)`, never among the rows it returned; each stream as `(table, index, range, filter)`, its range the whole keys
     of its index (`packages/embedded/src/server/key.ts`'s `IndexKey`, the equality prefix and then
     the bound), a search's naming no index, untouched where the handler made no `get` and no
     `ownKeys` on the array a `paginate` or `collect` handed it, or on its rows, before returning,
@@ -1690,8 +1699,8 @@ Projected:
     record whose causal past holds an overlapping write, matched by tags, that the deciding end
     cannot certify. Bodies travel along certified links; an entitled end behind an uncertified
     relayer asks for a body, and a holder that certifies it answers with an HPKE box the relayer
-    forwards blind. A member presents its leases at link open, each room's stream included where
-    the room is seated after its answers came, and when a lane is lost. A frame held
+    forwards blind. A member presents each room's leases on that room's stream at link open,
+    where the room is seated after its answers came, and when a lane is lost. A frame held
     as a header alone places nothing and waits for its boxed body, and a record's parts whose bodies
     this end holds place without it (Placed), so no covered part waits offline on one no event
     brings, the next answer that lands for its rows, or its author's removal or conviction, which

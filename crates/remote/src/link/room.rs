@@ -28,6 +28,7 @@ use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
 use super::BOUND;
 use super::fingers::{Head, Heads, Overlay, Route, Routes, Seat, Witness};
+use super::inbound::{Inbound, Next};
 use super::lease::Leased;
 use super::tree::Key;
 use super::wire::{self, Records, Tip};
@@ -662,9 +663,10 @@ pub struct Counts {
     pub forged: u64,
     /// Proofs that convicted an author.
     pub proofs: u64,
-    /// Bytes the wire carried in and out.
+    /// Bytes the wire carried in and out, and those moved inside a link's unread bytes.
     pub bytes_in: u64,
     pub bytes_out: u64,
+    pub copied: u64,
     /// docs/spec/sync/peers.yaml, Keyrings: the tips messages and key records sent, and the
     /// records' bytes.
     pub tips: u64,
@@ -682,8 +684,7 @@ struct Far {
     takes: BTreeSet<Author>,
     /// The turn past the greatest the far end's `hello` showed it holds of each author.
     vector: BTreeMap<Author, u32>,
-    /// The link's bytes not yet read as whole messages.
-    buffer: Vec<u8>,
+    inbound: Inbound,
 }
 
 /// docs/spec/sync/peers.yaml, Departed: where a row stands in this room at this end.
@@ -1030,7 +1031,7 @@ impl Stream {
                 author,
                 takes: BTreeSet::new(),
                 vector: BTreeMap::new(),
-                buffer: Vec::new(),
+                inbound: Inbound::default(),
             },
         );
         self.ended(author.account);
@@ -1565,7 +1566,9 @@ impl Stream {
             Message::Lease { lease } => {
                 if let Some(far) = self.links.get(&link) {
                     let account = far.author.account;
-                    if let Some(leased) = Leased::decode(&lease) {
+                    if let Some(leased) =
+                        Leased::decode(&lease).filter(|leased| leased.room == self.name)
+                    {
                         self.out.push(Out::Leased {
                             account,
                             lease: Box::new(leased),
@@ -2474,35 +2477,26 @@ impl Stream {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
-        far.buffer.extend_from_slice(bytes);
-        let buffer = std::mem::take(&mut far.buffer);
-        let mut at = 0;
+        far.inbound.extend(bytes);
         let mut messages = Vec::new();
         let mut fault = false;
-        while at < buffer.len() {
-            let mut reader = Reader::new(buffer.get(at..).unwrap_or_default());
-            let Ok(length) = reader.count() else {
-                break;
-            };
-            let start = at + reader.at();
-            if length > BOUND {
-                fault = true;
-                break;
+        loop {
+            match far.inbound.next(BOUND) {
+                Next::Whole(body) => {
+                    let Ok(wired) = Wired::decode(body, &self.name) else {
+                        fault = true;
+                        break;
+                    };
+                    messages.push(wired);
+                }
+                Next::Partial => break,
+                Next::Past | Next::Garbled => {
+                    fault = true;
+                    break;
+                }
             }
-            let Some(body) = buffer.get(start..start + length) else {
-                break;
-            };
-            if let Ok(wired) = Wired::decode(body, &self.name) {
-                messages.push(wired);
-            } else {
-                fault = true;
-                break;
-            }
-            at = start + length;
         }
-        if let Some(far) = self.links.get_mut(&link) {
-            far.buffer = buffer.get(at..).unwrap_or_default().to_vec();
-        }
+        far.inbound.settle(&mut self.counts.copied);
         for wired in messages {
             let message = match wired {
                 Wired::Message(message) => message,

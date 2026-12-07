@@ -260,12 +260,12 @@ impl Lease for Covered<'_> {
     }
 }
 
-/// This device's own leases as its answers last carried them, which a room the keys seat after
-/// they came presents as its stream opens, and the deployment's lease key they name ([`Covered`])
-/// (docs/spec/sync/peers.yaml, Projected).
+/// This device's own leases as its answers last carried them, by the room each is of, which a room
+/// the keys seat after they came presents as its stream opens, and the deployment's lease key they
+/// name ([`Covered`]) (docs/spec/sync/peers.yaml, Projected).
 struct Own {
     deployment: Option<[u8; 32]>,
-    leases: Vec<Vec<u8>>,
+    leases: BTreeMap<String, Vec<Vec<u8>>>,
 }
 
 struct Room {
@@ -405,7 +405,7 @@ impl Rooms {
                     for _ in 0..seat.successions {
                         stream.order().succeed([0; 32]);
                     }
-                    stream.present(self.leased());
+                    stream.present(self.leased(&seat.audience.1));
                     Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
                     stream.dial();
@@ -748,8 +748,12 @@ impl Rooms {
         if let Some(naming) = self.naming.get_mut(&(link, stream)) {
             naming.bytes.extend_from_slice(bytes);
             let mut reader = Reader::new(&naming.bytes);
-            let Ok(length) = reader.count() else {
-                return;
+            // docs/spec/sync/peers.yaml, Bounded: the name's length is held against the longest
+            // id as soon as it arrives, never once the bytes it declares have.
+            let length = match reader.u64() {
+                Ok(length) => usize::try_from(length).unwrap_or(usize::MAX),
+                Err(refusal) if refusal.fault == value::Fault::Truncated => return,
+                Err(_) => usize::MAX,
             };
             if length > value::Limits::LONGEST_ID {
                 self.naming.remove(&(link, stream));
@@ -1107,9 +1111,13 @@ impl Rooms {
         Ok(())
     }
 
-    /// This device's own leases, as its answers last carried them.
-    fn leased(&self) -> Vec<Vec<u8>> {
-        self.own.as_ref().map_or_default(|own| own.leases.clone())
+    /// This device's own leases of the room `room`, as its answers last carried them.
+    fn leased(&self, room: &str) -> Vec<Vec<u8>> {
+        self.own
+            .as_ref()
+            .and_then(|own| own.leases.get(room))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The deployment's lease key, as this device's own answers' leases name it ([`Covered`]).
@@ -1118,18 +1126,27 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Projected: this device's own leases, as its answers carried
-    /// them, presented to every room's links; their key is the deployment's.
+    /// them, each presented to the links of the room it is of alone; their key is the
+    /// deployment's.
     pub(crate) fn present(&mut self, leases: &[Vec<u8>]) {
         let named = leases
             .iter()
             .find_map(|lease| Leased::decode(lease).map(|leased| leased.key));
+        let mut rooms: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
+        for lease in leases {
+            if let Some(leased) = Leased::named(lease) {
+                rooms.entry(leased.room).or_default().push(lease.clone());
+            }
+        }
         let deployment = named.or_else(|| self.deployment());
         self.own = Some(Box::new(Own {
             deployment,
-            leases: leases.to_vec(),
+            leases: rooms,
         }));
-        for room in self.held.values_mut() {
-            room.stream.present(leases.to_vec());
+        let own = self.own.as_deref().map(|own| &own.leases);
+        for ((_, row), room) in &mut self.held {
+            let leases = own.and_then(|own| own.get(row)).cloned();
+            room.stream.present(leases.unwrap_or_default());
         }
     }
 
@@ -1181,6 +1198,21 @@ impl Rooms {
                         }
                     }
                     Out::Leased { account, lease } => {
+                        // docs/spec/sync/peers.yaml, Projected: a lease is filed only under the
+                        // account it was answered to, so no member presents another's.
+                        let presenter = room
+                            .members
+                            .iter()
+                            .find(|member| {
+                                member
+                                    .devices
+                                    .iter()
+                                    .any(|device| device.author.account == account)
+                            })
+                            .and_then(|member| room.users.get(&member.root));
+                        if presenter != Some(&lease.principal) {
+                            continue;
+                        }
                         let held = self
                             .leases
                             .entry(audience.clone())
@@ -1639,6 +1671,13 @@ impl Bench {
     /// This device's own leases, as its answers carried them, which name the deployment's key.
     pub fn present(&mut self, leases: &[Vec<u8>]) {
         self.rooms.present(leases);
+    }
+
+    /// The account rooted at `root` is the user `user`, as its keyring names it.
+    pub fn user(&mut self, root: Digest, user: &str) {
+        for room in self.rooms.held.values_mut() {
+            room.users.insert(root, user.to_owned());
+        }
     }
 
     /// The most leases the rooms hold of any one member account.

@@ -639,13 +639,13 @@ export class Page {
     );
   }
 
-  /** An answer's room part, its lease and units, as the wire carries it (`answer.ts`, `lease`). */
+  /** An answer's room part, its leases and units, as the wire carries it (`answer.ts`, `leases`). */
   static roomed(
     this: void,
-    { lease, rooms }: Answered,
-  ): { lease?: ArrayBuffer; rooms?: ArrayBuffer } {
+    { leases, rooms }: Answered,
+  ): { leases?: ArrayBuffer; rooms?: ArrayBuffer } {
     return {
-      ...(lease === undefined ? {} : { lease }),
+      ...(leases === undefined ? {} : { leases }),
       ...(rooms === undefined ? {} : { rooms }),
     };
   }

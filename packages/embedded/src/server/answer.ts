@@ -131,10 +131,11 @@ export type Ask = Infer<ReturnType<typeof askValidator>>;
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
-    /** {@link Leased}: the signed lease of an answer returning a room's rows, with each such row's
-     * fold units, marks and cells' sources (`Answer.rooms`), carried with every answer of them, so
-     * a mark that moves while the rows and result do not still reaches the device ({@link Ranked}). */
-    lease: v.optional(v.bytes()),
+    /** {@link Leased}: the signed leases of an answer returning a room's rows, one a room,
+     * `count × bytes`, with each such row's fold units, marks and cells' sources (`Answer.rooms`),
+     * carried with every answer of them, so a mark that moves while the rows and result do not
+     * still reaches the device ({@link Ranked}). */
+    leases: v.optional(v.bytes()),
     rooms: v.optional(v.bytes()),
     members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(

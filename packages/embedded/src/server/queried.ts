@@ -13,6 +13,7 @@ import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
+import { Writer } from "../lib/writer";
 import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
 import { boundaryValidator } from "../component/pages";
@@ -21,6 +22,7 @@ import { componentIdentity, QueryRun, type QueryRow, transportResultValidator } 
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Lease } from "./lease";
+import { Principal } from "./principal";
 import { Stream } from "./stream";
 import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import { Transport } from "./transport";
@@ -157,11 +159,12 @@ export class Queried {
 
   /**
    * {@link Projected}, {@link Ranked}: every answer returning a room's rows, a row of a table with
-   * an audience, sealed or keyless, carries the lease of what its run read, signed, and each such
-   * row's fold units, whether or not its part moved, so a moved mark always reaches the device; one
-   * component read for them all. The lease names the units it carries in place of a snapshot time,
-   * so the answer observes no time. An answer of no room row carries neither and costs nothing
-   * more.
+   * an audience, sealed or keyless, carries each such row's fold units, whether or not its part
+   * moved, so a moved mark always reaches the device, one component read for them all; and one
+   * signed lease of what its run read for each room its rows are in or its streams' equality
+   * prefixes name, bound to its caller. The leases name the units the answer carries in place of a
+   * snapshot time, so the answer observes no time. An answer of no room row carries neither and
+   * costs nothing more.
    */
   static async #leased(
     this: void,
@@ -190,12 +193,35 @@ export class Queried {
             rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
           });
     const rooms = Answer.rooms(units);
-    const lease = await new Lease(query, args, Lease.units(rooms), streams, rows, returned, {
-      fields: capture.fields,
-      roomed: (table) => installation.roomed(table),
-    }).sign(caps);
+    const parts = Lease.split(installation, streams, roomed);
+    const caller = parts.size === 0 ? undefined : await Principal.open(ctx);
     // The encoding's own bytes: `Writer.encode` answers a view of a buffer with room to spare.
-    return { ...answered, lease, rooms: rooms.slice().buffer };
+    const room = { ...answered, rooms: rooms.slice().buffer };
+    if (caller === undefined) return room;
+    const principal = caller.user ?? caller.identity.tokenIdentifier;
+    const digest = Lease.units(rooms);
+    const leases: Uint8Array[] = [];
+    for (const [audience, part] of parts)
+      leases.push(
+        new Uint8Array(
+          await new Lease(
+            audience,
+            principal,
+            query,
+            args,
+            digest,
+            part.streams,
+            part.rows,
+            returned,
+            capture.fields,
+          ).sign(caps),
+        ),
+      );
+    const carried = Writer.encode((out) => {
+      out.count(leases.length);
+      for (const lease of leases) out.bytes(lease);
+    });
+    return { ...room, leases: carried.slice().buffer };
   }
 }
 

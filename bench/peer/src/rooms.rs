@@ -36,6 +36,13 @@
 //! - `leases`: account 2's device presents a lease for each answer of two queries over N answers;
 //!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
 //!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
+//! - `scoped`: a device's leases of two rooms' answers: its room's stream carries that room's alone.
+//! - `replayed`: a lease the deployment signed for another account's caller, presented by account
+//!   2, is never filed; account 2's own is.
+//! - `declared`: a message or a room's name declaring 2^40 bytes faults its link at its first
+//!   bytes, never buffered toward its length (docs/spec/sync/peers.yaml, Bounded). `chunked`
+//!   beside it: a message arriving in 4 KiB chunks moves each byte inside its link's buffer at
+//!   most twice.
 //! - `senders`: N members each add one sender record of the room's audience keyring, each at one
 //!   of two linked ends in turn, which answer each other's tips and sender ranges as the core
 //!   does; the bytes crossing the link a record are within 2x at 10N of N, so a room's record
@@ -997,14 +1004,27 @@ fn parked(dir: &Path) -> Result<String, String> {
     ))
 }
 
-/// A lease of version 3 as `packages/embedded/src/server/lease.ts` writes it, signed whole by the
-/// deployment's lease key `deployment`: an answer of `query` whose room units digest is `units`,
-/// returning the row `notes/n1` whole.
+/// A lease of version 4 as `packages/embedded/src/server/lease.ts` writes it, signed whole by the
+/// deployment's lease key `deployment`: an answer of `query` to account 2's caller, whose room
+/// units digest is `units`, returning the room's row `notes/n1` whole.
 fn lease(deployment: &ed25519_dalek::SigningKey, query: &str, units: u64) -> Vec<u8> {
+    signed(deployment, query, units, NAME, "user 2")
+}
+
+/// A lease of version 4 of the room `room`, answered to the caller `principal`.
+fn signed(
+    deployment: &ed25519_dalek::SigningKey,
+    query: &str,
+    units: u64,
+    room: &str,
+    principal: &str,
+) -> Vec<u8> {
     use ed25519_dalek::Signer as _;
     let mut body = value::Writer::new();
-    body.byte(3);
+    body.byte(4);
     body.raw(&deployment.verifying_key().to_bytes());
+    body.str(room);
+    body.str(principal);
     let mut digest = [0; 32];
     digest[..8].copy_from_slice(&units.to_le_bytes());
     body.raw(&digest);
@@ -1039,6 +1059,7 @@ fn leased(dir: &Path, answers: u64) -> Result<usize, String> {
         &[1; 32],
     )
     .map_err(|error| error.to_string())?;
+    device.user(root(2), "user 2");
     device.present(&[lease(&deployment, "notes:mine", 0)]);
     let mut peer = end(2, 2);
     let open = kernel::Reach::Open(None);
@@ -1116,6 +1137,217 @@ fn leases(dir: &Path) -> Result<String, String> {
         return Err(said);
     }
     Ok(format!("{said}, the latest of each query and arguments"))
+}
+
+/// A lease of `query` signed by `deployment` for the room `room` and the caller `principal`.
+fn bound(
+    deployment: &ed25519_dalek::SigningKey,
+    query: &str,
+    room: &str,
+    principal: &str,
+) -> Vec<u8> {
+    signed(deployment, query, 0, room, principal)
+}
+
+/// Account 1's device seated in the room `NAME` with account 2, and account 2's end of the room.
+fn device(dir: &Path, label: &str) -> Result<(EmbeddedStore, kernel::Rooms, Stream), String> {
+    let home = dir.join(format!("rooms-{label}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    device.user(root(2), "user 2");
+    Ok((store, device, end(2, 2)))
+}
+
+/// Links the device to account 2's end over link 7 (9 at the far end), stream 4.
+fn joined(
+    store: &EmbeddedStore,
+    device: &mut kernel::Rooms,
+    peer: &mut Stream,
+) -> Result<(), String> {
+    device.linked(7, key(2), true);
+    device
+        .turn(store, kernel::Reach::Open(None))
+        .map_err(|error| error.to_string())?;
+    device.streamed(7, Some(4), true);
+    peer.linked(9, &key(1));
+    Ok(())
+}
+
+/// Carries every message between the device and account 2's end until neither sends more,
+/// appending what the device transmits on its room stream past the room's name to `sent`.
+fn carry(
+    store: &EmbeddedStore,
+    device: &mut kernel::Rooms,
+    peer: &mut Stream,
+    naming: &mut bool,
+    sent: &mut Vec<u8>,
+) -> Result<(), String> {
+    loop {
+        let effects = device
+            .turn(store, kernel::Reach::Open(None))
+            .map_err(|error| error.to_string())?;
+        let mut moved = false;
+        for effect in effects {
+            if let CoreEffect::Transmit { link: 7, bytes, .. } = effect {
+                if std::mem::take(naming) {
+                    continue;
+                }
+                sent.extend_from_slice(&bytes);
+                peer.bytes(9, &bytes, &All);
+                moved = true;
+            }
+        }
+        let sends: Vec<Vec<u8>> = peer
+            .effects()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|out| match out {
+                Out::Send { link: 9, message } => Some(message),
+                _ => None,
+            })
+            .map(|message| peer.encode(&message))
+            .collect();
+        for bytes in sends {
+            device.received(7, 4, &bytes);
+            moved = true;
+        }
+        if !moved {
+            return Ok(());
+        }
+    }
+}
+
+/// How many times `lease`'s signature appears in `bytes`.
+fn seen(bytes: &[u8], lease: &[u8]) -> usize {
+    let signature = lease
+        .get(lease.len().saturating_sub(64)..)
+        .unwrap_or_default();
+    bytes.windows(64).filter(|at| *at == signature).count()
+}
+
+/// docs/spec/sync/peers.yaml, Projected: the device presents its leases of two rooms' answers, and
+/// its room's stream carries only that room's: a lease of another room never reaches this room's
+/// members.
+fn scoped(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "scoped")?;
+    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+    let own = bound(&deployment, "notes:mine", NAME, "user 1");
+    let other = bound(&deployment, "notes:theirs", "k57a1other", "user 1");
+    device.present(&[own.clone(), other.clone()]);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let (mine, theirs) = (seen(&sent, &own), seen(&sent, &other));
+    let said = format!(
+        "the room's stream carried its own room's lease {mine} time(s) and another room's {theirs} ({} B of leases on it)",
+        own.len() * mine + other.len() * theirs
+    );
+    if mine != 1 || theirs != 0 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Projected: account 2 presents a lease the deployment signed for
+/// account 3's caller, then one of its own: the device files its own alone, so no member replays
+/// another's lease to read what that member's answers disclose.
+fn replayed(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "replayed")?;
+    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+    device.present(&[bound(&deployment, "notes:mine", NAME, "user 1")]);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    peer.present(vec![bound(&deployment, "notes:admin", NAME, "user 3")]);
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let replayed = device.leases();
+    peer.present(vec![bound(&deployment, "notes:own", NAME, "user 2")]);
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let own = device.leases();
+    let said = format!(
+        "account 2 presenting account 3's lease: {replayed} filed; its own: {own} filed (0, 1 is the law)"
+    );
+    if replayed != 0 || own != 1 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Bounded: a message declaring 2^40 bytes, followed by 64 KiB of them,
+/// faults the room stream's link at once, and the first bytes of a stream the far end opened
+/// declaring a room id of 2^40 bytes refuse its link `limit` at once: neither buffers toward the
+/// length a peer declares.
+fn declared(dir: &Path) -> Result<String, String> {
+    let mut head = value::Writer::new();
+    head.u64(1 << 40);
+    let mut bytes = head.finish();
+    bytes.resize(bytes.len() + (64 << 10), 9);
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    world.inject(1, 0, &bytes);
+    world.pump();
+    let faulted = world.faults.len();
+    let (store, mut device, _) = device(dir, "declared")?;
+    device.linked(7, key(2), false);
+    device.streamed(7, Some(4), false);
+    device.received(7, 4, &bytes);
+    let refused = device
+        .turn(&store, kernel::Reach::Open(None))
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|effect| {
+            matches!(effect, CoreEffect::Unlink { refusal: Some(why), .. } if why == "limit")
+        })
+        .count();
+    let said = format!(
+        "2^40 bytes declared, 64 KiB sent: the room stream's link faulted {faulted} time(s); a stream naming a room that long refused `limit` {refused} time(s) (1, 1 is the law)"
+    );
+    if faulted != 1 || refused != 1 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/principles.yaml, Cost: a message of `length` bytes arriving at a room stream in 4 KiB
+/// chunks: the bytes its link's buffer moved, a message byte.
+fn chunks(length: usize) -> f64 {
+    let mut head = value::Writer::new();
+    head.count(length);
+    let mut bytes = head.finish();
+    bytes.resize(bytes.len() + length, 9);
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    for chunk in bytes.chunks(4 << 10) {
+        world.inject(1, 0, chunk);
+    }
+    let copied = world.ends.first().map_or(0, |end| end.counts.copied);
+    u32::try_from(copied).map_or(f64::MAX, f64::from)
+        / f64::from(u32::try_from(length).unwrap_or(u32::MAX))
+}
+
+/// docs/spec/principles.yaml, Cost: a 1 MiB and an 8 MiB message arriving in 4 KiB chunks move
+/// each byte inside the link's buffer at most twice, never the whole remainder a chunk.
+fn chunked() -> Result<String, String> {
+    let (small, big) = (chunks(1 << 20), chunks(8 << 20));
+    let said = format!(
+        "1 MiB in 4 KiB chunks moved {small:.3} B a message byte, 8 MiB {big:.3} (within 2 is the law)"
+    );
+    if small > 2.0 || big > 2.0 {
+        return Err(said);
+    }
+    Ok(said)
 }
 
 /// The sender id member `member` draws: `SplitMix64` of its number, spread as drawn keys' ids are.
@@ -1336,6 +1568,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
         Some("leases") => vec![("leases", leases(&dir))],
+        Some("scoped") => vec![("scoped", scoped(&dir))],
+        Some("replayed") => vec![("replayed", replayed(&dir))],
+        Some("declared") => vec![("declared", declared(&dir)), ("chunked", chunked())],
         Some("senders") => vec![("senders", senders()), ("reused", reused())],
         Some("all") => vec![
             ("exchange", exchange()),
@@ -1350,12 +1585,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("restored", restored()),
             ("claimed", claimed(&dir)),
             ("leases", leases(&dir)),
+            ("scoped", scoped(&dir)),
+            ("replayed", replayed(&dir)),
+            ("declared", declared(&dir)),
+            ("chunked", chunked()),
             ("senders", senders()),
             ("reused", reused()),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | senders | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | all [dir]"
             );
             return ExitCode::FAILURE;
         }
