@@ -1,0 +1,255 @@
+//! The harness's handle on one device's rooms.
+
+use super::{
+    Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member, Outbox,
+    PeersRoom, Push, Reach, Reader, Rooms, Seated, StorageError, Value,
+};
+
+/// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
+/// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
+/// and streams ask, decoded.
+#[cfg(feature = "counters")]
+pub struct Bench {
+    rooms: Rooms,
+    outbox: Outbox,
+    /// The rows the harness's store holds, by table and hosted id: each one held is the room's.
+    rows: BTreeMap<(String, String), Value>,
+}
+
+#[cfg(feature = "counters")]
+impl Bench {
+    /// The room of the audience row `audience` under its keyring `root`, seating `me` among
+    /// `members`, at the device whose key is `key` and seed `secret`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn open(
+        store: &EmbeddedStore,
+        audience: (String, String),
+        root: Digest,
+        me: Author,
+        members: Vec<Member>,
+        key: &[u8; 32],
+        secret: &[u8; 32],
+    ) -> Result<Self, StorageError> {
+        Self::logged(
+            store,
+            (audience, root, me, members),
+            (key, secret),
+            Vec::new(),
+            false,
+        )
+    }
+
+    /// [`Self::open`], the room's audience logs `logs` as the keys verified them, each root's
+    /// chain digest and era at each length from 0, oldest root first and the newest last, `read`
+    /// through the deployment's answer or not (docs/spec/sync/peers.yaml, Room;
+    /// docs/spec/sync/keys.yaml, Succeeded).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn logged(
+        store: &EmbeddedStore,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        mut logs: Vec<Vec<(Digest, Era)>>,
+        read: bool,
+    ) -> Result<Self, StorageError> {
+        let mut rooms = Rooms::default();
+        let log = logs.pop().unwrap_or_default();
+        let seated = Seated {
+            audience,
+            root,
+            me,
+            members,
+            users: BTreeMap::new(),
+            withheld: Vec::new(),
+            removed: Vec::new(),
+            log,
+            before: logs,
+            read,
+            deleted: Vec::new(),
+        };
+        rooms.stand(store, vec![seated], key, secret)?;
+        Ok(Self {
+            rooms,
+            outbox: Outbox::default(),
+            rows: BTreeMap::new(),
+        })
+    }
+
+    /// The commit of `push`, whose run wrote `written`, written by the replica `replica`, every
+    /// row it wrote the room's.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn committed(
+        &mut self,
+        store: &EmbeddedStore,
+        (push, written): (&Push, &storage::Writes),
+        replica: [u8; 16],
+    ) -> Result<(), StorageError> {
+        self.rooms
+            .committed(store, (push, written), replica, &|_, _, _, _| true)
+    }
+
+    /// Bytes of the room stream `channel` on `link`.
+    pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
+        self.rooms.received(link, channel, bytes);
+    }
+
+    /// An answer's room units (`Answer.rooms`), as the core lands them.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
+        let rows = &self.rows;
+        self.rooms.land(
+            units,
+            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
+            &|_, _, _, value| value.is_some(),
+        )
+    }
+
+    /// The row `(table, row)` lands in the store as `value`, as a page's answer writes it.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
+        self.rows.insert((table.to_owned(), row.to_owned()), value);
+        let rows = &self.rows;
+        self.rooms.place(
+            table,
+            row,
+            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
+            &|_, _, _, value| value.is_some(),
+        )
+    }
+
+    /// Whether a room shows a placed write standing at the cell `(table, row, field)`.
+    #[must_use]
+    pub fn shows(&self, table: &str, row: &str, field: &str) -> bool {
+        self.rooms.held.values().any(|room| {
+            room.stream
+                .render(table, row, field)
+                .is_some_and(|rendered| rendered.standing.is_some())
+        })
+    }
+
+    /// Frames the rooms hold that wait for their audience log to reach their anchor.
+    #[must_use]
+    pub fn waits(&self) -> usize {
+        self.rooms
+            .held
+            .values()
+            .map(|room| room.stream.room().waits())
+            .sum()
+    }
+
+    /// The bytes the parked streams hold.
+    #[must_use]
+    pub fn parked(&self) -> usize {
+        self.rooms
+            .parked
+            .values()
+            .map(|(_, bytes)| bytes.len())
+            .sum()
+    }
+
+    /// The asks the driver subscribes to.
+    #[must_use]
+    pub fn asks(&self) -> &[Home] {
+        self.rooms.asks()
+    }
+
+    /// The book's homes moved: read again, as a directory answer's turn does.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        self.rooms.rehome(store)
+    }
+
+    /// The endpoint opened, or a link ended.
+    pub const fn reach(&mut self) {
+        self.rooms.reach();
+    }
+
+    /// The link to `key` came up.
+    pub fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
+        self.rooms.linked(link, key, dialed);
+    }
+
+    /// A room stream on `link` came up.
+    pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
+        self.rooms.streamed(link, stream, opened);
+    }
+
+    /// The turn's end with the endpoint as `endpoint` stands: the effects
+    /// the rooms released, each the loop answers decoded.
+    ///
+    /// # Errors
+    /// The store's, or effects that do not decode.
+    pub fn turn(
+        &mut self,
+        store: &EmbeddedStore,
+        endpoint: Reach<'_>,
+    ) -> Result<Vec<CoreEffect>, StorageError> {
+        self.rooms
+            .drain(store, endpoint, &BTreeMap::new(), &mut self.outbox)?;
+        let released = self.outbox.release();
+        let mut input = Reader::new(&released);
+        let mut effects = Vec::new();
+        while !input.rest().is_empty() {
+            match CoreEffect::peek(&mut input) {
+                Ok(Ok(effect)) => effects.push(effect),
+                Ok(Err(_)) => {}
+                Err(refusal) => return Err(undecoded(&refusal)),
+            }
+        }
+        Ok(effects)
+    }
+
+    /// Dials the streams asked that no link or address could carry.
+    #[must_use]
+    pub const fn unsent(&self) -> u64 {
+        self.rooms.unsent
+    }
+
+    /// The account rooted at `root` is the user `user`, as its keyring names it.
+    pub fn user(&mut self, root: Digest, user: &str) {
+        for room in self.rooms.held.values_mut() {
+            room.users.insert(root, user.to_owned());
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: the rooms as the `peers` report names them.
+    #[must_use]
+    pub fn rooms(&self) -> Vec<PeersRoom> {
+        self.rooms.rooms()
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the devices of this device's account the rooms' proofs
+    /// convict, which each turn hands the keys to remove.
+    #[must_use]
+    pub fn convicted(&self) -> BTreeSet<[u8; 32]> {
+        self.rooms.convicted()
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: the foreign cells the rooms' own records claim.
+    #[must_use]
+    pub fn claimants(&self) -> usize {
+        self.rooms
+            .held
+            .values()
+            .map(|room| room.stream.claimants())
+            .sum()
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undecoded(refusal: &value::Refusal) -> StorageError {
+    StorageError::Invariant(refusal.to_string())
+}
