@@ -18,10 +18,13 @@
  * read and not returned, the streams with their index, filters and whether the handler touched
  * them, and each returned room row's fields its handler read, names the units its answer carries
  * in place of a snapshot time, so one answer signs one lease, and verifies under the deployment's
- * lease key.
+ * lease key. A member reads the home relays of the listed devices its audience seats among the keys
+ * it names, and of no other key; a caller the audience does not name is refused ({@link Homes}).
  */
 import { ConvexError, type JSONValue, v } from "convex/values";
 
+import { Keyrings } from "../../src/component/keyring";
+import { homeValidator } from "../../src/component/listed";
 import { Room } from "../../src/component/room";
 import { internalMutation } from "../../src/component/server";
 import { Hex } from "../../src/lib/digest";
@@ -41,6 +44,7 @@ import { Writer } from "../../src/sequence/id";
 import { Registry } from "./registry";
 import { type Used, Versions } from "./store";
 import type {
+  Homes,
   Projected,
   Ranked,
   Superseded as SupersededLaw,
@@ -52,6 +56,9 @@ const ROOM = "s1";
 const ROOT = "aa".repeat(32);
 /** Sender ids filed under the audience a row left and under the one it moved to. */
 const LEFT = "11".repeat(32);
+/** The audience whose members read each other's homes, and the relay one of them lists. */
+const SEATED = "cc".repeat(32);
+const RELAY = "https://relay.example.test/";
 const CURRENT = "22".repeat(32);
 
 const frameValidator = v.object({ room: v.string(), header: v.bytes(), signature: v.bytes() });
@@ -71,6 +78,7 @@ const act = internalMutation({
       v.literal("folded"),
       v.literal("release"),
       v.literal("claims"),
+      v.literal("seated"),
     ),
     writer: v.string(),
     counter: v.number(),
@@ -82,6 +90,11 @@ const act = internalMutation({
     root: v.optional(v.string()),
     hosted: v.optional(v.literal(true)),
     taken: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
+    seats: v.optional(
+      v.array(
+        v.object({ user: v.string(), root: v.string(), key: v.string(), member: v.boolean() }),
+      ),
+    ),
   },
   returns: v.number(),
   handler: async (ctx, args) => {
@@ -106,6 +119,29 @@ const act = internalMutation({
         await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
         await ctx.db.insert("senders", { keyring: current, key: "k1", sender: CURRENT, bytes });
         return 0;
+      }
+      case "seated": {
+        const audience = await ctx.db.insert("keyrings", {
+          root: args.root ?? "",
+          table: "spaces",
+          row: "s9",
+          head: "",
+          length: 0,
+        });
+        let at = 0;
+        for (const { user, root, key, member } of args.seats ?? []) {
+          const account = await ctx.db.insert("keyrings", { root, user, head: "", length: 0 });
+          await ctx.db.insert("seats", { keyring: account, member: key, joined: true });
+          if (!member) continue;
+          await ctx.db.insert("entries", {
+            keyring: audience,
+            at,
+            bytes: new ArrayBuffer(0),
+            member: root,
+          });
+          at += 1;
+        }
+        return at;
       }
       case "moved":
         await room.moved([{ table: "spaces", row: ROOM, handle: args.root ?? "" }]);
@@ -162,9 +198,18 @@ const act = internalMutation({
   },
 });
 
-/** A device: its replica, writer, room author and Ed25519 key pair. */
+/** {@link Homes}: the component's read, as a transaction of its own whose cost the oracle counts. */
+const homes = internalMutation({
+  args: { principal: v.string(), root: v.string(), keys: v.array(v.string()) },
+  returns: v.array(homeValidator()),
+  handler: async (ctx, { principal, root, keys }) =>
+    await new Keyrings(ctx).homes(principal, root, keys),
+});
+
+/** A device: its replica, writer, room author, directory key and Ed25519 key pair. */
 interface Device {
   readonly replica: string;
+  readonly key: string;
   readonly writer: string;
   readonly author: Author;
   readonly keys: CryptoKeyPair;
@@ -179,6 +224,7 @@ export class Roomed {
   constructor() {
     this.#registry = new Registry(new Versions());
     this.#registry.add("roomed:act", act);
+    this.#registry.add("roomed:homes", homes);
   }
 
   async #device(replica: string, author: Author, principal: string): Promise<Device> {
@@ -189,7 +235,7 @@ export class Roomed {
       key: Hex.encode(raw),
       replica,
     });
-    return { replica, writer: Writer.replica(replica).hex, author, keys };
+    return { replica, key: Hex.encode(raw), writer: Writer.replica(replica).hex, author, keys };
   }
 
   async #frame(device: Device, turn: number) {
@@ -616,8 +662,67 @@ export class Roomed {
     );
 
     await this.#lease();
+    await this.#homes();
     this.lines.push(`roomed: ${this.#held ? "held" : "RED"}`);
     return this.#held;
+  }
+
+  /** {@link Homes}: a member's read of its co-members' homes among the keys it names. */
+  async #homes(): Promise<void> {
+    const a = await this.#device("d4".repeat(16), { account: 4, device: 1 }, "dana");
+    const b = await this.#device("e5".repeat(16), { account: 5, device: 1 }, "erin");
+    const c = await this.#device("f6".repeat(16), { account: 6, device: 1 }, "fay");
+    await this.#registry.mutation("directory:write", {
+      principal: "erin",
+      key: b.key,
+      relay: RELAY,
+      replica: b.replica,
+    });
+    await this.#act({
+      op: "seated",
+      writer: "",
+      counter: 0,
+      root: SEATED,
+      seats: [
+        { user: "dana", root: "d4".repeat(32), key: a.key, member: true },
+        { user: "erin", root: "e5".repeat(32), key: b.key, member: true },
+        { user: "fay", root: "f6".repeat(32), key: c.key, member: false },
+      ],
+    });
+    const read = async (principal: string, keys: string[]): Promise<string> => {
+      try {
+        const answered: unknown = await this.#registry.mutation("roomed:homes", {
+          principal,
+          root: SEATED,
+          keys,
+        });
+        if (!Array.isArray(answered)) return "no answer";
+        return answered
+          .map((home) => {
+            const key: unknown = Reflect.get(Object(home), "key");
+            const relay: unknown = Reflect.get(Object(home), "relay");
+            const who = key === a.key ? "dana" : key === b.key ? "erin" : "other";
+            return `${who}@${typeof relay === "string" ? relay : "none"}`;
+          })
+          .join(",");
+      } catch (error) {
+        if (!(error instanceof ConvexError)) throw error;
+        return String(Reflect.get(Object(error.data), "code"));
+      }
+    };
+    this.#expect(
+      "a member reads the homes of the seated keys it names, and of no other",
+      await read("dana", [b.key, c.key, a.key, "00".repeat(32)]),
+      `erin@${RELAY},dana@none`,
+    );
+    this.#cost("homes, 4 keys named");
+    await read("dana", [b.key]);
+    this.#cost("homes, 1 key named");
+    this.#expect(
+      "a caller the audience does not name is refused",
+      await read("fay", [a.key, b.key]),
+      "EMBEDDED_INVALID_ARGUMENT",
+    );
   }
 
   /** {@link Projected}: a lease's read set against what its run read. */

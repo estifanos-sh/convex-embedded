@@ -60,7 +60,7 @@ use ends::{Design, End, shown};
 
 pub(super) const CELLS: usize = 3;
 pub(super) const ROWS: usize = 2;
-const NAMES: [&str; CELLS] = ["n", "s", "t"];
+pub(super) const NAMES: [&str; CELLS] = ["n", "s", "t"];
 const BASE: i64 = 10;
 const BASES: [Content; CELLS] = [Content::Count(BASE), Content::Val(1), Content::Val(2)];
 /// docs/spec/errors/codes.yaml: a handler's refusal, and a removed member's write.

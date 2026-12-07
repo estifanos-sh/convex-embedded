@@ -84,6 +84,7 @@ impl Core {
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
         self.watches.write(&lens, client);
         client.list(now, self.peers.listing());
+        client.home(now, self.peers.rooms.asks());
         if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
             self.failure.get_or_insert_with(|| error.into());
         }

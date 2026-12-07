@@ -178,6 +178,11 @@ impl Client {
         self.driver.list(now, listing);
     }
 
+    /// docs/spec/sync/peers.yaml, Homes
+    pub(crate) fn home(&mut self, now: Time, asked: &[remote::Home]) {
+        self.driver.home(now, asked);
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn placed(&mut self, now: Time, held: Vec<storage::PlacedHeld>) {
         self.driver.placed(now, held);
@@ -239,6 +244,11 @@ impl Client {
     /// docs/spec/sync/peers.yaml, Projected
     pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
         self.driver.leases()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
+        self.driver.rooms()
     }
 
     #[inline(never)]

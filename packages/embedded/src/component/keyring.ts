@@ -17,6 +17,7 @@ import {
   readWrap,
 } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Homes } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Anchored,
   Appended,
@@ -838,6 +839,40 @@ export class Keyrings {
       )
       .take(count);
     return rows.map(({ sender, bytes }) => ({ sender, bytes }));
+  }
+
+  /**
+   * {@link Homes}: to a caller the audience `root` names a member, the home relay of each listed
+   * device among `keys` that an account the audience names a member holds joined; any other key
+   * is left out. A key costs one read of the directory's index and one of the seats naming it, an
+   * account one of its head and one of the audience's entries naming it ({@link Paged}).
+   */
+  async homes(
+    principal: string,
+    root: string,
+    keys: readonly string[],
+  ): Promise<Array<{ key: string; relay?: string }>> {
+    const { head, seat } = await this.#admitted(principal, root);
+    if (head.user !== undefined || seat !== "member")
+      throw refused(`keyring ${root} is no audience naming the caller a member`);
+    const named = new Named(this.ctx, head._id, false);
+    const homes: Array<{ key: string; relay?: string }> = [];
+    for (const key of new Set(keys)) {
+      const listed = await this.ctx.db
+        .query("directory")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (listed === null) continue;
+      for await (const seated of this.ctx.db
+        .query("seats")
+        .withIndex("by_member_and_joined", (q) => q.eq("member", key).eq("joined", true))) {
+        const account = await this.ctx.db.get("keyrings", seated.keyring);
+        if (account?.user === undefined || !(await named.holds(account.root))) continue;
+        homes.push(listed.relay === undefined ? { key } : { key, relay: listed.relay });
+        break;
+      }
+    }
+    return homes;
   }
 
   /**

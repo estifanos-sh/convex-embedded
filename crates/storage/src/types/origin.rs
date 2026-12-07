@@ -63,6 +63,8 @@ pub(crate) enum Origin {
     PushAuthor(String),
     /// The rows a queued push's run read, by table and the row's id in the store.
     PushReads(Vec<(String, String)>),
+    /// The room frames a queued push carries.
+    PushFrames(Vec<crate::room::Pushed>),
 }
 
 impl Origin {
@@ -75,6 +77,7 @@ impl Origin {
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
             Self::PushAuthor(_) => OriginKind::PushAuthor,
             Self::PushReads(_) => OriginKind::PushReads,
+            Self::PushFrames(_) => OriginKind::PushFrames,
         }
     }
 
@@ -92,6 +95,16 @@ impl Origin {
                 .fold(record.count(rows.len()), |record, (table, id)| {
                     record.text(table).text(id)
                 }),
+            Self::PushFrames(frames) => {
+                frames
+                    .iter()
+                    .fold(record.count(frames.len()), |record, frame| {
+                        record
+                            .bytes(&frame.root)
+                            .bytes(&frame.header)
+                            .bytes(&frame.signature)
+                    })
+            }
             Self::QueuedRuntimes(runtimes) => {
                 runtimes
                     .iter()
@@ -187,6 +200,22 @@ impl Origin {
                 }
                 Self::PushReads(rows)
             }
+            OriginKind::PushFrames => {
+                let count = values.count()?;
+                let mut frames = Vec::with_capacity(count.min(values.remaining()));
+                for _ in 0..count {
+                    let root = <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                    let header = values.bytes()?.to_vec();
+                    let signature =
+                        <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                    frames.push(crate::room::Pushed {
+                        root,
+                        header,
+                        signature,
+                    });
+                }
+                Self::PushFrames(frames)
+            }
         };
         values.end()?;
         Ok(origin)
@@ -248,4 +277,11 @@ impl OriginDisposition {
         values.end()?;
         Ok(disposition)
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unframed() -> StorageError {
+    StorageError::IncompatibleStore("a queued push's room frame holds a partial key".to_owned())
 }

@@ -337,6 +337,7 @@ name = "bench-peer"
 version = "0.0.0"
 dependencies = [
  "bench-trace",
+ "binding",
  "endpoint",
  "host",
  "iroh",

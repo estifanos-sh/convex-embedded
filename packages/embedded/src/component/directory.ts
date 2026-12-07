@@ -3,9 +3,10 @@ import { v } from "convex/values";
 import { peerRefused } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { Replicas } from "./sequenced/replicas";
-import { listedValidator } from "./listed";
+import { Keyrings } from "./keyring";
+import { homeValidator, listedValidator } from "./listed";
 import { mutation, query } from "./server";
-import type { Admitted, Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Admitted, Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
 export const experimental_reuseContext = true;
@@ -96,6 +97,20 @@ export const read = query({
     ).map(({ key, index, relay }) =>
       relay === undefined ? { key, index } : { key, index, relay },
     ),
+});
+
+/**
+ * {@link Homes}: to a member of the audience `root`, the home relays of its co-members' listed
+ * devices among `keys`, which the caller's verified logs named; an address alone, never trust.
+ */
+export const homes = query({
+  get args() {
+    return { principal: v.string(), root: v.string(), keys: v.array(v.string()) };
+  },
+  get returns() {
+    return v.array(homeValidator());
+  },
+  handler: async (ctx, { principal, root, keys }) => new Keyrings(ctx).homes(principal, root, keys),
 });
 
 /**

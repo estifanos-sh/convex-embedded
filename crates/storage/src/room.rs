@@ -176,6 +176,15 @@ impl Tops {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Ranked: one room frame a queued push carries to the deployment: its
+/// room's keyring root, its header's bytes and the device key's signature of its digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    pub root: [u8; 32],
+    pub header: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 
@@ -693,6 +702,18 @@ impl Room {
         if let Some(held) = self.frames.remove(&key) {
             self.digests.remove(&held.header.digest);
         }
+    }
+
+    /// The op index of the write `reference`'s frame made at `cell`, where this end holds that
+    /// frame; 0 where it does not, a synthesized source's and a frame's first.
+    #[must_use]
+    pub fn op(&self, reference: &Reference, cell: u32) -> u32 {
+        self.digests
+            .get(&reference.digest)
+            .and_then(|key| self.frames.get(key))
+            .and_then(|held| held.writes.iter().position(|write| write.cell == cell))
+            .and_then(|op| u32::try_from(op).ok())
+            .unwrap_or(0)
     }
 
     /// One fold unit's answer, landed whole: its cells' sources, each with the op index of the

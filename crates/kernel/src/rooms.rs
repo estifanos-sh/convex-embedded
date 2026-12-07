@@ -13,21 +13,49 @@
 //! on it first; the acceptor takes a stream whose first bytes name a room it holds, and a stream
 //! naming a room past the id bound refuses its link `limit`. A link whose key no principal member
 //! but a room member holds is the rooms' alone: the session never takes it.
+//!
+//! A room member of another principal is dialed by the book as a principal member is: its home
+//! relay is the one the directory answered this room's ask with (Homes), and the core dials it on
+//! the events that can make it reachable (Dialed).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
+use remote::Home;
 use remote::link::lease::Leased;
-use remote::link::room::{Author, Lease, Member, Named, Out, Stream};
+use remote::link::room::{Author, Lease, Member, Named, Out, Stream, Unit, units};
 use storage::push::Push;
-use storage::{EmbeddedStore, StorageError};
-use value::{Digest, Reader, Value, Writer};
+use storage::{EmbeddedStore, Member as Listed, StorageError};
+
+use value::{Digest, Hex, Reader, RowId, Value, Writer};
 
 use crate::outbox::Outbox;
 use crate::sealer::Seated;
 
 /// An audience row: its table and hosted id.
 type Audience = (String, String);
+
+/// The endpoint as the rooms' dials see it: closed, or open at its relay where it has one.
+#[derive(Clone, Copy)]
+pub enum Reach<'a> {
+    Closed,
+    Open(Option<&'a str>),
+}
+
+/// What the store holds of a row by its table and hosted id: its value, none while it holds none.
+pub(crate) type Image<'a> = &'a dyn Fn(&str, &str) -> Result<Option<Value>, StorageError>;
+
+/// [`Image`] over the store: the row's id resolved to the one the store files it under.
+pub(crate) fn stored(
+    store: &EmbeddedStore,
+    table: &str,
+    row: &str,
+) -> Result<Option<Value>, StorageError> {
+    match RowId::decode(row).and_then(|id| store.id().resolve(table, id).ok()) {
+        Some(filing) => store.doc().image(table, filing.id()),
+        None => Ok(None),
+    }
+}
 
 /// Whether a row, given its value where the record holds it, is the audience's.
 pub(crate) type Ours<'a> = &'a dyn Fn(&Audience, &str, &str, Option<&Value>) -> bool;
@@ -100,6 +128,21 @@ pub(crate) struct Rooms {
     /// Messages and dials the streams asked for that no link or book address carries: a member
     /// no principal link reaches and no directory row homes (docs/spec/sync/peers.yaml, Dialed).
     pub(crate) unsent: u64,
+    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays, and
+    /// the relays the book holds for them.
+    asks: Vec<Home>,
+    homes: BTreeMap<[u8; 32], Option<String>>,
+    /// The keys the streams asked dialed that no link reaches yet, and those a dial is out for.
+    wanted: BTreeSet<[u8; 32]>,
+    dialing: BTreeSet<[u8; 32]>,
+    /// An event that can make a member reachable came since the streams last asked their dials
+    /// (docs/spec/sync/peers.yaml, Dialed).
+    redial: bool,
+    /// The rooms' members moved since the wanted keys were last browsed for.
+    moved: bool,
+    /// docs/spec/sync/peers.yaml, Ranked: the units answers carried for rows no held room took
+    /// yet, by row and unit name, each the latest answer's.
+    unlanded: BTreeMap<(String, String), BTreeMap<String, Unit>>,
 }
 
 impl Rooms {
@@ -155,6 +198,33 @@ impl Rooms {
             kept.insert(seat.audience, room);
         }
         self.held = kept;
+        self.asks = self
+            .held
+            .values()
+            .filter_map(|room| {
+                let mut keys: Vec<[u8; 32]> = room
+                    .members
+                    .iter()
+                    .flat_map(|member| member.devices.iter().map(|device| device.key))
+                    .filter(|device| device != key)
+                    .collect();
+                keys.sort_unstable();
+                keys.dedup();
+                (!keys.is_empty()).then(|| Home {
+                    root: Hex::encode(&room.root),
+                    keys,
+                })
+            })
+            .collect();
+        self.wanted.retain(|wanted| {
+            self.held.values().any(|room| {
+                room.members
+                    .iter()
+                    .any(|member| member.devices.iter().any(|device| device.key == *wanted))
+            })
+        });
+        self.moved = true;
+        self.rehome(store)?;
         let gone: Vec<u32> = self
             .carried
             .iter()
@@ -176,6 +246,54 @@ impl Rooms {
             self.open(link, &key);
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Homes: each held room's ask, which the driver subscribes to
+    /// while the endpoint is open.
+    pub(crate) fn asks(&self) -> &[Home] {
+        &self.asks
+    }
+
+    /// Whether the rooms' members moved since this was last asked.
+    pub(crate) const fn moved(&mut self) -> bool {
+        std::mem::replace(&mut self.moved, false)
+    }
+
+    /// Every key the rooms' members name but this device's, which the book browses for.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        self.asks.iter().flat_map(|home| home.keys.iter().copied())
+    }
+
+    /// docs/spec/sync/peers.yaml, Homes: the book's homes for the rooms held, read again when a
+    /// directory answer moved them; a move is an event a dial may now reach.
+    pub(crate) fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        let mut homes = BTreeMap::new();
+        for ask in &self.asks {
+            homes.extend(store.book().homes(&ask.root)?);
+        }
+        if homes != self.homes {
+            self.homes = homes;
+            self.redial = true;
+        }
+        Ok(())
+    }
+
+    /// An event that can make a member reachable: the endpoint opened, the book found it, or a
+    /// link ended (docs/spec/sync/peers.yaml, Dialed).
+    pub(crate) const fn reach(&mut self) {
+        self.redial = true;
+    }
+
+    /// Whether a dial of `key` this end's rooms made is out.
+    pub(crate) fn dials(&self, key: &[u8; 32]) -> bool {
+        self.dialing.contains(key)
+    }
+
+    /// A room's dial of `key` ended: a link, whose handshake `linked` reports, or none.
+    pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
+        if link.is_none() {
+            self.dialing.remove(key);
+        }
     }
 
     /// Whether a room's members name `key`.
@@ -218,6 +336,8 @@ impl Rooms {
     /// The endpoint's link to `key` opened: the dialer asks a stream for each room both ends hold.
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
         self.links.insert(link, (key, dialed));
+        self.dialing.remove(&key);
+        self.wanted.remove(&key);
         if dialed {
             self.open(link, &key);
         }
@@ -323,7 +443,9 @@ impl Rooms {
 
     /// The link ended: every room stream on it with it.
     pub(crate) fn unlinked(&mut self, link: u32) {
-        self.links.remove(&link);
+        if self.links.remove(&link).is_some() {
+            self.redial = true;
+        }
         self.opening.remove(&link);
         self.naming.retain(|(at, _), _| *at != link);
         let ended: Vec<(u32, Audience)> = self
@@ -343,12 +465,19 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the commit of the record `push` wrote these rows; each
-    /// room it wrote rows of frames its projection, signed by the device key in this commit.
-    /// `ours` answers whether a row, given its value where the record holds it, is the room's.
-    pub(crate) fn committed(&mut self, push: &Push, ours: Ours<'_>) {
+    /// room it wrote rows of frames its projection, signed by the device key in this commit, and
+    /// the store keeps each frame for the record's push to carry (`y`). `ours` answers whether a
+    /// row, given its value where the record holds it, is the room's.
+    pub(crate) fn committed(
+        &mut self,
+        store: &EmbeddedStore,
+        push: &Push,
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
         let Some(seed) = &self.seed else {
-            return;
+            return Ok(());
         };
+        let mut pushed = Vec::new();
         for (audience, room) in &mut self.held {
             let named = room
                 .stream
@@ -359,9 +488,89 @@ impl Rooms {
             let lease = Covered {
                 leases: self.leases.get(audience),
             };
-            room.stream
+            let frame = room
+                .stream
                 .frame(&named, &mut |digest| seed.roomed(digest), &lease);
+            let mut header = Writer::new();
+            frame.header.encode(&mut header);
+            pushed.push(storage::room::Pushed {
+                root: room.root,
+                header: header.finish(),
+                signature: frame.signature,
+            });
         }
+        if pushed.is_empty() {
+            return Ok(());
+        }
+        store.rooms().framed(&push.mutation_id, pushed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room units an answer carried, each row's kept by
+    /// its name, a later answer's unit replacing an earlier one's, and landed whole in every room
+    /// `ours` answers the row is as `image` gives it, so the frames its marks decide leave the
+    /// offline view in the turn the row stands. A row the store holds no image of yet, or no held
+    /// room names, keeps its units until the event that can place them: the row landing
+    /// ([`Self::place`]) or a room seated ([`Self::replace`]). Units that do not decode land
+    /// nothing.
+    pub(crate) fn land(
+        &mut self,
+        bytes: &[u8],
+        image: Image<'_>,
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
+        let Ok(rows) = units(bytes) else {
+            return Ok(());
+        };
+        for (table, row, units) in rows {
+            let kept = self
+                .unlanded
+                .entry((table.clone(), row.clone()))
+                .or_default();
+            for unit in units {
+                kept.insert(unit.0.clone(), unit);
+            }
+            self.place(&table, &row, image, ours)?;
+        }
+        Ok(())
+    }
+
+    /// The row `(table, row)` landed or moved in the store: the units kept for it land in every
+    /// room `ours` answers it is, and go once one took them.
+    pub(crate) fn place(
+        &mut self,
+        table: &str,
+        row: &str,
+        image: Image<'_>,
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
+        let key = (table.to_owned(), row.to_owned());
+        let Some(kept) = self.unlanded.get(&key) else {
+            return Ok(());
+        };
+        let value = image(table, row)?;
+        let mut landed = false;
+        for (audience, room) in &mut self.held {
+            if !ours(audience, table, row, value.as_ref()) {
+                continue;
+            }
+            for (unit, marks, cells) in kept.values() {
+                room.stream.land(table, row, unit, cells, marks.clone());
+            }
+            landed = true;
+        }
+        if landed {
+            self.unlanded.remove(&key);
+        }
+        Ok(())
+    }
+
+    /// Rooms seated anew: every row's kept units are offered again.
+    pub(crate) fn replace(&mut self, image: Image<'_>, ours: Ours<'_>) -> Result<(), StorageError> {
+        let rows: Vec<(String, String)> = self.unlanded.keys().cloned().collect();
+        for (table, row) in rows {
+            self.place(&table, &row, image, ours)?;
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Projected: this device's own leases, as its answers carried
@@ -382,14 +591,25 @@ impl Rooms {
     /// where a stream fenced a burst carrying its own before the bytes queued after the fence
     /// (docs/spec/storage/durability.md, Marker), each message on its room's stream, and the
     /// leases links presented filed under the deployment's key.
+    ///
+    /// `endpoint` is the endpoint's relay while it is open; `principal` the session's members,
+    /// which the session dials.
     pub(crate) fn drain(
         &mut self,
         store: &EmbeddedStore,
+        endpoint: Reach<'_>,
+        principal: &BTreeMap<[u8; 32], Listed>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         for effect in self.effects.drain(..) {
             outbox.effect(&effect);
         }
+        if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
+            for room in self.held.values_mut() {
+                room.stream.dial();
+            }
+        }
+        let mut asked = false;
         for (audience, room) in &mut self.held {
             room.stream.persist(store)?;
             let effects: Vec<Out> = room.stream.effects().collect();
@@ -422,9 +642,52 @@ impl Rooms {
                                 .push(*lease);
                         }
                     }
-                    Out::Dial { .. } => self.unsent = self.unsent.saturating_add(1),
+                    Out::Dial { key } => {
+                        self.wanted.insert(key);
+                        asked = true;
+                    }
                 }
             }
+        }
+        if asked && let Reach::Open(relay) = endpoint {
+            self.dial(store, relay, principal, outbox)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Homes, Dialed: each key the streams asked dialed that no link
+    /// reaches, no dial is out for and the session does not dial itself, at its book addresses,
+    /// and through the relay when its home relay is the endpoint's own; one neither reaches
+    /// counted unsent until an event moves it.
+    fn dial(
+        &mut self,
+        store: &EmbeddedStore,
+        relay: Option<&str>,
+        principal: &BTreeMap<[u8; 32], Listed>,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        let linked: BTreeSet<[u8; 32]> = self.links.values().map(|(key, _)| *key).collect();
+        self.wanted.retain(|key| !linked.contains(key));
+        for key in &self.wanted {
+            if self.dialing.contains(key) || principal.contains_key(key) {
+                continue;
+            }
+            let addresses = store.book().read(key)?;
+            let relayed = relay.is_some()
+                && self
+                    .homes
+                    .get(key)
+                    .is_some_and(|home| home.as_deref() == relay);
+            if addresses.is_empty() && !relayed {
+                self.unsent = self.unsent.saturating_add(1);
+                continue;
+            }
+            self.dialing.insert(*key);
+            outbox.effect(&CoreEffect::Dial {
+                key: key.to_vec(),
+                addresses: storage::Addresses::encode(&addresses),
+                relay: relayed,
+            });
         }
         Ok(())
     }
@@ -472,4 +735,160 @@ impl Rooms {
             })
             .collect()
     }
+}
+
+/// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
+/// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
+/// and streams ask, decoded.
+#[cfg(feature = "counters")]
+pub struct Bench {
+    rooms: Rooms,
+    outbox: Outbox,
+    /// The rows the harness's store holds, by table and hosted id: each one held is the room's.
+    rows: BTreeMap<(String, String), Value>,
+}
+
+#[cfg(feature = "counters")]
+impl Bench {
+    /// The room of the audience row `audience` under its keyring `root`, seating `me` among
+    /// `members`, at the device whose key is `key` and seed `secret`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn open(
+        store: &EmbeddedStore,
+        audience: (String, String),
+        root: Digest,
+        me: Author,
+        members: Vec<Member>,
+        key: &[u8; 32],
+        secret: &[u8; 32],
+    ) -> Result<Self, StorageError> {
+        let mut rooms = Rooms::default();
+        let seated = Seated {
+            audience,
+            root,
+            me,
+            members,
+            withheld: Vec::new(),
+            removed: Vec::new(),
+        };
+        rooms.stand(store, vec![seated], key, secret)?;
+        Ok(Self {
+            rooms,
+            outbox: Outbox::default(),
+            rows: BTreeMap::new(),
+        })
+    }
+
+    /// Bytes of the room stream `channel` on `link`.
+    pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
+        self.rooms.received(link, channel, bytes);
+    }
+
+    /// An answer's room units (`Answer.rooms`), as the core lands them.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
+        let rows = &self.rows;
+        self.rooms.land(
+            units,
+            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
+            &|_, _, _, value| value.is_some(),
+        )
+    }
+
+    /// The row `(table, row)` lands in the store as `value`, as a page's answer writes it.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
+        self.rows.insert((table.to_owned(), row.to_owned()), value);
+        let rows = &self.rows;
+        self.rooms.place(
+            table,
+            row,
+            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
+            &|_, _, _, value| value.is_some(),
+        )
+    }
+
+    /// Whether a room shows a placed write standing at the cell `(table, row, field)`.
+    #[must_use]
+    pub fn shows(&self, table: &str, row: &str, field: &str) -> bool {
+        self.rooms.held.values().any(|room| {
+            room.stream
+                .render(table, row, field)
+                .is_some_and(|rendered| rendered.standing.is_some())
+        })
+    }
+
+    /// The asks the driver subscribes to.
+    #[must_use]
+    pub fn asks(&self) -> &[Home] {
+        self.rooms.asks()
+    }
+
+    /// The book's homes moved: read again, as a directory answer's turn does.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        self.rooms.rehome(store)
+    }
+
+    /// The endpoint opened, or a link ended.
+    pub const fn reach(&mut self) {
+        self.rooms.reach();
+    }
+
+    /// The link to `key` came up.
+    pub fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
+        self.rooms.linked(link, key, dialed);
+    }
+
+    /// A room stream on `link` came up.
+    pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
+        self.rooms.streamed(link, stream, opened);
+    }
+
+    /// The turn's end with the endpoint as `endpoint` stands: the effects
+    /// the rooms released, each the loop answers decoded.
+    ///
+    /// # Errors
+    /// The store's, or effects that do not decode.
+    pub fn turn(
+        &mut self,
+        store: &EmbeddedStore,
+        endpoint: Reach<'_>,
+    ) -> Result<Vec<CoreEffect>, StorageError> {
+        self.rooms
+            .drain(store, endpoint, &BTreeMap::new(), &mut self.outbox)?;
+        let released = self.outbox.release();
+        let mut input = Reader::new(&released);
+        let mut effects = Vec::new();
+        while !input.rest().is_empty() {
+            match CoreEffect::peek(&mut input) {
+                Ok(Ok(effect)) => effects.push(effect),
+                Ok(Err(_)) => {}
+                Err(refusal) => return Err(undecoded(&refusal)),
+            }
+        }
+        Ok(effects)
+    }
+
+    /// Dials the streams asked that no link or address could carry.
+    #[must_use]
+    pub const fn unsent(&self) -> u64 {
+        self.rooms.unsent
+    }
+}
+
+#[cfg(feature = "counters")]
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undecoded(refusal: &value::Refusal) -> StorageError {
+    StorageError::Invariant(refusal.to_string())
 }

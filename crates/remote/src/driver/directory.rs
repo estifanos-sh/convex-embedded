@@ -1,7 +1,11 @@
 //! docs/spec/sync/peers.yaml, Members: the device's directory row, and its principal's rows, which
 //! the book keeps. The rows are read only while the core hands a [`Listing`] (its endpoint open
 //! under a held key), and the row is written only when an answer lacks the listing's key at its
-//! relay: each write waits on an answer, never on time.
+//! relay: each write waits on an answer, never on time. Beside them, each room the core holds
+//! asks its co-members' home relays (docs/spec/sync/peers.yaml, Homes), read only while the
+//! listing is handed too.
+
+use std::collections::BTreeMap;
 
 use storage::{Member, WIRE_ENDPOINT_PUSH};
 use value::Hex;
@@ -24,10 +28,27 @@ pub struct Listing {
     pub relay: Option<String>,
 }
 
+/// docs/spec/sync/peers.yaml, Homes: one room's ask, its audience's keyring root (hex) and the
+/// keys of the member devices its verified logs name less this device's, sorted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Home {
+    pub root: String,
+    pub keys: Vec<[u8; 32]>,
+}
+
+/// A room's ask in flight: the keys it named and its subscription.
+struct Housed {
+    keys: Vec<[u8; 32]>,
+    watch: Watch,
+}
+
 #[derive(Default)]
 pub(crate) struct Directory {
     listing: Option<Listing>,
     watch: Option<Watch>,
+    /// The rooms' asks as the core last handed them, and each one's subscription by root.
+    asked: Vec<Home>,
+    homes: BTreeMap<String, Housed>,
     /// The listing a row write in flight was sent for.
     writing: Option<Listing>,
     /// The deployment refused the listing's row, which is not sent again until the listing changes.
@@ -57,12 +78,22 @@ impl Directory {
         true
     }
 
+    /// The rooms' asks the core holds now; answers whether they moved.
+    pub(crate) fn home(&mut self, asked: &[Home]) -> bool {
+        if self.asked == asked {
+            return false;
+        }
+        asked.clone_into(&mut self.asked);
+        true
+    }
+
     /// Whether the book's members changed since this was last asked.
     pub(crate) const fn moved(&mut self) -> bool {
         std::mem::replace(&mut self.moved, false)
     }
 
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+        self.housed(session)?;
         let Some(listing) = &self.listing else {
             if let Some(watch) = self.watch.take() {
                 session.base.unsubscribe(watch.id);
@@ -111,6 +142,118 @@ impl Directory {
         session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
         self.writing = Some(listing.clone());
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Homes: a subscription for each room's ask while the listing is
+    /// held, one whose keys moved taking the old one's place; each new answer rewrites its room's
+    /// homes in the book, and a room no longer asked has its homes dropped.
+    fn housed(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let asked = if self.listing.is_some() {
+            std::mem::take(&mut self.asked)
+        } else {
+            Vec::new()
+        };
+        let result = self.house(session, &asked);
+        if self.listing.is_some() {
+            self.asked = asked;
+        }
+        result
+    }
+
+    fn house(&mut self, session: &mut Session, asked: &[Home]) -> RemoteResult<()> {
+        let stale: Vec<String> = self
+            .homes
+            .iter()
+            .filter(|(root, housed)| {
+                !asked
+                    .iter()
+                    .any(|home| home.root == **root && home.keys == housed.keys)
+            })
+            .map(|(root, _)| root.clone())
+            .collect();
+        for root in stale {
+            if let Some(housed) = self.homes.remove(&root) {
+                session.base.unsubscribe(housed.watch.id);
+            }
+            if !asked.iter().any(|home| home.root == root) {
+                self.moved |= session
+                    .store
+                    .write(|store| Ok(store.book().homed(&root, &[])?))?;
+            }
+        }
+        for home in asked {
+            if self.homes.contains_key(&home.root) {
+                continue;
+            }
+            let keys = home
+                .keys
+                .iter()
+                .map(|key| Value::String(Hex::encode(key)))
+                .collect();
+            let id = session.pull(
+                Object::default()
+                    .text("kind", "homes")
+                    .text("root", &home.root)
+                    .value("keys", Value::Array(keys))
+                    .request(),
+            )?;
+            self.homes.insert(
+                home.root.clone(),
+                Housed {
+                    keys: home.keys.clone(),
+                    watch: Watch { id, taken: None },
+                },
+            );
+            session.need()?;
+        }
+        for (root, housed) in &mut self.homes {
+            let stamp = session.base.latest_results().stamp(&housed.watch.id);
+            if stamp.is_none() || stamp == housed.watch.taken {
+                continue;
+            }
+            housed.watch.taken = stamp;
+            let Some(homes) = Self::homes(session.base.latest_results().get(&housed.watch.id))
+            else {
+                continue;
+            };
+            let homes: Vec<([u8; 32], Option<String>)> = homes
+                .into_iter()
+                .filter(|(key, _)| housed.keys.binary_search(key).is_ok())
+                .collect();
+            self.moved |= session
+                .store
+                .write(|store| Ok(store.book().homed(root, &homes)?))?;
+        }
+        Ok(())
+    }
+
+    /// The keys and home relays a `homes` answer names, none when it is no answer.
+    fn homes(result: Option<&FunctionResult>) -> Option<Vec<([u8; 32], Option<String>)>> {
+        let Some(FunctionResult::Value(answer)) = result else {
+            return None;
+        };
+        let Ok(Value::Object(answer)) = answer.value() else {
+            return None;
+        };
+        let Value::Array(rows) = answer.get("homes")? else {
+            return None;
+        };
+        rows.iter()
+            .map(|row| {
+                let Value::Object(row) = row else {
+                    return None;
+                };
+                let Value::String(key) = row.get("key")? else {
+                    return None;
+                };
+                let relay = match row.get("relay") {
+                    None => None,
+                    Some(Value::String(relay)) => Some(relay.clone()),
+                    Some(_) => return None,
+                };
+                Some((Hex::array::<32>(key)?, relay))
+            })
+            .collect()
     }
 
     /// The row write was answered: a refusal of the listing in hand holds until the listing

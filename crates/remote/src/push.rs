@@ -4,6 +4,7 @@
 
 use storage::push::Image;
 use storage::{Epoch, QueuedPush};
+use value::Hex;
 
 use crate::{
     RemoteError, RemoteResult,
@@ -98,6 +99,9 @@ pub struct PushEnvelope {
     /// that holds a record of this device no fold folded, its row by its hosted id once the store
     /// maps it, which binding rewrites.
     pub unfolded: Vec<(String, String, String)>,
+    /// docs/spec/sync/peers.yaml, Ranked: the room frames its commit built, one a room it wrote
+    /// rows of, each its keyring root, signed header and signature.
+    pub frames: Vec<storage::room::Pushed>,
 }
 
 /// docs/spec/fields/log.yaml, Prepared: `unfolded` past the fields the record's own held writes
@@ -198,6 +202,7 @@ impl PushEnvelope {
             chain: None,
             reads: queued.reads,
             unfolded,
+            frames: queued.frames,
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -289,6 +294,23 @@ impl PushEnvelope {
             &mut entry,
             "w",
             self.fields.iter().map(FieldRow::json).collect(),
+        );
+        listed(
+            &mut entry,
+            "y",
+            self.frames
+                .iter()
+                .map(|frame| {
+                    Json::Object(vec![
+                        ("header", Json::Owned(Value::Bytes(frame.header.clone()))),
+                        ("room", Json::Owned(Value::String(Hex::encode(&frame.root)))),
+                        (
+                            "signature",
+                            Json::Owned(Value::Bytes(frame.signature.to_vec())),
+                        ),
+                    ])
+                })
+                .collect(),
         );
         Json::Object(entry)
     }

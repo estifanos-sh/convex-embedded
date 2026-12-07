@@ -324,6 +324,14 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             .to_vec(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
+        OriginKind::PushFrames => vec![
+            Origin::PushFrames(Vec::new()),
+            Origin::PushFrames(vec![crate::room::Pushed {
+                root: [7; 32],
+                header: vec![1, 2, 3],
+                signature: [9; 64],
+            }]),
+        ],
         OriginKind::PushReads => vec![
             Origin::PushReads(Vec::new()),
             Origin::PushReads(vec![("notes".to_owned(), "notes:1".to_owned())]),

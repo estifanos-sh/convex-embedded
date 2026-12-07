@@ -414,11 +414,15 @@ impl Core {
         match self.store.remote().envelope().push(mutation) {
             Ok(Some(push)) => {
                 let (store, sealer) = (&self.store, &self.outbox.sealer);
-                self.peers
-                    .rooms
-                    .committed(&push, &|audience, table, row, value| {
-                        sealer.ours(store, audience, table, row, value)
-                    });
+                let framed =
+                    self.peers
+                        .rooms
+                        .committed(store, &push, &|audience, table, row, value| {
+                            sealer.ours(store, audience, table, row, value)
+                        });
+                if let Err(error) = framed {
+                    self.failure.get_or_insert_with(|| error.into());
+                }
             }
             Ok(None) => {}
             Err(error) => {

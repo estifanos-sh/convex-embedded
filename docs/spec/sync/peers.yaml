@@ -231,8 +231,9 @@ Members:
     (Closed). The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
     account log, which it cannot write, decides who is removed. A device reads its own
-    principal's rows alone, through `embedded:pull`, while its endpoint is open, and the book keeps
-    them for when the deployment is out of reach. The device's wanted set is derived from them and
+    principal's rows, through `embedded:pull`, while its endpoint is open, and the book keeps
+    them for when the deployment is out of reach; of another principal's rows it reads only the home
+    relays of its rooms' co-members (Homes). The device's wanted set is derived from them and
     from the rooms it holds (Room): the members of its open session, the principal the store stands
     in, less this device, the keys of each held room, and none while no session is open (while its
     endpoint is closed). The directory admits no device of another principal. Each row carries the author index the
@@ -272,7 +273,7 @@ Book:
     rewritten whole for a principal by each directory answer of that principal and kept for when
     the deployment is out of reach. DNS-SD only supplies addresses for a key, so the book, and every
     host's DNS-SD beneath it, holds addresses only for the keys this device wants to dial, the
-    members of its open session less itself: a resolve of any other key is ignored and holds
+    members of its open session and of each room it holds (Room), less itself: a resolve of any other key is ignored and holds
     nothing, so what anyone on the link can make a device hold is bounded by the keys it wants and
     not by the packets it hears, with no cap on either. The wanted set changing is an event, which
     the core hands the host as the keys that joined it and those that left: the book drops the
@@ -1186,10 +1187,9 @@ Room:
     its own vector, chains, heads and tree (Link, Forked, Fingers, Tree) and carries the keyring
     tips of its audience at `hello` and as they move (Keyrings), so a `Remove` reaches every end a
     room stream reaches. The book keeps an entry for each room key, DNS-SD resolving it as a wanted
-    key, and its home relay is read from the deployment's directory rows of co-members of a keyring
-    the caller is a member of, which the component answers from the keyring's own membership
-    entries: an address alone, never trust (Dialed); a relay admits a room's members as it admits
-    any key the directory lists (Admitted). A room needs a first online moment for each member's
+    key, and its home relay as the directory answers it to a member (Homes): an address alone,
+    never trust (Dialed); a relay admits a room's members as it admits any key the directory lists
+    (Admitted). A room needs a first online moment for each member's
     entry (sync/keys.yaml, Invited, Ordered), and then works with the deployment out of reach.
   from:
     [
@@ -1213,6 +1213,40 @@ Room:
     - name: Keybase, Per-user keys and Sigchain
       what: a roster of devices verified from signed chains, never from the server's word
       url: https://book.keybase.io/docs/teams/puk
+
+Homes:
+  rule: >-
+    A member reaches a room's co-members of other principals by their home relays, which only the
+    directory names: while its endpoint is open, a device asks the deployment, through
+    `embedded:pull` kind `homes`, for each room it holds, naming the audience's keyring root and the
+    keys of the member devices the room's verified logs name less its own, and the subscription's
+    every answer rewrites that room's entries in the book whole. The component answers a caller the
+    audience's log names a member (refusing any other as it refuses a log read), and of the keys
+    named, only those whose directory row lists them and whose joined seat is in an account log the
+    audience names a member: each key's home relay, or none where its row names none. A key costs
+    one read of the directory's index on key and one of the seats naming it, an account one of its
+    head and one of the audience's entries naming it, so an answer costs what it names times a
+    logarithm, whatever the directory or the audience holds; and the asking end names the keys, so
+    the answer discloses no key and no principal it did not already hold. The answer is an address
+    alone: every key in it is one the asker's own logs verified, and TLS proves the key at the
+    dial (Dialed), so a lying deployment costs a failed dial, never a member. Each room stream asks
+    to dial its finger links and its witness's next account (Fingers); the core dials such a key,
+    one no principal member holds, by the book as a principal member is dialed, through its relay
+    when its home relay is the endpoint's own, on the same events (Dialed) and the room homes'
+    answer moving, and a key the book holds no address and no shared relay for waits, counted
+    unsent, until one of them. An ask's keys moving with the logs is a new subscription
+    in place of the old.
+  from:
+    [
+      Members,
+      Room,
+      Book,
+      Dialed,
+      Fingers,
+      principles.Authorization,
+      principles.Cost,
+      principles.Events,
+    ]
 
 Ranked:
   rule: >-
@@ -1316,7 +1350,12 @@ Ranked:
     (Released). Whole records hold within one room, for no rank crosses rooms: a record writing two
     rooms can show in one room's offline view and not in the other's, and a record a newer snapshot
     of one row decided and an older one of another row did not shows on the older row until that
-    row's next landing, each the one difference of answers this rule keeps (`answers_split`).
+    row's next landing, each the one difference of answers this rule keeps (`answers_split`). A
+    device lands an answer's units by the row's name in each room its store's image of the row
+    names; units for a row its store holds no image of yet, or no room it holds names, are kept by
+    the row's name, the latest answer's of each unit, and land in the turn the row lands or a room
+    is seated: a wait on that event, never a drop, so a frame the marks decide never stays
+    undecided offline beside the landed row that counts it.
   from:
     [
       Room,

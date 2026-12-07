@@ -10,11 +10,12 @@ publish.workspace = true
 
 [dependencies]
 bench-trace = { workspace = true }
+binding = { workspace = true }
 endpoint = { workspace = true }
 host = { workspace = true, features = ["endpoint"] }
 iroh = { workspace = true }
 iroh-relay = { workspace = true }
-kernel = { workspace = true }
+kernel = { workspace = true, features = ["counters"] }
 mio = { workspace = true }
 remote = { workspace = true }
 rustc-hash = { workspace = true }

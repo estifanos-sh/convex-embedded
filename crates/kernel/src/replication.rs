@@ -427,6 +427,22 @@ impl Core {
         }
     }
 
+    /// A row the deployment's answer landed: the keys see it, and the room units kept for it land
+    /// (docs/spec/sync/peers.yaml, Ranked).
+    fn changed(&mut self, row: &remote::ChangedRow) {
+        self.outbox.sealer.changed(&self.store, row);
+        let (store, sealer) = (&self.store, &self.outbox.sealer);
+        let placed = self.peers.rooms.place(
+            &row.table,
+            &row.id,
+            &|table, id| crate::rooms::stored(store, table, id),
+            &|audience, table, id, value| sealer.ours(store, audience, table, id, value),
+        );
+        if let Err(error) = placed {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+    }
+
     pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
@@ -449,7 +465,7 @@ impl Core {
                 match event {
                     TickEvent::Row(row) => {
                         self.hosted.mapped(&row.table, &row.id);
-                        self.outbox.sealer.changed(&self.store, row);
+                        self.changed(row);
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {

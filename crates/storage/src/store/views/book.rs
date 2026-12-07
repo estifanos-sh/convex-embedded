@@ -56,6 +56,26 @@ impl Book<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.book_relayed(relays)))
     }
 
+    /// The room co-members' devices the directory answered for the audience `root`, each key with
+    /// its home relay (docs/spec/sync/peers.yaml, Homes).
+    pub fn homes(
+        &self,
+        root: &str,
+    ) -> Result<std::collections::BTreeMap<[u8; 32], Option<String>>, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_homes(root)))
+    }
+
+    /// The directory answered `homes` for the audience `root`. Answers whether the book changed.
+    pub fn homed(
+        &self,
+        root: &str,
+        homes: &[([u8; 32], Option<String>)],
+    ) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_homed(root, homes)))
+    }
+
     /// The keys the directory of `principal` names, each with its home relay and index, in key
     /// order.
     pub fn wanted(

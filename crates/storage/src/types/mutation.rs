@@ -10,6 +10,8 @@ pub struct QueuedPush {
     /// docs/spec/fields/log.yaml, Prepared: each held field of those rows, as (table, row, name),
     /// that holds a record of this device no fold folded.
     pub unfolded: Vec<(String, String, String)>,
+    /// docs/spec/sync/peers.yaml, Ranked: the room frames built in its commit.
+    pub frames: Vec<crate::room::Pushed>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

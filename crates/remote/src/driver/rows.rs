@@ -706,6 +706,9 @@ pub(crate) struct RowsLane {
     /// whether one moved since the core last took them.
     leases: BTreeMap<String, Vec<u8>>,
     leased: bool,
+    /// docs/spec/sync/peers.yaml, Ranked: the room units each answer carried since they were last
+    /// taken, in the order the answers landed.
+    roomed: Vec<Vec<u8>>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: super::tails::Tails,
     /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
@@ -1092,6 +1095,12 @@ impl RowsLane {
     /// where one moved since this was last asked.
     pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
         std::mem::take(&mut self.leased).then(|| self.leases.values().cloned().collect())
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room units the answers landed since this was last
+    /// asked carried, in order.
+    pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.roomed)
     }
 
     /// Drops a held page; an entry in the scope left with no page opens one again.
@@ -3120,11 +3129,17 @@ impl RowsLane {
     }
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
-        if let Some(lease) = page.lease.take()
-            && self.leases.get(page_id) != Some(&lease)
-        {
-            self.leases.insert(page_id.to_owned(), lease);
-            self.leased = true;
+        if let Some(roomed) = page.roomed.take() {
+            let pull::Roomed { lease, units } = *roomed;
+            if let Some(lease) = lease
+                && self.leases.get(page_id) != Some(&lease)
+            {
+                self.leases.insert(page_id.to_owned(), lease);
+                self.leased = true;
+            }
+            if let Some(units) = units {
+                self.roomed.push(units);
+            }
         }
         let (tails, again) = self.tails.taken(std::mem::take(&mut page.tails));
         self.tailing.insert(page_id.to_owned(), tails);
@@ -4386,7 +4401,7 @@ impl RowsLane {
             read_at,
             seam: None,
             tails: Vec::new(),
-            lease: None,
+            roomed: None,
         }
     }
 

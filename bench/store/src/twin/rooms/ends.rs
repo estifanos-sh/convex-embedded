@@ -17,18 +17,20 @@
 //!   signed headers it holds.
 //!
 //! - [`Product`] is the device's own room rule: `storage::room::Room` over `sequence::room`'s rank,
-//!   marks and sorted fold, fed what the world's frames and answers state.
+//!   marks and sorted fold, fed what the world's frames state, and each row's answer as the
+//!   deployment's `Answer.rooms` bytes, decoded and landed by name as the core lands them
+//!   (`remote::link::room::units`, `Stream::land`).
 //!
 //! [`Main`] and [`Rev6`] are models in the harness, not product code.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::link::room::{Lease, Stream};
+use remote::link::room::{Lease, Named, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
 use value::{Hex, Writer};
 
-use super::{Act, Answer, CELLS, Content, Frame, ROWS, Record, Ref, row};
+use super::{Act, Answer, CELLS, Content, Frame, NAMES, ROWS, Record, Ref, row};
 
 /// revision 6's peers Ranked: an honest end names no frame of its own removal count at or
 /// past this depth.
@@ -36,6 +38,9 @@ pub(super) const B: u64 = 1 << 62;
 /// `deepest` is read in the capped window, a reference near the bound (revision 6's peers Checked,
 /// `capped_window`).
 const WINDOW: u64 = B >> 1;
+
+/// The table the product end names the world's rows in.
+const TABLE: &str = "rooms";
 
 /// A write's rank: removals at the anchor, depth, room author, room turn, op index.
 pub(super) type Key = (u32, u64, u32, u32, u32);
@@ -603,15 +608,28 @@ pub(super) struct Product {
 impl Product {
     fn new(author: u32, principals: &[u32]) -> Self {
         let principals = principals.to_vec();
+        let mut room = Stream::new(
+            "s1",
+            [0; 32],
+            [0; 32],
+            Self::author(&principals, author),
+            &[0; 32],
+            &[],
+        );
+        // Names every cell in the world's numbering, so frames written and taken by number and
+        // answers landed by name meet at the same cells and units.
+        let named: Vec<Named> = (0..CELLS)
+            .map(|cell| Named {
+                table: TABLE.to_owned(),
+                row: row(cell).to_string(),
+                field: NAMES.get(cell).copied().unwrap_or("?").to_owned(),
+                own: false,
+                effect: Effect::Reset,
+            })
+            .collect();
+        room.number(&named);
         Self {
-            room: Stream::new(
-                "s1",
-                [0; 32],
-                [0; 32],
-                Self::author(&principals, author),
-                &[0; 32],
-                &[],
-            ),
+            room,
             principals,
             records: BTreeMap::new(),
             landed: BTreeMap::new(),
@@ -672,6 +690,51 @@ impl Product {
                 },
             })
             .collect()
+    }
+
+    /// The row's answer as the deployment's `Answer.rooms` writes it
+    /// (`packages/embedded/src/server/answer.ts`; `component/room.ts`, `Room.render`): one row, its
+    /// one fold unit `""` with its marks, its cells' distinct sources and each cell's source index,
+    /// a cell no source names left out.
+    fn rooms(&self, answer: &Answer<'_>, marks: &Marks) -> Vec<u8> {
+        let mut kept: Vec<Reference> = Vec::new();
+        let mut cells: Vec<(&str, usize)> = Vec::new();
+        for (cell, _, source) in &answer.cells {
+            let Some((reference, _)) = source else {
+                continue;
+            };
+            let reference = self.reference(reference);
+            let at = kept
+                .iter()
+                .position(|held| *held == reference)
+                .unwrap_or_else(|| {
+                    kept.push(reference);
+                    kept.len() - 1
+                });
+            cells.push((NAMES.get(*cell).copied().unwrap_or("?"), at));
+        }
+        cells.sort_unstable();
+        let mut encoded = Writer::new();
+        marks.encode(&mut encoded);
+        let mut sources = Writer::new();
+        sources.count(kept.len());
+        for reference in &kept {
+            reference.encode(&mut sources);
+        }
+        let mut out = Writer::new();
+        out.count(1);
+        out.str(TABLE);
+        out.str(&answer.row.to_string());
+        out.count(1);
+        out.str("");
+        out.bytes(&encoded.finish());
+        out.bytes(&sources.finish());
+        out.count(cells.len());
+        for (cell, at) in cells {
+            out.str(cell);
+            out.count(at);
+        }
+        out.finish()
     }
 
     fn header(&self, frame: &Frame) -> Header {
@@ -791,23 +854,19 @@ impl End for Product {
                 marks.take(Self::author(&self.principals, author), turn);
             }
         }
-        let cells: Vec<(u32, Option<(Reference, u32)>)> = answer
-            .cells
-            .iter()
-            .map(|(cell, content, source)| {
-                self.landed.insert(*cell, *content);
-                (
-                    u32::try_from(*cell).unwrap_or(0),
-                    source
-                        .as_ref()
-                        .map(|(reference, op)| (self.reference(reference), *op)),
-                )
-            })
-            .collect();
-        self.marked.push(marks.clone());
-        self.room
-            .order()
-            .land(u32::try_from(answer.row).unwrap_or(0), &cells, marks);
+        for (cell, content, _) in &answer.cells {
+            self.landed.insert(*cell, *content);
+        }
+        let bytes = self.rooms(answer, &marks);
+        let Ok(rows) = remote::link::room::units(&bytes) else {
+            return;
+        };
+        for (table, row, units) in rows {
+            for (unit, marks, cells) in units {
+                self.marked.push(marks.clone());
+                self.room.land(&table, &row, &unit, &cells, marks);
+            }
+        }
     }
 
     fn verdict(&mut self, record: usize, refused: bool) {

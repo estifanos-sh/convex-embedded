@@ -333,6 +333,7 @@ impl Txn<'_> {
                 OriginKind::QueuedRuntimes,
                 OriginKind::PushAuthor,
                 OriginKind::PushReads,
+                OriginKind::PushFrames,
             ] {
                 entries.extend(keys.origin_entries(generation, identity, kind as i64)?);
             }

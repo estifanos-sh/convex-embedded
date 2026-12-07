@@ -210,6 +210,7 @@ impl Carries {
                         push: record.push.clone(),
                         reads: Vec::new(),
                         unfolded: Vec::new(),
+                        frames: Vec::new(),
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;

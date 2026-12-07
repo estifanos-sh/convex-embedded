@@ -18,7 +18,7 @@ use value::Time;
 use crate::client::Client;
 use crate::hold::Hold;
 use crate::outbox::Outbox;
-use crate::rooms::Rooms;
+use crate::rooms::{Reach, Rooms};
 use crate::session::Session;
 use crate::slot::Slot;
 use crate::watches::Watches;
@@ -82,12 +82,20 @@ pub(crate) struct Peers {
     /// they were last seated at.
     pub(crate) rooms: Rooms,
     seated: Option<([u8; 32], u64)>,
+    /// The keys the host's browse holds: the session's members and the rooms', less this device
+    /// (docs/spec/sync/peers.yaml, Book); and the endpoint opened since they were last browsed,
+    /// which browses every one again.
+    browsing: BTreeSet<[u8; 32]>,
+    rebrowse: bool,
 }
 
 impl Peers {
     /// The host's endpoint opened at `relay`, or closed.
     pub(crate) fn endpoint(&mut self, open: bool, relay: Option<String>) {
         self.opened |= open;
+        if open {
+            self.rooms.reach();
+        }
         self.relayed = false;
         self.down = None;
         self.endpoint = if open {
@@ -104,13 +112,17 @@ impl Peers {
         self.down = down;
     }
 
+    /// Whether the book holds addresses for `key`: a session member's or a room member's.
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
-        self.wanted.contains_key(key)
+        self.wanted.contains_key(key) || self.rooms.seats(key)
     }
 
     /// The book found `key`, which a dial may now reach.
     pub(crate) fn found(&mut self, key: &[u8; 32]) {
-        self.redial |= self.wants(key);
+        self.redial |= self.wanted.contains_key(key);
+        if self.rooms.seats(key) {
+            self.rooms.reach();
+        }
     }
 
     /// A directory answer moved the book's members.
@@ -174,6 +186,13 @@ impl Peers {
             }
             CoreInput::Unlinked { link, .. } => self.rooms.unlinked(*link),
             _ => {}
+        }
+        if let CoreInput::Dialed { key, link } = &input
+            && let Ok(key) = <[u8; 32]>::try_from(key.as_slice())
+            && self.rooms.dials(&key)
+        {
+            self.rooms.dialed(&key, *link);
+            return Ok(());
         }
         let Some(session) = &mut self.session else {
             if let CoreInput::Linked { link, .. } = input {
@@ -290,6 +309,14 @@ impl Peers {
     ) -> Result<(), StorageError> {
         if let Some(leases) = client.leases() {
             self.rooms.present(&leases);
+        }
+        for units in client.rooms() {
+            let sealer = &outbox.sealer;
+            self.rooms.land(
+                &units,
+                &|table, row| crate::rooms::stored(store, table, row),
+                &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
+            )?;
         }
         let Some(session) = &mut self.session else {
             return Ok(());
@@ -470,16 +497,23 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<bool, StorageError> {
         let moved = self.list(slot);
-        if self.stale || self.opened {
+        let derived = self.stale || self.opened;
+        if derived {
             self.stale = false;
             self.derive(store, slot, outbox)?;
+            self.rooms.rehome(store)?;
             if let Some(session) = &mut self.session {
                 session.listed(&self.wanted);
             }
         }
         self.stand(store, slot, runtime, outbox)?;
         self.seat(store, slot, outbox)?;
-        self.rooms.drain(store, outbox)?;
+        self.browse(store, derived, outbox)?;
+        let endpoint = match &self.endpoint {
+            Endpoint::Open { relay } => Reach::Open(relay.as_deref()),
+            Endpoint::Closed => Reach::Closed,
+        };
+        self.rooms.drain(store, endpoint, &self.wanted, outbox)?;
         if let Some(session) = &mut self.session {
             session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint
@@ -526,7 +560,12 @@ impl Peers {
         match held {
             Some((key, secret)) => {
                 self.rooms
-                    .stand(store, outbox.sealer.seated(&key), &key, &secret)
+                    .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
+                let sealer = &outbox.sealer;
+                self.rooms.replace(
+                    &|table, row| crate::rooms::stored(store, table, row),
+                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
+                )
             }
             None => self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]),
         }
@@ -650,14 +689,41 @@ impl Peers {
             }
         }
         let opened = std::mem::take(&mut self.opened);
-        let before: BTreeSet<[u8; 32]> = self.wanted.keys().copied().collect();
-        let after: BTreeSet<[u8; 32]> = wanted.keys().copied().collect();
+        self.rebrowse |= opened;
         self.redial |= opened
             || wanted
                 .iter()
                 .any(|(key, member)| self.wanted.get(key) != Some(member));
         self.wanted = wanted;
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Book: the keys browsed for are the session's members and the
+    /// rooms' less this device, none while no listing is held; a set that moved is answered with
+    /// `browse` naming the keys it gained and lost, and an endpoint that opened, whose browse holds
+    /// nothing yet, with every key gained. A key that left keeps no address in the book.
+    fn browse(
+        &mut self,
+        store: &EmbeddedStore,
+        derived: bool,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        if !self.rooms.moved() && !derived {
+            return Ok(());
+        }
+        let after: BTreeSet<[u8; 32]> = match &self.listing {
+            Some(listing) => self
+                .wanted
+                .keys()
+                .copied()
+                .chain(self.rooms.keys().filter(|key| *key != listing.key))
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let opened = std::mem::take(&mut self.rebrowse);
+        let before = std::mem::take(&mut self.browsing);
         if before == after && !opened {
+            self.browsing = after;
             return Ok(());
         }
         for left in before.difference(&after) {
@@ -671,6 +737,7 @@ impl Peers {
                 before.difference(&after).flatten().copied().collect(),
             )
         };
+        self.browsing = after;
         outbox.effect(&CoreEffect::Browse { add, drop });
         Ok(())
     }

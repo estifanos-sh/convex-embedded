@@ -63,7 +63,7 @@ use crate::sync::{Asked, Timestamp};
 pub use carried::{CarriedAnswer, Carry, CarryCounts};
 use clock::{Cause, Close, Wake};
 use directory::Directory;
-pub use directory::Listing;
+pub use directory::{Home, Listing};
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
@@ -487,6 +487,13 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays.
+    pub fn home(&mut self, now: value::Time, asked: &[Home]) {
+        if self.directory.home(asked) {
+            self.event(now, Event::Listed);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the held records placement filed, each pending until
     /// its author's push is decided.
     pub fn placed(&mut self, now: value::Time, held: Vec<storage::PlacedHeld>) {
@@ -693,6 +700,12 @@ impl RemoteDriver {
     /// moved since this was last asked.
     pub fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
         self.rows.leases()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room units each answer landed since this was last
+    /// asked carried, in the order they landed.
+    pub fn rooms(&mut self) -> Vec<Vec<u8>> {
+        self.rows.rooms()
     }
 
     /// docs/spec/sync/pages.yaml, `CatchUp`

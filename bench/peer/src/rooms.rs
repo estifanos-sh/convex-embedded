@@ -17,6 +17,15 @@
 //!   logs do not seat, and a second delete of an account already held are never held, so no
 //!   member makes an end withhold an account by its word alone and the held deletes stay at most
 //!   one an account.
+//! - `dial`: account 1's device holds a room with account 2's, a device of another principal its
+//!   own directory never lists. Its room asks the deployment for its co-member's home relay
+//!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
+//!   nothing is dialed; once the book holds the relay the endpoint shares, the core dials account
+//!   2 through it, and the link that comes up carries the room's stream, its id written first.
+//! - `early`: account 2's frame placed at account 1 is decided by the marks of an answer that
+//!   arrives before the store holds its row: the marks are kept by the row's name and land when
+//!   the row does, so the frame leaves the offline view then and is never counted twice
+//!   (docs/spec/sync/peers.yaml, Ranked).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,6 +33,7 @@ use std::process::ExitCode;
 
 use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
+use binding::CoreEffect;
 use remote::link::room::{Author, Device, Lease, Member, Message, Named, Out, Stream};
 use storage::room::Effect;
 use storage::{EmbeddedStore, StorageError};
@@ -419,6 +429,199 @@ fn deleted() -> Result<String, String> {
     Ok("only the remover's signed delete of a seated account withheld it; one delete an account held".to_owned())
 }
 
+fn dial(dir: &Path) -> Result<String, String> {
+    const RELAY: &str = "https://relay.example.test/";
+    let home = dir.join("rooms-dial");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    let root = value::Hex::encode(&RING);
+    let asked: Vec<(String, Vec<[u8; 32]>)> = device
+        .asks()
+        .iter()
+        .map(|home| (home.root.clone(), home.keys.clone()))
+        .collect();
+    if asked != [(root.clone(), vec![key(2)])] {
+        return Err(format!(
+            "the room asks {} home(s), not account 2's alone",
+            asked.len()
+        ));
+    }
+    let dials = |effects: &[CoreEffect]| -> Vec<(Vec<u8>, bool)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                CoreEffect::Dial { key, relay, .. } => Some((key.clone(), *relay)),
+                _ => None,
+            })
+            .collect()
+    };
+    device.reach();
+    let before = device
+        .turn(&store, kernel::Reach::Open(Some(RELAY)))
+        .map_err(|error| error.to_string())?;
+    let unsent = device.unsent();
+    if !dials(&before).is_empty() || unsent == 0 {
+        return Err(format!(
+            "with no home known: {} dial(s), {unsent} unsent",
+            dials(&before).len()
+        ));
+    }
+    store
+        .book()
+        .homed(&root, &[(key(2), Some(RELAY.to_owned()))])
+        .map_err(|error| error.to_string())?;
+    device.rehome(&store).map_err(|error| error.to_string())?;
+    let after = device
+        .turn(&store, kernel::Reach::Open(Some(RELAY)))
+        .map_err(|error| error.to_string())?;
+    if dials(&after) != [(key(2).to_vec(), true)] {
+        return Err(format!(
+            "with account 2's home the endpoint's relay: dials {:?}",
+            dials(&after)
+        ));
+    }
+    let again = device
+        .turn(&store, kernel::Reach::Open(Some(RELAY)))
+        .map_err(|error| error.to_string())?;
+    device.linked(7, key(2), true);
+    let linked = device
+        .turn(&store, kernel::Reach::Open(Some(RELAY)))
+        .map_err(|error| error.to_string())?;
+    let channels = linked
+        .iter()
+        .filter(|effect| matches!(effect, CoreEffect::Channel { link: 7 }))
+        .count();
+    device.streamed(7, Some(4), true);
+    let streamed = device
+        .turn(&store, kernel::Reach::Open(Some(RELAY)))
+        .map_err(|error| error.to_string())?;
+    let mut named = value::Writer::new();
+    named.str(NAME);
+    let named = named.finish();
+    let first = streamed.iter().find_map(|effect| match effect {
+        CoreEffect::Transmit {
+            link: 7,
+            channel: 4,
+            bytes,
+        } => Some(bytes.clone()),
+        _ => None,
+    });
+    if !dials(&again).is_empty() || channels != 1 || first.as_deref() != Some(named.as_slice()) {
+        return Err(format!(
+            "after the dial: {} dial(s) again, {channels} stream(s) asked on the link, its first bytes {first:?}",
+            dials(&again).len()
+        ));
+    }
+    let sent = streamed
+        .iter()
+        .filter(|effect| matches!(effect, CoreEffect::Transmit { link: 7, .. }))
+        .count();
+    Ok(format!(
+        "no home: 0 dials, {unsent} unsent; the homes answer: 1 dial through the shared relay, none again; the link asked 1 room stream, which named the room first and carried {sent} message(s)"
+    ))
+}
+
+fn early(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-early");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    let mut peer = end(2, 2);
+    let open = kernel::Reach::Open(None);
+    device.linked(7, key(2), true);
+    device
+        .turn(&store, open)
+        .map_err(|error| error.to_string())?;
+    device.streamed(7, Some(4), true);
+    peer.linked(9, &key(1));
+    let mut naming = true;
+    let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
+        loop {
+            let effects = device
+                .turn(&store, open)
+                .map_err(|error| error.to_string())?;
+            let mut moved = false;
+            for effect in effects {
+                if let CoreEffect::Transmit { link: 7, bytes, .. } = effect {
+                    // The stream's first bytes name the room to the far end's core, not its stream.
+                    if std::mem::take(&mut naming) {
+                        continue;
+                    }
+                    peer.bytes(9, &bytes, &All);
+                    moved = true;
+                }
+            }
+            let sends: Vec<Vec<u8>> = peer
+                .effects()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|out| match out {
+                    Out::Send { link: 9, message } => Some(message),
+                    _ => None,
+                })
+                .map(|message| peer.encode(&message))
+                .collect();
+            for bytes in sends {
+                device.received(7, 4, &bytes);
+                moved = true;
+            }
+            if !moved {
+                return Ok(());
+            }
+        }
+    };
+    pump(&mut device, &mut peer)?;
+    peer.frame(&[named("n1", "title")], &mut sign(2), &All);
+    pump(&mut device, &mut peer)?;
+    let placed = device.shows("notes", "n1", "title");
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(2), 0);
+    let mut encoded = value::Writer::new();
+    marks.encode(&mut encoded);
+    let mut units = value::Writer::new();
+    units.count(1);
+    units.str("notes");
+    units.str("n1");
+    units.count(1);
+    units.str("");
+    units.bytes(&encoded.finish());
+    units.bytes(&[0]);
+    units.count(0);
+    device
+        .land(&units.finish())
+        .map_err(|error| error.to_string())?;
+    let before = device.shows("notes", "n1", "title");
+    device
+        .write("notes", "n1", value::Value::Null)
+        .map_err(|error| error.to_string())?;
+    let after = device.shows("notes", "n1", "title");
+    if !placed || !before || after {
+        return Err(format!(
+            "account 2's frame placed {placed}; with its marks landed before the row, shown {before}; once the row lands, shown {after}"
+        ));
+    }
+    Ok("the frame placed; its deciding marks, arriving before the row, kept it shown until the row landed, then decided it".to_owned())
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
@@ -430,16 +633,20 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("restart") => vec![("restart", restart(&dir))],
         Some("removed") => vec![("removed", removed())],
         Some("deleted") => vec![("deleted", deleted())],
+        Some("dial") => vec![("dial", dial(&dir))],
+        Some("early") => vec![("early", early(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
             ("restart", restart(&dir)),
             ("removed", removed()),
             ("deleted", deleted()),
+            ("dial", dial(&dir)),
+            ("early", early(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | restart [dir] | removed | deleted | all [dir]"
+                "usage: bench-peer rooms exchange | forged | restart [dir] | removed | deleted | dial [dir] | early [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

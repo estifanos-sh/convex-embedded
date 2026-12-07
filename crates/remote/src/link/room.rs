@@ -18,8 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use sequence::room::Author;
 use sequence::room::Header;
+pub use sequence::room::{Author, Marks, Reference};
 use storage::push::{Image, Push};
 use storage::room::{Effect, Frame, Room, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
@@ -369,6 +369,50 @@ impl Wired {
         input.finish()?;
         Ok(wired)
     }
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
+/// (empty) or one collaborative field, its marks, and each cell's name and source.
+pub type Unit = (String, Marks, Vec<(String, Option<Reference>)>);
+
+/// The room rows an answer carried (`Answer.rooms` of `packages/embedded/src/server/answer.ts`):
+/// each row's table, hosted id and fold units.
+///
+/// # Errors
+/// Bytes that are not that encoding.
+pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> {
+    let mut input = Reader::new(bytes);
+    let count = input.count()?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        let table = input.str()?;
+        let row = input.str()?;
+        let held = input.count()?;
+        let mut units = Vec::new();
+        for _ in 0..held {
+            let unit = input.str()?;
+            let marks = Marks::read(&mut Reader::new(input.slice()?))?;
+            let mut sources = Reader::new(input.slice()?);
+            let kept = sources.count()?;
+            let references = (0..kept)
+                .map(|_| Reference::read(&mut sources))
+                .collect::<Result<Vec<_>, Refusal>>()?;
+            let cells = input.count()?;
+            let cells = (0..cells)
+                .map(|_| {
+                    let name = input.str()?;
+                    // An index into the sources, not a count of what follows: the last cell's
+                    // may pass the bytes left.
+                    let at = usize::try_from(input.u32()?).unwrap_or(usize::MAX);
+                    Ok((name, references.get(at).copied()))
+                })
+                .collect::<Result<Vec<_>, Refusal>>()?;
+            units.push((unit, marks, cells));
+        }
+        rows.push((table, row, units));
+    }
+    input.finish()?;
+    Ok(rows)
 }
 
 /// What the stream asks of its host.
@@ -1038,6 +1082,41 @@ impl Stream {
         Some(self.room.render(*cell))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
+    /// carried, landed whole: `unit` names its plain fields (empty) or one collaborative field,
+    /// `cells` each cell's name and source, `marks` the unit's marks. A cell this end never numbered
+    /// is numbered here, so a write reaching it later ranks against its floor; a source's op index is
+    /// its write's place in the frame this end holds, the first where it holds none, whose turn the
+    /// marks decide.
+    pub fn land(
+        &mut self,
+        table: &str,
+        row: &str,
+        unit: &str,
+        cells: &[(String, Option<Reference>)],
+        marks: Marks,
+    ) {
+        let own = !unit.is_empty();
+        let number = self.cells.unit(table, row, own.then_some(unit));
+        let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
+            .iter()
+            .map(|(name, source)| {
+                let (_, cell) = self.cells.cell(table, row, name, own);
+                (
+                    cell,
+                    source.map(|reference| (reference, self.room.op(&reference, cell))),
+                )
+            })
+            .collect();
+        self.room.land(number, &landed, marks);
+    }
+
+    /// `named` numbered as this end numbers cells, a cell met first numbered now: a harness
+    /// that writes and takes by number names its cells in its own order first.
+    pub fn number(&mut self, named: &[Named]) -> Vec<Write> {
+        self.cells.numbered(named)
+    }
+
     /// A record's writes to rows `ours` answers are this room's, by name
     /// (docs/spec/sync/peers.yaml, Projected).
     pub fn project(
@@ -1279,6 +1358,14 @@ pub struct Cells {
 }
 
 impl Cells {
+    fn unit(&mut self, table: &str, row: &str, field: Option<&str>) -> u32 {
+        let next = u32::try_from(self.units.len()).unwrap_or(u32::MAX);
+        *self
+            .units
+            .entry((table.to_owned(), row.to_owned(), field.map(str::to_owned)))
+            .or_insert(next)
+    }
+
     fn cell(&mut self, table: &str, row: &str, field: &str, own: bool) -> (u32, u32) {
         let key = (table.to_owned(), row.to_owned(), field.to_owned());
         if let Some(held) = self.numbers.get(&key) {

@@ -15,7 +15,7 @@ import {
 import { ReplicaWriter } from "../component/replicawriter";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
-import { listedValidator } from "../component/listed";
+import { homeValidator, listedValidator } from "../component/listed";
 import { statusAnswerValidator } from "../component/status";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
@@ -36,7 +36,7 @@ import { Principal } from "./principal";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type {
@@ -56,7 +56,7 @@ import type {
 
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
- * {@link Members}, {@link Said}
+ * {@link Members}, {@link Homes}, {@link Said}
  */
 const pullRequestValidator = () =>
   v.union(
@@ -117,6 +117,8 @@ const pullRequestValidator = () =>
     }),
     /** {@link Members} */
     v.object({ kind: v.literal("directory") }),
+    /** {@link Homes}: the audience's keyring root and the co-members' device keys its logs name. */
+    v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
   );
 
 /**
@@ -170,6 +172,8 @@ const pullReturnsValidator = () =>
       directory: v.array(listedValidator()),
       relays: v.array(v.string()),
     }),
+    /** {@link Homes}: the asked keys' home relays, of the listed devices the audience seats. */
+    v.object({ homes: v.array(homeValidator()) }),
     /** {@link Owed}: `row`, where a `held` record's row no longer waits: its settle passed the
      * bound, the row is gone, or its control records a failure ({@link Holding}). */
     v.object({
@@ -288,6 +292,17 @@ export class Pull {
         principal,
         directory: await ctx.runQuery(component.directory.read, { principal }),
         relays,
+      };
+    }
+    if (args.kind === "homes") {
+      const principal = (await Principal.open(ctx))?.key;
+      if (principal === undefined) return { homes: [] };
+      return {
+        homes: await ctx.runQuery(component.directory.homes, {
+          principal,
+          root: args.root,
+          keys: args.keys,
+        }),
       };
     }
     if (args.kind === "contract") {

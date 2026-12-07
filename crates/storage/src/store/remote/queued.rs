@@ -354,6 +354,30 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
+    /// built, none where it wrote no room's rows.
+    pub(in super::super) fn queued_frames(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Vec<crate::room::Pushed>, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::PushFrames as i64,
+                mutation_id.as_bytes(),
+            )
+        })?;
+        match record
+            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
+            Some(crate::types::Origin::PushFrames(frames)) => Ok(frames),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// The push `mutation_id` queued, as the store holds it: each image what its write changed
     /// against its row's queued base.
     pub(in super::super) fn queued_push_held(
