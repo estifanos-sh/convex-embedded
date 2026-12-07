@@ -383,15 +383,11 @@ impl Txn<'_> {
             for insert in &push.inserts {
                 write(&[LOCAL, insert.table.as_bytes(), insert.local_id.as_bytes()])?;
             }
-            let images = push.after_images.iter().map(|image| match image {
-                Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => {
-                    (table, row_id)
-                }
-            });
+            let images = push.after_images.iter().map(Image::row);
             let checkpoints = push
                 .revision_checkpoints
                 .iter()
-                .map(|checkpoint| (&checkpoint.table, &checkpoint.row_id));
+                .map(|checkpoint| (checkpoint.table.as_str(), checkpoint.row_id.as_str()));
             for (table, id) in images.chain(checkpoints) {
                 if id.starts_with("local:") {
                     write(&[LOCAL, table.as_bytes(), id.as_bytes()])?;

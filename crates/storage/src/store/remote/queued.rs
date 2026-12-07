@@ -162,11 +162,11 @@ impl Txn<'_> {
         let mut images = Vec::with_capacity(push.after_images.len());
         let mut patches = Vec::new();
         for (at, image) in push.after_images.iter().enumerate() {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            let (table, row_id) = image.row();
             if table == super::super::revision::REVISIONS {
                 continue;
             }
-            let inserted = minted.contains(&(table.as_str(), row_id.as_str()));
+            let inserted = minted.contains(&(table, row_id));
             if based && !inserted && matches!(image, Image::Value { .. }) {
                 let unset = push
                     .unset
@@ -175,7 +175,7 @@ impl Txn<'_> {
                     .map_or_else(Vec::new, |unset| unset.fields.clone());
                 patches.resize(images.len(), None);
                 patches.push(Some(crate::outbox::Patch {
-                    key: row_id.clone(),
+                    key: row_id.to_owned(),
                     unset,
                 }));
             }

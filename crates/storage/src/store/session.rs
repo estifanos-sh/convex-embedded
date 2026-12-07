@@ -1434,7 +1434,7 @@ impl Txn<'_> {
         };
         let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
         for (at, image) in frame.images.iter().enumerate() {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            let (table, row_id) = image.row();
             if !ready
                 .iter()
                 .any(|(ready_table, ready_row)| ready_table == table && ready_row == row_id)
@@ -1778,12 +1778,7 @@ impl Txn<'_> {
             self.session_row_dropped(&frame, &mut woken)?;
             let identity = self.identity_key.read();
             let mut rows = Rows::default();
-            let mut seen = BTreeSet::new();
-            for image in &frame.images {
-                let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
-                if !seen.insert((table.as_str(), row_id.as_str())) {
-                    continue;
-                }
+            for (table, row_id) in distinct_rows(&frame.images) {
                 let cells = self
                     .driver
                     .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
@@ -1855,12 +1850,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let own = |rank: &Rank| (rank.author, rank.turn) == (frame.author, frame.turn());
         let mut rows = Rows::default();
-        let mut seen = BTreeSet::new();
-        for image in &frame.images {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
-            if !seen.insert((table.as_str(), row_id.as_str())) {
-                continue;
-            }
+        for (table, row_id) in distinct_rows(&frame.images) {
             let cells = self
                 .driver
                 .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
@@ -2330,18 +2320,24 @@ impl Txn<'_> {
 /// The rows `frame` writes, plain or field-log, each once, in the order it first names them.
 fn touched(frame: &Frame) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
-    let images = frame.images.iter().map(|image| {
-        let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
-        (table, row_id)
-    });
+    let images = frame.images.iter().map(Image::row);
     let fields = frame
         .fields
         .iter()
-        .map(|field| (&field.table, &field.row_id));
+        .map(|field| (field.table.as_str(), field.row_id.as_str()));
     for (table, row) in images.chain(fields) {
         if !rows.iter().any(|(named, id)| named == table && id == row) {
-            rows.push((table.clone(), row.clone()));
+            rows.push((table.to_owned(), row.to_owned()));
         }
     }
     rows
+}
+
+/// The rows `images` write or delete, each once, in the order they first appear.
+fn distinct_rows(images: &[Image]) -> impl Iterator<Item = (&str, &str)> {
+    let mut seen = BTreeSet::new();
+    images
+        .iter()
+        .map(Image::row)
+        .filter(move |row| seen.insert(*row))
 }

@@ -40,10 +40,8 @@ impl<'a> Images<'a> {
     pub(super) fn new(images: &'a [Image]) -> Self {
         let mut index = FxHashMap::default();
         for image in images {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
-            index
-                .entry((table.as_str(), row_id.as_str()))
-                .or_insert(image);
+            let (table, row_id) = image.row();
+            index.entry((table, row_id)).or_insert(image);
         }
         Self(index)
     }

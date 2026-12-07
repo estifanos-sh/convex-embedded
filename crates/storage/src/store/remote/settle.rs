@@ -259,14 +259,12 @@ impl Txn<'_> {
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
         for image in &push.after_images {
-            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
-            if table == super::super::revision::REVISIONS
-                || carried.contains(&(table.as_str(), row_id.as_str()))
-            {
+            let (table, row_id) = image.row();
+            if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
                 continue;
             }
             if let (Image::Value { creation_time, .. }, Some(at)) = (image, committed_at) {
-                let row = (table.as_str(), row_id.as_str());
+                let row = (table, row_id);
                 let wrote = wrote.get(&row).copied().unwrap_or((&unwritten, &[]));
                 self.origin_base_advance(table, row_id, wrote, *creation_time)?;
                 if self.remote_settle_unanswered(
