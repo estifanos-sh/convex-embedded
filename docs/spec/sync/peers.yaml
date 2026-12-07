@@ -588,11 +588,16 @@ Released:
     author's signature, or the hosted id its map holds of each row the run inserted, which only its
     own deployment's answer filed. A `rejected` stays past its frame's prune (Forked), as the
     frame's author, turn and signature alone, until every device the room's logs seat, the
-    frame's author and the end aside, holds it: one it sent the verdict to or heard it from on a
-    link whose far end held the frame, as that end's `hello` or a frame either sent showed, so a
-    member away while it went round learns it from any end at its next link, and what verdicts an
-    end holds grows with the frames it holds and the rejections some seated device may not yet
-    hold, never with every rejection the room saw; an end that takes a frame again of which it
+    frame's author and the end aside, holds it: one it heard the verdict from, or one that said it
+    holds it. An end that takes a verdict a link brought, holds it already, or let its frame go and
+    takes that turn no more, answers that link `Holds` with the frame's author and turn, and a
+    verdict sent counts for nothing until that answer comes, for its bytes may never arrive (a link
+    closing after the send, a turn's handle unlinked as it drains), so a lost verdict is sent again
+    at the next link to that device and no end retires it before every seated device holds it. A
+    member away while it went round so learns it from any end at its next link, and what verdicts
+    an end holds grows with the frames it holds and the rejections some seated device does not yet
+    hold, a device seated and never linked holding every tombstone of the frames it held, never
+    with every rejection the room saw; an end that takes a frame again of which it
     holds a verdict is decided by it again. One heard before its frame is kept only beside that frame waiting
     at the end, one a frame, and goes round as the frame places; one whose frame the end neither
     holds nor has waiting is dropped, for whoever streams the frame sends its verdict after it, so
@@ -1284,10 +1289,12 @@ Room:
     log whose digest there is not the frame's, for it cannot tell whether that log removed the far
     end (`lean/Embedded/RoomRemove.lean`, whose `ordered_withheld` holds over one unsplit log, each
     frame held at or below its holder's log); a room stream's `hello` states the successions and
-    the newest audience log's length its end holds, and an end holds back from a link every frame,
-    its own or one it relays, anchored past the log the far end's `hello` showed, or its tips
-    showed as that log moved (Keyrings), streaming each once those tips show the log reaching its
-    anchor, in anchor order, which keeps each author's in turn order, so the entries a frame
+    the newest audience log's length its end holds, and the successions of the first root it holds
+    a log of, and an end crosses to a link no frame anchored on a root before that first, which the
+    far end would refuse, and holds back every frame, its own or one it relays, anchored past the
+    log the far end's `hello` showed, or its tips showed as that log moved at the successions that
+    `hello` stated (Keyrings), streaming each once those tips show the log reaching its anchor, in
+    anchor order, which keeps each author's in turn order, so the entries a frame
     stands on cross before it, through the keyring exchange, and on an honest link no frame waits
     and none is refused while its entry may still arrive: the refusal above meets only a frame a
     link sent regardless (`lean/Embedded/RoomSwitch.lean`, `anchor_no_wait`, `entry_releases`,
@@ -1302,7 +1309,10 @@ Room:
     holds removed: so a `Remove` reaches every end a room stream reaches, and a member offline
     opens a co-member's sealed write by the sender record the room's stream brought, verified by
     the one verifier as the deployment's answer of the same read and never trusted by transport
-    (Sealed; sync/keys.yaml, Held, Sender). The book keeps an entry for each room key, DNS-SD resolving it as a wanted
+    (Sealed; sync/keys.yaml, Held, Sender). A link to an account a delete or `Remove` this end holds
+    removed is answered nothing at its `hello`: no frame, verdict, chain page or proof. A room
+    opened again on its audience's successor root takes every stream its links already carry, so a
+    succession keeps the room's live links. The book keeps an entry for each room key, DNS-SD resolving it as a wanted
     key, and its home relay as the directory answers it to a member (Homes): an address alone,
     never trust (Dialed); a relay admits a room's members as it admits any key the directory lists
     (Admitted). A room needs a first online moment for each member's
@@ -1561,7 +1571,13 @@ Checked:
     raised and never a proof (`proof_not_split`), the frame refused, its author unconvicted
     (Room): so a frame naming its own later turn to win (`fabricated_refused`), one
     carried past the bound (`cap_refused`) and one whose carried depth its named header refutes
-    (`inflated_convicted`) convict their device. An end holding a proof convicts the device and cuts
+    (`inflated_convicted`) convict their device. A frame whose body writes a row of a table the
+    device's schema gives the room no rows of, the audience's table and those a sealed field of which
+    names it, or a field as a collaborative field's own where that schema declares it plain or as
+    plain where it declares it collaborative, is malformed against the schema: checked at the wire
+    before anything takes it, it faults the link that brought it and places nothing, so no frame
+    decides a cell's kind, two ends holding the same frames render them alike, and no member's frame
+    writes a table naming no audience. An end holding a proof convicts the device and cuts
     the chain's frames from the proof's turn on (Forked). An honest device is convicted nowhere,
     whatever the others send (`honest_unconvicted`): it signs one frame a turn, for a room frame
     goes only once durable, its key is its store's alone, and a store a restore brings back resumes
@@ -1718,6 +1734,10 @@ Projected:
     one its audience field names as its author's own write set it, an insert or a move it made, else
     as the deployment last answered it, never as another member's cell shows it, so a move another
     member wrote offline discloses nothing to the room it names; a move frames as Departed states.
+    A receiving end holds the boundary too: it renders a room's frames only into a row that room's
+    rule answers is the room's, given the image the frames insert it with or else the row its store
+    holds, so no member's frame shows a value in, deletes or withholds a row of another room or of a
+    table naming no audience (Checked refuses the frame writing such a table at the wire).
     An audience row is its own room's row: its writes frame in that room, the deployment renders
     its fold units as a room table's, and its answers carry them, so its frames are decided by
     their marks as every room row's are.
@@ -1899,14 +1919,21 @@ Superseded:
     for a record writing an order-free op is never refused (below), so such a claim could only
     cost; the device builds R's claims at R's commit and
     keeps them with R's room frames in its store until R's push settles, so a restart before the
-    push loses none. In a run with such a claim the replicated wrapper
+    push loses none. In the run of a record with a room frame or a claim the replicated wrapper
     counts R's field reads, every field accessed, present or not, each index and filter field, and
     every field of a document used whole or whose keys it listed, and a claimed cell stands, in a
     `superseded` row of the component, only where A's header verifies under the key the room's
     logs give its author (Ranked) and states the claimed
     writer and counter, A is above `readyThrough`, R
     applied and wrote that cell, and R read none of the claimed cells, each checked against R's run
-    at R's admission; A's own writes are checked against the standing claims at A's admission, so no
+    at R's admission, one row a cell however many records claim it. A claim R carries that does not
+    stand at a cell, R having read a claimed cell or written none to that one, or R refused, by its
+    run's throw or its admission, passes on: kept in a `passed` row of the component by R's writer
+    and the cell, it stands for the next record of that writer the deployment applies that wrote the
+    cell and read neither it nor its row's keys, and goes as a `superseded` row does, and at the
+    retirement of R's replica. So a claim is made only at a cell its record overwrote blind and
+    holds through the first such record of its writer, whichever own record carried it, the
+    deployment deciding which from its own runs; A's own writes are checked against the standing claims at A's admission, so no
     check reads A's tags. A runs at its admission as any record, and is refused only where every
     write it makes is a standing cell of an existing row, with no insert, delete, schedule, file or
     order-free op, and its digest is the header's: its run rolls back, it is answered
@@ -1973,7 +2000,10 @@ Observed:
     `keys.devices()` lists it, a device the logs no longer seat named by neither; an application
     reads `rooms` as `client.peers()`, observing it while subscribed) is read from the
     structures that hold each part, sent whole when it moved at the end of a turn, and neither read
-    nor sent while no reader observes it, so a host with no reader pays no walk and no byte; the
+    nor sent while no reader observes it, so a host with no reader pays no walk and no byte; a
+    room's `deepest` is one lookup of the unheld references its held frames carry, an index kept as
+    frames are held and let go, so a turn's report costs its members and convictions, never the
+    frames the room holds; the
     `shared` effect, which every host shows, is sent as it moves whatever is observed.
   from: [Members, Book, Tree, Fingers, Checked, sync/keys.Added, principles.Cost, principles.Events]
 
