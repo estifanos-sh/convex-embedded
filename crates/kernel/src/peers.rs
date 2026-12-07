@@ -336,6 +336,10 @@ impl Peers {
         };
         let answers = client.carried();
         if !answers.is_empty() {
+            for (replica, counter) in session.refusals(&answers) {
+                self.rooms
+                    .refused(remote::link::room::Principal::replica(&replica, counter));
+            }
             session.carried(store, answers, outbox)?;
         }
         let mut carrying = session.carrying(outbox);

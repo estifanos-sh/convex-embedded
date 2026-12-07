@@ -530,6 +530,25 @@ impl Session {
         std::mem::take(&mut self.carrying)
     }
 
+    /// docs/spec/sync/peers.yaml, Released, Carried: of `answers`, the records the deployment
+    /// admitted and rejected, each by the replica it pushes under and its counter, while this end
+    /// still holds it.
+    pub(crate) fn refusals(&self, answers: &[CarriedAnswer]) -> Vec<([u8; 16], u64)> {
+        answers
+            .iter()
+            .filter(|answer| {
+                answer.rejected
+                    && answer
+                        .through
+                        .is_some_and(|through| through >= answer.counter)
+            })
+            .filter_map(|answer| {
+                let (push, replica) = self.links.carried_record(answer.author, answer.counter)?;
+                Some((replica.id, push.counter))
+            })
+            .collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Return: the deployment answered carried records, each admitted
     /// through its replica's `readyThrough`, a rejected one's verdict going to the session as its
     /// author's would; one admitted through nothing at or past it goes back, its author pushing

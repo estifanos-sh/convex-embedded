@@ -50,6 +50,13 @@
 //!   (docs/spec/sync/peers.yaml, Keyrings; principles.Cost). `reused` beside it: a member's
 //!   sender key id reused under a second generation reaches the other end too, so two records
 //!   never share a reconciled id.
+//! - `anchored`: account 2's frame anchored past the audience log account 1's device holds waits
+//!   while that log is not read through the deployment's answer, kept in the store; once it is,
+//!   the turn refuses the frame, its author unconvicted, and the store drops it, so a reopen holds
+//!   no wait (docs/spec/sync/peers.yaml, Room).
+//! - `succeeded`: account 2's frame anchored on the audience's first root, past its first entry,
+//!   places at a device seated after a succession, which holds that root's log as the keys verified
+//!   it (docs/spec/sync/keys.yaml, Succeeded).
 //! - `early`: account 2's frame placed at account 1 is decided by the marks of an answer that
 //!   arrives before the store holds its row: the marks are kept by the row's name and land when
 //!   the row does, so the frame leaves the offline view then and is never counted twice
@@ -63,7 +70,7 @@ use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
 use remote::link::room::{
-    Author, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
+    Author, Device, Era, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
 };
 use remote::link::senders::Senders;
 use remote::link::wire::{Records, Tip};
@@ -861,6 +868,121 @@ fn early(dir: &Path) -> Result<String, String> {
     Ok("the frame placed; its deciding marks, arriving before the row, kept it shown until the row landed, then decided it".to_owned())
 }
 
+/// Account 1's device seated under `logs` (oldest root first), read through the deployment's
+/// answer where `read`, in a store of its own under `label`; account 2's end, its newest log
+/// grown by `ahead` entries past `logs`' last, writes one frame there, carried to the device.
+fn anchored_at(
+    dir: &Path,
+    label: &str,
+    logs: Vec<Vec<([u8; 32], Era)>>,
+    read: bool,
+    ahead: &[([u8; 32], Era)],
+) -> Result<(EmbeddedStore, kernel::Rooms), String> {
+    let home = dir.join(format!("rooms-{label}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::logged(
+        &store,
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            members(2),
+        ),
+        (&key(1), &[1; 32]),
+        logs,
+        read,
+    )
+    .map_err(|error| error.to_string())?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    for (digest, era) in ahead {
+        peer.order().extend(*era, *digest);
+    }
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    peer.frame(
+        &[named("n1", "title")],
+        Principal::default(),
+        &mut sign(2),
+        &All,
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    Ok((store, device))
+}
+
+/// docs/spec/sync/peers.yaml, Room: a frame anchored past the log this end holds waits only while
+/// that log is short of the deployment's answer; once it is read through, the frame is refused and
+/// leaves the store, so no member fills a device's memory or disk one turn at a time.
+fn anchored(dir: &Path) -> Result<String, String> {
+    let era = Era::default();
+    let held = vec![([0; 32], era), ([1; 32], era)];
+    let ahead = [([1; 32], era), ([2; 32], era), ([3; 32], era)];
+    let kept = |store: &EmbeddedStore| {
+        store
+            .rooms()
+            .read(NAME)
+            .map_or(usize::MAX, |kept| kept.len())
+    };
+    let (unread, waiting) = anchored_at(dir, "unread", vec![held.clone()], false, &ahead)?;
+    let (unread_waits, unread_kept) = (waiting.waits(), kept(&unread));
+    let (read, refusing) = anchored_at(dir, "anchored", vec![held.clone()], true, &ahead)?;
+    let (read_waits, read_kept) = (refusing.waits(), kept(&read));
+    drop(refusing);
+    let reopened = kernel::Rooms::logged(
+        &read,
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            members(2),
+        ),
+        (&key(1), &[1; 32]),
+        vec![held],
+        false,
+    )
+    .map_err(|error| error.to_string())?;
+    let said = format!(
+        "a frame anchored at 3 past a log of 1: log unread {unread_waits} wait(s), {unread_kept} frame(s) kept; log read through {read_waits} wait(s), {read_kept} kept, {} wait(s) after a reopen",
+        reopened.waits()
+    );
+    if unread_waits != 1
+        || unread_kept != 1
+        || read_waits != 0
+        || read_kept != 0
+        || reopened.waits() != 0
+    {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/keys.yaml, Succeeded: a device seated after the audience succeeded holds the
+/// first root's log as the keys verified it, so a frame anchored on it past its first entry
+/// places, as it does at an end that took it before the succession.
+fn succeeded(dir: &Path) -> Result<String, String> {
+    let first = Era::default();
+    let second = Era {
+        successions: 1,
+        removals: 0,
+    };
+    let logs = vec![
+        vec![([0; 32], first), ([1; 32], first)],
+        vec![([0; 32], second)],
+    ];
+    let (_store, device) = anchored_at(dir, "succeeded", logs, true, &[([1; 32], first)])?;
+    let shown = device.shows("notes", "n1", "title");
+    let said = format!(
+        "a frame anchored at 1 on the first root, at a device seated on the second: shown {shown}, {} wait(s)",
+        device.waits()
+    );
+    if !shown || device.waits() != 0 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
 fn principal() -> Result<String, String> {
     let stated = Principal {
         writer: [0xab; 17],
@@ -1568,6 +1690,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("deleted") => vec![("deleted", deleted())],
         Some("dial") => vec![("dial", dial(&dir))],
         Some("early") => vec![("early", early(&dir))],
+        Some("anchored") => vec![("anchored", anchored(&dir)), ("succeeded", succeeded(&dir))],
         Some("parked") => vec![("parked", parked(&dir))],
         Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
@@ -1585,6 +1708,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("deleted", deleted()),
             ("dial", dial(&dir)),
             ("early", early(&dir)),
+            ("anchored", anchored(&dir)),
+            ("succeeded", succeeded(&dir)),
             ("parked", parked(&dir)),
             ("restored", restored()),
             ("claimed", claimed(&dir)),
@@ -1598,7 +1723,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | all [dir]"
             );
             return ExitCode::FAILURE;
         }

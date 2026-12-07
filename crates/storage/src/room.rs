@@ -298,6 +298,11 @@ pub struct Room {
     naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
     /// Frames anchored past the log held: by root and anchor, then author and turn.
     waiting: BTreeSet<(u32, u32, Author, u32)>,
+    /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's log read through
+    /// the length the deployment last answered, so a frame anchored past it is refused.
+    read: bool,
+    /// The frames refused for their anchor since [`Room::prune`] last answered them.
+    refused: Vec<(Author, u32)>,
     cells: BTreeMap<u32, Cell>,
     /// docs/spec/sync/peers.yaml, Ranked (the record floor): each placed record's resets ranked
     /// below their cell's landed floor; a record counted here is absorbed at every cell it resets.
@@ -309,6 +314,9 @@ pub struct Room {
     /// docs/spec/sync/peers.yaml, Released: each record with a write placed at a cell, and how
     /// many: the records whose cells this end shows, which a link's `Undecided` names.
     shown: BTreeMap<(Author, u32), u32>,
+    /// The records whose last placed write left their cells since [`Room::left`] last took them:
+    /// decided everywhere this end shows them.
+    left: Vec<(Author, u32)>,
     removed: BTreeSet<u32>,
     cuts: BTreeMap<Author, u32>,
     tops: BTreeMap<Era, Tops>,
@@ -337,12 +345,15 @@ impl Room {
             principals: BTreeMap::new(),
             naming: BTreeMap::new(),
             waiting: BTreeSet::new(),
+            read: false,
+            refused: Vec::new(),
             cells: BTreeMap::new(),
             under: BTreeMap::new(),
             touched: BTreeMap::new(),
             units: BTreeMap::new(),
             rejected: BTreeSet::new(),
             shown: BTreeMap::new(),
+            left: Vec::new(),
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
             tops: BTreeMap::new(),
@@ -765,6 +776,7 @@ impl Room {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 self.shown.remove(&(key.0, key.1));
+                self.left.push((key.0, key.1));
             }
         }
         match effect {
@@ -979,7 +991,51 @@ impl Room {
             removals: 0,
         };
         self.logs.push(vec![(digest, era)]);
+        self.read = false;
         self.ready();
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's audience log
+    /// read through the length the deployment last answered; while it does, a frame waiting past
+    /// that log is refused at the next [`Room::prune`], as are those past a root it succeeded.
+    pub const fn answer(&mut self, read: bool) {
+        self.read = read;
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: refuses every frame waiting past a log this end holds
+    /// whole, its author unconvicted: past a succeeded root's log, which grows no more, and past
+    /// the newest root's while that log is read through the deployment's answer. Each is
+    /// forgotten, so it waits on nothing and a far end's `hello` may bring it again.
+    fn refuse(&mut self) {
+        let newest = self.successions();
+        let mut refused = Vec::new();
+        for (root, log) in (0..=newest).zip(&self.logs) {
+            if root == newest && !self.read {
+                continue;
+            }
+            let past = u32::try_from(log.len()).unwrap_or(u32::MAX);
+            let end = root
+                .checked_add(1)
+                .map_or(Unbounded, |next| Excluded((next, 0, Author::default(), 0)));
+            refused.extend(
+                self.waiting
+                    .range((Included((root, past, Author::default(), 0)), end))
+                    .copied(),
+            );
+        }
+        count(SCANNED, refused.len());
+        for key in refused {
+            self.waiting.remove(&key);
+            let (_, _, author, turn) = key;
+            self.forget((author, turn));
+            self.refused.push((author, turn));
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: the records whose last placed write left their
+    /// cells since this was last asked, decided wherever this end showed them.
+    pub fn left(&mut self) -> Vec<(Author, u32)> {
+        std::mem::take(&mut self.left)
     }
 
     fn ready(&mut self) {
@@ -1001,7 +1057,10 @@ impl Room {
                 continue;
             };
             match self.entry(&held.header) {
-                Some((log, _)) if log != held.header.log => self.forget((author, turn)),
+                Some((log, _)) if log != held.header.log => {
+                    self.forget((author, turn));
+                    self.refused.push((author, turn));
+                }
                 Some((_, era)) if era != held.header.era => self.convict(author, turn),
                 Some(_) => {
                     if !self.cut(author, turn) {
@@ -1088,8 +1147,15 @@ impl Room {
     /// it is its author's last or an undecided frame held names it, and are let go otherwise;
     /// `judge` keeps a frame whole or owes it its record's answer. A convicted author's chain is
     /// kept as its conviction left it. Answers each frame pruned and what it left, in order.
+    ///
+    /// docs/spec/sync/peers.yaml, Room: first, every frame waiting past a log this end holds whole
+    /// is refused ([`Room::answer`]); it and each frame a split refused are answered gone.
     pub fn prune(&mut self, judge: &mut dyn FnMut(&Header) -> Hold) -> Vec<(Author, u32, Pruned)> {
-        let mut pruned = Vec::new();
+        self.refuse();
+        let mut pruned: Vec<(Author, u32, Pruned)> = std::mem::take(&mut self.refused)
+            .into_iter()
+            .map(|(author, turn)| (author, turn, Pruned::Gone))
+            .collect();
         while let Some(key) = self.unsettled.pop_first() {
             let Some(held) = self.frames.get(&key) else {
                 continue;

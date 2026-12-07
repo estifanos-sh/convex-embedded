@@ -578,9 +578,11 @@ Released:
     (sync/keys.yaml, Slot); an end takes one only of a frame it holds, its body, its header alone or
     waiting, faulting the link that brings a signature that does not verify, and relays no frame a
     `rejected` decided. A rejection no member can prove to another, a carried record its
-    own deployment answered rejected (Carried), is decided at that end alone and sent on by none:
-    the author's own verdict goes round once its deployment answers it (mutations/admission.yaml,
-    Asked). A verdict goes round the tree once as it is heard and is then kept by no end in memory,
+    own deployment answered rejected (Carried), is decided at that end alone and sent on by none
+    of the session's links: the author's own verdict goes round once its deployment answers it
+    (mutations/admission.yaml, Asked); on a room stream the carrying device, a device of the
+    author's account, decides the record's frame in the turn the answer lands and signs and sends
+    its `rejected` as the author's own device would. A verdict goes round the tree once as it is heard and is then kept by no end in memory,
     only as what the end decided of the frame it holds: the frame's record marked rejected with its
     author's signature, or the hosted id its map holds of each row the run inserted, which only its
     own deployment's answer filed. One heard before its frame is kept only beside that frame waiting
@@ -1252,9 +1254,14 @@ Room:
     first frame names as `prev` the store's last room frame under the author before, as a new
     device's after a restore does (Ranked); an end that has not read a log that far holds the frame
     unplaced until the entry that brings its log to the anchor lands, which places it in that
-    commit, or until a read of the log from the deployment answers a length short of the anchor,
-    which refuses the frame as Anchored refuses an entry, its author unconvicted, for the shorter
-    length is the deployment's word (sync/keys.yaml, Anchored); a frame whose digest is not the
+    commit, or until the end holds the log read through the length the deployment last answered,
+    every entry it holds verified, still short of the anchor, which refuses the frame at the
+    turn's end as Anchored refuses an entry, its author unconvicted, the frame forgotten and
+    dropped from the store, for the shorter length is the deployment's word (sync/keys.yaml,
+    Anchored); a frame anchored past the log of a root its audience succeeded, which grows no more,
+    is refused so at the turn's end, and an end seated after a succession holds each root before
+    its newest with the log its keys verified there (sync/keys.yaml, Succeeded), so a frame
+    anchored on an earlier root places as it would have before the succession; a frame whose digest is not the
     log's at its anchor is a split (sync/keys.yaml, Split), raised, and the frame refused as a short
     log refuses one, its author unconvicted (Checked), so it waits on nothing; an end relays no frame anchored past the log it holds, or on a
     log whose digest there is not the frame's, for it cannot tell whether that log removed the far
@@ -1359,7 +1366,9 @@ Ranked:
     `(successions, removals)`: the audience's successions (sync/keys.yaml, Succeeded) before its
     anchor, then the `Remove`s of the log its anchor is on, which a succession starts again from 0;
     an end checks it against the log it holds that far where that log's digest there is the
-    header's (Room; Checked). Eras compare by successions, then removals, so a frame anchored past a
+    header's (Room; Checked), and the deployment admits a pushed frame only where it is the era
+    its audience log states at the anchor, the roots that log's root succeeded and the log's
+    ordered `Remove`s before the anchor, so no member's forged era raises a synthesized source's. Eras compare by successions, then removals, so a frame anchored past a
     succession stands above every frame before it, whatever count the old log reached, and an era's
     place among the eras its room passed through keeps that order (`place_mono`), the count every
     theorem below reads. Its depth is one past the greatest depth its references carry in its own
@@ -1924,7 +1933,9 @@ Superseded:
     B a record and 18 B a cell, each foreign cell claimed once, by the highest own record: a later
     own record overwriting a cell an earlier queued one claimed takes that claim over, dropping it
     from the earlier push, so the pushes queued hold each foreign cell once, linear in the own
-    slots and the foreign cells, never their product; one signature check a claim; the key its
+    slots and the foreign cells, never their product, and an end keeps which own record claims a
+    foreign cell only while that foreign record stands placed at one of its cells, so what it
+    holds of claims is bounded by the undecided foreign records' cells; one signature check a claim; the key its
     author's logs give, one entry of each log and the room's roots, read once a call; one indexed
     lookup a room record at admission; and the reads counted in claim runs alone.
   from:

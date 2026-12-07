@@ -2259,7 +2259,8 @@ pub(super) fn run() -> bool {
 /// docs/spec/sync/peers.yaml, Superseded: each foreign cell claimed once, by the highest own
 /// record: `k` own records overwriting one row's cells over `m` undecided foreign records there
 /// hold `m` claims across their queued pushes, each earlier record's moved to the latest and
-/// dropped from its push, never `k × m`.
+/// dropped from its push, never `k × m`; and the claimed cells an end holds go once their foreign
+/// records are decided, so they number at most the undecided foreign records' cells.
 fn claimed_once() -> Vec<String> {
     let mut failed = Vec::new();
     for (k, m) in [(10_usize, 10_usize), (100, 100)] {
@@ -2312,6 +2313,22 @@ fn claimed_once() -> Vec<String> {
                 );
             }
             room.pump();
+        }
+        let held = room.ends.first().map_or(0, Stream::claimants);
+        for turn in 0..m {
+            room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
+        }
+        let pruned = room.ends.first_mut().map_or(usize::MAX, |stream| {
+            stream.claims(&[], "pruned");
+            stream.claimants()
+        });
+        println!(
+            "queried claimed once: {held} claimed cells held at {k}x{m}, {pruned} once the {m} foreign records were rejected"
+        );
+        if pruned != 0 {
+            failed.push(format!(
+                "claimed once at {k}x{m}: {pruned} claimed cells held after every foreign record was decided, want 0"
+            ));
         }
         let made: usize = queued.iter().map(|(_, held)| held.len()).sum();
         let bytes: usize = queued

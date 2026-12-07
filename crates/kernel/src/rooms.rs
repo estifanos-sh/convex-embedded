@@ -446,11 +446,8 @@ impl Rooms {
                         secret,
                         &seat.members,
                     );
-                    for _ in 0..seat.successions {
-                        stream.order().succeed([0; 32]);
-                    }
+                    Self::logged(&mut stream, &seat.before, &seat.log);
                     stream.present(self.leased(&seat.audience.1));
-                    Self::grow(&mut stream, &seat.log);
                     stream.restore(store)?;
                     stream.owing(
                         &mut self
@@ -476,6 +473,7 @@ impl Rooms {
                 &seat.withheld,
                 &seat.deleted,
             );
+            room.stream.order().answer(seat.read);
             kept.insert(seat.audience, room);
         }
         self.held = kept;
@@ -567,12 +565,18 @@ impl Rooms {
         for room in self.held.values_mut() {
             room.stream.answered(principal);
         }
+        if rejected {
+            self.refused(principal);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Carried: the deployment answered the record
+    /// `principal` rejected, this device's own or one of its account's it carried: each room's
+    /// frame of it leaves the room's order in this turn, the device key signing the verdict.
+    pub(crate) fn refused(&mut self, principal: Principal) {
         let Some(seed) = &self.seed else {
             return;
         };
-        if !rejected {
-            return;
-        }
         for room in self.held.values_mut() {
             room.stream
                 .rejected(principal, &mut |statement| seed.said(statement));
@@ -659,6 +663,18 @@ impl Rooms {
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
         if link.is_none() {
             self.dialing.remove(key);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: a room's order opened with each root the audience
+    /// succeeded, oldest first, its log as the keys verified it, then the newest root's `log`.
+    fn logged(stream: &mut Stream, before: &[Vec<(Digest, Era)>], log: &[(Digest, Era)]) {
+        for (at, held) in before.iter().map(Vec::as_slice).chain([log]).enumerate() {
+            if at > 0 {
+                let first = held.first().map_or([0; 32], |(digest, _)| *digest);
+                stream.order().succeed(first);
+            }
+            Self::grow(stream, held);
         }
     }
 
@@ -1589,7 +1605,31 @@ impl Bench {
         key: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<Self, StorageError> {
+        Self::logged(
+            store,
+            (audience, root, me, members),
+            (key, secret),
+            Vec::new(),
+            false,
+        )
+    }
+
+    /// [`Self::open`], the room's audience logs `logs` as the keys verified them, each root's
+    /// chain digest and era at each length from 0, oldest root first and the newest last, `read`
+    /// through the deployment's answer or not (docs/spec/sync/peers.yaml, Room;
+    /// docs/spec/sync/keys.yaml, Succeeded).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn logged(
+        store: &EmbeddedStore,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        mut logs: Vec<Vec<(Digest, Era)>>,
+        read: bool,
+    ) -> Result<Self, StorageError> {
         let mut rooms = Rooms::default();
+        let log = logs.pop().unwrap_or_default();
         let seated = Seated {
             audience,
             root,
@@ -1598,8 +1638,9 @@ impl Bench {
             users: BTreeMap::new(),
             withheld: Vec::new(),
             removed: Vec::new(),
-            log: Vec::new(),
-            successions: 0,
+            log,
+            before: logs,
+            read,
             deleted: Vec::new(),
         };
         rooms.stand(store, vec![seated], key, secret)?;
@@ -1666,6 +1707,16 @@ impl Bench {
                 .render(table, row, field)
                 .is_some_and(|rendered| rendered.standing.is_some())
         })
+    }
+
+    /// Frames the rooms hold that wait for their audience log to reach their anchor.
+    #[must_use]
+    pub fn waits(&self) -> usize {
+        self.rooms
+            .held
+            .values()
+            .map(|room| room.stream.room().waits())
+            .sum()
     }
 
     /// The bytes the parked streams hold.

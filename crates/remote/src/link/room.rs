@@ -1013,6 +1013,11 @@ pub struct Stream {
     /// The writes each collaborative cell's last render offered the store, so one a verdict takes
     /// back since is asked of the deployment's log (fields/log.yaml, Spent).
     logged: BTreeMap<u32, BTreeSet<(Author, u32, u32)>>,
+    /// How many of `logged`'s writes each record has: a frame pruned while a cell's last render
+    /// offered it keeps its values, `spent`, until the render that takes it back has read them, so
+    /// its taken or dropped rows still reach the store.
+    offered: BTreeMap<(Author, u32), u32>,
+    spent: BTreeSet<(Author, u32)>,
     /// docs/spec/sync/peers.yaml, Released: each held frame's `rejected`, its author's signature,
     /// as the room order decided it.
     rejections: BTreeMap<(Author, u32), [u8; 64]>,
@@ -1078,6 +1083,8 @@ impl Stream {
             moved: Moved::default(),
             values: BTreeMap::new(),
             logged: BTreeMap::new(),
+            offered: BTreeMap::new(),
+            spent: BTreeSet::new(),
             rejections: BTreeMap::new(),
             claimants: BTreeMap::new(),
         };
@@ -2127,7 +2134,7 @@ impl Stream {
             let me = self.me;
             return storage::room::Shown::Summed(self.room.summed(cell, &|author| author == me));
         }
-        let before = self.logged.remove(&cell).unwrap_or_default();
+        let before = self.logged.get(&cell).cloned().unwrap_or_default();
         let row = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
             Some(Value::Bytes(row)) => Some(row.clone()),
             _ => None,
@@ -2137,6 +2144,7 @@ impl Stream {
             .chain(&before)
             .any(|key| matches!(self.payload(key.0, key.1, key.2), Some(Value::Bytes(_))));
         if !logs {
+            self.relog(cell, BTreeSet::new());
             return storage::room::Shown::Summed(self.room.summed(cell, &|_| true));
         }
         let rows: Vec<Vec<u8>> = now.difference(&before).filter_map(row).collect();
@@ -2145,9 +2153,7 @@ impl Stream {
             .filter(|(author, turn, _)| !self.room.live(*author, *turn))
             .filter_map(row)
             .collect();
-        if !now.is_empty() {
-            self.logged.insert(cell, now);
-        }
+        self.relog(cell, now);
         storage::room::Shown::Logged { rows, taken }
     }
 
@@ -2225,17 +2231,41 @@ impl Stream {
                 }
             }
         }
-        if now.is_empty() {
-            self.logged.remove(&cell);
-        } else {
-            self.logged.insert(cell, now.clone());
-        }
+        self.relog(cell, now.clone());
         Some(storage::room::Shown::Held {
             principal: sequence::chunk::rank::Rank::roomed(&self.name),
             placed,
             taken,
             dropped,
         })
+    }
+
+    /// `cell`'s render offered `now`: each record its last render offered and this one does not
+    /// is offered there no more, and a pruned frame no cell offers lets its values go.
+    fn relog(&mut self, cell: u32, now: BTreeSet<(Author, u32, u32)>) {
+        for (author, turn, _) in &now {
+            *self.offered.entry((*author, *turn)).or_default() += 1;
+        }
+        let before = if now.is_empty() {
+            self.logged.remove(&cell)
+        } else {
+            self.logged.insert(cell, now)
+        };
+        for (author, turn, _) in before.unwrap_or_default() {
+            let key = (author, turn);
+            let left = self
+                .offered
+                .get(&key)
+                .map_or_default(|count| count.saturating_sub(1));
+            if left > 0 {
+                self.offered.insert(key, left);
+                continue;
+            }
+            self.offered.remove(&key);
+            if self.spent.remove(&key) {
+                self.values.remove(&key);
+            }
+        }
     }
 
     /// What `author`'s frame at `turn` writes at its op `op`, where this end holds it.
@@ -2879,7 +2909,11 @@ impl Stream {
             }
         });
         for (author, turn, left) in pruned {
-            self.values.remove(&(author, turn));
+            if self.offered.contains_key(&(author, turn)) {
+                self.spent.insert((author, turn));
+            } else {
+                self.values.remove(&(author, turn));
+            }
             match left {
                 Pruned::Header => {
                     if let Some((header, signature)) = self.room.header(author, turn) {
@@ -2900,11 +2934,36 @@ impl Stream {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Superseded: the claims of records decided wherever this end
+    /// showed them go, for no later own record claims them, so the claims held number at most
+    /// the cells the undecided foreign records write.
+    fn unclaim(&mut self) {
+        for (author, turn) in self.room.left() {
+            let claimed: Vec<(Author, u32, Place)> = self
+                .claimants
+                .range((author, turn, Place::default())..)
+                .map(|(key, _)| key)
+                .take_while(|(held, at, _)| *held == author && *at == turn)
+                .cloned()
+                .collect();
+            for key in claimed {
+                self.claimants.remove(&key);
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: the foreign cells own records claim, each once.
+    #[must_use]
+    pub fn claimants(&self) -> usize {
+        self.claimants.len()
+    }
+
     /// docs/spec/storage/durability.md, Marker: the frames this end took or wrote since the last
     /// keep, kept in `store` under the room's id in the order this end took them, so a reopen
     /// takes them again in that order before any is sent.
     pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         self.prune();
+        self.unclaim();
         if self.kept.written.is_empty() && self.kept.dropped.is_empty() {
             return Ok(());
         }
@@ -3003,6 +3062,7 @@ impl Stream {
     /// hold the foreign cells once, whatever the own records over them. The deployment keeps only
     /// the claims whose cells the record's run read none of.
     pub fn claims(&mut self, named: &[Named], push: &str) -> Claims {
+        self.unclaim();
         let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()

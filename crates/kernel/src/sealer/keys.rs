@@ -639,24 +639,53 @@ pub(crate) struct Seated {
     pub(crate) withheld: Vec<u32>,
     pub(crate) removed: Vec<Digest>,
     /// The newest root's audience log as this device verified it: its chain digest and era at
-    /// each length from 0, and the successions before that root (docs/spec/sync/peers.yaml, Room,
-    /// Ranked).
+    /// each length from 0, and each root it succeeded, oldest first, as their logs stand
+    /// (docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded).
     pub(crate) log: Vec<(Digest, room::Era)>,
-    pub(crate) successions: u32,
+    pub(crate) before: Vec<Vec<(Digest, room::Era)>>,
+    /// docs/spec/sync/peers.yaml, Room: whether this device holds `log` read through the length
+    /// the deployment last answered, every entry it holds verified.
+    pub(crate) read: bool,
     /// docs/spec/sync/keys.yaml, Added: each membership delete this device's own run made that the
     /// log has not ordered: the removed account's root and the log's length at the delete.
     pub(crate) deleted: Vec<(Digest, u32)>,
 }
 
 /// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's
-/// order reads it, its chain digest and era at each length from 0, and the successions before it.
-fn eras(held: &Audience, log: &Log) -> (Vec<(Digest, room::Era)>, u32) {
-    let mut successions = 0_u32;
+/// order reads it, its chain digest and era at each length from 0, and each root it succeeded,
+/// oldest first, read alike (docs/spec/sync/keys.yaml, Succeeded).
+fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
+    let mut priors = Vec::new();
     let mut prior = held.prior.as_deref();
     while let Some(before) = prior {
-        successions = successions.saturating_add(1);
+        priors.push(before);
         prior = before.prior.as_deref();
     }
+    let mut chains = Vec::with_capacity(priors.len());
+    for (successions, before) in (0_u32..).zip(priors.iter().rev()) {
+        chains.push(before.ring.log.as_ref().map_or_else(
+            || {
+                vec![(
+                    [0; 32],
+                    room::Era {
+                        successions,
+                        removals: 0,
+                    },
+                )]
+            },
+            |log| chain(before, log, successions),
+        ));
+    }
+    let successions = u32::try_from(priors.len()).unwrap_or(u32::MAX);
+    (chain(held, log, successions), chains)
+}
+
+/// One root's audience log as a room's order reads it: its chain digest and era at each length.
+type Chain = Vec<(Digest, room::Era)>;
+
+/// The audience `held`'s log `log` as a room's order reads it, its root `successions` past the
+/// row's first: its chain digest and era at each length from 0.
+fn chain(held: &Audience, log: &Log, successions: u32) -> Chain {
     let era = |removals: u32| room::Era {
         successions,
         removals,
@@ -670,7 +699,7 @@ fn eras(held: &Audience, log: &Log) -> (Vec<(Digest, room::Era)>, u32) {
         }
         chain.push((*digest, era(removals)));
     }
-    (chain, successions)
+    chain
 }
 
 /// The hosted id of an audience row as this device holds it, the store's or, with none, itself.
@@ -1418,7 +1447,8 @@ impl Keys {
                 .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
                 .filter_map(|account| places.get(account).copied())
                 .collect();
-            let (chain, successions) = eras(held, log);
+            let (chain, before) = eras(held, log);
+            let read = log.length() >= held.ring.length().max(held.ring.behind);
             let deleted = self.own_deletes(name, &places);
             rooms.push(Seated {
                 audience: name.clone(),
@@ -1429,7 +1459,8 @@ impl Keys {
                 withheld,
                 removed: log.removers().map(|(member, _, _)| *member).collect(),
                 log: chain,
-                successions,
+                before,
+                read,
                 deleted,
             });
         }

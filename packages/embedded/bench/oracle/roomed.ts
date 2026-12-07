@@ -38,7 +38,7 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
 import { Reference } from "../../src/sequence/room/reference";
-import type { Author } from "../../src/sequence/room/rank";
+import type { Author, Era } from "../../src/sequence/room/rank";
 import { IndexKey } from "../../src/server/key";
 import { Answer } from "../../src/server/answer";
 import { Lease } from "../../src/server/lease";
@@ -367,20 +367,20 @@ export class Roomed {
     return new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(entry)).finish();
   }
 
-  /** `device`'s frame at `turn` of the record `counter`, its header naming `named`'s author and
-   * writer where given, signed by `device`. */
+  /** `device`'s frame at `turn` of the record `counter`, its header naming `named`'s author,
+   * writer and era where given, signed by `device`. */
   async #frame(
     device: Device,
     turn: number,
     counter: number,
-    named: { author?: Author; writer?: string } = {},
+    named: { author?: Author; writer?: string; era?: Era } = {},
   ) {
     const header = new Header(
       named.author ?? device.author,
       turn,
       this.#anchor.length,
       this.#anchor.log,
-      { successions: 0, removals: 0 },
+      named.era ?? { successions: 0, removals: 0 },
       new Uint8Array(32).fill(turn),
       Hex.decode(named.writer ?? device.writer) ?? new Uint8Array(17),
       BigInt(counter),
@@ -653,6 +653,21 @@ export class Roomed {
       }),
       "EMBEDDED_INVALID_ARGUMENT undefined",
     );
+
+    for (const era of [
+      { successions: 1, removals: 0 },
+      { successions: 0, removals: 2 },
+    ])
+      this.#expect(
+        `a frame whose era the log refutes (${era.successions}, ${era.removals})`,
+        await this.#act({
+          op: "admit",
+          writer: a.writer,
+          counter: 3,
+          frames: [await this.#frame(a, 7, 3, { era })],
+        }),
+        "EMBEDDED_INVALID_ARGUMENT undefined",
+      );
 
     const late = await this.#frame(a, 8, 4);
     const title = { ...row, cell: "title" };

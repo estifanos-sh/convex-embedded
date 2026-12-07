@@ -5,7 +5,8 @@
  * source beside the frame that inserted the row (docs/spec/sync/peers.yaml, Ranked), the row's
  * last cell by name naming the unit's second source; and the audience row itself written again,
  * its own room's row, whose unit the deployment renders as it does a room table's
- * (docs/spec/sync/peers.yaml, Projected).
+ * (docs/spec/sync/peers.yaml, Projected); and the audience row's tree pruned of a node a device
+ * moved, so its push is rejected (docs/spec/sync/peers.yaml, Released).
  */
 import { v } from "convex/values";
 
@@ -27,6 +28,20 @@ export const rename = replicated.mutation({
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get("vaults", id);
     if (row !== null) await ctx.db.patch("vaults", id, { run: row.run });
+    return null;
+  },
+});
+
+/** The vault `id`'s tree without node `n`, so a device's queued move of it is refused at its
+ * replay. */
+export const prune = replicated.mutation({
+  args: { id: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { id, n }) => {
+    const row = await ctx.db.get("vaults", id);
+    if (row !== null)
+      await ctx.db.patch("vaults", id, {
+        pages: (row.pages ?? []).filter((node) => node.n !== n),
+      });
     return null;
   },
 });

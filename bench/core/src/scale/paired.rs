@@ -41,6 +41,11 @@
 //!   own room (Projected): its unit is rendered, and the answers carrying it land on both devices.
 //! - `restarted`: Bob's core ends and a fresh one opens his store offline: every row stands.
 //! - `reopened`: the vault row's tree Bob reopened shows `[2, 1]`, each node once.
+//! - `refused`: Bob, back online a moment so his links stand again after his restart, and Alice
+//!   both offline, Bob moves the tree's last node first, which Alice shows;
+//!   the deployment's own write prunes that node, so Bob's push, as he returns, is rejected
+//!   (`NOT_FOUND`): his settle decides his room frame and signs the verdict, which reaches Alice
+//!   offline, who shows the tree as she last landed it (docs/spec/sync/peers.yaml, Released).
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
 //!   (docs/spec/sync/peers.yaml, Carried).
@@ -1301,6 +1306,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             world.peers.get(1).and_then(pages)
         ),
     );
+    own_refused(&mut world, &vault, judged)?;
     carried(&mut world, pack, dir, &vault, judged)?;
     let unsent = world.call(
         1,
@@ -1442,6 +1448,54 @@ fn carried(
         ),
     );
     world.network(0, true)
+}
+
+/// The deployment's own write of the vault's tree without node `n`, as another client's.
+fn prune(world: &mut World, vault: &Value, n: f64) -> Result<(), String> {
+    let Value::String(id) = vault else {
+        return Err("the vault's id is no string".to_owned());
+    };
+    world
+        .socket
+        .write("paired:prune", &serde_json::json!({ "id": id, "n": n }))
+        .map(drop)
+        .and_then(|()| world.settle())
+}
+
+fn moved(n: f64, vault: &Value) -> Value {
+    object(&[("vault", vault.clone()), ("n", Value::Float64(n))])
+}
+
+/// `refused`: Bob's own record the deployment rejects reaches every member's room order: his
+/// settle decides its frame (`kernel::Rooms::settled`) and the verdict his device key signs takes
+/// it out of Alice's offline view (docs/spec/sync/peers.yaml, Released). Bob ends offline.
+fn own_refused(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    world.network(1, true)?;
+    world.network(1, false)?;
+    world.network(0, false)?;
+    let wrote = world.call(1, CallKind::Mutation, "vaults:move", &moved(1.0, vault));
+    let shown = world.peers.first().and_then(pages);
+    prune(world, vault, 1.0)?;
+    world.socket.heard = Some(Vec::new());
+    world.network(1, true)?;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let alice = world.peers.first().and_then(pages);
+    let bob = world.peers.get(1).and_then(pages);
+    judged.check(
+        "refused",
+        wrote.is_ok()
+            && shown == Some(vec![1, 2])
+            && rejected.len() == 1
+            && alice == Some(vec![2, 1])
+            && bob == Some(vec![2]),
+        format!(
+            "bob moved 1 first offline: {}; alice offline showed {shown:?}; the deployment pruned 1 and bob returned: rejected {rejected:?}; alice offline shows {alice:?}, bob online {bob:?}",
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    world.network(0, true)?;
+    world.network(1, false)
 }
 
 /// `learns`: Bob, removed while offline, returns; his read of the vault's log is refused naming

@@ -13,13 +13,14 @@ import { Marks } from "../sequence/room/marks";
 import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { Replicas } from "./sequenced/replicas";
-import type { Id, MutationCtx, QueryCtx } from "./server";
+import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Ranked,
   Room as RoomLaw,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Staged } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * A room frame a record's push carries ({@link Ranked}): its room's id, the audience row's id,
@@ -119,7 +120,7 @@ const REFERENCE = 60;
  * claims a later blind write made, which admission reads by the claimed header's digest alone.
  */
 export class Room {
-  readonly #keys = new Map<string, CryptoKey | null>();
+  readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
 
   constructor(private readonly ctx: MutationCtx) {}
 
@@ -517,9 +518,13 @@ export class Room {
       // A header that does not decode verifies nothing.
       return undefined;
     }
-    const key = await this.#key(room, decoded);
+    const signer = await this.#key(room, decoded);
     const ed25519 = { name: "Ed25519" } as const;
-    if (key === null || !(await crypto.subtle.verify(ed25519, key, signature, digest.slice())))
+    if (
+      signer === null ||
+      Rank.eras(signer.era, decoded.era) !== 0 ||
+      !(await crypto.subtle.verify(ed25519, signer.key, signature, digest.slice()))
+    )
       return undefined;
     const reference = new Reference(
       decoded.author,
@@ -537,25 +542,33 @@ export class Room {
     };
   }
 
-  /** The device key the room's logs give a header's author ({@link RoomLaw}), imported once a call;
-   * none where they give none. */
-  async #key(room: string, { author, anchor, log }: Header): Promise<CryptoKey | null> {
+  /** The device key the room's logs give a header's author ({@link RoomLaw}), imported once a call,
+   * and the era the log states at the header's anchor ({@link Ranked}); none where they give none. */
+  async #key(
+    room: string,
+    { author, anchor, log }: Header,
+  ): Promise<{ key: CryptoKey; era: Era } | null> {
     const name = `${room}\u0000${anchor}\u0000${Hex.encode(log)}\u0000${author.account}\u0000${author.device}`;
     const cached = this.#keys.get(name);
     if (cached !== undefined) return cached;
-    const raw = await this.#device(room, author, anchor, Hex.encode(log));
-    let key: CryptoKey | null = null;
-    if (raw !== undefined)
+    const found = await this.#device(room, author, anchor, Hex.encode(log));
+    let signer: { key: CryptoKey; era: Era } | null = null;
+    if (found !== undefined)
       try {
-        key = await crypto.subtle.importKey("raw", raw.slice(), { name: "Ed25519" }, false, [
-          "verify",
-        ]);
+        const key = await crypto.subtle.importKey(
+          "raw",
+          found.key.slice(),
+          { name: "Ed25519" },
+          false,
+          ["verify"],
+        );
+        signer = { key, era: found.era };
       } catch {
         // A key that is no point on the curve verifies nothing.
-        key = null;
+        signer = null;
       }
-    this.#keys.set(name, key);
-    return key;
+    this.#keys.set(name, signer);
+    return signer;
   }
 
   /**
@@ -564,14 +577,15 @@ export class Room {
    * at the account place admits, at or before the anchor, and the device its account log's entry
    * at the device place seats. The logs are append-only, so a key a later `Add` replaced, a
    * `Remove` removed or a restore listed again still verifies the frames it signed (sync/keys.yaml,
-   * Slot). Reads one entry of each log and the room's roots, whatever the logs' lengths.
+   * Slot). Reads one entry of each log and the room's roots, whatever the logs' lengths, and the
+   * era there.
    */
   async #device(
     room: string,
     author: Author,
     anchor: number,
     log: string,
-  ): Promise<Uint8Array | undefined> {
+  ): Promise<{ key: Uint8Array; era: Era } | undefined> {
     if (author.account < 1 || author.device < 1 || author.account > anchor) return undefined;
     for await (const audience of this.ctx.db
       .query("keyrings")
@@ -597,15 +611,63 @@ export class Room {
         .unique();
       if (head?.user === undefined) return undefined;
       const seated = Room.#op(await this.#entry(head._id, author.device - 1));
-      return (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
-        ? seated.member.key
-        : seated?.op === "reset"
-          ? seated.keep
-          : seated?.op === "approved"
-            ? seated.member
-            : undefined;
+      const key =
+        (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
+          ? seated.member.key
+          : seated?.op === "reset"
+            ? seated.keep
+            : seated?.op === "approved"
+              ? seated.member
+              : undefined;
+      return key === undefined ? undefined : { key, era: await this.#era(audience, anchor) };
     }
     return undefined;
+  }
+
+  /**
+   * {@link Ranked}: the era the audience log `audience` states at `anchor`: the roots it succeeded,
+   * each one hop of `succeeds`, and the `Remove`s among its first `anchor` entries, a staged one
+   * counted once its generation's `Key` names its run ({@link Staged}). Reads the log's `Remove`s
+   * before the anchor and one root a succession, never the log's other entries.
+   */
+  async #era(audience: Doc<"keyrings">, anchor: number): Promise<Era> {
+    let successions = 0;
+    let succeeds = audience.succeeds;
+    while (succeeds !== undefined) {
+      successions += 1;
+      const root = succeeds;
+      const before = await this.ctx.db
+        .query("keyrings")
+        .withIndex("by_root", (q) => q.eq("root", root))
+        .unique();
+      succeeds = before?.succeeds;
+    }
+    let removals = 0;
+    const runs = new Map<string, number | undefined>();
+    for await (const entry of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_removed_and_at", (q) =>
+        q.eq("keyring", audience._id).eq("removed", true).lt("at", anchor),
+      )) {
+      const { staged } = entry;
+      if (staged !== undefined) {
+        if (!runs.has(staged))
+          runs.set(
+            staged,
+            (
+              await this.ctx.db
+                .query("entries")
+                .withIndex("by_keyring_and_key", (q) =>
+                  q.eq("keyring", audience._id).eq("key", staged),
+                )
+                .first()
+            )?.run,
+          );
+        if (runs.get(staged) !== entry.run) continue;
+      }
+      removals += 1;
+    }
+    return { successions, removals };
   }
 
   async #entry(keyring: Id<"keyrings">, at: number): Promise<Uint8Array | undefined> {

@@ -664,7 +664,8 @@ export default defineSchema({
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
     .index("by_keyring_and_key", ["keyring", "key"])
-    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run"]),
+    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run"])
+    .index("by_keyring_and_removed_and_at", ["keyring", "removed", "at"]),
   /**
    * A generation one device stages on an audience before its `Key` ({@link Staged}): the device
    * and the account it signs for, how many members' wraps it filed, and whether it is still
