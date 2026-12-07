@@ -298,6 +298,13 @@ pub(super) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
 }
 
+/// Whose queued record a field is owed the answer to: the current writer's, at its counter, or a
+/// retired writer's.
+enum Owing {
+    Current(u64),
+    Retired(Writer),
+}
+
 /// One field's tail a write filed, as its row's round reads it (docs/spec/fields/log.yaml,
 /// Unrendered): the bound it was read through, and whether it ended there.
 struct Tailed {
@@ -2424,32 +2431,38 @@ impl Txn<'_> {
         let Some(writer) = self.fields_replica()?.writer else {
             return Ok(None);
         };
+        let owed = match self.fields_owing(place, &writer)? {
+            Some(Owing::Current(counter)) => Some(counter),
+            Some(Owing::Retired(_)) => Some(0),
+            None => None,
+        };
+        Ok(match owed {
+            Some(_) if !self.doc_has(&place.0, &place.1)? => None,
+            owed => owed,
+        })
+    }
+
+    /// The first queued record the field is owed an answer to: the current writer's, else the
+    /// first retired writer's.
+    fn fields_owing(
+        &self,
+        place: &FieldPlace,
+        current: &Writer,
+    ) -> Result<Option<Owing>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let owed = self.driver.keys(&mut |keys| {
+        self.driver.keys(&mut |keys| {
             let mut owed = None;
             for (by, counter) in keys.field_own_firsts(at)? {
                 if keys.field_deferred_read(at, &by, counter)?.is_none() {
                     continue;
                 }
-                if by == writer {
-                    return Ok(Some(counter));
+                if by == *current {
+                    return Ok(Some(Owing::Current(counter)));
                 }
-                owed = Some(0);
+                owed = owed.or(Some(Owing::Retired(by)));
             }
             Ok(owed)
-        })?;
-        self.fields_standing(place, owed)
-    }
-
-    fn fields_standing(
-        &self,
-        place: &FieldPlace,
-        owed: Option<u64>,
-    ) -> Result<Option<u64>, StorageError> {
-        Ok(match owed {
-            Some(_) if !self.doc_has(&place.0, &place.1)? => None,
-            owed => owed,
         })
     }
 
@@ -2459,21 +2472,11 @@ impl Txn<'_> {
         let Some(current) = self.fields_replica()?.writer else {
             return Ok(None);
         };
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let owed = self.driver.keys(&mut |keys| {
-            let mut owed = None;
-            for (by, counter) in keys.field_own_firsts(at)? {
-                if keys.field_deferred_read(at, &by, counter)?.is_none() {
-                    continue;
-                }
-                if by == current {
-                    return Ok(Some(by));
-                }
-                owed = owed.or(Some(by));
-            }
-            Ok(owed)
-        })?;
+        let owed = match self.fields_owing(place, &current)? {
+            Some(Owing::Current(_)) => Some(current),
+            Some(Owing::Retired(by)) => Some(by),
+            None => None,
+        };
         let Some(owed) = owed else {
             return Ok(None);
         };
@@ -2836,6 +2839,25 @@ impl Txn<'_> {
         Ok((fed, committed))
     }
 
+    /// The tail stops at a queued record of a writer this device owns whose answer has not landed: the meta stands as the rows before it left it.
+    fn fields_wait(
+        &self,
+        place: &FieldPlace,
+        (before, moved): (&Frontier, bool),
+        meta: &mut Meta,
+        committed: &mut Vec<CommitResult>,
+    ) -> Result<(), StorageError> {
+        if meta.landed && moved {
+            meta.rendered.get_or_insert_with(|| before.clone());
+        }
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        self.driver
+            .keys(&mut |keys| keys.field_meta_write(at, meta))?;
+        self.fields_risen(place, before, meta, false, committed)?;
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
@@ -2907,14 +2929,8 @@ impl Txn<'_> {
                 if (Some(row.writer) == writer || writers.contains(&row.writer))
                     && deferred.is_none()
                 {
-                    let counter = row.counter;
-                    if meta.landed && moved {
-                        meta.rendered.get_or_insert_with(|| before.clone());
-                    }
-                    self.driver
-                        .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    self.fields_risen(place, &before, &meta, false, &mut committed)?;
-                    return Ok((Fed::Wait(counter), committed));
+                    self.fields_wait(place, (&before, moved), &mut meta, &mut committed)?;
+                    return Ok((Fed::Wait(row.counter), committed));
                 }
                 if !held.refused && !known_covers(&meta.known, row) {
                     stalled = true;
@@ -2974,14 +2990,8 @@ impl Txn<'_> {
             }
             if own {
                 if self.fields_ahead(at, row)? {
-                    let counter = row.counter;
-                    if meta.landed && moved {
-                        meta.rendered.get_or_insert_with(|| before.clone());
-                    }
-                    self.driver
-                        .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    self.fields_risen(place, &before, &meta, false, &mut committed)?;
-                    return Ok((Fed::Wait(counter), committed));
+                    self.fields_wait(place, (&before, moved), &mut meta, &mut committed)?;
+                    return Ok((Fed::Wait(row.counter), committed));
                 }
                 let logged = if held.refused {
                     Logged::Spent(row.writer, row.counter)
