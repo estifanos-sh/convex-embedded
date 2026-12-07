@@ -154,8 +154,7 @@ struct Stood {
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
 /// may (docs/spec/runtime/limits/), so a longer one is refused `limit`
 /// (docs/spec/sync/peers.yaml, Bounded).
-pub(super) const BOUND: usize =
-    value::Limits::BYTES_WRITTEN + value::Limits::FUNCTION_ARGUMENT_BYTES;
+pub const BOUND: usize = value::Limits::BYTES_WRITTEN + value::Limits::FUNCTION_ARGUMENT_BYTES;
 
 /// What precedes a frame that the far end is not known to hold, each other author's counter
 /// (docs/spec/sync/peers.yaml, Link).

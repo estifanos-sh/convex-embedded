@@ -1341,6 +1341,11 @@ impl Keys {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Room: the rows of the audiences this device holds a keyring of.
+    pub(crate) fn audience_rows(&self) -> BTreeSet<String> {
+        self.audiences.keys().map(|(_, row)| row.clone()).collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Room: each room of this device `device`, read from the logs it
     /// verified alone and never from a directory row. A room author is the place, from 1, of the
     /// audience-log entry that admitted the account and of the account-log entry that made the

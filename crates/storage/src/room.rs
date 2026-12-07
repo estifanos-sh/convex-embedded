@@ -1015,10 +1015,18 @@ impl Room {
 
     /// docs/spec/sync/keys.yaml, Slot: a restore is a new device, a new room author whose first
     /// frame names as `prev` the store's last room frame under the author before.
-    pub const fn restore(&mut self, author: Author) {
+    pub fn restore(&mut self, author: Author) {
         self.me = author;
         self.turn = 0;
         self.fenced = 0;
+        self.principals.clear();
+        for (key, held) in &self.frames {
+            if held.header.author.account == author.account {
+                self.principals
+                    .entry((held.header.writer, held.header.counter))
+                    .or_insert(*key);
+            }
+        }
     }
 
     /// What `cell` renders over its landed content (docs/spec/sync/peers.yaml, Ranked; the record

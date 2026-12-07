@@ -1055,24 +1055,32 @@ export class Keyrings {
 
   /**
    * {@link Appended}: the place of the newest `Remove` the audience `head` ordered of one of the
-   * caller's account roots that its log names in no later entry, one read of the newest entries
-   * of each of those roots.
+   * caller's account roots that its log names in no later entry and ordered a joining entry of
+   * before it: a `Remove` of an account never a member names a root that was never one's, which
+   * discloses the log to no one.
    */
   async #removal(principal: string, head: Head, named: Named): Promise<number | undefined> {
     let removal: number | undefined;
     for await (const account of this.ctx.db
       .query("keyrings")
-      .withIndex("by_user", (q) => q.eq("user", principal)))
+      .withIndex("by_user", (q) => q.eq("user", principal))) {
+      let removed: number | undefined;
       for await (const row of this.ctx.db
         .query("entries")
         .withIndex("by_keyring_and_member_and_at", (q) =>
           q.eq("keyring", head._id).eq("member", account.root),
         )
-        .order("desc"))
-        if (await named.logged(row)) {
-          if (row.removed === true) removal = Math.max(removal ?? row.at, row.at);
+        .order("desc")) {
+        if (!(await named.logged(row))) continue;
+        if (removed === undefined) {
+          if (row.removed !== true) break;
+          removed = row.at;
+        } else if (row.removed !== true) {
+          removal = Math.max(removal ?? removed, removed);
           break;
         }
+      }
+    }
     return removal;
   }
 

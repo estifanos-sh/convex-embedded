@@ -570,18 +570,18 @@ impl Peers {
             return Ok(());
         }
         self.seated = at;
-        match held {
-            Some((key, secret)) => {
-                self.rooms
-                    .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
-                let sealer = &outbox.sealer;
-                self.rooms.replace(
-                    &|table, row| crate::rooms::stored(store, table, row),
-                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
-                )
-            }
-            None => self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]),
-        }
+        let Some((key, secret)) = held else {
+            self.rooms.parkable(BTreeSet::new());
+            return self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]);
+        };
+        self.rooms.parkable(outbox.sealer.audience_rows());
+        self.rooms
+            .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
+        let sealer = &outbox.sealer;
+        self.rooms.replace(
+            &|table, row| crate::rooms::stored(store, table, row),
+            &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each wanted member as

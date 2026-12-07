@@ -137,8 +137,10 @@ pub(crate) struct Rooms {
     naming: BTreeMap<(u32, u32), Naming>,
     /// Streams the far end named a room this end holds no seat in yet, by link and stream: the
     /// room's id and the bytes past it, left unread until the logs seat the room here, which
-    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room).
+    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room). Only a room the keys name
+    /// parks a stream, one a link, and what it holds is at most a message's bound and its length.
     parked: BTreeMap<(u32, u32), (String, Vec<u8>)>,
+    named: BTreeSet<String>,
     effects: Vec<CoreEffect>,
     /// The leases each room's members presented, by room and account.
     leases: BTreeMap<Audience, BTreeMap<u32, Vec<Leased>>>,
@@ -467,6 +469,35 @@ impl Rooms {
         room.stream.linked(handle, key);
     }
 
+    /// What a parked stream holds at most: a message's bound (docs/spec/sync/peers.yaml, Bounded)
+    /// and its length's five bytes, past which the far end would be sending what a seated room
+    /// reads message by message.
+    const PARKED: usize = remote::link::BOUND + 5;
+
+    /// The rows of the audiences the keys name, whose streams may park.
+    pub(crate) fn parkable(&mut self, rows: BTreeSet<String>) {
+        self.parked.retain(|_, (name, _)| rows.contains(name));
+        self.named = rows;
+    }
+
+    fn park(&mut self, link: u32, stream: u32, name: String, rest: Vec<u8>) {
+        if !self.named.contains(&name) {
+            return;
+        }
+        let twice = self
+            .parked
+            .iter()
+            .any(|((at, _), (held, _))| *at == link && *held == name);
+        if twice || rest.len() > Self::PARKED {
+            self.effects.push(CoreEffect::Unlink {
+                link,
+                refusal: Some("limit".to_owned()),
+            });
+            return;
+        }
+        self.parked.insert((link, stream), (name, rest));
+    }
+
     /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
     /// room's messages. A stream naming a room this end does not hold is left unread; one whose
     /// name runs past the longest id refuses its link `limit`.
@@ -499,7 +530,7 @@ impl Rooms {
             let audience = self.held.keys().find(|(_, row)| *row == name).cloned();
             let (Some(audience), Some((key, _))) = (audience, self.links.get(&link).copied())
             else {
-                self.parked.insert((link, stream), (name, rest));
+                self.park(link, stream, name, rest);
                 return;
             };
             self.carry(link, stream, audience, &key);
@@ -510,6 +541,13 @@ impl Rooms {
         }
         if let Some((_, parked)) = self.parked.get_mut(&(link, stream)) {
             parked.extend_from_slice(bytes);
+            if parked.len() > Self::PARKED {
+                self.parked.remove(&(link, stream));
+                self.effects.push(CoreEffect::Unlink {
+                    link,
+                    refusal: Some("limit".to_owned()),
+                });
+            }
             return;
         }
         let Some(handle) = self.handles.get(&(link, stream)).copied() else {
@@ -1094,6 +1132,22 @@ impl Bench {
                 .render(table, row, field)
                 .is_some_and(|rendered| rendered.standing.is_some())
         })
+    }
+
+    /// The rows of the audiences the keys name.
+    pub fn parkable(&mut self, rows: &[&str]) {
+        self.rooms
+            .parkable(rows.iter().map(|row| (*row).to_owned()).collect());
+    }
+
+    /// The bytes the parked streams hold.
+    #[must_use]
+    pub fn parked(&self) -> usize {
+        self.rooms
+            .parked
+            .values()
+            .map(|(_, bytes)| bytes.len())
+            .sum()
     }
 
     /// The asks the driver subscribes to.

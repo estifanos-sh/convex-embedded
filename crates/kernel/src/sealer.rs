@@ -1303,6 +1303,12 @@ impl Sealer {
             .map_or_default(|keys| keys.seated(device))
     }
 
+    /// docs/spec/sync/peers.yaml, Room: the rows of the audiences this device's keys name, which a
+    /// far end's stream may name before the logs seat the room here.
+    pub(crate) fn audience_rows(&self) -> BTreeSet<String> {
+        self.keys.as_ref().map_or_default(Keys::audience_rows)
+    }
+
     /// docs/spec/sync/peers.yaml, Projected: whether the row `row` of `table`, as `value` holds
     /// it, is the audience row `audience` or one whose audience field names it.
     pub(crate) fn ours(

@@ -22,6 +22,13 @@
 //!   logs do not seat, and a second delete of an account already held are never held, so no
 //!   member makes an end withhold an account by its word alone and the held deletes stay at most
 //!   one an account.
+//! - `restored`: the frame account 1's device wrote for a record is held by a device of account 2
+//!   that the logs then seat as account 1's own, and a carried push finds it by the record's
+//!   principal, as it does for a frame held after the seat (docs/spec/sync/peers.yaml, Carried).
+//! - `parked`: a far end's stream naming a room the keys do not name is left unread and holds no
+//!   byte; one naming a room they name parks, one a link, holding at most a message's bound and
+//!   its length, past which, or on a second stream naming the room, its link is refused `limit`
+//!   (docs/spec/sync/peers.yaml, Room).
 //! - `dial`: account 1's device holds a room with account 2's, a device of another principal its
 //!   own directory never lists. Its room asks the deployment for its co-member's home relay
 //!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
@@ -883,6 +890,100 @@ fn principal() -> Result<String, String> {
     )
 }
 
+fn restored() -> Result<String, String> {
+    let stated = Principal {
+        writer: [0xab; 17],
+        counter: 7,
+    };
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    let mut writer = end(1, 2);
+    let frame = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All);
+    let honest = writer.encode(&Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(frame.writes),
+    });
+    world.inject(0, 1, &honest);
+    world.pump();
+    let device = Author {
+        account: 1,
+        device: 2,
+    };
+    let Some(end) = world.ends.get_mut(1) else {
+        return Err("no second end".to_owned());
+    };
+    let foreign = end.carried(stated).is_some();
+    end.seat(device, &members(2));
+    let own = end.carried(stated).is_some();
+    if foreign || !own {
+        return Err(format!(
+            "before the seat the record's frame was found as own: {foreign}; after it: {own}"
+        ));
+    }
+    Ok("an account's frame held by another account's device is no record of its own until the logs seat the device as the account's, then it is found by its principal".to_owned())
+}
+
+fn parked(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-parked");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = kernel::Rooms::open(
+        &store,
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(|error| error.to_string())?;
+    let said = |room: &str, rest: usize| {
+        let mut named = value::Writer::new();
+        named.str(room);
+        let mut bytes = named.finish();
+        bytes.resize(bytes.len() + rest, 9);
+        bytes
+    };
+    let turn = |device: &mut kernel::Rooms| {
+        device
+            .turn(&store, kernel::Reach::Open(None))
+            .map_err(|error| error.to_string())
+    };
+    let refused = |effects: &[CoreEffect]| {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(effect, CoreEffect::Unlink { refusal: Some(why), .. } if why == "limit")
+            })
+            .count()
+    };
+    device.linked(7, key(2), false);
+    device.streamed(7, Some(4), false);
+    device.received(7, 4, &said("ghost", 1 << 16));
+    device.received(7, 4, &said("ghost", 1 << 16));
+    let unnamed = device.parked();
+    device.parkable(&["ghost"]);
+    device.streamed(7, Some(5), false);
+    device.received(7, 5, &said("ghost", 1 << 10));
+    let named = device.parked();
+    device.streamed(7, Some(6), false);
+    device.received(7, 6, &said("ghost", 1));
+    let twice = refused(&turn(&mut device)?);
+    device.received(7, 5, &vec![9; remote::link::BOUND]);
+    let past = refused(&turn(&mut device)?);
+    let after = device.parked();
+    if unnamed != 0 || named == 0 || twice != 1 || past != 1 || after != 0 {
+        return Err(format!(
+            "a room the keys do not name parked {unnamed} byte(s); one they name {named}; a second stream on the link was refused {twice} time(s); a stream past a message's bound {past}, holding {after} byte(s)"
+        ));
+    }
+    Ok(format!(
+        "a stream naming a room the keys do not name held 0 bytes; one they name parked {named}; a second on its link and one past a message's bound were refused `limit`, holding 0"
+    ))
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
@@ -897,6 +998,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("deleted") => vec![("deleted", deleted())],
         Some("dial") => vec![("dial", dial(&dir))],
         Some("early") => vec![("early", early(&dir))],
+        Some("parked") => vec![("parked", parked(&dir))],
+        Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
@@ -907,11 +1010,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("deleted", deleted()),
             ("dial", dial(&dir)),
             ("early", early(&dir)),
+            ("parked", parked(&dir)),
+            ("restored", restored()),
             ("claimed", claimed(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | claimed [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }
