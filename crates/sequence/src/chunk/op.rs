@@ -115,6 +115,20 @@ impl Op {
         }
     }
 
+    /// [`Self::spans`], to rename in place.
+    pub fn spans_mut(&mut self) -> &mut [Span] {
+        match self {
+            Self::Insert { spans, .. }
+            | Self::Delete { spans }
+            | Self::Mark { spans, .. }
+            | Self::Put { spans, .. }
+            | Self::Nest { spans, .. } => spans.as_mut_slice(),
+            Self::Move { span, .. } | Self::Hang { span, .. } => std::slice::from_mut(span),
+            Self::Drop { .. } | Self::Set { .. } | Self::Keyed { .. } => &mut [],
+            Self::Ahead(op) => op.spans_mut(),
+        }
+    }
+
     fn write(&self, out: &mut Bytes, names: &mut Names) -> Result<(), crate::Error> {
         let parent = |out: &mut Bytes, parent: Option<&ItemId>, names: &Names| {
             out.bool(parent.is_some());

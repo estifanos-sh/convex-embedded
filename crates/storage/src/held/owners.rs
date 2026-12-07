@@ -206,6 +206,23 @@ impl Owners {
         self.retired.len() != before
     }
 
+    /// The retired writers none of whose records the field holds leave it: a retired writer's
+    /// counters lie past the one retired before it, through its own `through`, and `holds` tells
+    /// whether the field holds a record in an inclusive range of them. One a dictionary named
+    /// stays spent ([`Self::spend`]); whether any left.
+    pub fn retire_unheld(&mut self, holds: &dyn Fn(i64, i64) -> bool) -> bool {
+        let mut floors = Vec::with_capacity(self.retired.len());
+        let mut floor = i64::MIN;
+        for retired in &self.retired {
+            floors.push(floor);
+            floor = retired.through;
+        }
+        self.spend(&|at, retired| {
+            let from = floors.get(at).copied().unwrap_or(i64::MIN);
+            retired.index.is_none() || holds(from.saturating_add(1), retired.through)
+        })
+    }
+
     /// Whether a writer `writer` succeeded holds its items in the view under no index the
     /// dictionary gave: a record of `writer` can name them, so it cannot go until a status or a
     /// chunk answer names that writer, while the oldest unnamed one's go

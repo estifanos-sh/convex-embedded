@@ -317,21 +317,10 @@ impl Containers {
     /// spent, so a member's frame naming its items by this member's place and its tie reads them
     /// under that index ([`Containers::member_index`]).
     pub(super) fn retire_spent(&mut self) {
-        let mut floors = Vec::with_capacity(self.owners.retired.len());
-        let mut floor = i64::MIN;
-        for retired in &self.owners.retired {
-            floors.push(floor);
-            floor = retired.through;
-        }
         let records = &self.records;
-        let left = self.owners.spend(&|at, retired| {
-            let from = floors.get(at).copied().unwrap_or(i64::MIN);
-            retired.index.is_none()
-                || records
-                    .range(from.saturating_add(1)..=retired.through)
-                    .next()
-                    .is_some()
-        });
+        let left = self
+            .owners
+            .retire_unheld(&|from, through| records.range(from..=through).next().is_some());
         self.unsaved_owners |= left;
     }
 

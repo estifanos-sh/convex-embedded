@@ -851,20 +851,7 @@ impl Lane {
 /// Unlanded) finds them where they stand. Item ids keep the name ([`spelled`]).
 fn owned(op: &Op, own: u32) -> Result<Op, StorageError> {
     let mut op = op.clone();
-    let inner = match &mut op {
-        Op::Ahead(inner) => &mut **inner,
-        op => op,
-    };
-    let spans = match inner {
-        Op::Insert { spans, .. }
-        | Op::Delete { spans }
-        | Op::Mark { spans, .. }
-        | Op::Put { spans, .. }
-        | Op::Nest { spans, .. } => spans.as_mut_slice(),
-        Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
-        Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } | Op::Ahead(_) => &mut [],
-    };
-    for span in spans {
+    for span in op.spans_mut() {
         span.run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
     }
     Ok(op)

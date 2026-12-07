@@ -483,21 +483,14 @@ impl Chars {
     /// them, or a status showed none will ([`super::Field::unlisted`]) (Containers'
     /// `retire_spent`).
     pub(super) fn retire_spent(&mut self) {
-        let mut floors = Vec::with_capacity(self.owners.retired.len());
-        let mut floor = i64::MIN;
-        for retired in &self.owners.retired {
-            floors.push(floor);
-            floor = retired.through;
-        }
         let records = &self.records;
-        if self.owners.spend(&|at, retired| {
-            let from = floors.get(at).copied().unwrap_or(i64::MIN);
-            retired.index.is_none()
-                || records
-                    .range(from.saturating_add(1)..)
-                    .next()
-                    .is_some_and(|(counter, _)| *counter <= retired.through)
-        }) {
+        let left = self.owners.retire_unheld(&|from, through| {
+            records
+                .range(from..)
+                .next()
+                .is_some_and(|(counter, _)| *counter <= through)
+        });
+        if left {
             self.unsaved.owned();
         }
     }
@@ -1028,20 +1021,7 @@ impl Chars {
                 .iter_mut()
                 .flat_map(|pushed| pushed.row.iter_mut())
             {
-                let op = match op {
-                    Op::Ahead(inner) => &mut **inner,
-                    op => op,
-                };
-                let spans = match op {
-                    Op::Insert { spans, .. }
-                    | Op::Delete { spans }
-                    | Op::Mark { spans, .. }
-                    | Op::Put { spans, .. }
-                    | Op::Nest { spans, .. } => spans.as_mut_slice(),
-                    Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
-                    Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } | Op::Ahead(_) => &mut [],
-                };
-                for span in spans {
+                for span in op.spans_mut() {
                     if span.run.iter().any(named) {
                         span.run = rename(&span.run);
                     }
