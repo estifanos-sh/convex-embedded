@@ -438,7 +438,9 @@ impl Core {
             &|table, id| crate::rooms::stored(store, table, id),
             &|audience, table, id, value| sealer.ours(store, audience, table, id, value),
         );
-        if let Err(error) = placed {
+        if let Err(error) =
+            placed.and_then(|()| self.peers.rooms.landed(&self.store, &row.table, &row.id))
+        {
             self.failure.get_or_insert_with(|| error.into());
         }
     }

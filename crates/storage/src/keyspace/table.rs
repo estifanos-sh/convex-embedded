@@ -114,6 +114,7 @@ pub(crate) enum Table {
     SessionLanded = 125,
     SessionRows = 126,
     Rooms = 127,
+    RoomCells = 128,
 }
 
 impl Table {
@@ -127,7 +128,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 67] = [
+    pub(crate) const GENERATION: [Self; 68] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -195,6 +196,7 @@ impl Table {
         Self::SessionRows,
         Self::Keyrings,
         Self::Rooms,
+        Self::RoomCells,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -205,7 +207,7 @@ impl Table {
     /// cells stand on the rows the copy carries; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 50] = [
+    pub(crate) const CARRIED: [Self; 51] = [
         Self::FieldMeta,
         Self::FieldBases,
         Self::FieldHeld,
@@ -254,6 +256,7 @@ impl Table {
         Self::SessionRows,
         Self::Keyrings,
         Self::Rooms,
+        Self::RoomCells,
         Self::Counts,
         Self::Meta,
     ];

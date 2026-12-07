@@ -108,6 +108,7 @@ fn named(row: &str, field: &str) -> Named {
         effect: Effect::Reset,
         epoch: None,
         motion: Motion::Stay,
+        value: None,
     }
 }
 

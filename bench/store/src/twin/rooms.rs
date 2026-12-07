@@ -49,6 +49,7 @@ mod ends;
 mod hostile;
 mod moves;
 mod probes;
+mod queried;
 mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1870,6 +1871,9 @@ pub(super) fn command(args: &[String]) -> bool {
     if text(0) == Some("session") {
         return session::run();
     }
+    if text(0) == Some("queried") {
+        return queried::run();
+    }
     if text(0) == Some("moves") {
         return moves::run(true);
     }
@@ -1891,5 +1895,6 @@ pub(super) fn seeded(from: u32, count: u32) -> bool {
     let hostile = hostile::run();
     let session = session::run();
     let moves = moves::run(false);
-    rooms(from, count, &[Design::Product], false) && hostile && session && moves
+    let queried = queried::run();
+    rooms(from, count, &[Design::Product], false) && hostile && session && moves && queried
 }

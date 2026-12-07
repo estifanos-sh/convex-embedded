@@ -29,6 +29,21 @@ pub struct Rendered {
     pub sum: i64,
 }
 
+/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row the store holds,
+/// as the device's reads see it. A field's cell shows another account's standing reset (`Value`,
+/// none for an unset), its own account's (`Kept`: the store's row already holds it), or none
+/// (`Base`: the field the overlay wrote goes back to what it held before); the row's own cell (the
+/// field `""`) shows another account's delete (`Deleted`), a departure standing in the row's epoch
+/// (`Withheld`: fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Base,
+    Kept,
+    Value(Option<value::Value>),
+    Deleted,
+    Withheld,
+}
+
 /// One write of a frame: the fold unit it is in (a row's plain fields, or one collaborative
 /// field), its cell, and its effect there; its op index is its place in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +250,8 @@ pub struct Room {
     sources: BTreeSet<[u8; 32]>,
     /// One past the last own turn a fence holds.
     fenced: u32,
+    /// The cells whose render may have moved since [`Room::changed`] last took them.
+    moved: BTreeSet<u32>,
 }
 
 impl Room {
@@ -259,7 +276,15 @@ impl Room {
             tops: BTreeMap::new(),
             sources: BTreeSet::new(),
             fenced: 0,
+            moved: BTreeSet::new(),
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the cells a placement, a landing, a verdict, a removal,
+    /// a cut or a floor's move touched since this was last asked, each once, so a render of the
+    /// device's rows costs what moved and never the room.
+    pub fn changed(&mut self) -> BTreeSet<u32> {
+        std::mem::take(&mut self.moved)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the records whose writes stand placed and undecided
@@ -577,6 +602,7 @@ impl Room {
     }
 
     fn put(&mut self, write: Write, rank: Rank) {
+        self.moved.insert(write.cell);
         self.touched
             .entry(write.unit)
             .or_default()
@@ -605,6 +631,7 @@ impl Room {
 
     /// Takes one placed write out of `cell`; whether it was placed.
     fn out(&mut self, cell: u32, key: (Author, u32, u32)) -> bool {
+        self.moved.insert(cell);
         let Some(held) = self.cells.get_mut(&cell) else {
             return false;
         };
@@ -664,6 +691,7 @@ impl Room {
                 continue;
             }
             moved += 1;
+            self.moved.insert(write.cell);
             if now == 0 {
                 cell.live.insert(rank);
             } else {
@@ -676,6 +704,7 @@ impl Room {
     /// `cell`'s landed floor moves to `floor`: each placed reset it crosses goes below it or comes
     /// back above it.
     fn floor(&mut self, cell: u32, floor: Option<Rank>) {
+        self.moved.insert(cell);
         let held = self.cells.entry(cell).or_default();
         let old = held.floor;
         if old == floor {

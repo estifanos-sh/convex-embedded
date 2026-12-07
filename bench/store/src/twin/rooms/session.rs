@@ -730,6 +730,7 @@ fn claimed() -> Result<String, String> {
         effect: Effect::Reset,
         epoch: None,
         motion: Motion::Stay,
+        value: None,
     };
     let signer = seal::Seed::take(vec![2; 32]).ok_or("no seed")?;
     let principal = Principal {

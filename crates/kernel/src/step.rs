@@ -42,8 +42,8 @@ impl Core {
     /// The turn's work before the client's: what the inputs placed, admitted, held and served.
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
-        let placed = self.peers.placed(&mut self.outbox);
-        self.watches.placed(&placed, &mut self.outbox);
+        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
+        self.placed(online);
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -57,6 +57,17 @@ impl Core {
             self.failure.get_or_insert_with(|| error.into());
         }
         self.linked_keys();
+    }
+
+    /// The rows the session placed and the rooms rendered, which the watches reading them run
+    /// again over.
+    fn placed(&mut self, online: bool) {
+        match self.peers.placed(&self.store, online, &mut self.outbox) {
+            Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
     }
 
     /// The turn with no client: the peers' lane, and the operations it holds settled.
@@ -124,8 +135,15 @@ impl Core {
         {
             self.failure.get_or_insert_with(|| error.into());
         }
-        let placed = self.peers.placed(&mut self.outbox);
-        self.watches.placed(&placed, &mut self.outbox);
+        match self
+            .peers
+            .placed(&self.store, client.connected(), &mut self.outbox)
+        {
+            Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
         // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
         // landed; what that lets this device sign leaves in the turn this one owes.
         let answers = client.keyring_answers();

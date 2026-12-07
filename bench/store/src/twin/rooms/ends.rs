@@ -627,6 +627,7 @@ impl Product {
                 effect: Effect::Reset,
                 epoch: None,
                 motion: Motion::Stay,
+                value: None,
             })
             .collect();
         room.number(&named);

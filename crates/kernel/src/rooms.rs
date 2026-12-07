@@ -24,7 +24,7 @@ use binding::{CoreEffect, PeersPlace, PeersRemoval, PeersRoute};
 use remote::Home;
 use remote::link::lease::Leased;
 use remote::link::room::{
-    Author, Era, Lease, Member, Named, Out, Principal, Stream, Unit, frames, units,
+    Author, Era, Lease, Member, Motion, Named, Out, Principal, Stream, Unit, frames, units,
 };
 use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
@@ -59,6 +59,13 @@ pub(crate) fn stored(
     }
 }
 
+/// The id the store files the row `row` of `table` under, by whichever id names it.
+fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
+    RowId::decode(row)
+        .and_then(|id| store.id().resolve(table, id).ok())
+        .map(|filing| filing.id().to_owned())
+}
+
 /// Whether a row, given its value where the record holds it, is the audience's.
 pub(crate) type Ours<'a> = &'a dyn Fn(&Audience, &str, &str, Option<&Value>) -> bool;
 
@@ -70,13 +77,21 @@ struct Covered<'a> {
 
 impl Lease for Covered<'_> {
     /// A body crosses where each of its writes is an edit to a plain field one of the member's
-    /// leases returned its row whole with, unread, and read nowhere else.
+    /// leases returned its row whole with, unread, and read nowhere else, or a row leaving the
+    /// room or an arrival withdrawn, its id alone, of a row one of those leases disclosed: the
+    /// member's answer then holds a row its query no longer returns, which its ends withhold
+    /// (docs/spec/sync/peers.yaml, Departed; docs/spec/fields/disclosure.yaml, Withheld).
     fn covers(&self, account: u32, writes: &[Named]) -> bool {
         let Some(leases) = self.leases.and_then(|leases| leases.get(&account)) else {
             return false;
         };
         !writes.is_empty()
             && writes.iter().all(|write| {
+                if matches!(write.motion, Motion::Depart | Motion::Withdraw(_)) {
+                    return leases
+                        .iter()
+                        .any(|lease| lease.discloses(&write.table, &write.row));
+                }
                 !write.own
                     && !write.field.is_empty()
                     && leases
@@ -145,6 +160,11 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Ranked: the units answers carried for rows no held room took
     /// yet, by row and unit name, each the latest answer's.
     unlanded: BTreeMap<(String, String), BTreeMap<String, Unit>>,
+    /// docs/spec/sync/peers.yaml, Released: whether the lane was up at the last render, and the
+    /// rows, by table and the id the store files them under, whose answer landed since: they show
+    /// no foreign cell until the device is offline again.
+    online: bool,
+    switched: BTreeSet<(String, String)>,
 }
 
 impl Rooms {
@@ -608,6 +628,67 @@ impl Rooms {
             self.unlanded.remove(&key);
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `(table, row)`
+    /// landed, so it shows the answer, and no foreign cell, until the device is offline again.
+    pub(crate) fn landed(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        if !self.held.values().any(|room| room.stream.holds(table, row)) {
+            return Ok(());
+        }
+        let Some(id) = filed(store, table, row) else {
+            return Ok(());
+        };
+        store.rooms().landed(table, &id)?;
+        self.switched.insert((table.to_owned(), id));
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Ranked, Departed: each room's renders that moved,
+    /// written into the rows the device's reads see; answers the rows that moved, which the
+    /// watches reading them run again over. Online is whether the lane is up: going offline, every
+    /// row an answer switched shows its room's frames again.
+    pub(crate) fn show(
+        &mut self,
+        store: &EmbeddedStore,
+        online: bool,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let again = if self.online && !online {
+            std::mem::take(&mut self.switched)
+        } else {
+            BTreeSet::new()
+        };
+        self.online = online;
+        let mut moved = Vec::new();
+        for room in self.held.values_mut() {
+            let rows: BTreeSet<(String, String)> = again
+                .iter()
+                .filter(|(table, id)| room.stream.holds(table, id))
+                .cloned()
+                .collect();
+            for (table, row, cells) in room.stream.shown(&rows) {
+                let Some(id) = filed(store, &table, &row) else {
+                    continue;
+                };
+                let cells = if self.switched.contains(&(table.clone(), id.clone())) {
+                    cells
+                        .into_iter()
+                        .map(|(field, _)| (field, storage::room::Shown::Base))
+                        .collect()
+                } else {
+                    cells
+                };
+                if store.rooms().show(&table, &id, &cells)?.is_some() {
+                    moved.push((table, id));
+                }
+            }
+        }
+        Ok(moved)
     }
 
     /// Rooms seated anew: every row's kept units are offered again.

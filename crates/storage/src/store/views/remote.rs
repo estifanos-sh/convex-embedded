@@ -796,9 +796,13 @@ impl RemoteDoc<'_> {
     }
 
     /// docs/spec/queries/watches.yaml, Named: whether the row a mapping names is withheld, no page
-    /// returns it and no write of this device stands on it.
+    /// returns it and no write of this device stands on it; or a room's departure withholds it
+    /// (docs/spec/fields/disclosure.yaml, Withheld).
     pub fn unstored(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
+            if txn.room_withheld(table, local_document_id)? {
+                return Ok(true);
+            }
             let Some(IdMapping {
                 mapping: IdMappingContent::Mapped { convex_id },
                 ..

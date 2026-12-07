@@ -42,6 +42,26 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
+    /// docs/spec/sync/peers.yaml, Released: what a room shows at the cells of the row `id` of
+    /// `table`, by the id the store files it under, written into the row the device's reads see;
+    /// the commit, where the row moved.
+    pub fn show(
+        &self,
+        table: &str,
+        id: &str,
+        cells: &[(String, crate::room::Shown)],
+    ) -> Result<Option<crate::CommitResult>, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.room_show(table, id, cells)))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed, so the
+    /// overlay holds nothing of it.
+    pub fn landed(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.room_landed(table, id)))
+    }
+
     /// The device left `room`: its frames go.
     pub fn clear(&self, room: &str) -> Result<(), StorageError> {
         self.store.read(|txn| {

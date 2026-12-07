@@ -246,10 +246,20 @@ impl Peers {
     }
 
     /// The rows the session's placement wrote since this was last asked.
-    pub(crate) fn placed(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
-        self.session
+    /// The rows the session placed and the rooms' renders moved since this was last asked, the
+    /// rooms rendering offline where the lane is down (docs/spec/sync/peers.yaml, Released).
+    pub(crate) fn placed(
+        &mut self,
+        store: &EmbeddedStore,
+        online: bool,
+        outbox: &mut Outbox,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let mut placed = self
+            .session
             .as_mut()
-            .map_or_default(|session| session.placed(outbox))
+            .map_or_default(|session| session.placed(outbox));
+        placed.extend(self.rooms.show(store, online)?);
+        Ok(placed)
     }
 
     /// docs/spec/sync/pages.yaml, Echo: the rows a link's verdict named since this was last asked.

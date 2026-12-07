@@ -100,4 +100,17 @@ impl Leased {
             returned == table && id == row && !fields.iter().any(|read| read == field)
         })
     }
+
+    /// docs/spec/sync/peers.yaml, Departed: whether this answer disclosed the row `(table, row)`,
+    /// returned or read by version, so its leaving the room is what the member's ends withhold.
+    #[must_use]
+    pub fn discloses(&self, table: &str, row: &str) -> bool {
+        self.reads
+            .iter()
+            .any(|(read, id, _)| read == table && id == row)
+            || self
+                .returned
+                .iter()
+                .any(|(returned, id, _)| returned == table && id == row)
+    }
 }

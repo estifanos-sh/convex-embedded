@@ -1215,6 +1215,34 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
         Table::Rooms => keys.rooms_keep(ROW, 0, &[vec![1, 2, 3]]),
+        Table::RoomCells => {
+            let mut fields = value::Object::new();
+            fields.insert("body", value::Value::String("a".to_owned()));
+            keys.room_cell_write(
+                IDENTITY,
+                TABLE,
+                ROW,
+                "body",
+                &crate::keyspace::rooms::Overlaid {
+                    shown: Some(value::Value::String("b".to_owned())),
+                    base: None,
+                    created: 0.0,
+                    withheld: false,
+                },
+            )?;
+            keys.room_cell_write(
+                IDENTITY,
+                TABLE,
+                ROW,
+                "",
+                &crate::keyspace::rooms::Overlaid {
+                    shown: None,
+                    base: Some(value::Value::Object(fields)),
+                    created: 1.5,
+                    withheld: true,
+                },
+            )?;
+        }
         Table::SessionRows => {
             keys.session_row_wait_write(IDENTITY, 3, (TABLE, ROW), crate::Turn::new(1, 41))?;
         }
