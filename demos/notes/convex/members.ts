@@ -20,9 +20,10 @@ export const list = replicated.query({
 });
 
 /**
- * Invites `name` into `space` as `role`, which only an owner may. In a private space the invite
- * is also the keyring's `Add` of the user: the inviter's device adds them only under a pin that
- * fits the space, its own act or a member's add (docs/spec/sync/keys.yaml, Trusted).
+ * Invites `name` into `space` as `role`, which only an owner may. The invite is also the keyring's
+ * `Add` of the user: the inviter's device adds them only under a pin that fits the space, its own
+ * act or a member's add, and lists them in `keys.state.unverified` until one does
+ * (docs/spec/sync/keys.yaml, Trusted); an invite link (`invites.ts`) is that pin.
  */
 export const create = replicated.mutation({
   args: { space: v.id("spaces"), name: v.string(), role: roleValidator },
@@ -37,9 +38,7 @@ export const create = replicated.mutation({
       .withIndex("by_space_and_user", (q) => q.eq("space", space).eq("user", user))
       .unique();
     if (existing !== null) throw new ConvexError({ code: "ALREADY_MEMBER", id: existing._id });
-    const row = await ctx.db.get(space);
-    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
-    if (row.kind === "private") await ctx.db.insert("readers", { space, user });
+    await ctx.db.insert("readers", { space, user });
     return await ctx.db.insert("members", { space, user, name: shown, role });
   },
 });
@@ -59,8 +58,9 @@ export const update = replicated.mutation({
 });
 
 /**
- * Removes a member, which an owner may do to anyone and a member to themselves; in a private space
- * also the keyring's `Remove`, after which the space's next seal is under a fresh generation.
+ * Removes a member, which an owner may do to anyone and a member to themselves; also the keyring's
+ * `Remove`, after which the space's next seal is under a fresh generation and its room crosses
+ * them no frame written after (docs/spec/sync/peers.yaml, Room).
  */
 export const remove = replicated.mutation({
   args: { id: v.id("members") },

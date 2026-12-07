@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import {
+  inviteRoleValidator,
   richValidator,
   roleValidator,
   sealedBlock,
@@ -35,6 +36,17 @@ export const memberRow = v.object({
   user: v.string(),
   name: v.string(),
   role: roleValidator,
+});
+
+export const inviteRow = v.object({
+  _id: v.id("invites"),
+  _creationTime: v.number(),
+  space: v.id("spaces"),
+  code: v.string(),
+  role: inviteRoleValidator,
+  name: v.string(),
+  token: v.optional(v.string()),
+  joined: v.optional(v.string()),
 });
 
 export const pageRow = v.object({

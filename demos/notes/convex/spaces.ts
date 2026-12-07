@@ -2,7 +2,7 @@ import { paginationOptsValidator, paginationResultValidator } from "convex/serve
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/spaces";
-import { caller, member } from "./lib/access";
+import { caller, member, membership } from "./lib/access";
 import { memberRow, pageRow, spaceRow } from "./lib/rows";
 import { read as readTime } from "./time";
 
@@ -49,10 +49,9 @@ export const get = replicated.query({
 });
 
 /**
- * A new space, the caller its owner, with its home page, whose title is the space's name. A
- * private space also makes the caller the first of its `readers`, rooting its keyring; its name is
- * sealed by the next call (`pages.sealTitle`), since a call seals only to an audience that stands
- * when it is made.
+ * A new space, the caller its owner and the first of its `readers`, rooting its keyring, with its
+ * home page, whose title is the space's name. A private space's name is sealed by the next call
+ * (`pages.sealTitle`), since a call seals only to an audience that stands when it is made.
  */
 export const create = replicated.mutation({
   args: {
@@ -66,7 +65,7 @@ export const create = replicated.mutation({
       throw new ConvexError({ code: "SEALED", field: "title" });
     const space = await ctx.db.insert("spaces", { kind, pages: [] });
     await ctx.db.insert("members", { space, user, name, role: "owner" });
-    if (kind === "private") await ctx.db.insert("readers", { space, user });
+    await ctx.db.insert("readers", { space, user });
     const home = await ctx.db.insert("pages", {
       space,
       title,
@@ -76,5 +75,31 @@ export const create = replicated.mutation({
     await ctx.db.insert("orders", { space, page: home, blocks: [] });
     await ctx.db.patch(space, { home });
     return { space, home };
+  },
+});
+
+/**
+ * The application's join (docs/spec/sync/keys.yaml, Invited): the caller becomes a member of the
+ * space the invite `code` names, in the invite's role, unless another person joined by it already.
+ * Called once `keys.unlock` of the link's text has filed the join, so the `readers` row it inserts
+ * admits that join and the caller's device completes it; a caller already a member is answered
+ * the space, writing nothing.
+ */
+export const join = replicated.mutation({
+  args: { code: v.string() },
+  returns: v.id("spaces"),
+  handler: async (ctx, { code }) => {
+    const { user, name } = await caller(ctx);
+    const invite = await ctx.db
+      .query("invites")
+      .withIndex("by_code", (q) => q.eq("code", code))
+      .unique();
+    if (invite === null || (invite.joined !== undefined && invite.joined !== user))
+      throw new ConvexError({ code: "NOT_FOUND", id: code });
+    if ((await membership(ctx, invite.space)) !== null) return invite.space;
+    await ctx.db.insert("members", { space: invite.space, user, name, role: invite.role });
+    await ctx.db.insert("readers", { space: invite.space, user });
+    await ctx.db.patch(invite._id, { joined: user });
+    return invite.space;
   },
 });

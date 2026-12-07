@@ -12,6 +12,7 @@ import type * as _embedded_blocks from "../_embedded/blocks.js";
 import type * as _embedded_comments from "../_embedded/comments.js";
 import type * as _embedded_contract from "../_embedded/contract.js";
 import type * as _embedded_files from "../_embedded/files.js";
+import type * as _embedded_invites from "../_embedded/invites.js";
 import type * as _embedded_keyrings from "../_embedded/keyrings.js";
 import type * as _embedded_keys from "../_embedded/keys.js";
 import type * as _embedded_local from "../_embedded/local.js";
@@ -24,6 +25,7 @@ import type * as _embedded_transport__settle from "../_embedded/transport/_settl
 import type * as _embedded_transport_blocks from "../_embedded/transport/blocks.js";
 import type * as _embedded_transport_comments from "../_embedded/transport/comments.js";
 import type * as _embedded_transport_files from "../_embedded/transport/files.js";
+import type * as _embedded_transport_invites from "../_embedded/transport/invites.js";
 import type * as _embedded_transport_members from "../_embedded/transport/members.js";
 import type * as _embedded_transport_pages from "../_embedded/transport/pages.js";
 import type * as _embedded_transport_rev from "../_embedded/transport/rev.js";
@@ -34,6 +36,7 @@ import type * as comments from "../comments.js";
 import type * as embedded from "../embedded.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
+import type * as invites from "../invites.js";
 import type * as lib_access from "../lib/access.js";
 import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_blocks from "../lib/blocks.js";
@@ -61,6 +64,7 @@ const fullApi: ApiFromModules<{
   "_embedded/comments": typeof _embedded_comments;
   "_embedded/contract": typeof _embedded_contract;
   "_embedded/files": typeof _embedded_files;
+  "_embedded/invites": typeof _embedded_invites;
   "_embedded/keyrings": typeof _embedded_keyrings;
   "_embedded/keys": typeof _embedded_keys;
   "_embedded/local": typeof _embedded_local;
@@ -73,6 +77,7 @@ const fullApi: ApiFromModules<{
   "_embedded/transport/blocks": typeof _embedded_transport_blocks;
   "_embedded/transport/comments": typeof _embedded_transport_comments;
   "_embedded/transport/files": typeof _embedded_transport_files;
+  "_embedded/transport/invites": typeof _embedded_transport_invites;
   "_embedded/transport/members": typeof _embedded_transport_members;
   "_embedded/transport/pages": typeof _embedded_transport_pages;
   "_embedded/transport/rev": typeof _embedded_transport_rev;
@@ -83,6 +88,7 @@ const fullApi: ApiFromModules<{
   embedded: typeof embedded;
   files: typeof files;
   http: typeof http;
+  invites: typeof invites;
   "lib/access": typeof lib_access;
   "lib/attachments": typeof lib_attachments;
   "lib/blocks": typeof lib_blocks;

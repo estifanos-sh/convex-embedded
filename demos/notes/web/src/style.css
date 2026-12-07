@@ -557,10 +557,54 @@
     margin-top: var(--space-sm);
   }
 
-  .invite {
-    display: flex !important;
-    gap: var(--space-sm);
+  .linkActions {
     margin-top: var(--space-md);
+  }
+
+  .linkActions .button {
+    gap: var(--space-sm);
+  }
+
+  /* An invite link opened: who is in the space, its name, and one button. */
+
+  .join {
+    padding-top: 96px;
+  }
+
+  .join .faces {
+    display: flex;
+    min-height: 44px;
+  }
+
+  .join .faces .person + .person {
+    margin-left: -8px;
+    box-shadow: 0 0 0 2px var(--background-primary);
+  }
+
+  .join .largeTitle {
+    margin-top: var(--space-lg);
+  }
+
+  .joinActions {
+    display: grid;
+    justify-items: center;
+    gap: var(--space-sm);
+    max-width: 400px;
+    margin-top: 36px;
+  }
+
+  .join > .footnote {
+    max-width: 52ch;
+    margin-top: var(--space-xxl);
+  }
+
+  .together {
+    margin: var(--space-md) 0;
+    border-radius: var(--corner-group);
+    background: var(--background-hover);
+    padding: 10px 14px;
+    font-size: var(--scale-subhead-size);
+    line-height: var(--scale-subhead-line);
   }
 
   .roleButton {

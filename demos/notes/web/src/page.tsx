@@ -33,6 +33,7 @@ import { held, router, session, titles } from "./lib/client";
 import { FirstSpace } from "./new-space";
 import { SpaceName } from "./space-name";
 import { Status } from "./status";
+import { Together } from "./together";
 import { useShell } from "./shell";
 import { ago, Banner, Empty, Loading, pending, Region, SealedRow, when, type Failure } from "./ui";
 
@@ -181,6 +182,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
               />
             )}
             <Properties page={page} meta={meta} sealed={sealed} now={now} />
+            <Together />
             <Saving status={status} />
             {space === undefined ? (
               <Loading />

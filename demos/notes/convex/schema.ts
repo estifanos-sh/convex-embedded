@@ -8,6 +8,9 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 
 export const roleValidator = v.union(v.literal("owner"), v.literal("editor"), v.literal("viewer"));
 
+/** The roles an invite link joins as: an owner is made by another owner, never by a link. */
+export const inviteRoleValidator = v.union(v.literal("editor"), v.literal("viewer"));
+
 /** A block's rich text as a plain value: what a private space seals where a shared one merges. */
 export const richValidator = v.object({
   text: v.string(),
@@ -45,14 +48,31 @@ const schema = defineEmbeddedSchema({
   })
     .index("by_user", ["user"])
     .index("by_space_and_user", ["space", "user"]),
-  // A private space's keyring members: each row is the keyring's `Add` of its user, written beside
-  // the user's `members` row; a shared space has none, so inviting into one needs no keys.
+  // A space's keyring members, one beside each `members` row a member's device wrote: each row is
+  // the keyring's `Add` of its user, which makes the space a room its members' devices edit in
+  // together, offline over P2P (docs/spec/sync/peers.yaml, Room). Apart from `members`, which the
+  // deployment's own seed writes, since the deployment never decides a keyring's membership
+  // (docs/spec/sync/keys.yaml, Added).
   readers: replicatedTable({
     space: v.id("spaces"),
     user: e.readers("space"),
   }).index("by_space_and_user", ["space", "user"]),
-  pages: replicatedTable({
+  // A space's invite links, each found by the `code` its link's path names. `token` links the row
+  // to the keyring's `Invite` once the deployment orders it; `space` names no audience, so a
+  // joiner reads the row before it is a member (docs/spec/sync/keys.yaml, Invited). `name` is the
+  // inviter's, as the link's page says it. One person joins by a link: `joined` is their principal.
+  invites: replicatedTable({
     space: v.id("spaces"),
+    code: v.string(),
+    role: inviteRoleValidator,
+    name: v.string(),
+    token: v.optional(v.string()),
+    joined: v.optional(v.string()),
+  })
+    .index("by_code", ["code"])
+    .index("by_space_and_joined", ["space", "joined"]),
+  pages: replicatedTable({
+    space: e.audience(v.id("spaces")),
     // A shared space's title; `""` in a private one, whose title is `sealed`.
     title: e.text(),
     sealed: v.optional(sealedTitle),
@@ -65,13 +85,13 @@ const schema = defineEmbeddedSchema({
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
   // row, which a title's keystrokes write.
   meta: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     tags: e.set(v.string()),
     locked: v.optional(v.boolean()),
   }).index("by_page", ["page"]),
   blocks: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     // The block whose `orders` row lists this one; absent at the top level. A replay reads it as
     // the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
@@ -103,7 +123,7 @@ const schema = defineEmbeddedSchema({
   // other (docs/spec/fields/log.yaml, Deferred). A block's row is made with its first child and
   // deleted with the block.
   orders: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     parent: v.optional(v.id("blocks")),
     // `parent`'s own parent, as its block's `parent` holds it: an edit under `parent` walks up
@@ -115,7 +135,7 @@ const schema = defineEmbeddedSchema({
   // `file` with its name, type and size; a private one's names only its `sealed` file, whose name
   // and type its block seals.
   files: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     token: v.string(),
     file: v.optional(v.id("_storage")),
@@ -128,7 +148,7 @@ const schema = defineEmbeddedSchema({
     .index("by_token", ["token"])
     .index("by_file", ["file"]),
   comments: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     block: v.optional(v.id("blocks")),
     author: v.string(),
@@ -141,7 +161,7 @@ const schema = defineEmbeddedSchema({
   // A savepoint's blocks, by value, under the revision of their page it was taken with. A private
   // block's envelope is copied whole into `sealed` and back on restore, never answered.
   savedBlocks: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     block: v.id("blocks"),
     revId: v.string(),
@@ -157,7 +177,7 @@ const schema = defineEmbeddedSchema({
   }).index("by_page_and_revId", ["page", "revId"]),
   // A savepoint's block orders, by value, beside its `savedBlocks`.
   savedOrders: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     order: v.id("orders"),
     revId: v.string(),

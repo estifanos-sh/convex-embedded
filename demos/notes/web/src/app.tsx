@@ -14,6 +14,7 @@ import { Icon } from "./icon";
 import { router, session, titles } from "./lib/client";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
+import { Join } from "./join";
 import { Home, PageView, TopBar } from "./page";
 import { SearchPalette } from "./search";
 import { Settings } from "./settings";
@@ -22,7 +23,7 @@ import { ShellContext, type Inspector, type Shell, type Toast } from "./shell";
 import { Sidebar } from "./sidebar";
 import { SignIn, useSession } from "./sign-in";
 import { Trash } from "./trash";
-import { decodeFailure } from "./ui";
+import { decodeFailure, Region } from "./ui";
 
 const SIDEBAR = { min: 220, max: 360, initial: 260 } as const;
 const WIDTH_KEY = "convex-embedded-demo:sidebar";
@@ -166,7 +167,11 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
             <div className="canvas">
               <TopBar crumbs={[]} />
               <div className="canvasScroll">
-                {route.kind === "trash" ? (
+                {route.kind === "join" ? (
+                  <Region>
+                    <Join code={route.code} text={route.text} />
+                  </Region>
+                ) : route.kind === "trash" ? (
                   <Trash now={Date.now()} />
                 ) : route.kind === "settings" ? (
                   <Settings name={props.name} />

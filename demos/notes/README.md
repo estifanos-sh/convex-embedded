@@ -1,0 +1,47 @@
+# Notes
+
+One notes app on every platform (`web/`, `native/`, `swift/`, `android/`), syncing through one
+Convex deployment (`convex/`, the repository root's `convex.json`). The root's `.env.local` names
+the deployment (`VITE_CONVEX_URL`); every platform reads it.
+
+## Shared spaces are rooms
+
+A space is the audience of its pages: `readers` is its membership table (`e.readers("space")`),
+and every table of a page's content names it with `e.audience(v.id("spaces"))`. Each member's
+device writes the `readers` row of a member it adds, so the space's members edit together
+directly, offline too, over the local network or a relay, while the deployment still decides
+every write ([Peers](../../docs/content/features/peers.md)).
+
+A space joins by link. An owner's share sheet hands a link to the platform's share: the app writes
+an `invites` row under a code drawn on the device, and `keys.invite` presents
+`<origin>/join/<code>#<text>`. The person who opens it signs in, files their join with the text
+(`keys.unlock`) and runs `spaces.join`, which checks the `invites` row and inserts their
+`members` and `readers` rows. Each link adds one person; turning it off deletes its row.
+
+Only spaces made on a device (New space) are rooms. The sample spaces the deployment seeds at
+first sign-in have no `readers` rows, since the deployment never decides a keyring's members
+(`docs/spec/sync/keys.yaml`, Added), so they take no invite link.
+
+## Relays
+
+Devices with no direct path link through the relays the deployment lists in
+`CONVEX_EMBEDDED_RELAYS`. The demo uses n0's four public relays:
+
+```sh
+npx convex env set CONVEX_EMBEDDED_RELAYS https://use1-1.relay.n0.iroh.link,https://usw1-1.relay.n0.iroh.link,https://euc1-1.relay.n0.iroh.link,https://aps1-1.relay.n0.iroh.link
+```
+
+A browser has no local network path, so it links only through a relay. n0's relays are for
+development and demos: no SLA, rate limited, and they see connection metadata. A production app
+runs its own ([Running a relay](../../docs/content/features/peers.md#running-a-relay)).
+
+## Trying it on two devices
+
+1. Set `CONVEX_EMBEDDED_RELAYS` as above, then push the functions (`npx convex dev`).
+2. Run the web app (`cd demos/notes/web && vp dev`), open it in two browsers (or a browser and a
+   private window), and sign in as two different names.
+3. In the first, make a space with New space, open Share, and tap Share link. Open the link in
+   the second browser and tap Join.
+4. Open the same page in both and edit: each browser sees the other's edits as they land, before
+   the deployment answers. With one name signed in on two devices, taking one offline shows a
+   line on the page: "No internet. You and your other device are editing directly".

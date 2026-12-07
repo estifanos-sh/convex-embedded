@@ -7,8 +7,8 @@ import * as $app from "../../spaces.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "spaces").register(["create", "get", "list"]);
+const $transports = new Transports($app, "spaces").register(["create", "get", "join", "list"]);
 
-export const { create, get, list } = $transports;
+export const { create, get, join, list } = $transports;
 
 export const embeddedRun = Runs.of($app, "spaces");

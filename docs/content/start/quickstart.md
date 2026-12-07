@@ -50,7 +50,7 @@ replicate, each with its tags and lock beside it:
 
 ```ts
   pages: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     // A shared space's title; `""` in a private one, whose title is `sealed`.
     title: e.text(),
     sealed: v.optional(sealedTitle),
@@ -63,7 +63,7 @@ replicate, each with its tags and lock beside it:
   // A page's tags and lock, beside it so a block's write checks the lock without reading the page's
   // row, which a title's keystrokes write.
   meta: replicatedTable({
-    space: v.id("spaces"),
+    space: e.audience(v.id("spaces")),
     page: v.id("pages"),
     tags: e.set(v.string()),
     locked: v.optional(v.boolean()),
@@ -81,7 +81,9 @@ and the pages a device pins stay on it:
 `replicatedTable` rows live on the deployment and on every device that reads them, `localTable`
 rows never leave the device, and `defineTable` rows stay on the deployment
 ([Functions](/guide/functions)). `e.text()` and `e.set()` declare
-[collaborative fields](/features/collaborative-fields).
+[collaborative fields](/features/collaborative-fields), and `e.audience(v.id("spaces"))` names the
+space whose members' devices edit a page together, directly with each other
+([Peers](/features/peers)).
 
 **4. Wire Embedded into the deployment** in `convex/embedded.ts`:
 

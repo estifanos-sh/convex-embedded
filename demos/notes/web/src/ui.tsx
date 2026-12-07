@@ -40,6 +40,8 @@ function sentence(code: string): string {
       return "A tag is 1 to 32 characters.";
     case "INVALID_NAME":
       return "Type a name.";
+    case "INVALID_CODE":
+      return "That link couldn't be made. Try again.";
     default:
       return code.toLowerCase().replaceAll("_", " ");
   }
