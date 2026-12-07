@@ -51,11 +51,7 @@ impl Txn<'_> {
                 Shown::Summed(sum) => *sum != 0,
                 Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
             });
-        let rowed = {
-            let identity = self.identity_key.read();
-            self.driver
-                .keys(&mut |keys| keys.room_row(&identity, table, id))?
-        };
+        let rowed = self.room_row(table, id)?;
         let (present, inserted, moved) = if layered || rowed.is_some() {
             self.room_render((table, id), own, &plain, (layered, rowed))?
         } else {
@@ -230,20 +226,18 @@ impl Txn<'_> {
     /// row, which then differs from the deployment's copy its hash names: a page carrying that copy
     /// is not held, but lands, and the row keeps its landed copy past every own write.
     pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .keys(&mut |keys| keys.room_row(&identity, table, id))?
-            .is_some())
+        Ok(self.room_row(table, id)?.is_some())
     }
 
     /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.
     pub(super) fn room_withheld(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        Ok(self.room_row(table, id)? == Some(Rowed::Withheld))
+    }
+
+    fn room_row(&self, table: &str, id: &str) -> Result<Option<Rowed>, StorageError> {
         let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .keys(&mut |keys| keys.room_row(&identity, table, id))?
-            == Some(Rowed::Withheld))
+        self.driver
+            .keys(&mut |keys| keys.room_row(&identity, table, id))
     }
 }
 

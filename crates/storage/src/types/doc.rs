@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashSet;
 use value::Value;
 
-use super::CommitOptions;
+use super::{CommitOptions, CommitSource};
 use crate::StorageError;
 
 /// A value extracted for an indexed/queryable column or bound. User-extracted index columns are
@@ -938,8 +938,8 @@ impl TableDef {
         options: &'a CommitOptions,
     ) -> Result<&'a CommitOptions, StorageError> {
         let valid = match self.placement {
-            TablePlacement::Replicated => !options.is_device(),
-            TablePlacement::Device => options.is_device(),
+            TablePlacement::Replicated => options.source != CommitSource::Device,
+            TablePlacement::Device => options.source == CommitSource::Device,
         };
         if valid {
             Ok(options)

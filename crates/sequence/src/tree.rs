@@ -1527,7 +1527,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-
     pub fn clean(&mut self, slot: Slot) {
         match slot {
             Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty = false,

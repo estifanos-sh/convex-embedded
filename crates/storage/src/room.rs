@@ -179,6 +179,23 @@ struct Held {
 }
 
 impl Held {
+    fn frame(&self) -> Frame {
+        Frame {
+            header: self.header.clone(),
+            signature: self.signature,
+            writes: self.writes.clone(),
+        }
+    }
+
+    fn waiting(&self) -> (u32, u32, Author, u32) {
+        (
+            self.header.era.successions,
+            self.header.anchor,
+            self.header.author,
+            self.header.turn,
+        )
+    }
+
     fn rank(&self, op: usize) -> Rank {
         Rank {
             era: self.header.era,
@@ -209,6 +226,10 @@ impl Cell {
     fn below(&self, rank: Rank) -> bool {
         self.floor.is_some_and(|floor| rank < floor)
     }
+}
+
+fn saturate(sum: i128) -> i64 {
+    i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
 }
 
 /// `key`'s write was placed at `cell` or taken out of it, where `cell` is tracked
@@ -494,7 +515,7 @@ impl Room {
             .range((from, Unbounded))
             .filter(|(rank, _)| counted(rank.author))
             .fold(0, |sum: i128, (_, amount)| sum + i128::from(*amount));
-        i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
+        saturate(sum)
     }
 
     /// The newest root's audience log length this end verified.
@@ -742,14 +763,10 @@ impl Room {
     fn body(&mut self, key: (Author, u32), writes: &[Write]) -> Taken {
         self.unsettled.insert(key);
         let cut = self.cut(key.0, key.1);
-        let waits = self.frames.get(&key).is_some_and(|held| {
-            self.waiting.contains(&(
-                held.header.era.successions,
-                held.header.anchor,
-                key.0,
-                key.1,
-            ))
-        });
+        let waits = self
+            .frames
+            .get(&key)
+            .is_some_and(|held| self.waiting.contains(&held.waiting()));
         if let Some(held) = self.frames.get_mut(&key) {
             held.bodied = true;
             if !cut {
@@ -804,15 +821,6 @@ impl Room {
         self.cuts.get(&author).is_some_and(|cut| *cut <= turn)
     }
 
-    fn decides(&self, unit: u32, author: Author, turn: u32) -> bool {
-        self.rejected.contains(&(author, turn))
-            || self.removed.contains(&author.account)
-            || self
-                .units
-                .get(&unit)
-                .is_some_and(|marks| marks.decides(author, turn))
-    }
-
     /// Places a checked frame's undecided writes; it is now one a later write of this end may
     /// name as `top`.
     fn place(&mut self, key: (Author, u32)) {
@@ -826,7 +834,7 @@ impl Room {
             .offer(held.header.reference());
         let mut placed = Vec::with_capacity(held.writes.len());
         for (op, write) in held.writes.iter().enumerate() {
-            if !self.decides(write.unit, key.0, key.1) {
+            if !self.decided(write.unit, key.0, key.1) {
                 placed.push((*write, held.rank(op)));
             }
         }
@@ -1016,7 +1024,12 @@ impl Room {
     /// account's `Remove`, or the unit's landed marks.
     #[must_use]
     pub fn decided(&self, unit: u32, author: Author, turn: u32) -> bool {
-        self.decides(unit, author, turn)
+        self.rejected.contains(&(author, turn))
+            || self.removed.contains(&author.account)
+            || self
+                .units
+                .get(&unit)
+                .is_some_and(|marks| marks.decides(author, turn))
     }
 
     /// docs/spec/sync/peers.yaml, Forked: `proof`, its signatures verified, convicts its author and
@@ -1303,12 +1316,7 @@ impl Room {
                 }
             }
         }
-        self.waiting.remove(&(
-            held.header.era.successions,
-            held.header.anchor,
-            key.0,
-            key.1,
-        ));
+        self.waiting.remove(&held.waiting());
         self.rejected.remove(&key);
         self.under.remove(&key);
         self.owed.remove(&key);
@@ -1575,7 +1583,7 @@ impl Room {
                     sum + i128::from(*amount)
                 })
         });
-        let sum = i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX });
+        let sum = saturate(sum);
         count(WALKED, walked);
         Rendered {
             standing: standing.map(|rank| (rank.author, rank.turn, rank.op)),
@@ -1687,11 +1695,7 @@ impl Room {
         self.frames
             .get(&(author, turn))
             .filter(|held| self.relays(&held.header))
-            .map(|held| Frame {
-                header: held.header.clone(),
-                signature: held.signature,
-                writes: held.writes.clone(),
-            })
+            .map(Held::frame)
     }
 
     /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none
@@ -1703,11 +1707,7 @@ impl Room {
         self.frames
             .range((author, from)..=(author, u32::MAX))
             .filter(|(_, held)| self.relays(&held.header))
-            .map(|(_, held)| Frame {
-                header: held.header.clone(),
-                signature: held.signature,
-                writes: held.writes.clone(),
-            })
+            .map(|(_, held)| held.frame())
             .collect()
     }
 

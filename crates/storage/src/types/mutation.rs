@@ -170,23 +170,6 @@ impl Default for CommitOptions {
     }
 }
 
-impl CommitOptions {
-    #[must_use]
-    pub(crate) fn is_local(&self) -> bool {
-        self.source == CommitSource::Local
-    }
-
-    #[must_use]
-    pub(crate) fn is_device(&self) -> bool {
-        self.source == CommitSource::Device
-    }
-
-    #[must_use]
-    pub(crate) fn includes_changes(&self) -> bool {
-        self.changes == CommitChanges::Include
-    }
-}
-
 /// Metadata returned after a batch commits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitResult {

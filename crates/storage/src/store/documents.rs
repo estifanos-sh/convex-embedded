@@ -5,14 +5,14 @@ use sequence::Kind;
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
-    Arc, ColValue, CommitOptions, CommitResult, DEFAULT_READ_PAGE, DeleteIn, DocWrite,
-    EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
-    Txn, WriteBatch, resolve_pending_commit_ts,
+    Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DeleteIn,
+    DocWrite, EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError,
+    TableDef, Txn, WriteBatch, resolve_pending_commit_ts,
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
-use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
+use crate::types::{Bound, CommitChanges, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
     /// Every collaborative field, each a top-level one, in ascending order: a queued image of a
@@ -222,7 +222,7 @@ impl EmbeddedStore {
         batch: &WriteBatch,
         options: &CommitOptions,
     ) -> Result<(), StorageError> {
-        if options.is_device()
+        if options.source == CommitSource::Device
             && (!batch.field_writes.is_empty()
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
@@ -905,7 +905,7 @@ impl Txn<'_> {
         self.held_fell(&batch.deletes)?;
         self.refs_note(batch)?;
         let changed_tables = batch.tables();
-        let changes = if options.includes_changes() {
+        let changes = if options.changes == CommitChanges::Include {
             batch.changes()?
         } else {
             Vec::new()
@@ -915,7 +915,7 @@ impl Txn<'_> {
         }
 
         let rows = BatchRows::new(batch);
-        if options.is_local() {
+        if options.source == CommitSource::Local {
             self.origin_bases_capture(batch, &rows)?;
         }
         self.write_rows(batch, &rows)?;
@@ -936,7 +936,7 @@ impl Txn<'_> {
             self.schedule_complete_held(completion)?;
         }
         for cancel in &batch.cancels {
-            if options.is_device() {
+            if options.source == CommitSource::Device {
                 self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
             } else {
                 self.schedule_cancel(&cancel.job_id, cancel.now_ms)?;
@@ -963,7 +963,7 @@ impl Txn<'_> {
         let result = self.write_commit(changed_tables, written, changes, options)?;
         #[cfg(feature = "counters")]
         let _dirty = crate::Phase::enter("dirty");
-        if options.is_local() {
+        if options.source == CommitSource::Local {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
         }
         Ok(result)
