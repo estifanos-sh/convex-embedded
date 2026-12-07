@@ -61,25 +61,17 @@ pub struct CarriedAnswer {
     pub rejected: bool,
 }
 
-/// What the lane sent, for the bench: calls, records and the calls' argument bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CarryCounts {
-    pub calls: u64,
-    pub records: u64,
-    pub bytes: u64,
-}
-
 struct Call {
     author: u32,
     sent: Vec<Carry>,
 }
 
-/// What one turn took off an author's queue: the records sent, the call's arguments and bytes,
+/// What one turn took off an author's queue: the records sent, the call's arguments
 /// and those returned unpushed.
 #[derive(Default)]
 struct Taken {
     sent: Vec<Carry>,
-    args: Option<(SerializedArgs, usize)>,
+    args: Option<SerializedArgs>,
     returned: Vec<Carry>,
 }
 
@@ -90,7 +82,6 @@ pub(crate) struct Carries {
     /// The records the last answer's transaction had room for past it.
     room: Option<usize>,
     answers: Vec<CarriedAnswer>,
-    pub(crate) counts: CarryCounts,
 }
 
 impl Carries {
@@ -135,7 +126,7 @@ impl Carries {
         let queued = self.queued.entry(author).or_default();
         let taken = Self::take(session, &epoch, queued, most)?;
         self.returned(&taken.returned);
-        let Some((args, bytes)) = taken.args else {
+        let Some(args) = taken.args else {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
@@ -143,9 +134,6 @@ impl Carries {
             self.returned(&taken.sent);
             return Err(error);
         }
-        self.counts.calls += 1;
-        self.counts.records += taken.sent.len() as u64;
-        self.counts.bytes += bytes as u64;
         let sent = protocol::push_function()
             .and_then(|function| session.mutation_args(Waiter::Carry, function, args));
         if let Err(error) = sent {
@@ -245,7 +233,7 @@ impl Carries {
         }
         if !entries.is_empty() {
             let records = entries.iter().map(|entry| Json::Raw(entry)).collect();
-            taken.args = Some((batch(records).args(), frame + used));
+            taken.args = Some(batch(records).args());
         }
         Ok(taken)
     }

@@ -60,7 +60,7 @@ mod unlogged;
 pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
-pub use carried::{CarriedAnswer, Carry, CarryCounts};
+pub use carried::{CarriedAnswer, Carry};
 use clock::{Cause, Close, Wake};
 use directory::Directory;
 pub use directory::{Home, Listing};
@@ -570,12 +570,6 @@ impl RemoteDriver {
     /// Every carried record's answer since the core last took them.
     pub fn carried(&mut self) -> Vec<CarriedAnswer> {
         self.carries.answers()
-    }
-
-    /// What the carried lane sent.
-    #[must_use]
-    pub const fn carry_counts(&self) -> CarryCounts {
-        self.carries.counts
     }
 
     /// The effects the inputs so far asked for, in order.
