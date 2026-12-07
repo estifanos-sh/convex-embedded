@@ -1085,6 +1085,33 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
             rendering: boolean;
+            room?: {
+              claims?: Array<{
+                cells: Array<{ cell: string; rowId: string; table: string }>;
+                counter: number;
+                frame: {
+                  header: ArrayBuffer;
+                  room: string;
+                  signature: ArrayBuffer;
+                };
+                writer: string;
+              }>;
+              frames?: Array<{
+                header: ArrayBuffer;
+                room: string;
+                signature: ArrayBuffer;
+              }>;
+              plain?: true;
+              read?: Array<string>;
+              sealed?: Array<{ handle: string; row: string; table: string }>;
+              units?: Array<{
+                cells: Array<string>;
+                room?: string;
+                rowId: string;
+                table: string;
+                unit: string;
+              }>;
+            };
             root: string;
             rows: Array<ArrayBuffer>;
             seq: number;
@@ -2476,6 +2503,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
           value?: any;
         },
+        Name
+      >;
+    };
+    rooms: {
+      units: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ rowId: string; table: string }> },
+        Array<{
+          rowId: string;
+          table: string;
+          units: Array<{
+            cells: Array<{ cell: string; source: number }>;
+            marks: ArrayBuffer;
+            sources: ArrayBuffer;
+            unit: string;
+          }>;
+        }>,
         Name
       >;
     };

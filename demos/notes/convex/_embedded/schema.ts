@@ -3,7 +3,7 @@
 
 export const analysis = {
   placements:
-    '{"indexes":{"spaces":{"local":[],"remote":[],"replicated":[]},"members":{"local":[],"remote":[],"replicated":["by_space_and_user","by_user"]},"readers":{"local":[],"remote":[],"replicated":["by_space_and_user"]},"pages":{"local":[],"remote":[],"replicated":["by_space_and_trashedAt_and_updatedAt","search_title"]},"meta":{"local":[],"remote":[],"replicated":["by_page"]},"blocks":{"local":[],"remote":[],"replicated":["by_page","by_parent","search_text"]},"orders":{"local":[],"remote":[],"replicated":["by_page_and_parent"]},"files":{"local":[],"remote":[],"replicated":["by_file","by_page","by_token"]},"comments":{"local":[],"remote":[],"replicated":["by_page"]},"savedBlocks":{"local":[],"remote":[],"replicated":["by_page_and_revId"]},"savedOrders":{"local":[],"remote":[],"replicated":["by_page_and_revId"]},"pins":{"local":["by_page"],"remote":[],"replicated":[]},"recent":{"local":["by_at","by_page"],"remote":[],"replicated":[]}},"localTables":["pins","recent"],"merge":{"spaces":["pages"],"members":[],"readers":[],"pages":["title"],"meta":["tags"],"blocks":["content","seen","text"],"orders":["blocks"],"files":[],"comments":["body","reactions"],"savedBlocks":[],"savedOrders":[],"pins":[],"recent":[]},"remoteTables":[],"replicatedTables":["blocks","comments","files","members","meta","orders","pages","readers","savedBlocks","savedOrders","spaces"],"sealed":{"pages":["sealed"],"blocks":["sealed"],"files":["sealed"],"comments":["sealed"],"savedBlocks":["sealed"]}}',
+    '{"indexes":{"spaces":{"local":[],"remote":[],"replicated":[]},"members":{"local":[],"remote":[],"replicated":["by_space_and_user","by_user"]},"readers":{"local":[],"remote":[],"replicated":["by_space_and_user"]},"pages":{"local":[],"remote":[],"replicated":["by_space_and_trashedAt_and_updatedAt","search_title"]},"meta":{"local":[],"remote":[],"replicated":["by_page"]},"blocks":{"local":[],"remote":[],"replicated":["by_page","by_parent","search_text"]},"orders":{"local":[],"remote":[],"replicated":["by_page_and_parent"]},"files":{"local":[],"remote":[],"replicated":["by_file","by_page","by_token"]},"comments":{"local":[],"remote":[],"replicated":["by_page"]},"savedBlocks":{"local":[],"remote":[],"replicated":["by_page_and_revId"]},"savedOrders":{"local":[],"remote":[],"replicated":["by_page_and_revId"]},"pins":{"local":["by_page"],"remote":[],"replicated":[]},"recent":{"local":["by_at","by_page"],"remote":[],"replicated":[]}},"localTables":["pins","recent"],"merge":{"spaces":["pages"],"members":[],"readers":[],"pages":["title"],"meta":["tags"],"blocks":["content","seen","text"],"orders":["blocks"],"files":[],"comments":["body","reactions"],"savedBlocks":[],"savedOrders":[],"pins":[],"recent":[]},"remoteTables":[],"replicatedTables":["blocks","comments","files","members","meta","orders","pages","readers","savedBlocks","savedOrders","spaces"],"sealed":{"pages":["sealed"],"blocks":["sealed"],"files":["sealed"],"comments":["sealed"],"savedBlocks":["sealed"]},"audiences":{"pages":"space","blocks":"space","files":"space","comments":"space","savedBlocks":"space"}}',
   tables: {
     spaces:
       '{"name":"spaces","columns":[],"mergeFields":[{"field":"pages","kind":"tree","validator":{"type":"array","value":{"type":"object","value":{"page":{"fieldType":{"type":"id","tableName":"pages"},"optional":false},"_id":{"fieldType":{"type":"string"},"optional":true},"parent":{"fieldType":{"type":"union","value":[{"type":"string"},{"type":"number"}]},"optional":true}}}},"shape":{"kind":"tree","item":{"kind":"map","keys":{"page":{"kind":"value"}}}}}],"document":{"type":"object","value":{"kind":{"fieldType":{"type":"union","value":[{"type":"literal","value":"shared"},{"type":"literal","value":"private"}]},"optional":false},"home":{"fieldType":{"type":"id","tableName":"pages"},"optional":true},"pages":{"fieldType":{"type":"array","value":{"type":"object","value":{"page":{"fieldType":{"type":"id","tableName":"pages"},"optional":false},"_id":{"fieldType":{"type":"string"},"optional":true},"parent":{"fieldType":{"type":"union","value":[{"type":"string"},{"type":"number"}]},"optional":true}}}},"optional":false},"embedded":{"fieldType":{"type":"record","keys":{"type":"string"},"values":{"fieldType":{"type":"object","value":{"counter":{"fieldType":{"type":"number"},"optional":false},"nonce":{"fieldType":{"type":"string"},"optional":false}}},"optional":false}},"optional":true}}},"indexes":[{"name":"by_id","fields":["_id"],"columns":["id"]},{"name":"by_creation_time","fields":["_creationTime"],"columns":["creation_time_ms"]}],"placement":"replicated"}',
@@ -34,14 +34,14 @@ export const analysis = {
 
 export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/_settle": 16,
-  "_embedded/transport/blocks": 30,
-  "_embedded/transport/comments": 27,
-  "_embedded/transport/files": 28,
-  "_embedded/transport/members": 27,
-  "_embedded/transport/pages": 30,
-  "_embedded/transport/rev": 26,
-  "_embedded/transport/samples": 29,
-  "_embedded/transport/spaces": 28,
+  "_embedded/transport/blocks": 31,
+  "_embedded/transport/comments": 28,
+  "_embedded/transport/files": 29,
+  "_embedded/transport/members": 28,
+  "_embedded/transport/pages": 31,
+  "_embedded/transport/rev": 27,
+  "_embedded/transport/samples": 30,
+  "_embedded/transport/spaces": 29,
   "_reference/childComponent/embedded/chunks": 17,
   "_reference/childComponent/embedded/contracts": 12,
   "_reference/childComponent/embedded/directory": 13,

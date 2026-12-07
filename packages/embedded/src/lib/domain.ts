@@ -200,12 +200,12 @@ export class Keyed {
   static readonly CAPABILITY = new Keyed("convex-embedded/identity/capability");
   /** A page's sealed span bounds: their keys and nonces. */
   static readonly SPAN = new Keyed("convex-embedded/sync/span");
+  /** The key a deployment signs its answers' leases under, from the capability key. */
+  static readonly ROOM_LEASE = new Keyed("convex-embedded/sync/room-lease");
   /** A draw of the sealing stream. */
   static readonly SEAL_DRAW = new Keyed("convex-embedded/seal/draw");
   /** The sealing stream's next secret, which replaces the one it is keyed by. */
   static readonly SEAL_RATCHET = new Keyed("convex-embedded/seal/ratchet");
-  /** The key a deployment signs its answers' leases under, from the capability key. */
-  static readonly ROOM_LEASE = new Keyed("convex-embedded/sync/room-lease");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
@@ -214,8 +214,8 @@ export class Keyed {
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
     ["CAPABILITY", Keyed.CAPABILITY],
     ["SPAN", Keyed.SPAN],
+    ["ROOM_LEASE", Keyed.ROOM_LEASE],
     ["SEAL_DRAW", Keyed.SEAL_DRAW],
     ["SEAL_RATCHET", Keyed.SEAL_RATCHET],
-    ["ROOM_LEASE", Keyed.ROOM_LEASE],
   ];
 }
