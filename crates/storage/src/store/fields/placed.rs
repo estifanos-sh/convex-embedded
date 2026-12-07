@@ -569,16 +569,26 @@ impl Txn<'_> {
             return Ok(woke);
         }
         if !woke {
-            let identity = self.fields_identity();
-            let at = at_place(&identity, place);
-            let mut shown = meta.clone();
-            if shown.landed {
-                shown.rendered.get_or_insert_with(|| before.clone());
-            }
-            self.driver
-                .keys(&mut |keys| keys.field_meta_write(at, &shown))?;
+            self.fields_meta_shown(place, before, meta)?;
         }
         Ok(self.fields_offered(place, Vec::new(), None)? || woke)
+    }
+
+    /// `meta` written as the feed left it, its render still the one `before` the feed stood on.
+    fn fields_meta_shown(
+        &self,
+        place: &FieldPlace,
+        before: &Frontier,
+        meta: &Meta,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let mut shown = meta.clone();
+        if shown.landed {
+            shown.rendered.get_or_insert_with(|| before.clone());
+        }
+        self.driver
+            .keys(&mut |keys| keys.field_meta_write(at, &shown))
     }
 
     /// docs/spec/sync/peers.yaml, Placed: the frames waiting on what the feed of `place` brought,
@@ -604,14 +614,7 @@ impl Txn<'_> {
         if risen.is_empty() && !landing {
             return Ok(false);
         }
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let mut shown = meta.clone();
-        if shown.landed {
-            shown.rendered.get_or_insert_with(|| before.clone());
-        }
-        self.driver
-            .keys(&mut |keys| keys.field_meta_write(at, &shown))?;
+        self.fields_meta_shown(place, before, meta)?;
         let mut woken = Woken::default();
         woken.wakes.push((place.clone(), risen, landing));
         self.fields_woken(&mut woken)?;

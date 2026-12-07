@@ -618,28 +618,20 @@ impl Txn<'_> {
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(mutation_id) = self.push_after(previous)? else {
-            return Ok(None);
-        };
-        let reads = self.queued_reads(&mutation_id)?;
-        let unfolded = self.held_unfolded(&reads)?;
-        let frames = self.queued_frames(&mutation_id)?;
-        let swaps = self.queued_swaps(&mutation_id)?;
-        self.queued_push(&mutation_id)?
-            .map(|push| crate::types::QueuedPush {
-                push,
-                reads,
-                unfolded,
-                frames,
-                swaps,
-            })
-            .ok_or_else(missing_envelope)
-            .map(Some)
+        self.push_queued_after(previous, Self::queued_push)
     }
 
     fn push_envelope_after(
         &self,
         previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+        self.push_queued_after(previous, Self::queued_push_sent)
+    }
+
+    fn push_queued_after(
+        &self,
+        previous: Option<(i64, &str)>,
+        push: fn(&Self, &str) -> Result<Option<crate::push::Push>, StorageError>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         let Some(mutation_id) = self.push_after(previous)? else {
             return Ok(None);
@@ -648,7 +640,7 @@ impl Txn<'_> {
         let unfolded = self.held_unfolded(&reads)?;
         let frames = self.queued_frames(&mutation_id)?;
         let swaps = self.queued_swaps(&mutation_id)?;
-        self.queued_push_sent(&mutation_id)?
+        push(self, &mutation_id)?
             .map(|push| crate::types::QueuedPush {
                 push,
                 reads,
