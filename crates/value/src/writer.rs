@@ -15,7 +15,7 @@ pub struct Writer<'a> {
     bytes: Vec<u8>,
     measured: Option<usize>,
     hashed: Option<Sha256>,
-    sipped: Option<crate::sip::Sipping>,
+    sipped: Option<crate::sip::Feed>,
     summed: Option<u64>,
     filled: Option<(&'a mut [u8], usize)>,
     /// How many bytes a [`Self::filling`] writer was given past the end of its buffer.
@@ -89,7 +89,7 @@ impl<'a> Writer<'a> {
     #[must_use]
     pub fn sipping(sip: &crate::Sip) -> Self {
         Self {
-            sipped: Some(sip.sipping()),
+            sipped: Some(sip.feed()),
             ..Self::default()
         }
     }
@@ -97,7 +97,7 @@ impl<'a> Writer<'a> {
     /// The hash a [`Self::sipping`] writer fed, as [`crate::Sip::hash`] of its bytes.
     #[must_use]
     pub fn sipped(self) -> [u8; 8] {
-        self.sipped.map_or([0; 8], crate::sip::Sipping::finish)
+        self.sipped.map_or([0; 8], crate::sip::Feed::finish)
     }
 
     /// A writer that holds nothing and folds what it is given into a 64-bit FNV-1a sum.
@@ -212,8 +212,8 @@ impl<'a> Writer<'a> {
     fn extend(&mut self, bytes: &[u8]) {
         if let Some(hash) = &mut self.hashed {
             hash.update(bytes);
-        } else if let Some(sipping) = &mut self.sipped {
-            sipping.update(bytes);
+        } else if let Some(feed) = &mut self.sipped {
+            feed.update(bytes);
         } else if let Some(sum) = &mut self.summed {
             for byte in bytes {
                 *sum = (*sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);

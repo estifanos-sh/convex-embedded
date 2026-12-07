@@ -26,16 +26,16 @@ impl Sip {
     /// The hash of `bytes`, its eight bytes little-endian.
     #[must_use]
     pub fn hash(&self, bytes: &[u8]) -> [u8; 8] {
-        let mut sipping = self.sipping();
-        sipping.update(bytes);
-        sipping.finish()
+        let mut feed = self.feed();
+        feed.update(bytes);
+        feed.finish()
     }
 
-    /// A hash fed its bytes piece by piece, which [`Sipping::finish`] ends as [`Self::hash`] of
+    /// A hash fed its bytes piece by piece, which [`Feed::finish`] ends as [`Self::hash`] of
     /// them all, so an encoding is hashed without a buffer of its own.
     #[must_use]
-    pub(crate) const fn sipping(&self) -> Sipping {
-        Sipping {
+    pub(crate) const fn feed(&self) -> Feed {
+        Feed {
             state: [
                 self.k0 ^ 0x736f_6d65_7073_6575,
                 self.k1 ^ 0x646f_7261_6e64_6f6d,
@@ -52,14 +52,14 @@ impl Sip {
 /// A [`Sip`] hash being fed: its state, the bytes of the word not yet absorbed and how many bytes
 /// it was given.
 #[derive(Debug, Clone)]
-pub(crate) struct Sipping {
+pub(crate) struct Feed {
     state: [u64; 4],
     tail: [u8; 8],
     held: usize,
     length: usize,
 }
 
-impl Sipping {
+impl Feed {
     pub(crate) fn update(&mut self, bytes: &[u8]) {
         self.length = self.length.wrapping_add(bytes.len());
         let mut rest = bytes;

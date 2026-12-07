@@ -12,7 +12,7 @@ use super::{Endpoint, Link};
 
 /// What waits for a link: `bytes`, of which the stream took those before `taken`.
 #[derive(Default)]
-struct Waiting {
+struct Queued {
     bytes: Vec<u8>,
     taken: usize,
 }
@@ -21,14 +21,14 @@ struct Waiting {
 pub struct Unsent {
     /// Each open link with the bytes each of its streams has not taken yet, none while a stream
     /// took them all.
-    links: BTreeMap<u32, BTreeMap<u32, Waiting>>,
+    links: BTreeMap<u32, BTreeMap<u32, Queued>>,
     /// Bytes this moved inside its buffers: shifted to reclaim what a stream took, or copied to
-    /// join a waiting send.
+    /// join a queued send.
     pub moved: u64,
 }
 
 impl Unsent {
-    /// Writes `bytes` to `link`'s stream `stream` behind any still waiting for it; answers whether
+    /// Writes `bytes` to `link`'s stream `stream` behind any still queued for it; answers whether
     /// the stream took all of them, when the host reports it writable. A link that is not open
     /// takes none.
     pub fn send(
@@ -38,26 +38,26 @@ impl Unsent {
         stream: u32,
         mut bytes: Vec<u8>,
     ) -> bool {
-        let Some(waiting) = self
+        let Some(queued) = self
             .links
             .get_mut(&link.0)
             .map(|streams| streams.entry(stream).or_default())
         else {
             return false;
         };
-        if waiting.taken < waiting.bytes.len() {
-            if waiting.taken * 2 >= waiting.bytes.len() {
-                self.moved += (waiting.bytes.len() - waiting.taken) as u64;
-                waiting.bytes.drain(..waiting.taken);
-                waiting.taken = 0;
+        if queued.taken < queued.bytes.len() {
+            if queued.taken * 2 >= queued.bytes.len() {
+                self.moved += (queued.bytes.len() - queued.taken) as u64;
+                queued.bytes.drain(..queued.taken);
+                queued.taken = 0;
             }
             self.moved += bytes.len() as u64;
-            waiting.bytes.append(&mut bytes);
+            queued.bytes.append(&mut bytes);
             return false;
         }
         let taken = endpoint.send(link, stream, &bytes);
         if taken < bytes.len() {
-            *waiting = Waiting { bytes, taken };
+            *queued = Queued { bytes, taken };
             return false;
         }
         true
@@ -72,21 +72,21 @@ impl Unsent {
     /// answers whether the stream took all of it. A stream nothing waited for answers `false`: the
     /// host told it writable when its last send went whole.
     pub fn writable(&mut self, endpoint: &mut Endpoint, link: Link, stream: u32) -> bool {
-        let Some(waiting) = self
+        let Some(queued) = self
             .links
             .get_mut(&link.0)
             .and_then(|streams| streams.get_mut(&stream))
         else {
             return false;
         };
-        if waiting.taken == waiting.bytes.len() {
+        if queued.taken == queued.bytes.len() {
             return false;
         }
-        waiting.taken += endpoint.send(link, stream, &waiting.bytes[waiting.taken..]);
-        if waiting.taken < waiting.bytes.len() {
+        queued.taken += endpoint.send(link, stream, &queued.bytes[queued.taken..]);
+        if queued.taken < queued.bytes.len() {
             return false;
         }
-        *waiting = Waiting::default();
+        *queued = Queued::default();
         true
     }
 

@@ -76,17 +76,17 @@ pub(crate) fn attach(attached: Attached) {
 }
 
 /// A completion the platform holds as a `long` until it ends the operation, exactly once.
-struct Ending<F> {
+struct Completion<F> {
     context: *mut c_void,
     callback: F,
 }
 
 // SAFETY: each `cem_android_*` function's contract requires `context` to be usable by its callback
 // on any thread.
-unsafe impl<F> Send for Ending<F> {}
+unsafe impl<F> Send for Completion<F> {}
 
 fn token<F>(context: *mut c_void, callback: F) -> jlong {
-    let address = Box::into_raw(Box::new(Ending { context, callback })).expose_provenance();
+    let address = Box::into_raw(Box::new(Completion { context, callback })).expose_provenance();
     i64::from_ne_bytes((address as u64).to_ne_bytes())
 }
 
@@ -95,13 +95,13 @@ fn token<F>(context: *mut c_void, callback: F) -> jlong {
 /// # Safety
 ///
 /// `token` was made by `token::<F>` and is taken back here once.
-unsafe fn ending<F>(token: jlong) -> Box<Ending<F>> {
+unsafe fn completion<F>(token: jlong) -> Box<Completion<F>> {
     let address = u64::from_ne_bytes(token.to_ne_bytes());
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the token is a pointer of this process, which fits its usize"
     )]
-    let pointer = ptr::with_exposed_provenance_mut::<Ending<F>>(address as usize);
+    let pointer = ptr::with_exposed_provenance_mut::<Completion<F>>(address as usize);
     // SAFETY: the caller's contract above.
     unsafe { Box::from_raw(pointer) }
 }
@@ -120,16 +120,16 @@ fn handed<F>(
     if result.is_err() {
         // SAFETY: `held` was made by `token::<F>` above, and the platform, whose method threw, never
         // took it.
-        drop(unsafe { ending::<F>(held) });
+        drop(unsafe { completion::<F>(held) });
     }
     result
 }
 
 pub(crate) fn settle(token: jlong, ok: bool, text: Option<&str>, number: f64) {
     // SAFETY: the platform hands back each `settle` token it was given, once.
-    let ending = unsafe { ending::<CemAndroidSettled>(token) };
-    (ending.callback)(
-        ending.context,
+    let completion = unsafe { completion::<CemAndroidSettled>(token) };
+    (completion.callback)(
+        completion.context,
         ok,
         CemSlice::maybe(text.map(str::as_bytes)),
         number,
@@ -146,7 +146,7 @@ pub(crate) struct Response<'a> {
 
 pub(crate) fn fetched(token: jlong, answer: Result<Response<'_>, &str>) {
     // SAFETY: the platform hands back each `fetch` token it was given, once.
-    let ending = unsafe { ending::<CemAndroidFetched>(token) };
+    let completion = unsafe { completion::<CemAndroidFetched>(token) };
     match answer {
         Ok(response) => {
             let headers: Vec<CemHeader> = response
@@ -165,10 +165,14 @@ pub(crate) fn fetched(token: jlong, answer: Result<Response<'_>, &str>) {
                 body: CemSlice::of(response.body),
                 url: CemSlice::of(response.url.as_bytes()),
             };
-            (ending.callback)(ending.context, CemSlice::maybe(None), &raw const reply);
+            (completion.callback)(completion.context, CemSlice::maybe(None), &raw const reply);
         }
         Err(error) => {
-            (ending.callback)(ending.context, CemSlice::of(error.as_bytes()), ptr::null());
+            (completion.callback)(
+                completion.context,
+                CemSlice::of(error.as_bytes()),
+                ptr::null(),
+            );
         }
     }
 }
@@ -1035,12 +1039,12 @@ pub unsafe extern "C" fn cem_android_slot_clear(
 /// failure's text. The seed is lent to the settle for the call.
 pub(crate) fn slotted(token: jlong, answer: Result<Option<&[u8]>, &str>) {
     // SAFETY: the platform hands back each `slotRead` token it was given, once.
-    let ending = unsafe { ending::<CemAndroidSettled>(token) };
+    let completion = unsafe { completion::<CemAndroidSettled>(token) };
     let (ok, answer) = match answer {
         Ok(secret) => (true, CemSlice::maybe(secret)),
         Err(failure) => (false, CemSlice::of(failure.as_bytes())),
     };
-    (ending.callback)(ending.context, ok, answer, 0.0);
+    (completion.callback)(completion.context, ok, answer, 0.0);
 }
 
 /// An action's fetch, redirects not followed; `fetched` answers it.

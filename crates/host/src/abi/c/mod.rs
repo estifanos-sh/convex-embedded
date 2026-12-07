@@ -270,15 +270,15 @@ pub struct CemPlacement {
 /// `placement` is null and `error` holds a UTF-8 error, the host's to free with `cem_buffer_free`.
 pub type CemPlaced = extern "C" fn(*mut c_void, *const CemPlacement, CemBuffer);
 
-struct Placing {
+struct PlaceReply {
     context: *mut c_void,
     settle: CemPlaced,
 }
 
 // SAFETY: `cem_place`'s contract requires `context` to be usable by `settle` on any thread.
-unsafe impl Send for Placing {}
+unsafe impl Send for PlaceReply {}
 
-impl Placing {
+impl PlaceReply {
     fn finish(self, result: Result<crate::Placed, binding::Failure>) {
         match result {
             Ok(placed) => {
@@ -324,7 +324,7 @@ pub unsafe extern "C" fn cem_place(
     context: *mut c_void,
     settle: CemPlaced,
 ) {
-    let placed = Placing { context, settle }.once();
+    let placed = PlaceReply { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
         reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn cem_place(
 /// accept `context` on any thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, settle: CemPlaced) {
-    let placed = Placing { context, settle }.once();
+    let placed = PlaceReply { context, settle }.once();
     #[expect(
         clippy::unused_result_ok,
         reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \

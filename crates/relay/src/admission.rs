@@ -19,7 +19,7 @@ const LISTED: &str = "embedded:listed";
 /// Where an admitted connection stands. Each wait ends on its event: a registration, a value of
 /// the subscription, or the connection's end.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Standing {
+enum Stage {
     /// `on_connect` admitted it; the server has not registered it, so a disconnect cannot reach
     /// it yet.
     Admitted,
@@ -30,7 +30,7 @@ enum Standing {
 
 struct Connection {
     key: EndpointId,
-    standing: Standing,
+    stage: Stage,
     watch: Option<JoinHandle<()>>,
 }
 
@@ -84,12 +84,12 @@ fn revoke(connections: &Connections, clients: &Clients, id: ConnectionId) {
     let Some(connection) = held.get_mut(&id) else {
         return;
     };
-    match connection.standing {
-        Standing::Registered => {
+    match connection.stage {
+        Stage::Registered => {
             clients.disconnect(connection.key, Some(id));
         }
-        Standing::Admitted => connection.standing = Standing::Revoked,
-        Standing::Revoked => {}
+        Stage::Admitted => connection.stage = Stage::Revoked,
+        Stage::Revoked => {}
     }
 }
 
@@ -128,7 +128,7 @@ impl AccessControl for Admission {
                 id,
                 Connection {
                     key,
-                    standing: Standing::Admitted,
+                    stage: Stage::Admitted,
                     watch: None,
                 },
             );
@@ -159,12 +159,12 @@ impl AccessControl for Admission {
         let Some(connection) = held.get_mut(&connection_id) else {
             return;
         };
-        if connection.standing == Standing::Revoked {
+        if connection.stage == Stage::Revoked {
             if let Some(clients) = self.clients() {
                 clients.disconnect(endpoint_id, Some(connection_id));
             }
         } else {
-            connection.standing = Standing::Registered;
+            connection.stage = Stage::Registered;
         }
     }
 

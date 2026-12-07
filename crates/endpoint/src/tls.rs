@@ -83,9 +83,9 @@ impl std::fmt::Debug for Signer {
 }
 
 #[derive(Debug)]
-struct Signing(Arc<Signer>);
+struct IdentityKey(Arc<Signer>);
 
-impl rustls::sign::SigningKey for Signing {
+impl rustls::sign::SigningKey for IdentityKey {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn rustls::sign::Signer>> {
         offered
             .contains(&SignatureScheme::ED25519)
@@ -101,7 +101,7 @@ impl rustls::sign::SigningKey for Signing {
     }
 }
 
-impl rustls::sign::Signer for Signing {
+impl rustls::sign::Signer for IdentityKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
         Ok(self.0.sign(message).to_vec())
     }
@@ -282,7 +282,7 @@ impl Tls {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let signer = Arc::new(signer);
         let cert = CertificateDer::from(spki(&signer.key()).as_ref().to_vec());
-        let certified = CertifiedKey::new(vec![cert], Arc::new(Signing(Arc::clone(&signer))));
+        let certified = CertifiedKey::new(vec![cert], Arc::new(IdentityKey(Arc::clone(&signer))));
         let resolve = Arc::new(Resolve(Arc::new(certified)));
 
         let mut client = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))

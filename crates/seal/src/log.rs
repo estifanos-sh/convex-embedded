@@ -69,7 +69,7 @@ struct Span {
 /// spans, or a fresh `Key`'s, in member order, checked before it joins the log so a refused entry
 /// leaves the log as it was (docs/spec/sync/keys.yaml, Split).
 #[derive(Clone, Copy)]
-enum Wrapping<'a> {
+enum Audience<'a> {
     Held(&'a Log, usize),
     Fresh(&'a [Wrapped]),
 }
@@ -82,7 +82,7 @@ struct Wrapped {
     named: bool,
 }
 
-impl<'a> Wrapping<'a> {
+impl<'a> Audience<'a> {
     fn get(self, account: &Digest) -> Option<&'a [u8; 32]> {
         match self {
             Self::Held(log, at) => log.wrap(at, account),
@@ -636,10 +636,10 @@ impl Log {
         let Some(newest) = self.generations.len().checked_sub(1) else {
             return Ok(None);
         };
-        let wrapping = Wrapping::Held(self, newest);
-        let account = wrapping.admitted(held, &self.members, signer, anchor)?;
+        let audience = Audience::Held(self, newest);
+        let account = audience.admitted(held, &self.members, signer, anchor)?;
         let reached = self.reached.get(&account).copied();
-        anchored(held, wrapping, reached, &account, signer, anchor)?;
+        anchored(held, audience, reached, &account, signer, anchor)?;
         Ok(Some(account))
     }
 
@@ -768,10 +768,7 @@ impl Log {
                             self.adders.insert(member.key, signer);
                         }
                         self.entered.insert(member.key, (signer, by));
-                        let mut basis = via.clone();
-                        basis.retain(|each| *each != member.key);
-                        basis.push(by);
-                        self.bases.insert(member.key, basis);
+                        based(&mut self.bases, member.key, by, via);
                     }
                     None => self
                         .joining
@@ -1070,7 +1067,7 @@ impl Log {
             .generations
             .len()
             .checked_sub(1)
-            .map(|newest| Wrapping::Held(self, newest));
+            .map(|newest| Audience::Held(self, newest));
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
         let mut fresh = Vec::new();
         let mut rows = filed.iter().peekable();
@@ -1125,10 +1122,10 @@ impl Log {
         if commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
-        let wrapping = Wrapping::Fresh(&fresh);
+        let audience = Audience::Fresh(&fresh);
         let (by, anchor, account) = signed;
         if let Some(account) = account
-            && wrapping
+            && audience
                 .get(account)
                 .and_then(|recipient| wrapped_at(held, account, recipient))
                 .is_some_and(|(log, at)| log.keyed_at(at) > u64::from(anchor.length))
@@ -1139,7 +1136,7 @@ impl Log {
         }
         let at = self.generations.len();
         if at == 0 {
-            self.first(wrapping, held, (by, anchor))?;
+            self.first(audience, held, (by, anchor))?;
         }
         let removed = std::mem::take(&mut self.removing);
         for account in &removed {
@@ -1162,7 +1159,7 @@ impl Log {
     /// (docs/spec/sync/keys.yaml, Trusted, Anchored).
     fn first(
         &mut self,
-        wrapping: Wrapping<'_>,
+        audience: Audience<'_>,
         held: &dyn Held,
         signed: (&[u8; 32], &Anchor),
     ) -> Result<(), SealError> {
@@ -1174,10 +1171,10 @@ impl Log {
             .map(|(signer, anchor)| (signer, anchor))
             .chain([signed])
         {
-            let account = wrapping.admitted(held, &self.members, signer, anchor)?;
+            let account = audience.admitted(held, &self.members, signer, anchor)?;
             anchored(
                 held,
-                wrapping,
+                audience,
                 reached.get(&account).copied(),
                 &account,
                 signer,
@@ -1193,10 +1190,7 @@ impl Log {
             if let Some(by) = admitted.get(signer) {
                 self.admissions.insert(*member, (*by, *at));
                 if by != member {
-                    let mut basis = via.clone();
-                    basis.retain(|each| each != member);
-                    basis.push(*by);
-                    self.bases.insert(*member, basis);
+                    based(&mut self.bases, *member, *by, via);
                 }
             }
         }
@@ -1772,11 +1766,11 @@ impl Log {
 
 /// docs/spec/sync/keys.yaml, Anchored: an audience entry `signer` signed for `account` names a
 /// prefix of that account's log in which it is a device, never shorter than the place of the
-/// account generation `wrapping` wraps it at, nor than the length an earlier entry's anchor of
+/// account generation `audience` wraps it at, nor than the length an earlier entry's anchor of
 /// that account `reached`.
 fn anchored(
     held: &dyn Held,
-    wrapping: Wrapping<'_>,
+    audience: Audience<'_>,
     reached: Option<u64>,
     account: &Digest,
     signer: &[u8; 32],
@@ -1788,7 +1782,7 @@ fn anchored(
         .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
     log.anchors(anchor, signer)?;
     let length = u64::from(anchor.length);
-    let keyed = wrapping
+    let keyed = audience
         .get(account)
         .and_then(|recipient| wrapped_at(held, account, recipient))
         .map_or_default(|(log, at)| log.keyed_at(at));
@@ -1801,6 +1795,17 @@ fn anchored(
 }
 
 /// Ends `device`'s current span of membership at `place`.
+/// Files `member`'s basis: the pin's `via` accounts without `member`, then the signer's account `by`.
+fn based(bases: &mut BTreeMap<Digest, Vec<Digest>>, member: Digest, by: Digest, via: &[Digest]) {
+    let mut pinned: Vec<Digest> = via
+        .iter()
+        .filter(|each| **each != member)
+        .copied()
+        .collect();
+    pinned.push(by);
+    bases.insert(member, pinned);
+}
+
 fn close(tenure: &mut BTreeMap<[u8; 32], Vec<(u64, u64)>>, device: &[u8; 32], place: u64) {
     if let Some(span) = tenure
         .get_mut(device)
@@ -1824,7 +1829,7 @@ fn commit(hash: &mut Hasher, recipient: &Recipient) {
 /// The commitment a `Key` entry's `members` holds: its recipients, in member order.
 ///
 /// # Errors
-/// Recipients not in strictly ascending member order.
+/// Audience not in strictly ascending member order.
 pub fn committed(recipients: &[Recipient]) -> Result<Digest, SealError> {
     let mut hash = Hasher::new(Domain::SEAL_MEMBERS);
     for pair in recipients.windows(2) {
