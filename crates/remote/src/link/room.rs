@@ -204,15 +204,6 @@ pub struct Claim {
 /// A cell in plain: its table, its row and its field.
 pub type Place = (String, String, String);
 
-/// docs/spec/sync/peers.yaml, Superseded: a record's claims, and each claim of an earlier record
-/// of this end's that it takes over, a cell both overwrote: the earlier record's push, which drops
-/// it, the claimed record and the cell.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Claims {
-    pub made: Vec<Claim>,
-    pub moved: Vec<(String, Principal, Place)>,
-}
-
 /// A room member device as the verified logs name it: its key and its room author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -856,6 +847,26 @@ pub enum Out {
     },
 }
 
+/// A placed write by its author, turn and op index.
+type Op = (Author, u32, u32);
+
+/// What a placed write carries that a collaborative cell's render offers: another device's held
+/// record, another account's field-log row.
+#[derive(Clone, Copy, Debug, Default)]
+struct Carries {
+    held: bool,
+    row: bool,
+}
+
+/// The placed writes a collaborative cell's last render took in, every author's, with what each
+/// carries, and how many carry a held record and a field-log row.
+#[derive(Default)]
+struct Logged {
+    writes: BTreeMap<Op, Carries>,
+    held: usize,
+    rows: usize,
+}
+
 /// What the stream counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -888,6 +899,8 @@ pub struct Counts {
     pub verdicts: u64,
     pub dropped: u64,
     pub answered: u64,
+    /// The placed writes collaborative cells' renders took in or let go.
+    pub rendered: u64,
 }
 
 struct Far {
@@ -1061,9 +1074,9 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Released: the value each held frame's write sets, by its author,
     /// turn and op index, which a render shows and a relay sends on.
     values: BTreeMap<(Author, u32), Vec<Option<Value>>>,
-    /// The writes each collaborative cell's last render offered the store, so one a verdict takes
-    /// back since is asked of the deployment's log (fields/log.yaml, Spent).
-    logged: BTreeMap<u32, BTreeSet<(Author, u32, u32)>>,
+    /// The writes each collaborative cell's last render took in, so one a verdict takes back
+    /// since is asked of the deployment's log (fields/log.yaml, Spent).
+    logged: BTreeMap<u32, Logged>,
     /// How many of `logged`'s writes each record has: a frame pruned while a cell's last render
     /// offered it keeps its values, `spent`, until the render that takes it back has read them, so
     /// its taken or dropped rows still reach the store.
@@ -1076,8 +1089,10 @@ pub struct Stream {
     /// on a link whose far end holds its frame.
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
     /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
-    /// by the push of the latest own record that overwrote it, which alone claims it.
+    /// by the push of the first own record that overwrote it, which alone claims it.
     claimants: BTreeMap<(Author, u32, Place), String>,
+    /// The claims each own push not yet settled made, so a refused push's claims are free again.
+    claimed: BTreeMap<String, Vec<(Author, u32, Place)>>,
 }
 
 fn packed(author: Author) -> u64 {
@@ -1142,6 +1157,7 @@ impl Stream {
             rejections: BTreeMap::new(),
             told: BTreeMap::new(),
             claimants: BTreeMap::new(),
+            claimed: BTreeMap::new(),
         };
         stream.seat(me, members);
         stream
@@ -1800,11 +1816,7 @@ impl Stream {
                         field.as_str()
                     };
                     lease.read(account, table, row, top)
-                        && self
-                            .room
-                            .placed(cell)
-                            .iter()
-                            .any(|placed| *placed != (header.author, header.turn))
+                        && self.room.other(cell, header.author, header.turn)
                 })
         })
     }
@@ -2512,103 +2524,87 @@ impl Stream {
     /// Siblings), the store keeping those it offered before (Released); with the rows its last
     /// render offered that a verdict, a `Remove` or a conviction took back since; or,
     /// where none carries a row, the sum every standing write adds over the landed count
-    /// (Exact). A field-log row of this end's own account is the store's already; a held field's
-    /// cell is [`Self::held_shown`]'s.
+    /// (Exact). A field-log row of this end's own account is the store's already. A held field's
+    /// cell, where its writes carry held records: the records every other device's writes placed
+    /// there carry since its last render, this device's own account's other devices' among them,
+    /// for a room row's writes place from room frames alone, each with its frame's room rank, the
+    /// store keeping those it took before in the field it reopens them with; and the records of
+    /// the writes its last render offered that left since: those a landing's marks decided or held
+    /// out of a row an answer `switched`, which folds only this device's own (Released), apart
+    /// from those a verdict, a removal or a cut took back, which no chunks will hold. A record
+    /// carries its writer's dictionary index where its author's view held one (Indexed). Each
+    /// render reads the writes placed at the cell or taken out of it since its last
+    /// ([`storage::room::Room::since`]), never every write standing there.
     fn field_shown(&mut self, cell: u32, switched: bool) -> storage::room::Shown {
-        if let Some(shown) = self.held_shown(cell, switched) {
-            return shown;
-        }
-        let me = self.me.account;
-        let now: BTreeSet<(Author, u32, u32)> = if switched {
-            BTreeSet::new()
-        } else {
-            self.room
-                .writes(cell)
-                .filter(|(author, ..)| author.account != me)
-                .collect()
-        };
+        use storage::room::Shown;
         if switched {
+            if let Some(shown) = self.held_switched(cell) {
+                return shown;
+            }
             let me = self.me;
-            return storage::room::Shown::Summed(self.room.summed(cell, &|author| author == me));
+            return Shown::Summed(self.room.summed(cell, &|author| author == me));
         }
-        let before = self.logged.get(&cell).cloned().unwrap_or_default();
-        let row = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
+        let (placed, left) = match self.room.since(cell) {
+            Some(fresh) => {
+                let (placed, left): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(_, at)| *at);
+                (
+                    placed.into_iter().map(|(key, _)| key).collect::<Vec<Op>>(),
+                    left.into_iter().map(|(key, _)| key).collect::<Vec<Op>>(),
+                )
+            }
+            None => (self.room.writes(cell).collect(), Vec::new()),
+        };
+        let (held, logs) = self
+            .logged
+            .get(&cell)
+            .map_or((false, false), |logged| (logged.held > 0, logged.rows > 0));
+        let carried: Vec<(Op, Carries)> =
+            placed.iter().map(|key| (*key, self.carries(key))).collect();
+        if held || carried.iter().any(|(_, carries)| carries.held) {
+            return self.held_shown(cell, &carried, &left);
+        }
+        let logs = logs || carried.iter().any(|(_, carries)| carries.row);
+        let me = self.me.account;
+        let row = |key: &Op| match self.payload(key.0, key.1, key.2) {
             Some(Value::Bytes(row)) => Some(row.clone()),
             _ => None,
         };
-        let logs = now
-            .iter()
-            .chain(&before)
-            .any(|key| matches!(self.payload(key.0, key.1, key.2), Some(Value::Bytes(_))));
-        if !logs {
-            self.relog(cell, BTreeSet::new());
-            return storage::room::Shown::Summed(self.room.summed(cell, &|_| true));
-        }
-        let rows: Vec<Vec<u8>> = now.difference(&before).filter_map(row).collect();
-        let taken: Vec<Vec<u8>> = before
-            .difference(&now)
-            .filter(|(author, turn, _)| !self.room.live(*author, *turn))
-            .filter_map(row)
-            .collect();
-        self.relog(cell, now);
-        storage::room::Shown::Logged { rows, taken }
+        let shown = if logs {
+            Shown::Logged {
+                rows: placed
+                    .iter()
+                    .filter(|(author, ..)| author.account != me)
+                    .filter_map(row)
+                    .collect(),
+                taken: left
+                    .iter()
+                    .filter(|(author, turn, _)| {
+                        author.account != me && !self.room.live(*author, *turn)
+                    })
+                    .filter_map(row)
+                    .collect(),
+            }
+        } else {
+            Shown::Summed(self.room.summed(cell, &|_| true))
+        };
+        self.relog(cell, carried, &left);
+        shown
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, where its writes carry held
-    /// records: the records every other device's writes standing placed there carry since its last
-    /// render, this device's own account's other devices' among them, for a room row's writes place
-    /// from room frames alone, each with its frame's room rank, the store keeping those it took
-    /// before in the field it reopens them with; and the records of the writes its last render
-    /// offered that left since: those a landing's marks decided or held out of a row an
-    /// answer `switched`, which folds only this device's own (Released), apart from those a
-    /// verdict, a removal or a cut took back, which no chunks will hold. A record carries its
-    /// writer's dictionary index where its author's view held one (Indexed). None for any other
-    /// cell.
-    fn held_shown(&mut self, cell: u32, switched: bool) -> Option<storage::room::Shown> {
+    /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, given the writes placed
+    /// there since its last render and those taken out ([`Self::field_shown`]).
+    fn held_shown(
+        &mut self,
+        cell: u32,
+        placed: &[(Op, Carries)],
+        left: &[Op],
+    ) -> storage::room::Shown {
         let me = self.me;
-        let now: BTreeSet<(Author, u32, u32)> = if switched {
-            BTreeSet::new()
-        } else {
-            self.room
-                .writes(cell)
-                .filter(|(author, ..)| *author != me)
-                .collect()
-        };
-        let now = &now;
-        let empty = BTreeSet::new();
-        let before = self.logged.get(&cell).unwrap_or(&empty);
-        let held = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
-            Some(Value::Array(record)) => {
-                let (writer, counter, rows, index) = match record.as_slice() {
-                    [
-                        Value::Bytes(writer),
-                        Value::Int64(counter),
-                        Value::Bytes(rows),
-                    ] => (writer, counter, rows, None),
-                    [
-                        Value::Bytes(writer),
-                        Value::Int64(counter),
-                        Value::Bytes(rows),
-                        Value::Int64(index),
-                    ] => (writer, counter, rows, Some(u32::try_from(*index).ok()?)),
-                    _ => return None,
-                };
-                Some((
-                    sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer.as_slice()).ok()?),
-                    *counter,
-                    rows,
-                    index,
-                ))
-            }
-            _ => None,
-        };
-        if !now.iter().chain(before).any(|key| held(key).is_some()) {
-            return None;
-        }
-        let placed = now
-            .difference(before)
-            .filter_map(|key| {
-                let (writer, counter, rows, index) = held(key)?;
+        let placed_records = placed
+            .iter()
+            .filter(|((author, ..), _)| *author != me)
+            .filter_map(|(key, _)| {
+                let (writer, counter, rows, index) = self.record(key)?;
                 Some(storage::room::Placed {
                     writer,
                     counter,
@@ -2619,8 +2615,8 @@ impl Stream {
             })
             .collect();
         let (mut taken, mut dropped) = (Vec::new(), Vec::new());
-        for key in before.difference(now) {
-            if let Some((writer, counter, ..)) = held(key) {
+        for key in left.iter().filter(|(author, ..)| *author != me) {
+            if let Some((writer, counter, ..)) = self.record(key) {
                 if self.room.live(key.0, key.1) {
                     taken.push((writer, counter));
                 } else {
@@ -2628,40 +2624,126 @@ impl Stream {
                 }
             }
         }
-        self.relog(cell, now.clone());
+        self.relog(cell, placed.to_vec(), left);
+        storage::room::Shown::Held {
+            principal: sequence::chunk::rank::Rank::roomed(&self.name),
+            placed: placed_records,
+            taken,
+            dropped,
+        }
+    }
+
+    /// A held field's cell rendered for a row an answer `switched`: every record its last render
+    /// offered leaves, and its next render offers what then stands; none for any other cell.
+    fn held_switched(&mut self, cell: u32) -> Option<storage::room::Shown> {
+        let me = self.me;
+        let logged = self.logged.get(&cell).filter(|logged| logged.held > 0)?;
+        let (mut taken, mut dropped) = (Vec::new(), Vec::new());
+        for key in logged.writes.keys().filter(|(author, ..)| *author != me) {
+            if let Some((writer, counter, ..)) = self.record(key) {
+                if self.room.live(key.0, key.1) {
+                    taken.push((writer, counter));
+                } else {
+                    dropped.push((writer, counter));
+                }
+            }
+        }
+        self.unlog(cell);
         Some(storage::room::Shown::Held {
             principal: sequence::chunk::rank::Rank::roomed(&self.name),
-            placed,
+            placed: Vec::new(),
             taken,
             dropped,
         })
     }
 
-    /// `cell`'s render offered `now`: each record its last render offered and this one does not
-    /// is offered there no more, and a pruned frame no cell offers lets its values go.
-    fn relog(&mut self, cell: u32, now: BTreeSet<(Author, u32, u32)>) {
-        for (author, turn, _) in &now {
-            *self.offered.entry((*author, *turn)).or_default() += 1;
-        }
-        let before = if now.is_empty() {
-            self.logged.remove(&cell)
-        } else {
-            self.logged.insert(cell, now)
+    /// The held record a write carries: its writer, counter, rows and writer's dictionary index.
+    fn record(&self, key: &Op) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
+        let Some(Value::Array(record)) = self.payload(key.0, key.1, key.2) else {
+            return None;
         };
-        for (author, turn, _) in before.unwrap_or_default() {
-            let key = (author, turn);
-            let left = self
-                .offered
-                .get(&key)
-                .map_or_default(|count| count.saturating_sub(1));
-            if left > 0 {
-                self.offered.insert(key, left);
-                continue;
+        let (writer, counter, rows, index) = match record.as_slice() {
+            [
+                Value::Bytes(writer),
+                Value::Int64(counter),
+                Value::Bytes(rows),
+            ] => (writer, counter, rows, None),
+            [
+                Value::Bytes(writer),
+                Value::Int64(counter),
+                Value::Bytes(rows),
+                Value::Int64(index),
+            ] => (writer, counter, rows, Some(u32::try_from(*index).ok()?)),
+            _ => return None,
+        };
+        Some((
+            sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer.as_slice()).ok()?),
+            *counter,
+            rows,
+            index,
+        ))
+    }
+
+    /// Whether a write carries another device's held record and another account's field-log row.
+    fn carries(&self, key: &Op) -> Carries {
+        Carries {
+            held: key.0 != self.me && self.record(key).is_some(),
+            row: key.0.account != self.me.account
+                && matches!(self.payload(key.0, key.1, key.2), Some(Value::Bytes(_))),
+        }
+    }
+
+    /// `cell`'s render took in `placed` and let `left` go: each record its renders no longer
+    /// offer anywhere, once pruned, lets its values go.
+    fn relog(&mut self, cell: u32, placed: Vec<(Op, Carries)>, left: &[Op]) {
+        let walked = placed.len() + left.len();
+        self.counts.rendered += u64::try_from(walked).unwrap_or(u64::MAX);
+        let logged = self.logged.entry(cell).or_default();
+        for (key, carries) in placed {
+            if logged.writes.insert(key, carries).is_none() {
+                logged.held += usize::from(carries.held);
+                logged.rows += usize::from(carries.row);
+                *self.offered.entry((key.0, key.1)).or_default() += 1;
             }
-            self.offered.remove(&key);
-            if self.spent.remove(&key) {
-                self.values.remove(&key);
+        }
+        let mut gone = Vec::new();
+        for key in left {
+            if let Some(carries) = logged.writes.remove(key) {
+                logged.held -= usize::from(carries.held);
+                logged.rows -= usize::from(carries.row);
+                gone.push((key.0, key.1));
             }
+        }
+        for record in gone {
+            self.unoffer(record);
+        }
+    }
+
+    /// `cell`'s writes leave its log, and its next render offers what then stands.
+    fn unlog(&mut self, cell: u32) {
+        self.room.untrack(cell);
+        let Some(logged) = self.logged.remove(&cell) else {
+            return;
+        };
+        self.counts.rendered += u64::try_from(logged.writes.len()).unwrap_or(u64::MAX);
+        for (author, turn, _) in logged.writes.keys() {
+            self.unoffer((*author, *turn));
+        }
+    }
+
+    /// One write of `record` is offered no more: a pruned frame no cell offers lets its values go.
+    fn unoffer(&mut self, record: (Author, u32)) {
+        let left = self
+            .offered
+            .get(&record)
+            .map_or_default(|count| count.saturating_sub(1));
+        if left > 0 {
+            self.offered.insert(record, left);
+            return;
+        }
+        self.offered.remove(&record);
+        if self.spent.remove(&record) {
+            self.values.remove(&record);
         }
     }
 
@@ -2704,7 +2786,9 @@ impl Stream {
             .map(|(_, (_, cell))| *cell)
             .collect();
         for cell in cells {
-            self.logged.remove(&cell);
+            if self.logged.contains_key(&cell) {
+                self.unlog(cell);
+            }
         }
     }
 
@@ -3356,14 +3440,16 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Superseded: a claim the queued push `push` carries, its claimed
     /// record's signed header `header` over `cells`, as a reopen finds it: each cell claimed by
-    /// that push again, so a later own record over it moves the claim rather than adding one.
+    /// that push again, so a later own record over it claims it no second time.
     pub fn reclaim(&mut self, push: &str, header: &[u8], cells: &[Place]) {
         let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
             return;
         };
+        let held = self.claimed.entry(push.to_owned()).or_default();
         for cell in cells {
             self.claimants
                 .insert((header.author, header.turn, cell.clone()), push.to_owned());
+            held.push((header.author, header.turn, cell.clone()));
         }
     }
 
@@ -3484,13 +3570,14 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the foreign records this end holds placed and
-    /// undecided at the cells `named` writes, a record of another account's each, with the cells it
-    /// overwrites, claimed by this device's record whose push is `push`; called at its commit,
-    /// before its own frame places. Each foreign cell is claimed once, by the latest own record
-    /// that overwrote it: an earlier record's claim of it moves to this one, so the pushes queued
-    /// hold the foreign cells once, whatever the own records over them. The deployment keeps only
-    /// the claims whose cells the record's run read none of.
-    pub fn claims(&mut self, named: &[Named], push: &str) -> Claims {
+    /// undecided at the plain cells `named` writes, a record of another account's each, with the
+    /// cells it overwrites, claimed by this device's record whose push is `push`; called at its
+    /// commit, before its own frame places. Each foreign cell is claimed once, by the first own
+    /// record that overwrote it: a later one claims only what was placed there since, so a commit
+    /// costs the cells it writes and the foreign writes newly placed there. A collaborative field's
+    /// or a count's cell is never claimed, for a record writing an order-free op is never refused.
+    /// The deployment keeps only the claims whose cells the record's run read none of.
+    pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
         self.unclaim();
         let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
@@ -3499,21 +3586,35 @@ impl Stream {
             .map(|write| (write.table.as_str(), write.row.as_str()))
             .collect();
         for write in named {
-            if write.field.is_empty()
+            if write.own
+                || write.field.is_empty()
                 || arrived.contains(&(write.table.as_str(), write.row.as_str()))
             {
                 continue;
             }
-            let key = (write.table.clone(), write.row.clone(), write.field.clone());
             let Some(cell) = self
                 .cells
                 .number(&write.table, &write.row, &write.field, write.epoch)
             else {
                 continue;
             };
-            for record in self.room.placed(cell) {
-                if record.0.account != self.me.account {
-                    claimed.entry(record).or_default().push(key.clone());
+            let place = (write.table.clone(), write.row.clone(), write.field.clone());
+            let records: BTreeSet<(Author, u32)> = match self.room.since(cell) {
+                Some(fresh) => fresh
+                    .into_iter()
+                    .filter(|(_, placed)| *placed)
+                    .map(|((author, turn, _), _)| (author, turn))
+                    .collect(),
+                None => self.room.placed(cell).into_iter().collect(),
+            };
+            for (author, turn) in records {
+                if author.account != self.me.account
+                    && !self.claimants.contains_key(&(author, turn, place.clone()))
+                {
+                    claimed
+                        .entry((author, turn))
+                        .or_default()
+                        .push(place.clone());
                 }
             }
         }
@@ -3526,25 +3627,45 @@ impl Stream {
                 principal: Principal::of(header),
                 header: header_bytes(header),
                 signature: *signature,
-                cells,
+                cells: cells.clone(),
             };
-            made.push((author, turn, claim));
+            let held = self.claimed.entry(push.to_owned()).or_default();
+            for place in cells {
+                self.claimants
+                    .insert((author, turn, place.clone()), push.to_owned());
+                held.push((author, turn, place));
+            }
+            made.push(claim);
         }
-        let mut moved = Vec::new();
-        for (author, turn, claim) in &made {
-            for cell in &claim.cells {
-                if let Some(earlier) = self
-                    .claimants
-                    .insert((*author, *turn, cell.clone()), push.to_owned())
-                    && earlier != push
-                {
-                    moved.push((earlier, claim.principal, cell.clone()));
+        made
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: the own record whose push is `push` settled; were it
+    /// refused, the foreign cells it claimed are free again, and the next own record over each
+    /// claims what stands placed there.
+    pub fn settled(&mut self, push: &str, rejected: bool) {
+        let Some(claimed) = self.claimed.remove(push) else {
+            return;
+        };
+        if !rejected {
+            return;
+        }
+        for (author, turn, place) in claimed {
+            let (table, row, field) = &place;
+            let cells: Vec<u32> = self
+                .cells
+                .numbers
+                .range((table.clone(), row.clone(), field.clone(), None)..)
+                .take_while(|((at, id, name, _), _)| at == table && id == row && name == field)
+                .map(|(_, (_, cell))| *cell)
+                .collect();
+            let key = (author, turn, place);
+            if self.claimants.get(&key).is_some_and(|by| by == push) {
+                self.claimants.remove(&key);
+                for cell in cells {
+                    self.room.untrack(cell);
                 }
             }
-        }
-        Claims {
-            made: made.into_iter().map(|(_, _, claim)| claim).collect(),
-            moved,
         }
     }
 

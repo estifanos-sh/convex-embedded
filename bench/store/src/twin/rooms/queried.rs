@@ -61,7 +61,11 @@
 //! document's length; **remarked**, **partial** (a frame decided at one of its two rows' units, the
 //! landing kept), **deleted restarted** and the growth of what a room keeps of
 //! decided frames (`retained`, `hello`, `reopened`, at 100 and 1,000), each across a reopen from
-//! the store (docs/spec/sync/peers.yaml, Forked, Room).
+//! the store (docs/spec/sync/peers.yaml, Forked, Room); and the growth of a keystroke's
+//! stream-side work at 1x and 10x (`costed`, `twin rooms costs` alone): the placed writes a
+//! collaborative cell's renders walk, the claims an own keystroke builds at a collaborative cell
+//! and over one plain cell, and the placed writes the void rule visits (Released, Superseded,
+//! Projected).
 //!
 //! `main` reads the row with the render step skipped, as main's core did: the co-member's edit
 //! never reaches the read.
@@ -71,10 +75,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use remote::link::room::{
-    Author, Claim, Device, Lease, Member, Message, Named, Out, Principal, Stream, frames,
+    Author, Claim, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream, frames,
 };
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
+use storage::room::Effect;
 use storage::{
     AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, Rejection, RemoteMember,
     RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows,
@@ -2076,7 +2081,7 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
 /// rich text offline from the deployment, each its own record and frame, the reading end
 /// rendering after each: the field-log rows its renders offered the store and the store's reads,
 /// writes and scans over the session, and whether the text shows.
-fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3])> {
+fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
     let mut notes = notes(dir, &format!("typed-{keystrokes}"), Shape::Rich)?;
     let mut text = "x".repeat(100);
     let mut room = Room::new(3);
@@ -2128,27 +2133,32 @@ fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3])> {
             "queried typed: {keystrokes} keystrokes did not show"
         ));
     }
-    Ok((offered, session))
+    let rendered = room.ends.first().map_or(0, |end| end.counts.rendered);
+    Ok((offered, session, rendered))
 }
 
 /// The quadratic gate of [`typing`]: ten times the keystrokes costs at most twice as much a
-/// keystroke, in rows offered and in store reads (docs/spec/sync/peers.yaml, Released).
+/// keystroke, in rows offered, in store reads and in the placed writes the reading end's renders
+/// walked (docs/spec/sync/peers.yaml, Released).
 fn typed(dir: &Path) -> Ran<Vec<String>> {
     let (small, large) = (20, 200);
-    let (offered, counted) = typing(dir, small)?;
-    let (offered_m, counted_m) = typing(dir, large)?;
+    let (offered, counted, walked) = typing(dir, small)?;
+    let (offered_m, counted_m, walked_m) = typing(dir, large)?;
     #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
     let per = |count: usize, by: usize| count as f64 / by as f64;
+    let wide = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
     let rows = per(offered_m, large) / per(offered, small).max(f64::MIN_POSITIVE);
-    let reads = per(usize::try_from(counted_m[0]).unwrap_or(usize::MAX), large)
-        / per(usize::try_from(counted[0]).unwrap_or(usize::MAX), small).max(f64::MIN_POSITIVE);
-    let green = rows <= 2.0 && reads <= 2.0;
+    let reads =
+        per(wide(counted_m[0]), large) / per(wide(counted[0]), small).max(f64::MIN_POSITIVE);
+    let renders = per(wide(walked_m), large) / per(wide(walked), small).max(f64::MIN_POSITIVE);
+    let green = rows <= 2.0 && reads <= 2.0 && renders <= 2.0;
     let [read, written, scanned] = counted;
     let [read_m, written_m, scanned_m] = counted_m;
     println!(
         "queried typed: {}, {small} keystrokes offer {offered} rows, reads {read}, writes {written}, \
-         scans {scanned}; {large} offer {offered_m} rows, reads {read_m}, writes {written_m}, scans \
-         {scanned_m}; a keystroke's rows {rows:.2}x, reads {reads:.2}x",
+         scans {scanned}, renders walk {walked} placed writes; {large} offer {offered_m} rows, reads \
+         {read_m}, writes {written_m}, scans {scanned_m}, renders walk {walked_m}; a keystroke's rows \
+         {rows:.2}x, reads {reads:.2}x, render walk {renders:.2}x",
         if green { "green" } else { "red" }
     );
     Ok(if green {
@@ -2262,7 +2272,7 @@ pub(super) fn run() -> bool {
         failed.extend(held_rows(&dir)?);
         failed.extend(owned_rows(&dir)?);
         failed.extend(audience(&dir)?);
-        failed.extend(typed(&dir)?);
+        failed.extend(costed(&dir)?);
         failed.extend(remarked(&dir)?);
         failed.extend(partial(&dir)?);
         failed.extend(restarted(&dir)?);
@@ -2368,20 +2378,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
             &|_, table, _, _| table == NOTES,
             &mut |_, stream, named| {
                 let claims = stream.claims(named, &record.mutation_id);
-                for (earlier, principal, place) in &claims.moved {
-                    for (push, held) in &mut queued {
-                        if push != earlier {
-                            continue;
-                        }
-                        for claim in held.iter_mut() {
-                            if claim.principal == *principal {
-                                claim.cells.retain(|cell| cell != place);
-                            }
-                        }
-                        held.retain(|claim| !claim.cells.is_empty());
-                    }
-                }
-                queued.push((record.mutation_id.clone(), claims.made));
+                queued.push((record.mutation_id.clone(), claims));
                 stream
                     .frame(named, Principal::default(), &mut |d| signer.roomed(d), &All)
                     .map(|frame| frame.header.digest)
@@ -2404,6 +2401,264 @@ fn reclaimed_rows(dir: &Path) -> Ran<Vec<String>> {
         }
     }
     Ok(failed)
+}
+
+/// Whether a count at 10x the session is at most twice the count at 1x, a unit each: the
+/// project's quadratic gate. Both nothing holds.
+fn within(small: (usize, usize), large: (usize, usize)) -> (bool, f64) {
+    #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
+    let per = |(count, by): (usize, usize)| count as f64 / by.max(1) as f64;
+    let (at, at_m) = (per(small), per(large));
+    if at_m == 0.0 {
+        return (true, 0.0);
+    }
+    let ratio = at_m / at.max(f64::MIN_POSITIVE);
+    (ratio <= 2.0, ratio)
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: two members type into one rich text offline from the
+/// deployment, linked: the co-member's `k` keystrokes placed undecided at the reading end, then
+/// its own `k`. A collaborative field's write is never refused (its record is never `plain`), so
+/// the claims an own keystroke builds there are at most twice as many a keystroke at 10x.
+fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
+    let mut counted = Vec::new();
+    for keystrokes in [20_usize, 200] {
+        let mut notes = notes(dir, &format!("claimed-rich-{keystrokes}"), Shape::Rich)?;
+        let mut text = "x".repeat(100);
+        let mut room = Room::new(3);
+        for _ in 0..keystrokes {
+            text.push('y');
+            let note = notes.get_mut(1).ok_or("queried: no co-member")?;
+            let row = note
+                .put(rich(&text))?
+                .row
+                .ok_or("queried: an edit carried no row")?;
+            room.counter += 1;
+            let record = fielded(note, &row, room.counter);
+            room.framed(1, &record);
+        }
+        let mut mine = "z".repeat(50);
+        let (mut made, mut cells) = (0_usize, 0_usize);
+        let signer = seal::Seed::take(seed(author(1))).ok_or("queried: no signer")?;
+        for at in 0..keystrokes {
+            mine.push('w');
+            let note = notes.get_mut(0).ok_or("queried: no reading end")?;
+            let row = note
+                .put(rich(&mine))?
+                .row
+                .ok_or("queried: an edit carried no row")?;
+            let record = fielded(note, &row, 5_000 + u64::try_from(at).unwrap_or(0));
+            let stream = room.ends.get_mut(0).ok_or("queried: no reading end")?;
+            frames(
+                &mut [stream],
+                (&record, &Writes::default(), &[]),
+                &|_, _, _, _| true,
+                &mut |_, stream, named| {
+                    let claims = stream.claims(named, &record.mutation_id);
+                    made += claims.len();
+                    cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
+                    stream
+                        .frame(
+                            named,
+                            Principal::default(),
+                            &mut |digest| signer.roomed(digest),
+                            &All,
+                        )
+                        .map(|frame| frame.header.digest)
+                },
+            );
+            room.pump();
+        }
+        counted.push((keystrokes, made, cells));
+    }
+    let [(small, made, cells), (large, made_m, cells_m)] = counted.as_slice() else {
+        return Ok(vec!["claimed collaborative: unmeasured".to_owned()]);
+    };
+    let (green, ratio) = within((*cells, *small), (*cells_m, *large));
+    println!(
+        "queried claimed collaborative: {}, {small} own keystrokes over {small} foreign build {made} \
+         claims of {cells} cells; {large} over {large} build {made_m} of {cells_m}; claimed cells a \
+         keystroke {ratio:.2}x",
+        if green { "green" } else { "red" }
+    );
+    Ok(if green {
+        Vec::new()
+    } else {
+        vec![format!("claimed collaborative {ratio:.2}x")]
+    })
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: `k` own commits over one plain title where `m` foreign
+/// records stand placed undecided: the claimed cells each commit builds, at most twice as many a
+/// commit when `k` and `m` both grow tenfold, so two members typing into one plain field cost a
+/// keystroke what it writes, never the session.
+fn claimed_commits() -> Vec<String> {
+    let mut counted = Vec::new();
+    for (k, m) in [(10_usize, 10_usize), (100, 100)] {
+        let mut room = Room::new(2);
+        let id = row(0);
+        for at in 0..m {
+            room.write(1, vec![edit(&id, &format!("b{at}"))]);
+        }
+        let (mut made, mut cells) = (0_usize, 0_usize);
+        let signer = seal::Seed::take(seed(author(1)));
+        for at in 0..k {
+            let record = push(
+                vec![edit(&id, &format!("a{at}"))],
+                1_000 + u64::try_from(at).unwrap_or(0),
+            );
+            let written = Writes {
+                images: record.after_images.clone(),
+                unset: Vec::new(),
+            };
+            if let (Some(stream), Some(signer)) = (room.ends.get_mut(0), signer.as_ref()) {
+                frames(
+                    &mut [stream],
+                    (&record, &written, &[]),
+                    &|_, table, _, _| table == NOTES,
+                    &mut |_, stream, named| {
+                        let claims = stream.claims(named, &record.mutation_id);
+                        made += claims.len();
+                        cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
+                        stream
+                            .frame(
+                                named,
+                                Principal::default(),
+                                &mut |digest| signer.roomed(digest),
+                                &All,
+                            )
+                            .map(|frame| frame.header.digest)
+                    },
+                );
+            }
+            room.pump();
+        }
+        counted.push((k, m, made, cells));
+    }
+    let [(k, m, made, cells), (k_m, m_m, made_m, cells_m)] = counted.as_slice() else {
+        return vec!["claimed commits: unmeasured".to_owned()];
+    };
+    let (green, ratio) = within((*cells, *k), (*cells_m, *k_m));
+    println!(
+        "queried claimed commits: {}, {k} own commits over {m} foreign build {made} claims of \
+         {cells} cells; {k_m} over {m_m} build {made_m} of {cells_m}; claimed cells a commit \
+         {ratio:.2}x",
+        if green { "green" } else { "red" }
+    );
+    if green {
+        Vec::new()
+    } else {
+        vec![format!("claimed commits {ratio:.2}x")]
+    }
+}
+
+/// A lease reading every field of every row, covering every write.
+struct Whole;
+
+impl Lease for Whole {
+    fn covers(&self, _: u32, _: &[Named]) -> bool {
+        true
+    }
+
+    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
+        true
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Projected: this end's `k` undecided writes of one row's title,
+/// offline from the deployment, each crossing to two co-members whose leases read the title: the
+/// placed writes the void rule visits to cross each, at most twice as many a write at 10x.
+fn void_cost() -> Vec<String> {
+    let mut counted = Vec::new();
+    for k in [20_usize, 200] {
+        let mut room = Room::new(3);
+        room.pump();
+        let id = row(0);
+        let signer = seal::Seed::take(seed(author(1)));
+        let before = visited();
+        for at in 0..k {
+            let named = [Named {
+                table: NOTES.to_owned(),
+                row: id.clone(),
+                field: TITLE.to_owned(),
+                own: false,
+                effect: Effect::Reset,
+                epoch: None,
+                motion: Motion::Stay,
+                value: Some(Value::String(format!("a{at}"))),
+            }];
+            if let (Some(stream), Some(signer)) = (room.ends.get_mut(0), signer.as_ref()) {
+                stream.frame(
+                    &named,
+                    Principal::default(),
+                    &mut |digest| signer.roomed(digest),
+                    &Whole,
+                );
+                stream.effects().for_each(drop);
+            }
+        }
+        counted.push((k, visited() - before));
+    }
+    let [(k, walked), (k_m, walked_m)] = counted.as_slice() else {
+        return vec!["void cost: unmeasured".to_owned()];
+    };
+    let wide = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
+    let (green, ratio) = within((wide(*walked), *k), (wide(*walked_m), *k_m));
+    println!(
+        "queried void cost: {}, {k} writes crossing visit {walked} placed writes; {k_m} visit \
+         {walked_m}; a write {ratio:.2}x",
+        if green { "green" } else { "red" }
+    );
+    if green {
+        Vec::new()
+    } else {
+        vec![format!("void cost {ratio:.2}x")]
+    }
+}
+
+/// The placed writes every room's void checks, claims and renders visited (`storage::room::WORK`).
+fn visited() -> u64 {
+    storage::room::WORK.get(9).map_or(0, |counter| {
+        counter.load(std::sync::atomic::Ordering::Relaxed)
+    })
+}
+
+/// The growth rows of a keystroke's stream-side work: [`typed`], [`claimed_collaborative`],
+/// [`claimed_commits`] and [`void_cost`].
+fn costed(dir: &Path) -> Ran<Vec<String>> {
+    let mut failed = typed(dir)?;
+    failed.extend(claimed_collaborative(dir)?);
+    failed.extend(claimed_commits());
+    failed.extend(void_cost());
+    Ok(failed)
+}
+
+/// [`costed`] alone (`twin rooms costs`).
+pub(super) fn costs() -> bool {
+    let dir = std::env::temp_dir()
+        .join("device-harness")
+        .join(format!("twin-costs-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        println!("queried costs: threw {error}");
+        return false;
+    }
+    let ran = costed(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match ran {
+        Ok(failed) if failed.is_empty() => {
+            println!("queried costs: green");
+            true
+        }
+        Ok(failed) => {
+            println!("queried costs: {} red: {}", failed.len(), failed.join(", "));
+            false
+        }
+        Err(error) => {
+            println!("queried costs: threw {error}");
+            false
+        }
+    }
 }
 
 /// A co-member's `n` records on `n` distinct rows, each rejected by its author: the entries and

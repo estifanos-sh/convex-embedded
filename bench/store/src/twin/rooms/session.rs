@@ -842,7 +842,7 @@ fn claimed() -> Result<String, String> {
             ours.bytes(1, &bytes, &All);
         }
     }
-    let claims = ours.claims(&[title("n1"), title("n2")], "m1").made;
+    let claims = ours.claims(&[title("n1"), title("n2")], "m1");
     let cells: Vec<(String, String, String)> = claims
         .iter()
         .flat_map(|claim| claim.cells.iter().cloned())

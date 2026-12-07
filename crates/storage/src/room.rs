@@ -140,10 +140,11 @@ pub enum Taken {
 /// conviction and digest indexes a take made, writes placed at their cells, placed writes a
 /// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
 /// burst carrying a room frame took, frames a conviction visited, waiting frames a log's growth
-/// visited, and placed resets a landed floor's move or a record's absorption crossed.
+/// visited, placed resets a landed floor's move or a record's absorption crossed, and placed
+/// writes a void check, a claim or a render's changes visited.
 #[cfg(feature = "counters")]
-pub static WORK: [std::sync::atomic::AtomicU64; 9] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub static WORK: [std::sync::atomic::AtomicU64; 10] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 
 #[cfg(feature = "counters")]
 fn count(at: usize, by: usize) {
@@ -167,6 +168,7 @@ const FENCES: usize = 5;
 const CONVICTED: usize = 6;
 const SCANNED: usize = 7;
 const FLOORED: usize = 8;
+const VISITED: usize = 9;
 
 struct Held {
     header: Header,
@@ -206,6 +208,23 @@ struct Cell {
 impl Cell {
     fn below(&self, rank: Rank) -> bool {
         self.floor.is_some_and(|floor| rank < floor)
+    }
+}
+
+/// `key`'s write was placed at `cell` or taken out of it, where `cell` is tracked
+/// ([`Room::since`]).
+fn note(
+    fresh: &mut BTreeMap<u32, BTreeMap<(Author, u32, u32), bool>>,
+    cell: u32,
+    key: (Author, u32, u32),
+    placed: bool,
+) {
+    let Some(fresh) = fresh.get_mut(&cell) else {
+        return;
+    };
+    // A write is placed and taken out in turn, so an entry held is always the other motion.
+    if fresh.remove(&key).is_none() {
+        fresh.insert(key, placed);
     }
 }
 
@@ -362,6 +381,9 @@ pub struct Room {
     fenced: u32,
     /// The cells whose render may have moved since [`Room::changed`] last took them.
     moved: BTreeSet<u32>,
+    /// Each tracked cell's writes placed there (`true`) or taken out (`false`) since
+    /// [`Room::since`] last took them, so a render or a claim costs what moved at the cell.
+    fresh: BTreeMap<u32, BTreeMap<(Author, u32, u32), bool>>,
 }
 
 impl Room {
@@ -397,6 +419,7 @@ impl Room {
             owed: BTreeSet::new(),
             fenced: 0,
             moved: BTreeSet::new(),
+            fresh: BTreeMap::new(),
         }
     }
 
@@ -405,6 +428,38 @@ impl Room {
     /// device's rows costs what moved and never the room.
     pub fn changed(&mut self) -> BTreeSet<u32> {
         std::mem::take(&mut self.moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Superseded: the writes placed at `cell` (`true`) or
+    /// taken out of it (`false`) since this was last asked of it, none for a cell not tracked
+    /// yet, which is tracked from now on.
+    pub fn since(&mut self, cell: u32) -> Option<BTreeMap<(Author, u32, u32), bool>> {
+        let Some(fresh) = self.fresh.get_mut(&cell) else {
+            self.fresh.insert(cell, BTreeMap::new());
+            return None;
+        };
+        count(VISITED, fresh.len());
+        Some(std::mem::take(fresh))
+    }
+
+    /// `cell` is tracked no more: the next [`Room::since`] of it answers none.
+    pub fn untrack(&mut self, cell: u32) {
+        self.fresh.remove(&cell);
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: whether a write of a record other than `author`'s at
+    /// `turn` stands placed and undecided at `cell`.
+    #[must_use]
+    pub fn other(&self, cell: u32, author: Author, turn: u32) -> bool {
+        let mut visited = 0;
+        let found = self.cells.get(&cell).is_some_and(|held| {
+            held.authored.keys().any(|(by, at, _)| {
+                visited += 1;
+                (*by, *at) != (author, turn)
+            })
+        });
+        count(VISITED, visited);
+        found
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the records whose writes stand placed and undecided
@@ -418,6 +473,7 @@ impl Room {
             .flat_map(|held| held.authored.keys())
             .map(|(author, turn, _)| (*author, *turn))
             .collect();
+        count(VISITED, placed.len());
         placed.dedup();
         placed
     }
@@ -784,11 +840,9 @@ impl Room {
         let record = (rank.author, rank.turn);
         let absorbed = self.under.contains_key(&record);
         let cell = self.cells.entry(write.cell).or_default();
-        if cell
-            .authored
-            .insert((rank.author, rank.turn, rank.op), (rank, write.effect))
-            .is_none()
-        {
+        let key = (rank.author, rank.turn, rank.op);
+        let placed = cell.authored.insert(key, (rank, write.effect)).is_none();
+        if placed {
             let count = self.shown.entry(record).or_default();
             *count = count.saturating_add(1);
         }
@@ -807,6 +861,9 @@ impl Room {
                 }
             }
         }
+        if placed {
+            note(&mut self.fresh, write.cell, key, true);
+        }
     }
 
     /// Takes one placed write out of `cell`; whether it was placed.
@@ -818,6 +875,7 @@ impl Room {
         let Some((rank, effect)) = held.authored.remove(&key) else {
             return false;
         };
+        note(&mut self.fresh, cell, key, false);
         self.unsettled.insert((key.0, key.1));
         if let Some(count) = self.shown.get_mut(&(key.0, key.1)) {
             *count = count.saturating_sub(1);

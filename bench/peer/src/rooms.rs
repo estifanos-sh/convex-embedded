@@ -37,8 +37,9 @@
 //!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
 //!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
 //! - `once`: account 1's device commits k records over one cell where account 2's m undecided
-//!   records stand: the kernel's commit moves each earlier push's claims to the latest
-//!   (`Rooms::committed`, its `unclaim`), so the queued pushes hold m claims, never k × m; and once
+//!   records stand: the kernel's commit (`Rooms::committed`) claims each foreign cell once, in the
+//!   first push over it, and no later commit rewrites an earlier push, so the queued pushes hold m
+//!   claims, never k × m; and once
 //!   account 2's signed verdicts decide its records, the claimed cells the room holds are none
 //!   (docs/spec/sync/peers.yaml, Superseded).
 //! - `voided`: account 2 presents a lease the deployment signed that returned `notes/n1` whole,
@@ -2007,10 +2008,10 @@ fn voided(dir: &Path) -> Result<String, String> {
     Ok(said)
 }
 
-/// docs/spec/sync/peers.yaml, Superseded: see the module's `once`; `(made, held, pruned, moved)`:
-/// the claims the queued pushes hold, the claimed cells the room holds before and after the
-/// verdicts, and the claims the commits moved out of earlier pushes.
-fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64), String> {
+/// docs/spec/sync/peers.yaml, Superseded: see the module's `once`; `(made, first, held, pruned)`:
+/// the claims the queued pushes hold, those the first push holds, and the claimed cells the room
+/// holds before and after the verdicts.
+fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, usize), String> {
     let (store, mut device, mut peer) = device(dir, &format!("once-{k}-{m}"))?;
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
@@ -2027,7 +2028,6 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64)
         peer.frame(&[write], theirs(counter), &mut sign(2), &All);
     }
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let mut moved = 0;
     for counter in 1..=k {
         let (push, written) = record(counter, "title", &format!("a{counter}"));
         device
@@ -2035,7 +2035,7 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64)
             .map_err(|error| error.to_string())?;
         carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
     }
-    let mut made = 0;
+    let (mut made, mut first) = (0, 0);
     for counter in 1..=k {
         let pushed = store
             .rooms()
@@ -2043,8 +2043,8 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64)
             .map_err(|error| error.to_string())?;
         let claims: usize = pushed.iter().map(|frame| frame.claims.len()).sum();
         made += claims;
-        if counter < k {
-            moved += m - claims as u64;
+        if counter == 1 {
+            first = claims;
         }
     }
     let held = device.claimants();
@@ -2053,7 +2053,7 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64)
         peer.rejected(theirs(counter), &mut |statement| signer.said(statement));
     }
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    Ok((made, held, device.claimants(), moved))
+    Ok((made, first, held, device.claimants()))
 }
 
 /// docs/spec/sync/peers.yaml, Superseded: see the module's `once`.
@@ -2061,15 +2061,18 @@ fn once(dir: &Path) -> Result<String, String> {
     let mut said = Vec::new();
     let mut failed = false;
     for (k, m) in [(10, 10), (100, 100)] {
-        let (made, held, pruned, moved) = claimed_over(dir, k, m)?;
+        let (made, first, held, pruned) = claimed_over(dir, k, m)?;
         said.push(format!(
-            "{k} own over {m} foreign: {made} claims across the queued pushes, {moved} claims moved out of earlier pushes, {held} claimed cells held, {pruned} once the foreign records were rejected"
+            "{k} own over {m} foreign: {made} claims across the queued pushes, {first} in the first, {held} claimed cells held, {pruned} once the foreign records were rejected"
         ));
-        failed |= made != usize::try_from(m).unwrap_or(usize::MAX) || pruned != 0;
+        let m = usize::try_from(m).unwrap_or(usize::MAX);
+        failed |= made != m || first != m || pruned != 0;
     }
     let said = said.join("; ");
     if failed {
-        return Err(format!("{said} (want m claims, and 0 held once decided)"));
+        return Err(format!(
+            "{said} (want m claims, all in the first push, and 0 held once decided)"
+        ));
     }
     Ok(said)
 }

@@ -2084,6 +2084,9 @@ fn commanded(args: &[String]) -> bool {
     if text(0) == Some("queried") {
         return queried::run();
     }
+    if text(0) == Some("costs") {
+        return queried::costs();
+    }
     if text(0) == Some("moves") {
         return moves::run();
     }

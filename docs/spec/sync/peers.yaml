@@ -533,7 +533,9 @@ Released:
     placed with above its standing reset (Ranked; fields/conflicts.yaml, Exact); a render reads
     and writes the store for the cells its event moved, the rows placed or taken back at them
     since their last render and the kept rows those wake, never every undecided row again, and
-    walks in memory the undecided writes standing at those cells; the queries reading a row it
+    walks in memory the writes placed at or taken out of a collaborative cell since its last
+    render, which the room keeps a cell's changes of, never every write standing there; the
+    queries reading a row it
     moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
     deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
@@ -1931,9 +1933,11 @@ Departed:
 Superseded:
   rule: >-
     A record R's push names each foreign room record A it placed that is not yet admitted and whose
-    cells R overwrote, with A's signed header and its `(writer, counter)`, 24 B, and the cells
-    overwritten in plain: table, row, and field or held key, for A's header names what it writes
-    only as keyed tags the deployment cannot read; the device builds R's claims at R's commit and
+    plain cells R overwrote, with A's signed header and its `(writer, counter)`, 24 B, and the cells
+    overwritten in plain: table, row and field, for A's header names what it writes only as keyed
+    tags the deployment cannot read; a collaborative field's or a count's cell is never claimed,
+    for a record writing an order-free op is never refused (below), so such a claim could only
+    cost; the device builds R's claims at R's commit and
     keeps them with R's room frames in its store until R's push settles, so a restart before the
     push loses none. In a run with such a claim the replicated wrapper
     counts R's field reads, every field accessed, present or not, each index and filter field, and
@@ -1956,13 +1960,17 @@ Superseded:
     record whose value R's run read is never refused (`ticket_not_refused`). A claim's row goes at
     A's verdict or at the retirement of A's replica. On its author's device an own pending cell
     renders beneath a held foreign write that outranks it until its verdict. A claim costs about 134
-    B a record and 18 B a cell, each foreign cell claimed once, by the highest own record: a later
-    own record overwriting a cell an earlier queued one claimed takes that claim over, dropping it
-    from the earlier push, so the pushes queued hold each foreign cell once, linear in the own
-    slots and the foreign cells, never their product, and an end keeps which own record claims a
-    foreign cell only while that foreign record stands placed at one of its cells, reading it
-    again at an open from the claims its queued pushes carry, so a reopen adds no second claim of a
-    cell and what it holds of claims is bounded by the undecided foreign records' cells; one signature check a claim; the key its
+    B a record and 18 B a cell, each foreign cell claimed once, by the first own record that
+    overwrote it while it stood placed: a later own record over that cell claims only the foreign
+    writes placed there since, which the room hands it as the cell's changes, so a commit's claim
+    work is the cells it writes and the foreign writes newly placed at them, no earlier push is
+    rewritten, and the pushes queued hold each foreign cell once, linear in the own slots and the
+    foreign cells, never their product; should the deployment refuse the claiming record, its
+    claims are free again and the next own record over each of those cells claims them. An end
+    keeps which own record claims a foreign cell only while that foreign record stands placed at one
+    of its cells, reading it again at an open from the claims its queued pushes carry, so a reopen
+    adds no second claim of a cell and what it holds of claims is bounded by the undecided foreign
+    records' cells; one signature check a claim; the key its
     author's logs give, one entry of each log and the room's roots, read once a call; one indexed
     lookup a room record at admission; and the reads counted in claim runs alone.
   from:
