@@ -58,7 +58,8 @@
 //!
 //! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members, and the
 //! store reads, writes and scans one co-member's one-character text edit costs at 1x and 10x the
-//! document's length; **remarked**, **deleted restarted** and the growth of what a room keeps of
+//! document's length; **remarked**, **partial** (a frame decided at one of its two rows' units, the
+//! landing kept), **deleted restarted** and the growth of what a room keeps of
 //! decided frames (`retained`, `hello`, `reopened`, at 100 and 1,000), each across a reopen from
 //! the store (docs/spec/sync/peers.yaml, Forked, Room).
 //!
@@ -69,12 +70,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use remote::link::room::{
-    Author, Claim, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream, frames,
-};
+use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, Stream, frames};
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
-use storage::room::Effect;
 use storage::{
     AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, Rejection, RemoteMember,
     RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows,
@@ -1719,6 +1717,68 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     Ok(failed)
 }
 
+/// **partial** (docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/durability.md, Marker): a
+/// co-member's one frame writes rows `a` and `b`, and the answer of `a` alone lands, its marks
+/// deciding the frame at `a`'s unit, so the frame stays whole for `b`. After a reopen from the store,
+/// `a` shows its landed copy and `b` the frame's write: only the kept landing decides it at `a`.
+fn partial(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("partial.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let (a, b) = (row(41), row(42));
+    land(&store, &[(&a, "a0"), (&b, "b0")], 1)?;
+    let mut room = Room::new(2);
+    let mut failed = Vec::new();
+    room.write(1, vec![edit(&a, "a1"), edit(&b, "b1")]);
+    room.show(&store, &BTreeSet::new(), &BTreeSet::new())?;
+    let author = room.author(1);
+    let reference = room.ends.first_mut().and_then(|end| {
+        end.order()
+            .header(author, 0)
+            .map(|(header, _)| header.reference())
+    });
+    land(&store, &[(&a, "a2")], 2)?;
+    let mut marks = Marks::default();
+    marks.take(author, 0);
+    if let Some(end) = room.ends.first_mut() {
+        end.land(NOTES, &a, "", &[(TITLE.to_owned(), reference)], marks);
+    }
+    let again = BTreeSet::from([(NOTES.to_owned(), a.clone())]);
+    room.show(&store, &again, &BTreeSet::new())?;
+    expect(
+        &mut failed,
+        "partial decided",
+        title(&store, &a)?.as_deref(),
+        Some("a2"),
+    );
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    room.reopen(&store)?;
+    let rows: BTreeSet<(String, String)> =
+        store.rooms().rows().map_err(held)?.into_iter().collect();
+    room.show(
+        &store,
+        &rows.into_iter().chain(again).collect(),
+        &BTreeSet::new(),
+    )?;
+    expect(
+        &mut failed,
+        "partial reopened a",
+        title(&store, &a)?.as_deref(),
+        Some("a2"),
+    );
+    expect(
+        &mut failed,
+        "partial reopened b",
+        title(&store, &b)?.as_deref(),
+        Some("b1"),
+    );
+    Ok(failed)
+}
+
 /// **deleted restarted** (docs/spec/sync/peers.yaml, Room, `removal_withheld`): a co-member's
 /// membership delete of a third account reaches the reading end over its link; the reading end
 /// restarts from what its store kept, and its next own frame still carries the delete and never
@@ -2196,9 +2256,8 @@ pub(super) fn run() -> bool {
         failed.extend(owned_rows(&dir)?);
         failed.extend(audience(&dir)?);
         failed.extend(typed(&dir)?);
-        failed.extend(claimed_once());
-        failed.extend(voided());
         failed.extend(remarked(&dir)?);
+        failed.extend(partial(&dir)?);
         failed.extend(restarted(&dir)?);
         failed.extend(grown(&dir)?);
         Ok(failed)
@@ -2252,156 +2311,6 @@ pub(super) fn run() -> bool {
             println!("queried: threw {error}");
             false
         }
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Superseded: each foreign cell claimed once, by the highest own
-/// record: `k` own records overwriting one row's cells over `m` undecided foreign records there
-/// hold `m` claims across their queued pushes, each earlier record's moved to the latest and
-/// dropped from its push, never `k × m`; and the claimed cells an end holds go once their foreign
-/// records are decided, so they number at most the undecided foreign records' cells.
-fn claimed_once() -> Vec<String> {
-    let mut failed = Vec::new();
-    for (k, m) in [(10_usize, 10_usize), (100, 100)] {
-        let mut room = Room::new(2);
-        let id = row(0);
-        for at in 0..m {
-            room.write(1, vec![edit(&id, &format!("b{at}"))]);
-        }
-        let mut queued: Vec<(String, Vec<Claim>)> = Vec::new();
-        let mut moved = 0_usize;
-        let signer = seal::Seed::take(seed(author(1)));
-        for at in 0..k {
-            let record = push(vec![edit(&id, &format!("a{at}"))], 1_000 + at as u64);
-            let written = Writes {
-                images: record.after_images.clone(),
-                unset: Vec::new(),
-            };
-            if let (Some(stream), Some(signer)) = (room.ends.get_mut(0), signer.as_ref()) {
-                frames(
-                    &mut [stream],
-                    (&record, &written, &[]),
-                    &|_, table, _, _| table == NOTES,
-                    &mut |_, stream, named| {
-                        let claims = stream.claims(named, &record.mutation_id);
-                        moved += claims.moved.len();
-                        for (earlier, principal, place) in &claims.moved {
-                            for (push, held) in &mut queued {
-                                if push != earlier {
-                                    continue;
-                                }
-                                for claim in held.iter_mut() {
-                                    if claim.principal == *principal {
-                                        claim.cells.retain(|cell| cell != place);
-                                    }
-                                }
-                                held.retain(|claim| !claim.cells.is_empty());
-                            }
-                        }
-                        queued.push((record.mutation_id.clone(), claims.made));
-                        stream
-                            .frame(
-                                named,
-                                Principal::default(),
-                                &mut |digest| signer.roomed(digest),
-                                &All,
-                            )
-                            .map(|frame| frame.header.digest)
-                    },
-                );
-            }
-            room.pump();
-        }
-        let held = room.ends.first().map_or(0, Stream::claimants);
-        for turn in 0..m {
-            room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
-        }
-        let pruned = room.ends.first_mut().map_or(usize::MAX, |stream| {
-            stream.claims(&[], "pruned");
-            stream.claimants()
-        });
-        println!(
-            "queried claimed once: {held} claimed cells held at {k}x{m}, {pruned} once the {m} foreign records were rejected"
-        );
-        if pruned != 0 {
-            failed.push(format!(
-                "claimed once at {k}x{m}: {pruned} claimed cells held after every foreign record was decided, want 0"
-            ));
-        }
-        let made: usize = queued.iter().map(|(_, held)| held.len()).sum();
-        let bytes: usize = queued
-            .iter()
-            .flat_map(|(_, held)| held)
-            .map(|claim| claim.header.len() + 64 + 24 + 18 * claim.cells.len())
-            .sum();
-        println!(
-            "queried claimed once: {k} own records over {m} foreign on one row hold {made} claims, {bytes} B, across their queued pushes; {moved} claimed cells moved to a later record"
-        );
-        if made != m {
-            failed.push(format!("claimed once at {k}x{m}: {made} claims, want {m}"));
-        }
-    }
-    failed
-}
-
-/// A lease reading the field `0` of every row, covering every write to any other field.
-struct Read(&'static str);
-
-impl Lease for Read {
-    fn covers(&self, _: u32, writes: &[Named]) -> bool {
-        writes.iter().all(|write| write.field != self.0)
-    }
-
-    fn read(&self, _: u32, _: &str, _: &str, field: &str) -> bool {
-        field == self.0
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Projected: a lease is void for a body while an undecided frame this
-/// end holds on its row writes a field the lease read: a write revoking a member's access, a field
-/// its query read, goes as a header, and the edit after it of a field it never read goes so too.
-fn voided() -> Vec<String> {
-    let mut room = Room::new(2);
-    let id = row(0);
-    let lease = Read("shared");
-    let mut bodies = Vec::new();
-    let signer = seal::Seed::take(seed(author(2)));
-    if let (Some(stream), Some(signer)) = (room.ends.get_mut(1), signer.as_ref()) {
-        for field in ["shared", TITLE] {
-            let named = [Named {
-                table: NOTES.to_owned(),
-                row: id.clone(),
-                field: field.to_owned(),
-                own: false,
-                effect: Effect::Reset,
-                epoch: None,
-                motion: Motion::Stay,
-                value: Some(Value::String("v".to_owned())),
-            }];
-            stream.frame(
-                &named,
-                Principal::default(),
-                &mut |digest| signer.roomed(digest),
-                &lease,
-            );
-            for out in stream.effects() {
-                if let Out::Send { message, .. } = out
-                    && let Message::Frame { writes, .. } = *message
-                {
-                    bodies.push(format!(
-                        "{field} {}",
-                        if writes.is_some() { "body" } else { "header" }
-                    ));
-                }
-            }
-        }
-    }
-    let seen = bodies.join(", ");
-    println!("queried voided: {seen}");
-    if seen == "shared header, title header" {
-        Vec::new()
-    } else {
-        vec![format!("voided: {seen}, want shared header, title header")]
     }
 }
 

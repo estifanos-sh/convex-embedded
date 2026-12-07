@@ -32,6 +32,9 @@
 //!   shows the source's value, the lower resets absorbed (docs/spec/sync/peers.yaml, Ranked);
 //! - **unconvicted** and **blamed**: no honest author is convicted or named by `deepest` (review 4
 //!   P2, review 5 Q6);
+//! - **fault**: an end's store refuses nothing it keeps at an input's end or takes again at a
+//!   reopen (docs/spec/storage/durability.md, Marker), and no verdict its author's account signed
+//!   faults the link that brought it (docs/spec/sync/peers.yaml, Released);
 //!
 //! and once every device is online, every link healed and drained, every push committed, the row
 //! settled and every row landed:
@@ -58,7 +61,7 @@ use std::time::Instant;
 use serde_json::Value as Json;
 
 use super::history::Random;
-use ends::{Design, End, shown};
+use ends::{Design, End, Product, shown};
 
 pub(super) const CELLS: usize = 3;
 pub(super) const ROWS: usize = 2;
@@ -148,6 +151,9 @@ pub(super) struct Ref {
     pub succ: u32,
     pub rem: u32,
     pub d: u64,
+    /// The named frame's header digest where a product end signed it; none in the other designs
+    /// and for a synthesized source.
+    pub digest: Option<[u8; 32]>,
 }
 
 /// A record's frame as it travels: the record, its principal and room author, and what a design
@@ -169,6 +175,9 @@ pub(super) struct Frame {
     /// The author's room chain before the frame, as a product end's header states it; zero in
     /// the designs that keep none (docs/spec/sync/peers.yaml, Forked).
     pub chain: [u8; 32],
+    /// A product end's header and its device key's signature as written: what an end taking the
+    /// frame holds byte for byte, so its store's copy reads back under the same digest.
+    pub signed: Option<Box<(sequence::room::Header, [u8; 64])>>,
 }
 
 /// The audience log's chain digest after `removals` entries of the root `successions` names.
@@ -351,6 +360,7 @@ impl Deployment {
                 succ: successions,
                 rem: removals,
                 d: below + 1,
+                digest: None,
             }
         };
         self.commits.push(Commit {
@@ -641,6 +651,8 @@ struct World {
     told: bool,
     /// Each link's verdicts in flight, by record.
     told_links: BTreeMap<(usize, usize), Vec<usize>>,
+    /// Each refused record's verdict as its author's device signed it.
+    signatures: BTreeMap<usize, [u8; 64]>,
     records: Vec<Record>,
     frames: BTreeMap<usize, Frame>,
     ends: Vec<Box<dyn End>>,
@@ -682,11 +694,23 @@ fn pick(len: usize, at: f64) -> usize {
 impl World {
     fn new(design: Design, history: &History, log: bool) -> Self {
         let count = history.principals.len();
+        let seated: Vec<u32> = (0..count)
+            .flat_map(|e| {
+                let restores = history
+                    .steps
+                    .iter()
+                    .filter(|step| matches!(step, Step::Restore { e: at } if *at == e))
+                    .count();
+                (0..=u32::try_from(restores).unwrap_or(u32::MAX)).map(move |at| author(e, at))
+            })
+            .collect();
         let ends = history
             .principals
             .iter()
             .enumerate()
-            .map(|(e, principal)| design.open(*principal, author(e, 0), &history.principals))
+            .map(|(e, principal)| {
+                design.open(*principal, author(e, 0), &history.principals, &seated)
+            })
             .collect();
         let devices = history
             .principals
@@ -718,6 +742,7 @@ impl World {
             drops: design.drops(),
             told: design == Design::Product,
             told_links: BTreeMap::new(),
+            signatures: BTreeMap::new(),
             records: Vec::new(),
             frames: BTreeMap::new(),
             ends,
@@ -937,12 +962,17 @@ impl World {
             if refused {
                 device.refusals.insert(id);
             }
-            if let Some(end) = self.ends.get_mut(e) {
-                end.verdict(id, refused);
-            }
+            let said = self
+                .ends
+                .get_mut(e)
+                .and_then(|end| end.verdict(id, refused));
             if refused && self.told {
-                device.verdicts.insert(id);
-                signed.push(id);
+                // An end holding no frame of its record signs no verdict, and sends none.
+                if let Some(signature) = said {
+                    self.signatures.insert(id, signature);
+                    device.verdicts.insert(id);
+                    signed.push(id);
+                }
             }
         }
         for id in signed {
@@ -982,6 +1012,10 @@ impl World {
             return;
         };
         let mut behind = Vec::new();
+        let relayer = self
+            .devices
+            .get(from)
+            .map_or(0, |device| author(from, device.restores));
         for id in queue {
             let Some(device) = self.devices.get_mut(to) else {
                 return;
@@ -996,13 +1030,21 @@ impl World {
                 }
                 continue;
             }
-            if !device.verdicts.insert(id) {
+            if device.verdicts.contains(&id) {
                 continue;
             }
-            device.refusals.insert(id);
-            if let Some(end) = self.ends.get_mut(to) {
-                end.rejected(id);
+            let signature = self.signatures.get(&id).copied().unwrap_or([0; 64]);
+            // The end takes the verdict as its link's `Rejected` is taken, or drops it: a relayer
+            // it refuses a link to, or a frame it no longer holds whole or in part.
+            if !self
+                .ends
+                .get_mut(to)
+                .is_some_and(|end| end.rejected(id, relayer, signature))
+            {
+                continue;
             }
+            device.verdicts.insert(id);
+            device.refusals.insert(id);
             self.tell(to, id, Some(from));
         }
         if !behind.is_empty() {
@@ -1143,6 +1185,7 @@ impl World {
                             succ: frame.succ,
                             rem: frame.rem,
                             d: depth,
+                            digest: None,
                         });
                     }
                 }
@@ -1281,6 +1324,14 @@ impl World {
     }
 
     fn check(&mut self) -> Result<(), (&'static str, String)> {
+        if let Some((e, fault)) = self
+            .ends
+            .iter()
+            .enumerate()
+            .find_map(|(e, end)| end.fault().map(|fault| (e, fault.to_owned())))
+        {
+            return Err(("fault", format!("d{e}: {fault}")));
+        }
         let rendered: Vec<[Content; CELLS]> =
             self.ends.iter().map(|end| shown(end.as_ref())).collect();
         self.counted.checks += 1;
@@ -2013,6 +2064,12 @@ fn growth(writes: usize) -> bool {
 /// `twin rooms parity <path> [from] [count]`, `twin rooms growth [writes]`, `twin rooms hostile`,
 /// `twin rooms session`, `twin rooms moves`.
 pub(super) fn command(args: &[String]) -> bool {
+    let ran = commanded(args);
+    Product::close();
+    ran
+}
+
+fn commanded(args: &[String]) -> bool {
     let text = |at: usize| args.get(at).map(String::as_str);
     let number = |at: usize, or: u32| text(at).and_then(|n| n.parse().ok()).unwrap_or(or);
     if text(0) == Some("probes") {
@@ -2049,5 +2106,7 @@ pub(super) fn seeded(from: u32, count: u32) -> bool {
     let session = session::run();
     let moves = moves::run();
     let queried = queried::run();
-    rooms(from, count, &[Design::Product], false) && hostile && session && moves && queried
+    let rooms = rooms(from, count, &[Design::Product], false);
+    Product::close();
+    rooms && hostile && session && moves && queried
 }

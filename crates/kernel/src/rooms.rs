@@ -1864,6 +1864,16 @@ impl Bench {
         self.rooms.convicted()
     }
 
+    /// docs/spec/sync/peers.yaml, Superseded: the foreign cells the rooms' own records claim.
+    #[must_use]
+    pub fn claimants(&self) -> usize {
+        self.rooms
+            .held
+            .values()
+            .map(|room| room.stream.claimants())
+            .sum()
+    }
+
     /// The most leases the rooms hold of any one member account.
     #[must_use]
     pub fn leases(&self) -> usize {

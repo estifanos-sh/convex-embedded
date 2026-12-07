@@ -19,15 +19,23 @@
 //! - [`Product`] is the device's own room rule: `storage::room::Room` over `sequence::room`'s rank,
 //!   marks and sorted fold, fed what the world's frames state, and each row's answer as the
 //!   deployment's `Answer.rooms` bytes, decoded and landed by name as the core lands them
-//!   (`remote::link::room::units`, `Stream::land`).
+//!   (`remote::link::room::units`, `Stream::land`). Its stream is seated among every device the
+//!   world's history makes, each under its own Ed25519 key; it keeps what it holds in a store of
+//!   its own at every input's end, as the core's turn does (docs/spec/storage/durability.md,
+//!   Marker), and a reopen opens a new stream from that store alone (`kernel::Rooms::stand`). Its
+//!   own refusals are signed by its device key, and a co-member's verdict reaches it over a link
+//!   from the device that relayed it, verified as the link's `Rejected` is.
 //!
 //! [`Main`] and [`Rev6`] are models in the harness, not product code.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use remote::link::room::{Lease, Motion, Named, Principal, Stream};
+use remote::link::room::{Device, Lease, Member, Message, Motion, Named, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
+use storage::{EmbeddedStore, StoreSchema};
 use value::{Hex, Writer};
 
 use super::{Act, Answer, CELLS, Content, Frame, NAMES, ROWS, Record, Ref, row};
@@ -41,6 +49,8 @@ const WINDOW: u64 = B >> 1;
 
 /// The table the product end names the world's rows in.
 const TABLE: &str = "rooms";
+/// The product end's room.
+const NAME: &str = "s1";
 
 /// A write's rank: removals at the anchor, depth, room author, room turn, op index.
 pub(super) type Key = (u32, u64, u32, u32, u32);
@@ -55,12 +65,16 @@ pub(super) trait End {
     fn send(&mut self, _frame: &Frame) {}
     /// One row's answer, landed whole.
     fn land(&mut self, answer: &Answer<'_>);
-    /// The deployment's answer to this end's own push of `record`.
-    fn verdict(&mut self, record: usize, refused: bool);
-    /// The `rejected` verdict of `record` its author's device signed, as a link brought it
-    /// (docs/spec/sync/peers.yaml, Released): an end whose design takes refusals from its
-    /// landings alone ignores it.
-    fn rejected(&mut self, _record: usize) {}
+    /// The deployment's answer to this end's own push of `record`: where refused, the `rejected`
+    /// verdict its device key signed, for the links to carry (docs/spec/sync/peers.yaml, Released).
+    fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]>;
+    /// The `rejected` verdict of `record`, `signature` its author's account's device's, as the link
+    /// from the device whose room author is `from` brought it (docs/spec/sync/peers.yaml,
+    /// Released): whether the end took it. An end whose design takes refusals from its landings
+    /// alone ignores it.
+    fn rejected(&mut self, _record: usize, _from: u32, _signature: [u8; 64]) -> bool {
+        true
+    }
     /// The store closed and opened again under a fresh writer (docs/spec/sync/reclaim.yaml, Fresh).
     fn reopen(&mut self);
     /// A backup restored onto a new device: no device key, so a new room author
@@ -77,6 +91,11 @@ pub(super) trait End {
     /// (`bench/oracle/rooms.ts`): each header it took, each landing's marks, each cell's standing
     /// reset.
     fn parity(&mut self, _out: &mut Vec<String>) {}
+    /// The store's refusal of what the end kept or took again, or an honest verdict its link
+    /// refused as forged, where one came.
+    fn fault(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,13 +122,20 @@ impl Design {
         Self::ALL.into_iter().find(|design| design.name() == name)
     }
 
-    /// Device `principal`'s end as room author `author`, among devices of `principals`.
-    pub(super) fn open(self, principal: u32, author: u32, principals: &[u32]) -> Box<dyn End> {
+    /// Device `principal`'s end as room author `author`, among devices of `principals`, the room
+    /// authors `seated` every device the history makes.
+    pub(super) fn open(
+        self,
+        principal: u32,
+        author: u32,
+        principals: &[u32],
+        seated: &[u32],
+    ) -> Box<dyn End> {
         match self {
             Self::Main => Box::new(Main::new(principal, author)),
             Self::Rev6 => Box::new(Rev6::new(author, false)),
             Self::Rev7 => Box::new(Rev6::new(author, true)),
-            Self::Product => Box::new(Product::new(author, principals)),
+            Self::Product => Box::new(Product::new(author, principals, seated)),
         }
     }
 
@@ -167,6 +193,7 @@ impl End for Main {
             log: 0,
             refs: Vec::new(),
             chain: [0; 32],
+            signed: None,
         };
         self.turn += 1;
         self.frames.push(frame.clone());
@@ -197,10 +224,11 @@ impl End for Main {
         }
     }
 
-    fn verdict(&mut self, record: usize, refused: bool) {
+    fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]> {
         if refused {
             self.refused.insert(record);
         }
+        None
     }
 
     fn reopen(&mut self) {}
@@ -303,6 +331,7 @@ impl Frame {
             succ: self.succ,
             rem: self.rem,
             d: self.depth(),
+            digest: self.signed.as_ref().map(|signed| signed.0.digest),
         }
     }
 
@@ -454,6 +483,7 @@ impl End for Rev6 {
             log: super::log(0, self.removals),
             refs,
             chain: [0; 32],
+            signed: None,
         };
         self.turn += 1;
         self.prev = Some(frame.reference());
@@ -515,10 +545,11 @@ impl End for Rev6 {
         }
     }
 
-    fn verdict(&mut self, record: usize, refused: bool) {
+    fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]> {
         if refused {
             self.rejected.insert(record);
         }
+        None
     }
 
     fn reopen(&mut self) {}
@@ -602,12 +633,49 @@ impl Lease for Delivered {
     }
 }
 
+/// A link id no world link takes: the one a verdict arrives on, opened to the device that relays
+/// it and closed once it is heard.
+const RELAYED: u32 = u32::MAX;
+
+/// The stores the product ends keep, numbered in the process.
+static OPENED: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The stores of ended product ends, their room cleared, which the next world's ends take
+    /// rather than open more: opening one costs a directory and its files.
+    static IDLE: std::cell::RefCell<Vec<(PathBuf, EmbeddedStore)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An audience log step as the keys verified it, which a reopen's stream is opened with
+/// (docs/spec/sync/keys.yaml, Succeeded).
+#[derive(Clone, Copy)]
+enum Logged {
+    Succeed([u8; 32]),
+    Extend(Era, [u8; 32]),
+}
+
 /// The device's own room stream over the world's frames and answers, its links the world's: a
 /// harness room author is a device's place among the world's (`rooms::author`), its account the
 /// device's principal.
 pub(super) struct Product {
     room: Stream,
     principals: Vec<u32>,
+    me: Author,
+    /// Every device the history makes, seated from the start: a restore's new device among them
+    /// (docs/spec/sync/keys.yaml, Slot).
+    members: Vec<Member>,
+    seed: Option<seal::Seed>,
+    /// Closed before its directory goes, as the end drops.
+    store: Option<EmbeddedStore>,
+    home: PathBuf,
+    fault: Option<String>,
+    /// The audience logs and the `Remove`s the keys hold, oldest first, which a reopen's stream is
+    /// opened with as `kernel::Rooms::stand` opens it.
+    logs: Vec<Logged>,
+    removed: Vec<u32>,
+    /// This device's own records framed whose answer has not come: a reopen finds them queued.
+    owed: BTreeSet<usize>,
     records: BTreeMap<(Author, u32), Record>,
     landed: BTreeMap<usize, Content>,
     /// Headers taken and marks landed since `parity` last asked.
@@ -616,16 +684,117 @@ pub(super) struct Product {
 }
 
 impl Product {
-    fn new(author: u32, principals: &[u32]) -> Self {
+    fn new(author: u32, principals: &[u32], seated: &[u32]) -> Self {
         let principals = principals.to_vec();
-        let mut room = Stream::new(
-            "s1",
-            [0; 32],
-            [0; 32],
-            Self::author(&principals, author),
-            &[0; 32],
-            &[],
-        );
+        let me = Self::author(&principals, author);
+        let members = Self::members(&principals, seated);
+        let seed = Self::seed(author);
+        let room = Self::stream(me, &members, seed.as_ref());
+        let idle = IDLE.with_borrow_mut(Vec::pop);
+        let (home, opened) = if let Some((home, store)) = idle {
+            (home, Ok(store))
+        } else {
+            let home = Self::root().join(OPENED.fetch_add(1, Ordering::Relaxed).to_string());
+            let opened = Self::open(&home);
+            (home, opened)
+        };
+        let (store, fault) = match opened {
+            Ok(store) => (Some(store), None),
+            Err(error) => (None, Some(format!("the store refused: {error}"))),
+        };
+        Self {
+            room,
+            principals,
+            me,
+            members,
+            seed,
+            store,
+            home,
+            fault,
+            logs: Vec::new(),
+            removed: Vec::new(),
+            owed: BTreeSet::new(),
+            records: BTreeMap::new(),
+            landed: BTreeMap::new(),
+            taken: Vec::new(),
+            marked: Vec::new(),
+        }
+    }
+
+    fn root() -> PathBuf {
+        std::env::temp_dir()
+            .join("device-harness")
+            .join(format!("twin-rooms-{}", std::process::id()))
+    }
+
+    /// Every idle store closed and the directory of all of them removed, as the run ends.
+    pub(super) fn close() {
+        IDLE.with_borrow_mut(Vec::clear);
+        std::fs::remove_dir_all(Self::root()).ok();
+    }
+
+    fn open(home: &std::path::Path) -> Result<EmbeddedStore, String> {
+        std::fs::remove_dir_all(home).ok();
+        std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
+        let path = home.join("store").to_string_lossy().into_owned();
+        let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+        let store = EmbeddedStore::open(&path, "", "identity", [0; 32], bench_trace::KEY, now)
+            .map_err(|error| error.to_string())?;
+        store
+            .migration()
+            .prepare(&StoreSchema {
+                hash: "0".repeat(64),
+                tables: Vec::new(),
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(store)
+    }
+
+    /// The seed of the device key of the world's room author `author`.
+    fn seed(author: u32) -> Option<seal::Seed> {
+        seal::Seed::take(author.to_le_bytes().repeat(8))
+    }
+
+    fn key(author: u32) -> [u8; 32] {
+        Self::seed(author).map_or([0; 32], |seed| seed.key())
+    }
+
+    /// The room's members as the verified logs name them: each principal an account, its devices
+    /// the room authors of `seated` it holds.
+    fn members(principals: &[u32], seated: &[u32]) -> Vec<Member> {
+        let mut accounts: BTreeMap<u32, Vec<Device>> = BTreeMap::new();
+        for author in seated {
+            let named = Self::author(principals, *author);
+            accounts.entry(named.account).or_default().push(Device {
+                key: Self::key(*author),
+                author: named,
+            });
+        }
+        accounts
+            .into_iter()
+            .map(|(account, devices)| {
+                let mut root = [1; 32];
+                let mut admitted = [2; 32];
+                if let (Some(root), Some(admitted)) =
+                    (root.first_chunk_mut::<4>(), admitted.first_chunk_mut::<4>())
+                {
+                    *root = account.to_le_bytes();
+                    *admitted = account.to_le_bytes();
+                }
+                Member {
+                    root,
+                    admitted,
+                    devices,
+                }
+            })
+            .collect()
+    }
+
+    /// The stream of the device `me` among `members`, every cell numbered in the world's order.
+    fn stream(me: Author, members: &[Member], seed: Option<&seal::Seed>) -> Stream {
+        let secret = seed.map_or([0; 32], |seed| *seed.bytes());
+        let key = seed.map_or([0; 32], seal::Seed::key);
+        let mut room = Stream::new(NAME, [0; 32], key, me, &secret, members);
         // Names every cell in the world's numbering, so frames written and taken by number and
         // answers landed by name meet at the same cells and units.
         let named: Vec<Named> = (0..CELLS)
@@ -641,13 +810,24 @@ impl Product {
             })
             .collect();
         room.number(&named);
-        Self {
-            room,
-            principals,
-            records: BTreeMap::new(),
-            landed: BTreeMap::new(),
-            taken: Vec::new(),
-            marked: Vec::new(),
+        room
+    }
+
+    /// docs/spec/storage/durability.md, Marker: what the stream took or wrote this input, kept in
+    /// the store before the turn ends.
+    fn kept(&mut self) {
+        let (Some(store), None) = (&self.store, &self.fault) else {
+            return;
+        };
+        if let Err(error) = self.room.persist(store) {
+            self.fault = Some(format!("the store refused: {error}"));
+        }
+    }
+
+    fn log(room: &mut Stream, logged: Logged) {
+        match logged {
+            Logged::Succeed(digest) => room.order().succeed(digest),
+            Logged::Extend(era, digest) => room.order().extend(era, digest),
         }
     }
 
@@ -681,7 +861,9 @@ impl Product {
         Reference {
             author: Self::author(&self.principals, reference.author),
             turn: reference.turn,
-            digest: Self::digest(reference.id),
+            digest: reference
+                .digest
+                .unwrap_or_else(|| Self::digest(reference.id)),
             era: Era {
                 successions: reference.succ,
                 removals: reference.rem,
@@ -759,45 +941,76 @@ impl Product {
         out.finish()
     }
 
-    fn header(&self, frame: &Frame) -> Header {
-        Header {
-            author: Self::author(&self.principals, frame.author),
-            turn: frame.turn,
-            anchor: frame.anchor,
-            log: Self::digest(frame.log),
-            era: Era {
-                successions: frame.succ,
-                removals: frame.rem,
-            },
-            body: Self::digest(frame.id),
-            writer: [0; 17],
-            counter: Self::principal(frame.record.id).counter,
-            chain: frame.chain,
-            deletes: Vec::new(),
-            references: frame
+    /// The header an end taking `frame` holds, and its signature: its author's as written, or,
+    /// where the world rewrote the frame after it was signed (a split log, a forged reference), the
+    /// header it now states under the digest of its own bytes and no signature.
+    fn header(&self, frame: &Frame) -> (Header, [u8; 64]) {
+        let Some(signed) = &frame.signed else {
+            let header = Header {
+                author: Self::author(&self.principals, frame.author),
+                turn: frame.turn,
+                anchor: frame.anchor,
+                log: Self::digest(frame.log),
+                era: Era {
+                    successions: frame.succ,
+                    removals: frame.rem,
+                },
+                body: Self::digest(frame.id),
+                writer: [0; 17],
+                counter: Self::principal(frame.record.id).counter,
+                chain: frame.chain,
+                deletes: Vec::new(),
+                references: frame
+                    .refs
+                    .iter()
+                    .map(|reference| self.reference(reference))
+                    .collect(),
+                digest: Self::digest(frame.id),
+            };
+            return (header, [0; 64]);
+        };
+        let (mut header, signature) = (signed.0.clone(), signed.1);
+        let log = Self::digest(frame.log);
+        let stated = header.references.len();
+        if header.log == log && frame.refs.len() <= stated {
+            return (header, signature);
+        }
+        header.log = log;
+        header.references.extend(
+            frame
                 .refs
                 .iter()
-                .map(|reference| self.reference(reference))
-                .collect(),
-            digest: Self::digest(frame.id),
-        }
+                .skip(stated)
+                .map(|reference| self.reference(reference)),
+        );
+        let mut bytes = Writer::new();
+        header.encode(&mut bytes);
+        header.digest = remote::link::room::digest(NAME, &bytes.finish());
+        (header, [0; 64])
     }
 }
 
 impl End for Product {
     fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
-        let digest = Self::digest(Frame::digest(record.id));
+        let seed = self.seed.as_ref();
         let written = self.room.write(
             Self::writes(record),
-            digest,
+            Self::digest(Frame::digest(record.id)),
             Self::principal(record.id),
-            &mut |_| (digest, [0; 64]),
+            &mut |header| {
+                let mut bytes = Writer::new();
+                header.encode(&mut bytes);
+                let digest = remote::link::room::digest(NAME, &bytes.finish());
+                (digest, seed.map_or([0; 64], |seed| seed.roomed(&digest)))
+            },
             &Delivered,
         )?;
         let header = &written.header;
         self.records
             .insert((header.author, header.turn), record.clone());
         self.taken.push(header.clone());
+        self.owed.insert(record.id);
+        self.kept();
         Some(Frame {
             record: record.clone(),
             principal,
@@ -819,14 +1032,16 @@ impl End for Product {
                     succ: reference.era.successions,
                     rem: reference.era.removals,
                     d: reference.depth,
+                    digest: Some(reference.digest),
                 })
                 .collect(),
             chain: header.chain,
+            signed: Some(Box::new((header.clone(), written.signature))),
         })
     }
 
     fn receive(&mut self, frame: &Frame) {
-        let header = self.header(frame);
+        let (header, signature) = self.header(frame);
         self.records
             .insert((header.author, header.turn), frame.record.clone());
         self.taken.push(header.clone());
@@ -834,11 +1049,12 @@ impl End for Product {
             None,
             &rooms::Frame {
                 header,
-                signature: [0; 64],
+                signature,
                 writes: Self::writes(&frame.record),
             },
             &Delivered,
         );
+        self.kept();
     }
 
     fn send(&mut self, frame: &Frame) {
@@ -850,22 +1066,27 @@ impl End for Product {
     fn land(&mut self, answer: &Answer<'_>) {
         while self.room.room().successions() < answer.successions {
             let successions = self.room.room().successions() + 1;
-            self.room
-                .order()
-                .succeed(Self::digest(super::log(successions, 0)));
+            let logged = Logged::Succeed(Self::digest(super::log(successions, 0)));
+            self.logs.push(logged);
+            Self::log(&mut self.room, logged);
         }
         while self.room.room().length() < answer.removals {
             let removals = self.room.room().length() + 1;
             let successions = self.room.room().successions();
-            self.room.order().extend(
+            let logged = Logged::Extend(
                 Era {
                     successions,
                     removals,
                 },
                 Self::digest(super::log(successions, removals)),
             );
+            self.logs.push(logged);
+            Self::log(&mut self.room, logged);
         }
         for principal in &answer.removed {
+            if !self.removed.contains(principal) {
+                self.removed.push(*principal);
+            }
             self.room.order().remove(*principal);
         }
         let mut marks = Marks::default();
@@ -878,41 +1099,94 @@ impl End for Product {
             self.landed.insert(*cell, *content);
         }
         let bytes = self.rooms(answer, &marks);
-        let Ok(rows) = remote::link::room::units(&bytes) else {
-            return;
-        };
-        for (table, row, units) in rows {
-            for (unit, marks, cells) in units {
-                self.marked.push(marks.clone());
-                self.room.land(&table, &row, &unit, &cells, marks);
+        if let Ok(rows) = remote::link::room::units(&bytes) {
+            for (table, row, units) in rows {
+                for (unit, marks, cells) in units {
+                    self.marked.push(marks.clone());
+                    self.room.land(&table, &row, &unit, &cells, marks);
+                }
             }
         }
+        self.kept();
     }
 
-    fn verdict(&mut self, record: usize, refused: bool) {
-        if refused {
-            self.room
-                .rejected(Self::principal(record), &mut |_| [0; 64]);
+    /// As `kernel::Rooms::settled` answers it: the frame no longer owed, and where refused, the
+    /// device key's signed verdict.
+    fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]> {
+        self.owed.remove(&record);
+        let principal = Self::principal(record);
+        self.room.answered(principal);
+        let mut said = None;
+        if refused && let Some(seed) = &self.seed {
+            self.room.rejected(principal, &mut |statement| {
+                let signature = seed.said(statement);
+                said = Some(signature);
+                signature
+            });
         }
+        self.kept();
+        said
     }
 
-    fn rejected(&mut self, record: usize) {
+    fn rejected(&mut self, record: usize, from: u32, signature: [u8; 64]) -> bool {
         let written = self
             .records
             .iter()
             .find(|(_, held)| held.id == record)
             .map(|(key, _)| *key);
-        if let Some((author, turn)) = written {
-            self.room.decide(None, author, turn, [0; 64]);
+        let Some((author, turn)) = written else {
+            return false;
+        };
+        let (before, forged) = (self.room.counts.verdicts, self.room.counts.forged);
+        self.room.linked(RELAYED, &Self::key(from));
+        self.room.received(
+            RELAYED,
+            Message::Rejected {
+                author,
+                turn,
+                signature,
+            },
+            &Delivered,
+        );
+        self.room.unlinked(RELAYED);
+        self.room.effects().for_each(drop);
+        if self.room.counts.forged > forged && self.fault.is_none() {
+            self.fault = Some(format!(
+                "the verdict of {}'s turn {turn}, signed by its account's device, faulted its link",
+                author.device
+            ));
         }
+        self.kept();
+        self.room.counts.verdicts > before
     }
 
-    fn reopen(&mut self) {}
+    /// As `kernel::Rooms::stand` opens a room the keys seat: a new stream, the audience logs as
+    /// the keys hold them, the store's frames, verdicts, proofs and landings taken again, each
+    /// `Remove` the logs ordered, and the records still queued owed their answers.
+    fn reopen(&mut self) {
+        let mut room = Self::stream(self.me, &self.members, self.seed.as_ref());
+        for logged in &self.logs {
+            Self::log(&mut room, *logged);
+        }
+        if let (Some(store), None) = (&self.store, &self.fault)
+            && let Err(error) = room.restore(store)
+        {
+            self.fault = Some(format!("the store refused: {error}"));
+        }
+        for principal in &self.removed {
+            room.order().remove(*principal);
+        }
+        room.owing(&mut self.owed.iter().map(|record| Self::principal(*record)));
+        self.room = room;
+        self.kept();
+    }
 
+    /// The keys seat the restored device as a new room author (docs/spec/sync/keys.yaml, Slot).
     fn restore(&mut self, author: u32) {
-        self.room
-            .order()
-            .restore(Self::author(&self.principals, author));
+        self.me = Self::author(&self.principals, author);
+        self.seed = Self::seed(author);
+        self.room.seat(self.me, &self.members);
+        self.kept();
     }
 
     fn render(&self, cell: usize) -> Content {
@@ -1008,6 +1282,25 @@ impl End for Product {
             .map(|author| author.device)
             .into_iter()
             .collect()
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.fault.as_deref()
+    }
+}
+
+impl Drop for Product {
+    fn drop(&mut self) {
+        let Some(store) = self.store.take() else {
+            return;
+        };
+        if self.fault.is_none() && store.rooms().clear(NAME).is_ok() {
+            let home = std::mem::take(&mut self.home);
+            IDLE.with_borrow_mut(|idle| idle.push((home, store)));
+        } else {
+            drop(store);
+            std::fs::remove_dir_all(&self.home).ok();
+        }
     }
 }
 

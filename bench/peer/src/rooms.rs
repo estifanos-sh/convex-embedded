@@ -36,6 +36,16 @@
 //! - `leases`: account 2's device presents a lease for each answer of two queries over N answers;
 //!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
 //!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
+//! - `once`: account 1's device commits k records over one cell where account 2's m undecided
+//!   records stand: the kernel's commit moves each earlier push's claims to the latest
+//!   (`Rooms::committed`, its `unclaim`), so the queued pushes hold m claims, never k × m; and once
+//!   account 2's signed verdicts decide its records, the claimed cells the room holds are none
+//!   (docs/spec/sync/peers.yaml, Superseded).
+//! - `voided`: account 2 presents a lease the deployment signed that returned `notes/n1` whole,
+//!   its `shared` read. A commit of account 1 writing `title` alone crosses as a body; one writing
+//!   `shared`, a field the query read, crosses as its header, and the `title` commit after it too,
+//!   for the lease is void while that frame is undecided: both judged by the kernel's own filing of
+//!   the presented lease (docs/spec/sync/peers.yaml, Projected).
 //! - `scoped`: a device's leases of two rooms' answers: its room's stream carries that room's alone.
 //! - `replayed`: a lease the deployment signed for another account's caller, presented by account
 //!   2, is never filed; account 2's own is.
@@ -932,10 +942,6 @@ fn dial(dir: &Path) -> Result<String, String> {
 
 /// docs/spec/sync/peers.yaml, Superseded: account 1's write over the cell account 2's frame holds
 /// placed and undecided claims that record, kept with the push's frame until it settles.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one seed: the link, the foreign frame, the commit and the record read back"
-)]
 fn claimed(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-claimed");
     std::fs::remove_dir_all(&home).ok();
@@ -1001,45 +1007,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
     };
     peer.frame(&[named("n1", "title")], theirs, &mut sign(2), &All);
     pump(&mut device, &mut peer)?;
-    let mut title = value::Object::with_capacity(1);
-    title.insert("title", value::Value::String("ours".to_owned()));
-    let push = storage::push::Push {
-        mutation_id: "m1".to_owned(),
-        logical_fingerprint: String::new(),
-        commit_seq: 1,
-        runtime: storage::push::Runtime {
-            schema_hash: String::new(),
-            module_graph_hash: String::new(),
-            contract_id: String::new(),
-        },
-        runtime_at: 0,
-        function_name: "f".to_owned(),
-        args: value::Value::Null,
-        id_paths: Vec::new(),
-        mutation_time: 0.0,
-        local_schedules: Vec::new(),
-        inserts: Vec::new(),
-        counter: 3,
-        clock: 0,
-        minted: 0,
-        fields: Vec::new(),
-        held: Vec::new(),
-        uploads: 0,
-        files: Vec::new(),
-        after_images: vec![storage::push::Image::Value {
-            table: "notes".to_owned(),
-            row_id: "n1".to_owned(),
-            value: value::Value::Object(title),
-            collaborative: Vec::new(),
-            creation_time: 0.0,
-        }],
-        unset: Vec::new(),
-        revision_checkpoints: Vec::new(),
-    };
-    let written = storage::Writes {
-        images: push.after_images.clone(),
-        unset: Vec::new(),
-    };
+    let (push, written) = record(1, "title", "ours");
     device
         .committed(&store, (&push, &written), [1; 16])
         .map_err(|error| error.to_string())?;
@@ -1576,6 +1544,192 @@ fn leases(dir: &Path) -> Result<String, String> {
     Ok(format!("{said}, the latest of each query and arguments"))
 }
 
+/// A lease of version 4 of the room `NAME`, answered to the caller `principal`, returning the
+/// room's row `notes/n1` whole with the fields of `read` read.
+fn reading(deployment: &ed25519_dalek::SigningKey, principal: &str, read: &[&str]) -> Vec<u8> {
+    use ed25519_dalek::Signer as _;
+    let mut body = value::Writer::new();
+    body.byte(4);
+    body.raw(&deployment.verifying_key().to_bytes());
+    body.str(NAME);
+    body.str(principal);
+    body.raw(&[0; 32]);
+    body.str("notes:get");
+    body.raw(&[3; 32]);
+    body.count(0);
+    body.count(0);
+    body.count(1);
+    body.str("notes");
+    body.str("n1");
+    body.count(read.len());
+    for field in read {
+        body.str(field);
+    }
+    let mut bytes = body.finish();
+    let signature = deployment.sign(&bytes).to_bytes();
+    bytes.extend_from_slice(&signature);
+    bytes
+}
+
+/// The record `counter` of account 1's device writing `field` of `notes/n1` to `value`, and
+/// what its run wrote.
+fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, storage::Writes) {
+    let mut image = value::Object::with_capacity(1);
+    image.insert(field, value::Value::String(value.to_owned()));
+    let push = storage::push::Push {
+        mutation_id: format!("m{counter}"),
+        logical_fingerprint: String::new(),
+        commit_seq: i64::try_from(counter).unwrap_or(i64::MAX),
+        runtime: storage::push::Runtime {
+            schema_hash: String::new(),
+            module_graph_hash: String::new(),
+            contract_id: String::new(),
+        },
+        runtime_at: 0,
+        function_name: "f".to_owned(),
+        args: value::Value::Null,
+        id_paths: Vec::new(),
+        mutation_time: 0.0,
+        local_schedules: Vec::new(),
+        inserts: Vec::new(),
+        counter,
+        clock: 0,
+        minted: 0,
+        fields: Vec::new(),
+        held: Vec::new(),
+        uploads: 0,
+        files: Vec::new(),
+        after_images: vec![storage::push::Image::Value {
+            table: "notes".to_owned(),
+            row_id: "n1".to_owned(),
+            value: value::Value::Object(image),
+            collaborative: Vec::new(),
+            creation_time: 0.0,
+        }],
+        unset: Vec::new(),
+        revision_checkpoints: Vec::new(),
+    };
+    let written = storage::Writes {
+        images: push.after_images.clone(),
+        unset: Vec::new(),
+    };
+    (push, written)
+}
+
+/// docs/spec/sync/peers.yaml, Projected: account 1's commits of `fields` in turn, each over
+/// `notes/n1`, against account 2's presented lease that read `shared`: how each crossed to account
+/// 2, a body where its write stands there, its header alone otherwise.
+fn crossed(dir: &Path, label: &str, fields: &[&str]) -> Result<Vec<String>, String> {
+    let (store, mut device, mut peer) = device(dir, label)?;
+    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+    device.present(&[bound(&deployment, "notes:mine", NAME, "user 1")]);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    peer.present(vec![reading(&deployment, "user 2", &["shared"])]);
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    if device.leases() != 1 {
+        return Err(format!(
+            "{} lease(s) filed of account 2, want 1",
+            device.leases()
+        ));
+    }
+    let mut crossed = Vec::new();
+    for (at, field) in fields.iter().enumerate() {
+        let (push, written) = record(at as u64 + 1, field, "v");
+        device
+            .committed(&store, (&push, &written), [1; 16])
+            .map_err(|error| error.to_string())?;
+        carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        let body = peer
+            .render("notes", "n1", field)
+            .is_some_and(|rendered| rendered.standing.is_some());
+        crossed.push(format!("{field} {}", if body { "body" } else { "header" }));
+    }
+    Ok(crossed)
+}
+
+/// docs/spec/sync/peers.yaml, Projected: see the module's `voided`.
+fn voided(dir: &Path) -> Result<String, String> {
+    let covered = crossed(dir, "covered", &["title"])?.join(", ");
+    let voided = crossed(dir, "voided", &["shared", "title"])?.join(", ");
+    let said =
+        format!("under the lease alone: {covered}; behind a write of a read field: {voided}");
+    if covered != "title body" || voided != "shared header, title header" {
+        return Err(format!(
+            "{said} (want title body; shared header, title header)"
+        ));
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: see the module's `once`; `(made, held, pruned, moved)`:
+/// the claims the queued pushes hold, the claimed cells the room holds before and after the
+/// verdicts, and the claims the commits moved out of earlier pushes.
+fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, u64), String> {
+    let (store, mut device, mut peer) = device(dir, &format!("once-{k}-{m}"))?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let theirs = |counter: u64| Principal {
+        writer: [0xcd; 17],
+        counter,
+    };
+    for counter in 1..=m {
+        let write = Named {
+            value: Some(value::Value::String(format!("b{counter}"))),
+            ..named("n1", "title")
+        };
+        peer.frame(&[write], theirs(counter), &mut sign(2), &All);
+    }
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut moved = 0;
+    for counter in 1..=k {
+        let (push, written) = record(counter, "title", &format!("a{counter}"));
+        device
+            .committed(&store, (&push, &written), [1; 16])
+            .map_err(|error| error.to_string())?;
+        carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    }
+    let mut made = 0;
+    for counter in 1..=k {
+        let pushed = store
+            .rooms()
+            .pushed(&format!("m{counter}"))
+            .map_err(|error| error.to_string())?;
+        let claims: usize = pushed.iter().map(|frame| frame.claims.len()).sum();
+        made += claims;
+        if counter < k {
+            moved += m - claims as u64;
+        }
+    }
+    let held = device.claimants();
+    let signer = seed(2).ok_or("no seed")?;
+    for counter in 1..=m {
+        peer.rejected(theirs(counter), &mut |statement| signer.said(statement));
+    }
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    Ok((made, held, device.claimants(), moved))
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: see the module's `once`.
+fn once(dir: &Path) -> Result<String, String> {
+    let mut said = Vec::new();
+    let mut failed = false;
+    for (k, m) in [(10, 10), (100, 100)] {
+        let (made, held, pruned, moved) = claimed_over(dir, k, m)?;
+        said.push(format!(
+            "{k} own over {m} foreign: {made} claims across the queued pushes, {moved} claims moved out of earlier pushes, {held} claimed cells held, {pruned} once the foreign records were rejected"
+        ));
+        failed |= made != usize::try_from(m).unwrap_or(usize::MAX) || pruned != 0;
+    }
+    let said = said.join("; ");
+    if failed {
+        return Err(format!("{said} (want m claims, and 0 held once decided)"));
+    }
+    Ok(said)
+}
+
 /// A lease of `query` signed by `deployment` for the room `room` and the caller `principal`.
 fn bound(
     deployment: &ed25519_dalek::SigningKey,
@@ -2008,6 +2162,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("leases") => vec![("leases", leases(&dir))],
         Some("scoped") => vec![("scoped", scoped(&dir))],
         Some("replayed") => vec![("replayed", replayed(&dir))],
+        Some("voided") => vec![("voided", voided(&dir))],
+        Some("once") => vec![("once", once(&dir))],
         Some("declared") => vec![("declared", declared(&dir)), ("chunked", chunked())],
         Some("senders") => vec![("senders", senders()), ("reused", reused())],
         Some("forked") => vec![("forked", forked()), ("chained", chained())],
@@ -2029,6 +2185,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("leases", leases(&dir)),
             ("scoped", scoped(&dir)),
             ("replayed", replayed(&dir)),
+            ("voided", voided(&dir)),
+            ("once", once(&dir)),
             ("declared", declared(&dir)),
             ("chunked", chunked()),
             ("senders", senders()),
@@ -2039,7 +2197,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | declared [dir] | senders | forked | observed [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }
