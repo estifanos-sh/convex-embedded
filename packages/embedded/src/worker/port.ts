@@ -17,7 +17,13 @@ import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
 import type { AuthSource } from "../storage/types";
 import type { FunctionReference } from "../client/functions";
-import { EmbeddedClosedError, EmbeddedError, IndeterminateMutationError } from "../lib/error";
+import {
+  asError,
+  callSafely,
+  EmbeddedClosedError,
+  EmbeddedError,
+  IndeterminateMutationError,
+} from "../lib/error";
 import { Signal } from "../lib/signal";
 import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
@@ -873,15 +879,4 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
   }
-}
-
-/** `error` as an `Error`, typed when it was not one. */
-export function asError(error: unknown): Error {
-  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }

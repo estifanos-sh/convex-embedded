@@ -28,6 +28,7 @@
  * children stand at each height, which its ancestor walks and Depth read.
  * `crates/sequence/src/chunk/items.rs` is the same.
  */
+import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
@@ -43,8 +44,6 @@ import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 
-const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
-
 /** An item's id: its author and the counter its insert took. */
 export class ItemId {
   constructor(
@@ -53,7 +52,7 @@ export class ItemId {
   ) {}
 
   order(other: ItemId): number {
-    return this.author.order(other.author) || sign(this.counter, other.counter);
+    return this.author.order(other.author) || compare(this.counter, other.counter);
   }
 
   /** The id as a map's key. */

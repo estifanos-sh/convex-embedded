@@ -15,6 +15,18 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** `error` as an `Error`, typed when it was not one. @internal */
+export function asError(error: unknown): Error {
+  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
+}
+
+/** Runs `call`, leaving what it throws: a subscriber's failure never reaches the one that notified it. @internal */
+export function callSafely(call: () => void): void {
+  try {
+    call();
+  } catch {}
+}
+
 /** @internal */
 export function reportListenerError(error: unknown): void {
   if ("reportError" in globalThis && typeof globalThis.reportError === "function") {

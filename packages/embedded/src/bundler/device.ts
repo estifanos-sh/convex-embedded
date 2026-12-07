@@ -1,3 +1,4 @@
+import { compare } from "../lib/compare";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -98,9 +99,9 @@ export class Device {
       });
     const { functions, tables, contexts } = this.hosted;
     const hosted = {
-      functions: Object.fromEntries(Object.entries(functions).sort(([a], [b]) => (a < b ? -1 : 1))),
+      functions: Object.fromEntries(Object.entries(functions).sort(([a], [b]) => compare(a, b))),
       tables: [...tables].sort(),
-      contexts: Object.fromEntries(Object.entries(contexts).sort(([a], [b]) => (a < b ? -1 : 1))),
+      contexts: Object.fromEntries(Object.entries(contexts).sort(([a], [b]) => compare(a, b))),
     };
     return [
       `import { device } from ${JSON.stringify(`./${SHIM}.js`)};`,

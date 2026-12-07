@@ -1,3 +1,4 @@
+import { compare } from "../lib/compare";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -93,7 +94,7 @@ export class Generated {
   render(): string {
     const { graph } = this;
     const localModules = Object.entries(graph.localModules)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .sort(([left], [right]) => compare(left, right))
       .map(([moduleId, { file }]) => `  ${key(moduleId)}: "${this.specifier(file)}",`)
       .join("\n");
     const stamped = this.#replicated().length > 0;
@@ -360,9 +361,7 @@ export const invite = makeFunctionReference<
    */
   #schema(): string {
     const contexts = Object.fromEntries(
-      Object.entries(this.#contexts).sort(([left], [right]) =>
-        left < right ? -1 : left > right ? 1 : 0,
-      ),
+      Object.entries(this.#contexts).sort(([left], [right]) => compare(left, right)),
     );
     return `${HEADER}
 export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analysis))};

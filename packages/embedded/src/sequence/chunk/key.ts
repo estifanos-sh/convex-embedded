@@ -6,6 +6,7 @@
  * (fix 4); an escape's old incarnation is compared as a number.
  * `crates/sequence/src/chunk/key.rs` is the same.
  */
+import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Tie } from "./tie";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
@@ -105,11 +106,9 @@ export type Run = readonly El[];
 const RANK = { inc: 0, off: 1, escape: 2, at: 3 } as const;
 const MINTERS = { device: 0, deployment: 1 } as const;
 
-const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
-
 const who = (a: Who, b: Who): number => {
-  if (typeof a === "number") return typeof b === "number" ? sign(a, b) : -1;
-  return typeof b === "number" ? 1 : sign(a.named, b.named);
+  if (typeof a === "number") return typeof b === "number" ? compare(a, b) : -1;
+  return typeof b === "number" ? 1 : compare(a.named, b.named);
 };
 
 export class Element {
@@ -130,16 +129,16 @@ export class Element {
   /** Two elements at one index, the first excepted, without their names: a place by position,
    * tie, then minter. */
   static order(this: void, a: El, b: El): number {
-    if (a.kind === "off" && b.kind === "off") return sign(a.off, b.off);
+    if (a.kind === "off" && b.kind === "off") return compare(a.off, b.off);
     if ((a.kind === "inc" && b.kind === "inc") || (a.kind === "escape" && b.kind === "escape"))
-      return sign(a.inc, b.inc);
+      return compare(a.inc, b.inc);
     if (a.kind === "at" && b.kind === "at")
       return (
-        sign(a.position, b.position) ||
+        compare(a.position, b.position) ||
         a.tie.order(b.tie) ||
-        sign(MINTERS[a.author.minter], MINTERS[b.author.minter])
+        compare(MINTERS[a.author.minter], MINTERS[b.author.minter])
       );
-    return sign(RANK[a.kind], RANK[b.kind]);
+    return compare(RANK[a.kind], RANK[b.kind]);
   }
 
   /** Two places' names, read only once every element of two keys is equal without them. */
@@ -162,7 +161,7 @@ export class Element {
       const order = Element.order(x, y);
       if (order !== 0) return order;
     }
-    if (a.length !== b.length) return sign(a.length, b.length);
+    if (a.length !== b.length) return compare(a.length, b.length);
     for (let index = 0; index < n; index++) {
       const x = a[index];
       const y = b[index];
@@ -212,7 +211,7 @@ export class Key {
       const order = Element.order(a, b);
       if (order !== 0) return order;
     }
-    if (this.length !== other.length) return sign(this.length, other.length);
+    if (this.length !== other.length) return compare(this.length, other.length);
     for (let index = 1; index < n; index++) {
       const a = this.at(index);
       const b = other.at(index);

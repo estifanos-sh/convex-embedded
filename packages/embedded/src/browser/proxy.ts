@@ -6,6 +6,7 @@ import {
   EmbeddedInvariantError,
   IndeterminateMutationError,
   StoreHeldError,
+  asError,
 } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
@@ -29,7 +30,7 @@ import type {
   RuntimeIdentity,
   WorkerResponse,
 } from "../worker/protocol";
-import { asError, PortRunner, type Link as PortLink } from "../worker/port";
+import { PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";

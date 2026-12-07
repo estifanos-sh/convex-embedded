@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
 import type { Reader } from "../../lib/reader";
@@ -233,7 +234,7 @@ export class Members {
 
   /** The members' keys in their byte order: lowercase hex sorts as its bytes do. */
   get sorted(): readonly (readonly [string, Register])[] {
-    return [...this.keys].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return [...this.keys].sort(([a], [b]) => compare(a, b));
   }
 
   members(rows: Rows, seen: Seen, work: Work): Value[] {

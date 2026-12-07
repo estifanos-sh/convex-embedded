@@ -90,6 +90,6 @@ export class RuntimeIdentityMismatchError extends EmbeddedError {
   }
 }
 
-function safe(value: string): string {
+export function safe(value: string): string {
   return value.replace(/[^0-9A-Z_a-z.-]/g, "_");
 }

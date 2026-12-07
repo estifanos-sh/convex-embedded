@@ -4,6 +4,7 @@ import {
   EmbeddedInvariantError,
   IndeterminateMutationError,
   storeReopen,
+  asError,
 } from "../../lib/error";
 import { BundleIdentity, runtimeScope } from "../../worker/identity";
 import {
@@ -169,7 +170,7 @@ export class Coordinator {
         void opened.start();
         return opened;
       } catch (error) {
-        answer(request.id, toError(error));
+        answer(request.id, asError(error));
         return undefined;
       }
     }
@@ -297,7 +298,7 @@ export class Coordinator {
     this.pending.delete(id);
     void this.erase().then(
       () => this.post({ id, op: "result" }),
-      (error: unknown) => this.refuse(id, toError(error)),
+      (error: unknown) => this.refuse(id, asError(error)),
     );
   }
 
@@ -329,7 +330,7 @@ export class Coordinator {
       await this.remove(this.init.storagePath);
       await this.promote();
     } catch (error) {
-      this.dead(toError(error));
+      this.dead(asError(error));
       throw error;
     }
   }
@@ -920,10 +921,6 @@ export function requiredChannels(): Channels {
 function globalValue(name: string): unknown {
   const value: unknown = Reflect.get(globalThis, name);
   return value;
-}
-
-function toError(error: unknown): Error {
-  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
 }
 
 function indeterminateMutation(): Error {

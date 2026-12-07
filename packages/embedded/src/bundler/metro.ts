@@ -1,4 +1,4 @@
-import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedDefinitionError, EmbeddedInvariantError, errorMessage } from "../lib/error";
 import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -187,7 +187,7 @@ class Metro {
    * bundle could not reopen.
    */
   async refuse(error: unknown): Promise<void> {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     await write(this.registryPath, `throw new Error(${JSON.stringify(message)});\n`);
   }
 

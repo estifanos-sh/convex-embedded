@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
@@ -131,7 +132,7 @@ export class Rows {
     writeCounters(out, ids, frontier.entries);
     const spent = [...this.#spent.values()]
       .filter(([writer, counter]) => counter > frontier.get(writer))
-      .sort(([a], [b]) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
+      .sort(([a], [b]) => compare(a.hex, b.hex));
     writeCounters(out, ids, spent);
     if (!stamped) return;
     let stamp = this.#ground;

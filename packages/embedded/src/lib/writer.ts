@@ -1,6 +1,6 @@
 import { commitTsPlaceholder } from "./commit";
 import { compare } from "./compare";
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, errorMessage } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
@@ -77,7 +77,7 @@ export class Writer {
   static failure(error: unknown): Uint8Array {
     const out = new Writer();
     out.byte(1);
-    out.str(error instanceof Error ? error.message : String(error));
+    out.str(errorMessage(error));
     return out.finish();
   }
 

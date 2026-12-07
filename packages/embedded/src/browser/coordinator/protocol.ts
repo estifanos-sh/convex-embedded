@@ -7,6 +7,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../../worker/protocol";
+import { safe } from "../../worker/identity";
 import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 /**
@@ -125,8 +126,4 @@ export function compareFence(left: string, right: string): -1 | 0 | 1 {
 
 export function sameTerm(left: Term, right: Term): boolean {
   return left.fence === right.fence && left.leaderId === right.leaderId;
-}
-
-function safe(value: string): string {
-  return value.replace(/[^0-9A-Z_a-z.-]/g, "_");
 }

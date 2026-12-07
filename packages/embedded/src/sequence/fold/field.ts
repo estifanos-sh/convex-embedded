@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
 import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
@@ -202,7 +203,7 @@ const namings = (a: Naming | undefined, b: Naming | undefined): number => {
   if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
   return (
     Id.compare(a.id, b.id) ||
-    (a.by < b.by ? -1 : a.by > b.by ? 1 : 0) ||
+    compare(a.by, b.by) ||
     a.index - b.index ||
     Number(a.seated) - Number(b.seated)
   );

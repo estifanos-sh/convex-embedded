@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -91,7 +92,7 @@ export class Frontier {
   readonly #known: [Writer, number][] = [];
 
   constructor(known: readonly (readonly [Writer, number])[] = []) {
-    const sorted = [...known].sort(([a], [b]) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
+    const sorted = [...known].sort(([a], [b]) => compare(a.hex, b.hex));
     for (const [writer, counter] of sorted) {
       const last = this.#known.at(-1);
       if (last !== undefined && last[0].hex === writer.hex) last[1] = Math.max(last[1], counter);

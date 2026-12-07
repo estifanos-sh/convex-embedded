@@ -2,10 +2,10 @@ import { Worker as Thread, type Transferable } from "node:worker_threads";
 
 import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
-import { EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
+import { asError, EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { Once } from "../lib/once";
 import { randomId } from "../lib/random";
-import { asError, PortRunner, type Link } from "../worker/port";
+import { PortRunner, type Link } from "../worker/port";
 import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
 import type { Application } from "./application";
 

@@ -1,5 +1,6 @@
 import { Value } from "./value";
 import { Signal } from "../lib/signal";
+import { callSafely } from "../lib/error";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
 import type { RunOptions } from "./runner";
@@ -418,10 +419,4 @@ export class Watch {
     const value = shown.kind === "value" ? shown.value : undefined;
     callSafely(() => subscriber.callback(value, { transition }));
   }
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }

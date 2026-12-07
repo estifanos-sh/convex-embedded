@@ -5,13 +5,13 @@ import {
   EmbeddedInvariantError,
   errorMessage,
   storeReopen,
+  asError,
 } from "../lib/error";
 import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
 import type { StoreSchema } from "../storage/types";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
 import { Leader, type RunnerState } from "../worker/leader";
-import { asError } from "../worker/port";
 import {
   serializeError,
   type Held,

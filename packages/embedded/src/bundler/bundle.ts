@@ -8,6 +8,7 @@
  *
  * @packageDocumentation
  */
+import { compare } from "../lib/compare";
 import type { Named } from "../../../../docs/spec/mutations/scheduler.yaml";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -242,7 +243,7 @@ export class Bundle {
       const placement = uniformPlacement(registrations);
       if (placement === undefined) {
         const mixed = Object.entries(registrations)
-          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+          .sort(([left], [right]) => compare(left, right))
           .map(([name, entry]) => `${name} is ${entry.placement}`);
         throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} in ${file} mixes embedded function placements: ${mixed.join(", ")}`,

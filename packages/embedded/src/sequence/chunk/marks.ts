@@ -14,6 +14,7 @@
  * appearance in char order, a start's entries by their mark key's bytes.
  * `crates/sequence/src/chunk/marks.rs` is the same.
  */
+import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -52,8 +53,6 @@ const bytes = (a: Uint8Array, b: Uint8Array): number => {
   }
   return a.length - b.length;
 };
-
-const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** One mark of a rich text's value: chars `from` to `to` hold `value` under `key` ({@link Rich}). */
 export interface Shown {
@@ -405,7 +404,7 @@ export class Marks {
       return;
     }
     sorted.sort(
-      (a, b) => Scalars.compare(a.key, b.key) || sign(a.start, b.start) || sign(a.id, b.id),
+      (a, b) => Scalars.compare(a.key, b.key) || compare(a.start, b.start) || compare(a.id, b.id),
     );
     const merged: Merged[] = [];
     for (const stretch of sorted) {
@@ -422,7 +421,7 @@ export class Marks {
       }
       merged.push({ ...stretch });
     }
-    merged.sort((a, b) => sign(a.start, b.start) || Scalars.compare(a.key, b.key));
+    merged.sort((a, b) => compare(a.start, b.start) || Scalars.compare(a.key, b.key));
     const table: Merged[] = [];
     const slots = new Map<string, number>();
     const entries: number[] = [];
@@ -437,7 +436,7 @@ export class Marks {
       entries.push(slot);
     }
     const order = merged.map((stretch, at) => ({ stretch, entry: entries[at] ?? 0 }));
-    order.sort((a, b) => sign(a.stretch.start, b.stretch.start) || a.entry - b.entry);
+    order.sort((a, b) => compare(a.stretch.start, b.stretch.start) || a.entry - b.entry);
     out.count(table.length);
     for (const entry of table) {
       out.str(entry.key);

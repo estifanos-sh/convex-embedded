@@ -1,3 +1,4 @@
+import { compare } from "../lib/compare";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { UnpluginOptions } from "unplugin";
@@ -69,7 +70,7 @@ export class ShellWorker {
     const kept = files
       .map((file) => ({ bytes: file.bytes, path: file.path.split("\\").join("/") }))
       .filter((file) => ShellWorker.cached(file.path))
-      .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+      .sort((left, right) => compare(left.path, right.path));
     const version = new Hasher(Domain.SHELL);
     for (const file of kept)
       version
