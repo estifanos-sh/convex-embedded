@@ -623,8 +623,8 @@ export default defineSchema({
    * the root it `succeeds`, and the root that succeeds it once that root's first `Key` lands
    * ({@link Succeeded}), and a root another's first `Key` outran is `reaped`. An audience's
    * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
-   * which a `Key` checks its staged wraps against ({@link Staged}). Digests and ids are lowercase
-   * hex.
+   * which a `Key` checks its staged wraps against ({@link Staged}). `generations` counts the
+   * `Key`s the log holds. Digests and ids are lowercase hex.
    */
   keyrings: defineTable({
     root: v.string(),
@@ -633,6 +633,7 @@ export default defineSchema({
     row: v.optional(v.string()),
     head: v.string(),
     length: v.number(),
+    generations: v.number(),
     key: v.optional(v.string()),
     successor: v.optional(v.string()),
     succeeds: v.optional(v.string()),
@@ -648,12 +649,15 @@ export default defineSchema({
    * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it or seats it a
    * `sealer` ({@link Sealer}), and a `Key`'s generation id ({@link Retained}). A `Remove` staged ahead of its `Key` is `staged` under its
    * generation's id in a `run` of its staging, and is the log's only once that generation's `Key`
-   * names the same `run` ({@link Staged}).
+   * names the same `run` ({@link Staged}). `generations` counts the `Key`s the log holds through
+   * the entry, so a successor's `Succeeds` is checked against any prefix in one read
+   * ({@link Succeeded}).
    */
   entries: defineTable({
     keyring: v.id("keyrings"),
     at: v.number(),
     bytes: v.bytes(),
+    generations: v.number(),
     member: v.optional(v.string()),
     removed: v.optional(v.literal(true)),
     sealer: v.optional(v.literal(true)),

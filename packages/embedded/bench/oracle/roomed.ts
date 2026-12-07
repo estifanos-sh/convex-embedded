@@ -122,6 +122,7 @@ const act = internalMutation({
           row: "s0",
           head: "",
           length: 0,
+          generations: 0,
         });
         const current = await ctx.db.insert("keyrings", {
           root: ROOT,
@@ -129,6 +130,7 @@ const act = internalMutation({
           row: ROOM,
           head: "",
           length: 0,
+          generations: 0,
         });
         const bytes = new ArrayBuffer(0);
         await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
@@ -142,16 +144,24 @@ const act = internalMutation({
           row: "s9",
           head: "",
           length: 0,
+          generations: 0,
         });
         let at = 0;
         for (const { user, root, key, member } of args.seats ?? []) {
-          const account = await ctx.db.insert("keyrings", { root, user, head: "", length: 0 });
+          const account = await ctx.db.insert("keyrings", {
+            root,
+            user,
+            head: "",
+            length: 0,
+            generations: 0,
+          });
           await ctx.db.insert("seats", { keyring: account, member: key, joined: true });
           if (!member) continue;
           await ctx.db.insert("entries", {
             keyring: audience,
             at,
             bytes: new ArrayBuffer(0),
+            generations: 0,
             member: root,
           });
           at += 1;
@@ -168,9 +178,10 @@ const act = internalMutation({
                 ? ""
                 : Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(last)).finish()),
             length: entries.length,
+            generations: 0,
           });
           for (const [at, bytes] of entries.entries())
-            await ctx.db.insert("entries", { keyring, at, bytes });
+            await ctx.db.insert("entries", { keyring, at, bytes, generations: 0 });
         }
         return args.logs?.length ?? 0;
       case "unlist":

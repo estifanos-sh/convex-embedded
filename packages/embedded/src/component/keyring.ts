@@ -12,6 +12,7 @@ import {
   type Anchor,
   type Entry,
   type Member,
+  type Op,
   readEntry,
   readSender,
   readWrap,
@@ -225,7 +226,7 @@ export class Keyrings {
     const audience = head.user === undefined;
     const named = new Named(ctx, head._id, rooting);
     const staged = new Staged(ctx, head, named);
-    let { length, key } = head;
+    let { length, key, generations } = head;
     let members = head.members ?? 0;
     let tip = head.head;
     const run =
@@ -372,11 +373,13 @@ export class Keyrings {
       }
       if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
+      if (generation !== undefined) generations += 1;
       const committed = run !== undefined && generation === run.key ? { run: run.run } : {};
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
         bytes,
+        generations,
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
@@ -427,6 +430,7 @@ export class Keyrings {
       await ctx.db.patch("keyrings", head._id, {
         head: tip,
         length,
+        generations,
         ...(key === undefined ? {} : { key }),
         ...(audience ? { members } : {}),
       });
@@ -951,11 +955,7 @@ export class Keyrings {
         }
         if (!(await this.#joined(call.principal, newest)))
           throw refused(`keyring ${newest.root} does not name the caller a member`);
-        const successions = (await this.#successions(newest)) + 1;
-        if (op.successions !== successions)
-          throw refused(
-            `a successor of ${named} stating ${op.successions} successions, not ${successions}`,
-          );
+        await this.#succeeds(newest, op);
         succeeds = newest.root;
       } else if (call.entries[1] !== undefined) {
         const op = Keyrings.#entry(call.entries[1]).entry.body.op;
@@ -974,6 +974,7 @@ export class Keyrings {
           }),
       head: ZERO,
       length: 0,
+      generations: 0,
     });
     const head = await ctx.db.get("keyrings", id);
     if (head === null) throw refused(`keyring ${root} was not written`);
@@ -981,18 +982,43 @@ export class Keyrings {
   }
 
   /**
-   * {@link Succeeded}: the successions the audience `head`'s row passed through to its root, as its
-   * `Succeeds` states them, which the append that rooted it admitted only one past its
-   * predecessor's; 0 for a row's first root.
+   * {@link Succeeded}: a successor's `Succeeds` of `head`, the row's newest keyed root, admitted
+   * only where it states what a device holding that log checks at adoption: a length the log
+   * holds and the digest of its entry there for tip, one succession past the log's own, and the
+   * generations the log's own `Succeeds` states plus the `Key`s it holds through that length. A
+   * device that split at its verified tip states a prefix of the log the deployment holds.
    */
-  async #successions(head: Head): Promise<number> {
-    if (head.succeeds === undefined) return 0;
-    const row = await this.ctx.db
+  async #succeeds(head: Head, op: Extract<Op, { op: "succeeds" }>): Promise<void> {
+    const before = head.succeeds === undefined ? undefined : await this.#logged(head, 1);
+    const stated = before === undefined ? undefined : Keyrings.#entry(before.bytes).entry.body.op;
+    const { successions, generations } =
+      stated?.op === "succeeds" ? stated : { successions: 0, generations: 0 };
+    const at =
+      op.length >= 1 && op.length <= head.length
+        ? await this.#logged(head, op.length - 1)
+        : undefined;
+    const tip = at === undefined ? undefined : Keyrings.#entry(at.bytes).digest;
+    const root = Hex.encode(op.root);
+    if (op.successions !== successions + 1)
+      throw refused(
+        `a successor of ${root} stating ${op.successions} successions, not ${successions + 1}`,
+      );
+    if (at === undefined || tip !== Hex.encode(op.tip))
+      throw refused(`a successor of ${root} stating a length and tip its log does not hold`);
+    if (op.generations !== generations + at.generations)
+      throw refused(
+        `a successor of ${root} stating ${op.generations} generations, not ${generations + at.generations}`,
+      );
+  }
+
+  /** The entry of `head`'s log at `at`, past the rows of staged runs no `Key` took there. */
+  async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
+    const named = new Named(this.ctx, head._id, false);
+    for await (const row of this.ctx.db
       .query("entries")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", 1))
-      .unique();
-    const op = row === null ? undefined : Keyrings.#entry(row.bytes).entry.body.op;
-    return op?.op === "succeeds" ? op.successions : 0;
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", at)))
+      if (await named.logged(row)) return row;
+    return undefined;
   }
 
   /** The keyring `#admitted` lets the caller read, whichever seat it holds there. */

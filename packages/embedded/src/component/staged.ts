@@ -152,6 +152,7 @@ export class Staged {
         keyring: this.keyring._id,
         at: head.from + head.count,
         bytes,
+        generations: this.keyring.generations,
         member,
         removed: true,
         staged: head.key,

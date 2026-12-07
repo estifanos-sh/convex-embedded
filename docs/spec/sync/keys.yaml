@@ -338,7 +338,9 @@ Succeeded:
     open sends those bytes again while the log's tip is the one they were signed on, signing nothing
     else there, so its two sends are one entry (Ordered). The deployment answers the old
     log's reads naming its successor, and admits a successor root only where its `Succeeds` states
-    one succession past the old root's own; a device holding the old log adopts it only when its
+    a length the old log holds with the digest of its entry there as tip, one succession past the
+    old root's own, and the generations the old root's `Succeeds` states plus those its log holds
+    through that length, as a device holding that log checks them; a device holding the old log adopts it only when its
     `Succeeds` names that log at the length and tip this device verified it to, states the
     successions and generations that log's own and its generations give, its creator is a member
     there whom this device trusts (Trusted), and every account its entries before its first `Key`

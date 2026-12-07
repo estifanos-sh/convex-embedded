@@ -54,7 +54,8 @@
  * 4 and 16 rich texts of the row started ({@link Replay.heads}); `rooms <path>` the room order's
  * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
  * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
- * deployment's half of a room ({@link Roomed}).
+ * deployment's half of a room ({@link Roomed}); `succeeded` the deployment's admission of a
+ * successor root ({@link Successors}).
  */
 import { performance } from "node:perf_hooks";
 
@@ -64,6 +65,7 @@ import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { Admission } from "./admitted";
 import { Roomed } from "./roomed";
+import { Successors } from "./succeeded";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
 import { Replay, type Settled, type Torn } from "./replay";
@@ -685,6 +687,15 @@ const roomed = async (): Promise<boolean> => {
   return held;
 };
 
+/** `succeeded`: a successor root admitted only where its `Succeeds` states the log the
+ * deployment holds ({@link Successors}). */
+const succeeded = async (): Promise<boolean> => {
+  const successors = new Successors();
+  const held = await successors.check();
+  for (const line of successors.lines) process.stdout.write(`${line}\n`);
+  return held;
+};
+
 /** `removed`: the live `removed` check's last stage through the whole push path, the device's
  * write settled and not before a hosted run removes the field ({@link Replay.removed}). */
 const removed = async (): Promise<boolean> => {
@@ -1046,6 +1057,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "admitted") return (await admitted()) ? 0 : 1;
   if (args[0] === "roomed") return (await roomed()) ? 0 : 1;
+  if (args[0] === "succeeded") return (await succeeded()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;
@@ -1369,6 +1381,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const removal = await removed();
   const admission = await admitted();
   const roomHeld = await roomed();
+  const successions = await succeeded();
   const holding = await holds();
   const plant =
     (await planted()) &&
@@ -1412,6 +1425,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     removal &&
     admission &&
     roomHeld &&
+    successions &&
     holding &&
     plant &&
     splits &&

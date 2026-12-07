@@ -33,7 +33,13 @@ const seat = internalMutation({
   handler: async (ctx, { principal, keyring, member, op }) => {
     const held =
       keyring ??
-      (await ctx.db.insert("keyrings", { root: "account", user: principal, head: "", length: 0 }));
+      (await ctx.db.insert("keyrings", {
+        root: "account",
+        user: principal,
+        head: "",
+        length: 0,
+        generations: 0,
+      }));
     const log = await ctx.db.get("keyrings", held);
     const joined = new Joined(ctx, log?.user);
     const key = Hex.decode(member);
