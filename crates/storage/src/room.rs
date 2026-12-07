@@ -140,11 +140,11 @@ pub enum Taken {
 /// conviction and digest indexes a take made, writes placed at their cells, placed writes a
 /// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
 /// burst carrying a room frame took, frames a conviction visited, waiting frames a log's growth
-/// visited, placed resets a landed floor's move or a record's absorption crossed, and placed
-/// writes a claim or a render's changes visited.
+/// visited, placed resets a landed floor's move or a record's absorption crossed, placed writes a
+/// claim or a render's changes visited, and unheld references the `deepest` report visited.
 #[cfg(feature = "counters")]
-pub static WORK: [std::sync::atomic::AtomicU64; 10] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub static WORK: [std::sync::atomic::AtomicU64; 11] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
 #[cfg(feature = "counters")]
 fn count(at: usize, by: usize) {
@@ -169,6 +169,7 @@ const CONVICTED: usize = 6;
 const SCANNED: usize = 7;
 const FLOORED: usize = 8;
 const VISITED: usize = 9;
+const REPORTED: usize = 10;
 
 struct Held {
     header: Header,
@@ -404,6 +405,11 @@ pub struct Room {
     fenced: u32,
     /// The cells whose render may have moved since [`Room::changed`] last took them.
     moved: BTreeSet<u32>,
+    /// docs/spec/sync/peers.yaml, Observed: each reference in the capped window a held frame
+    /// carries whose digest no held frame has, by its depth and digest, the author it names, and
+    /// its carrier's author and turn, kept as frames are held and let go, so the deepest is the
+    /// last and a report reads no frame.
+    unheld: BTreeSet<(u64, [u8; 32], Author, Author, u32)>,
     /// Each tracked cell's writes placed there (`true`) or taken out (`false`) since
     /// [`Room::since`] last took them, so a render or a claim costs what moved at the cell.
     fresh: BTreeMap<u32, BTreeMap<(Author, u32, u32), bool>>,
@@ -443,6 +449,7 @@ impl Room {
             owed: BTreeSet::new(),
             fenced: 0,
             moved: BTreeSet::new(),
+            unheld: BTreeSet::new(),
             fresh: BTreeMap::new(),
         }
     }
@@ -789,7 +796,20 @@ impl Room {
         for reference in &header.references {
             self.naming.entry(reference.digest).or_default().push(key);
         }
+        self.unnamed(&header.digest, false);
         self.digests.insert(header.digest, key);
+        for reference in &header.references {
+            if reference.depth >= room::BOUND >> 1 && !self.digests.contains_key(&reference.digest)
+            {
+                self.unheld.insert((
+                    reference.depth,
+                    reference.digest,
+                    reference.author,
+                    key.0,
+                    key.1,
+                ));
+            }
+        }
         self.unsettled.insert(key);
         if let Some((before, _)) = self.frames.range((header.author, 0)..key).next_back() {
             self.unsettled.insert(*before);
@@ -1301,8 +1321,18 @@ impl Room {
         let Some(held) = self.frames.remove(&key) else {
             return;
         };
+        for reference in &held.header.references {
+            self.unheld.remove(&(
+                reference.depth,
+                reference.digest,
+                reference.author,
+                key.0,
+                key.1,
+            ));
+        }
         if self.digests.get(&held.header.digest) == Some(&key) {
             self.digests.remove(&held.header.digest);
+            self.unnamed(&held.header.digest, true);
         }
         let principal = (held.header.writer, held.header.counter);
         if self.principals.get(&principal) == Some(&key) {
@@ -1724,27 +1754,65 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Observed: the unheld reference of greatest depth a held frame
     /// carries in the capped window, and whom it blames: its own author where an answer carried it
-    /// as a cell's source, else its carrier.
+    /// as a cell's source, else its carrier. One lookup, whatever the room holds.
     #[must_use]
     pub fn deepest(&self) -> Option<Author> {
-        self.frames
-            .values()
-            .flat_map(|held| {
-                held.header
-                    .references
-                    .iter()
-                    .map(move |reference| (held.header.author, reference))
-            })
-            .filter(|(_, reference)| {
-                reference.depth >= room::BOUND >> 1 && !self.digests.contains_key(&reference.digest)
-            })
-            .max_by_key(|(_, reference)| reference.depth)
-            .map(|(carrier, reference)| {
-                if self.sources.contains_key(&reference.digest) {
-                    reference.author
-                } else {
-                    carrier
+        count(REPORTED, 1);
+        self.unheld.last().map(|(_, digest, author, carrier, _)| {
+            if self.sources.contains_key(digest) {
+                *author
+            } else {
+                *carrier
+            }
+        })
+    }
+
+    /// The references in the capped window that held frames carry of `digest`, unheld now
+    /// (`unheld`) or held now: kept in or taken out of the `deepest` index.
+    fn unnamed(&mut self, digest: &[u8; 32], unheld: bool) {
+        let Some(namers) = self.naming.get(digest) else {
+            return;
+        };
+        for namer in namers {
+            let Some(held) = self.frames.get(namer) else {
+                continue;
+            };
+            for reference in &held.header.references {
+                if reference.digest != *digest || reference.depth < room::BOUND >> 1 {
+                    continue;
                 }
-            })
+                let entry = (
+                    reference.depth,
+                    reference.digest,
+                    reference.author,
+                    namer.0,
+                    namer.1,
+                );
+                if unheld {
+                    self.unheld.insert(entry);
+                } else {
+                    self.unheld.remove(&entry);
+                }
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the successions of the first root this end holds a log of;
+    /// a frame anchored on a root before it is refused here.
+    #[must_use]
+    pub const fn first(&self) -> u32 {
+        self.first
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: whether this end holds a frame of `author` past `turn`,
+    /// so a frame of that turn it does not hold is one it let go and takes no more.
+    #[must_use]
+    pub fn past(&self, author: Author, turn: u32) -> bool {
+        turn.checked_add(1).is_some_and(|next| {
+            self.frames
+                .range((author, next)..=(author, u32::MAX))
+                .next()
+                .is_some()
+        })
     }
 }
