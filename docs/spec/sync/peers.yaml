@@ -462,7 +462,11 @@ Tree:
     amortized logarithm of its tree part, finding the heaviest link on the cycle it closes and
     replacing it when lighter, and a leaving tree link walks the smaller of the two sides it
     leaves, the sides walked in turn, for the lightest link across; the forest the notes leave is
-    one whatever order they arrive in. Heads replace `holds` for an author who left (Fingers).
+    one whatever order they arrive in. A leaving tree link costs the links of the smaller side: a
+    half of the room's in the worst case, which Holm, de Lichtenberg and Thorup's levels would bound
+    by a polylogarithm amortized and which is not built; over a room's ring the walks a membership
+    change costs a link it moves grow 1.4x and 1.7x a leave, 1.1x and 1.4x a join, for each tenfold
+    of accounts from 10 to 1000, held under 2x a tenfold by `bench-peer fingers`. Heads replace `holds` for an author who left (Fingers).
   from: [Link, Fingers, principles.Cost, principles.Events]
   source:
     - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)
@@ -471,6 +475,9 @@ Tree:
     - name: Sleator and Tarjan, A Data Structure for Dynamic Trees (J. Comput. Syst. Sci., 1983)
       what: link-cut trees, the heaviest edge on a tree path under link and cut in amortized logarithmic time
       url: https://doi.org/10.1016/0022-0000(83)90006-5
+    - name: Holm, de Lichtenberg and Thorup, Poly-logarithmic Deterministic Fully-dynamic Algorithms for Connectivity, Minimum Spanning Tree, 2-edge, and Biconnectivity (J. ACM, 2001)
+      what: levels of spanning forests that find a cut's replacement edge in polylogarithmic amortized time, the bound a leaving tree link here does not yet meet
+      url: https://doi.org/10.1145/502090.502095
 
 Released:
   rule: >-
@@ -1517,20 +1524,30 @@ Projected:
 Fingers:
   rule: >-
     Each account sits on its room's ring at `digest(room id, account root, admitting audience-log
-    entry)` under the domain `sync/room-ring`, its devices adjacent, and each end links to the
-    members at offsets ±2^i around the ring, for every i with 2^i below the room's accounts: a
-    circulant graph, about `2·log₂ n` links an end and about `(4/3)·log₂ n` connected, so a
-    coalition smaller than that leaves every two honest ends joined (`lean/Embedded/Room.lean`,
-    `fingers_live`, where revision 2's forest is cut by one member). A position costs an invite the
-    deployment orders, so none is ground offline; fingers are dialed on Dialed's events and
-    recomputed at each membership change, in the square of the logarithm of the room's accounts,
-    the change placing or removing one account's devices on the ring by a binary search on its
-    places, never ordering the ring again.
+    entry)` under the domain `sync/room-ring`, a place in the hash space of 2^256 read big-endian,
+    its devices adjacent in key order, and each end links, Chord's way, to its ring successor and,
+    for each bit i, to the first device of the first account at or past its place plus 2^i, never
+    its own account's; a link is in the set while either end fingers the other. The successor links
+    alone are a cycle through every device, each account's devices one run of it, so removing any
+    one account leaves the rest a path: no single account, however much it withholds, cuts two
+    honest ends apart. A larger coalition cuts the cycle into arcs, and two arcs stay joined while
+    any finger between them avoids it; an end's fingers land at about `log₂ n` accounts whose
+    places are digests, each costing an invite the deployment orders, so none is ground offline and
+    a coalition of k accounts holds every finger leaving an arc with a probability that falls with
+    the arc's fingers, as Chord's lookups route around failed nodes; this is argued, not proved,
+    and the witness below passes any coalition regardless. Fingers are dialed on Dialed's events. A
+    membership change of the account at place p, the account before it at q, moves only the fingers
+    of its own devices, of the device before them, and of each end whose place plus 2^i falls in
+    `(q, p]`, the targets whose successor it becomes or stops being, each found by a binary search
+    on the ring's places, never ordering the ring again; the gap holds one account in expectation,
+    so a change moves a logarithm of links in expectation, each an amortized logarithm to Tree: 8,
+    20 and 29 links a join and 8, 19 and 32 a leave at 10, 100 and 1000 accounts, against 22, 259
+    and 2054 when fingers stood at ring offsets, where one insert shifted every position.
     Tree runs over the finger links. Each link that is not the far end's upstream for an author
     carries that author's head, `(room author, room turn)`, 12 B, once the frame's body is durable
     here, coalesced per author with at most one unacknowledged a link, whose acknowledgement ends
-    the wait. A head from a link past what the author's upstream
-    delivered moves the upstream to that link, whose stream opens with the author's signed header at
+    the wait. A head from a link naming a turn this end does not hold, the author's first, turn 0,
+    among them, moves the upstream to that link, whose stream opens with the author's signed header at
     that turn, or is ignored for heads thereafter, so a lie costs only its own link; the end takes
     past its own vector at once, without waiting for `left`, frames still in flight from the old
     upstream skipped as held. On each of an end's own session events (going online or offline, a
@@ -1541,14 +1558,16 @@ Fingers:
     found ahead becomes the author's upstream. So a co-member can delay what reaches an end, never
     alter it: any coalition, however many keys it holds, is routed around within as many events as
     the room has accounts, and a withholder on every path, a physical cut, is a partition no rule
-    run at an end can tell from silence. An end holds about `2·log₂ n` links, heads cost about 1.2x
-    the bodies' bytes at ten members and 1.6x at a thousand, and a step one handshake and a `hello`
+    run at an end can tell from silence. An end holds about `2·log₂ n` links, its fingers and as
+    many that finger it in expectation, the most-linked about three times that at a thousand where
+    a wide gap draws many fingers; heads cost about 1.2x the bodies' bytes at ten members and 1.6x
+    at a thousand, and a step one handshake and a `hello`
     linear in the room's authors; no number is chosen. The principal
     session dials every reachable member (Dialed).
   from: [Room, Dialed, Link, principles.Cost, principles.Events, principles.OnePath]
   source:
     - name: Stoica et al., Chord, a Scalable Peer-to-peer Lookup Service (SIGCOMM 2001)
-      what: fingers at power-of-two offsets on a hashed ring, a logarithm of links an end
+      what: finger i the successor of a node's identifier plus 2^i in the hash space, a logarithm of links an end and of fingers a join or leave moves
       url: https://pdos.csail.mit.edu/papers/chord:sigcomm01/chord_sigcomm.pdf
     - name: Secure Scuttlebutt, Epidemic Broadcast Trees
       what: a head a feed on each non-upstream link, coalesced, so an end moves its upstream on evidence

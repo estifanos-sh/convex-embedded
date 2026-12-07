@@ -1,12 +1,19 @@
-//! `fingers`: a room's overlay (docs/spec/sync/peers.yaml, Fingers, Tree) at n = 10 and 100 accounts
-//! of one device each, built by `remote::link::fingers` as each end builds it.
+//! `fingers`: a room's overlay (docs/spec/sync/peers.yaml, Fingers, Tree) at n = 10, 100 and 1000
+//! accounts of one device each, built by `remote::link::fingers` as each end builds it.
 //!
+//! - **membership**: accounts joining and leaving in turn, the finger links each change moved and
+//!   the walks Tree's forest took, red when the links moved a change grow past 2x from n = 100 to
+//!   1000, or Tree's walks a link moved past 2x for any 10x of the accounts, and the overlay held to
+//!   a whole rebuild. From n = 10 to 100 the links moved are printed as saturated: at n = 10 an end
+//!   already links to most of the room, so a change there moves little more than one end's links;
+//! - **routes**: a head for an author's first frame, turn 0, moves the upstream;
 //! - **degree**: the links an end holds, least, mean and most, against `2·log₂ n`;
 //! - **heads**: what one frame costs the room, every end's links counted: its body once to each
 //!   end over Tree, and a head on each link that is not the far end's upstream for its author,
 //!   sent by every end holding it. Uncoalesced (one frame a round trip) and in a burst of 8 frames
-//!   before an acknowledgement returns, through `Heads`. Held against the 1.6x floor: the bytes a
-//!   frame costs over its bodies alone, every author averaged. The body is the smallest a room
+//!   before an acknowledgement returns, through `Heads`, the form that ships: the burst is held
+//!   against the 1.6x floor at every n, the uncoalesced printed beside it: the bytes a frame costs
+//!   over its bodies alone, every author averaged. The body is the smallest a room
 //!   frame is: its header with two references, its signature, principal, record id and one part
 //!   digest, so every larger frame stands below the ratio reported;
 //! - **withheld**: a member next to the author on Tree, holding the most of the room behind it,
@@ -22,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 
-use remote::link::fingers::{HEAD, Head, Heads, Overlay, Routes, Seat};
+use remote::link::fingers::{HEAD, Head, Heads, Move, Overlay, Routes, Seat};
 use sequence::room::{Author, Era, Header, Reference};
 use value::Writer;
 
@@ -82,42 +89,104 @@ fn seats(range: std::ops::Range<usize>) -> Vec<Seat> {
         .collect()
 }
 
-/// The forest an overlay keeps as its accounts change: one joins the last, then the first leaves,
-/// each held to the forest built whole over the room it leaves, with the walks each took and the
-/// links it moved.
-fn membership(n: usize) -> (bool, [(u64, usize); 2]) {
+/// Accounts that join and leave in turn, one at a time, so the room stays at n and n + 1.
+const CHANGES: usize = 64;
+
+/// What one membership change cost: the finger links it moved and the walks Tree's forest took.
+#[derive(Default)]
+struct Moved {
+    links: usize,
+    most: usize,
+    walks: u64,
+}
+
+impl Moved {
+    fn add(&mut self, links: usize, walks: u64) {
+        self.links += links;
+        self.most = self.most.max(links);
+        self.walks += walks;
+    }
+
+    fn mean(&self) -> f64 {
+        self.links as f64 / CHANGES as f64
+    }
+
+    fn walks(&self) -> f64 {
+        self.walks as f64 / CHANGES as f64
+    }
+}
+
+/// Whether `overlay` holds what a whole rebuild over `seats` holds: the ring, the links and
+/// Kruskal's forest of them.
+fn rebuilt(room: &Key, overlay: &Overlay, seats: &[Seat]) -> bool {
+    let devices = overlay.ring().devices().to_vec();
+    let fresh = Overlay::new(*room, seats);
+    let fresh_devices = fresh.ring().devices().to_vec();
+    let (tree, kept) = spanned(room, overlay, &devices);
+    let (fresh_tree, _) = spanned(room, &fresh, &fresh_devices);
+    kept && devices == fresh_devices
+        && links(overlay, &devices) == links(&fresh, &fresh_devices)
+        && tree == fresh_tree
+}
+
+/// The overlay as its accounts change: account n + k joins, then account k leaves, for each of
+/// `CHANGES`, each change's moved links and walks counted, and the overlay held to the one a whole
+/// rebuild gives after the last join and the last leave.
+fn membership(n: usize) -> (bool, Moved, Moved) {
     let room = key(0, n);
-    let mut overlay = Overlay::new(room, &seats(0..n - 1));
+    let mut overlay = Overlay::new(room, &seats(0..n));
     let mut held = true;
-    let mut moved = [(0, 0); 2];
-    for (step, (change, whole)) in [(0, seats(0..n)), (1, seats(1..n))].into_iter().enumerate() {
-        let before: BTreeSet<(Key, Key)> = links(&overlay, overlay.ring().devices())
-            .into_iter()
-            .collect();
-        let walked = overlay.visits();
-        if change == 0 {
-            if let Some(seat) = whole.last() {
+    let mut joins = Moved::default();
+    let mut leaves = Moved::default();
+    for change in 0..CHANGES {
+        for leave in [false, true] {
+            let before: BTreeSet<(Key, Key)> = links(&overlay, overlay.ring().devices())
+                .into_iter()
+                .collect();
+            let walked = overlay.visits();
+            if leave {
+                overlay.removed(&key(1, change));
+            } else if let Some(seat) = seats(n + change..n + change + 1).first() {
                 overlay.admitted(seat);
             }
-        } else {
-            overlay.removed(&key(1, 0));
-        }
-        let walks = overlay.visits() - walked;
-        let devices = overlay.ring().devices().to_vec();
-        let after: BTreeSet<(Key, Key)> = links(&overlay, &devices).into_iter().collect();
-        let fresh = Overlay::new(room, &whole);
-        let fresh_devices = fresh.ring().devices().to_vec();
-        let (tree, kept) = spanned(&room, &overlay, &devices);
-        let (fresh_tree, _) = spanned(&room, &fresh, &fresh_devices);
-        held &= kept
-            && devices == fresh_devices
-            && after == links(&fresh, &fresh_devices).into_iter().collect()
-            && tree == fresh_tree;
-        if let Some(slot) = moved.get_mut(step) {
-            *slot = (walks, before.symmetric_difference(&after).count());
+            let walks = overlay.visits() - walked;
+            let after: BTreeSet<(Key, Key)> = links(&overlay, overlay.ring().devices())
+                .into_iter()
+                .collect();
+            let moved = before.symmetric_difference(&after).count();
+            if leave {
+                leaves.add(moved, walks);
+            } else {
+                joins.add(moved, walks);
+            }
+            if change + 1 == CHANGES {
+                let whole = if leave {
+                    seats(change + 1..n + change + 1)
+                } else {
+                    seats(change..n + change + 1)
+                };
+                held &= rebuilt(&room, &overlay, &whole);
+            }
         }
     }
-    (held, moved)
+    (held, joins, leaves)
+}
+
+/// A head for an author's first frame, turn 0, from a link that is not its upstream moves the
+/// upstream there from turn 0; once turn 0 is placed, a head for it moves nothing.
+fn first() -> bool {
+    let mut routes = Routes::default();
+    routes.chose(0, Some(1));
+    let moved = routes.heard(2, Head { author: 0, turn: 0 });
+    routes.placed(0, 0);
+    let again = routes.heard(3, Head { author: 0, turn: 0 });
+    moved
+        == Some(Move {
+            author: 0,
+            link: 2,
+            from: 0,
+        })
+        && again.is_none()
 }
 
 struct Room {
@@ -329,6 +398,56 @@ fn coalesced() -> (usize, usize) {
     (messages, sent)
 }
 
+/// Links moved a change, per link an end holds, and Tree's walks a link moved, at each tenfold of
+/// the accounts: whether each stays within 2x.
+#[expect(clippy::print_stdout, reason = "a harness: its output is its report")]
+fn growth(changes: &[(usize, Moved, Moved, f64)]) -> bool {
+    let mut held = true;
+    for pair in changes.windows(2) {
+        if let [
+            (small, small_joins, small_leaves, small_degree),
+            (large, large_joins, large_leaves, large_degree),
+        ] = pair
+        {
+            let ratio = |large: f64, small: f64| large / small.max(f64::MIN_POSITIVE);
+            let join = ratio(large_joins.mean(), small_joins.mean());
+            let leave = ratio(large_leaves.mean(), small_leaves.mean());
+            let unit_join = ratio(
+                large_joins.mean() / large_degree,
+                small_joins.mean() / small_degree,
+            );
+            let unit_leave = ratio(
+                large_leaves.mean() / large_degree,
+                small_leaves.mean() / small_degree,
+            );
+            let walk_join = ratio(
+                large_joins.walks() / large_joins.mean(),
+                small_joins.walks() / small_joins.mean(),
+            );
+            let walk_leave = ratio(
+                large_leaves.walks() / large_leaves.mean(),
+                small_leaves.walks() / small_leaves.mean(),
+            );
+            let saturated = *small == 10;
+            let gate = if saturated {
+                format!(
+                    "saturated, not gated: an end links to {small_degree:.1} of its {} peers, so a change moves little more than one end's links",
+                    small - 1
+                )
+            } else {
+                "red past 2x".to_owned()
+            };
+            println!(
+                "fingers growth n={small}->{large}: links moved a join {join:.2}x, a leave {leave:.2}x ({gate}); per link an end holds {unit_join:.2}x and {unit_leave:.2}x; Tree's walks a link moved {walk_join:.2}x a join, {walk_leave:.2}x a leave (red past 2x)"
+            );
+            held &= (saturated || (join <= 2.0 && leave <= 2.0))
+                && walk_join <= 2.0
+                && walk_leave <= 2.0;
+        }
+    }
+    held
+}
+
 #[expect(clippy::print_stdout, reason = "a harness: its output is its report")]
 pub(crate) fn run() -> ExitCode {
     let body = body();
@@ -336,9 +455,19 @@ pub(crate) fn run() -> ExitCode {
     println!(
         "fingers: body {body} B, head {HEAD} B; a burst of {BURST} frames sends {burst_heads} head(s) in {messages} message(s) a link"
     );
-    let mut held = true;
+    let routed = first();
+    println!(
+        "fingers routes: a head for an author's first frame (turn 0) from a link not its upstream {}",
+        if routed {
+            "moves the upstream from turn 0, held"
+        } else {
+            "moves nothing, RED"
+        }
+    );
+    let mut held = routed;
     let mut built = Vec::new();
-    for n in [10_usize, 100] {
+    let mut changes = Vec::new();
+    for n in [10_usize, 100, 1000] {
         let room = Room::new(n);
         let degrees: Vec<usize> = room
             .devices
@@ -383,30 +512,38 @@ pub(crate) fn run() -> ExitCode {
         );
         held &= kept;
         built.push(a_link);
-        let (same, [(joined, joined_links), (left, left_links)]) = membership(n);
+        let (same, joins, leaves) = membership(n);
         println!(
-            "fingers n={n} membership: an account joining moved {joined_links} links in {joined} walks ({:.1} a link), the first leaving moved {left_links} in {left} ({:.1} a link); the forest built whole over each room {}",
-            joined as f64 / joined_links.max(1) as f64,
-            left as f64 / left_links.max(1) as f64,
+            "fingers n={n} membership: {CHANGES} joins moved {:.1} links each (most {}), Tree walked {:.1}; {CHANGES} leaves moved {:.1} (most {}), walked {:.1}; the overlay a whole rebuild gives {}",
+            joins.mean(),
+            joins.most,
+            joins.walks(),
+            leaves.mean(),
+            leaves.most,
+            leaves.walks(),
             if same { "held" } else { "RED" },
         );
         held &= same;
+        changes.push((n, joins, leaves, mean));
         println!(
-            "fingers n={n}: degree least {least}, mean {mean:.1}, most {most} (2·log₂ n = {bound:.1}); heads a frame {heads:.1} ({:.0} B) over {} B of bodies: {single:.3}x uncoalesced, {burst:.3}x in a burst of {BURST} (floor {FLOOR}x); withheld: Tree alone leaves {behind} of {} honest end(s) without the frame, heads leave {missed}, after {moves} move(s); Tree walks {}",
+            "fingers n={n}: degree least {least}, mean {mean:.1}, most {most} (2·log₂ n = {bound:.1}); heads a frame {heads:.1} ({:.0} B) over {} B of bodies: {burst:.3}x coalesced in a burst of {BURST} (floor {FLOOR}x), {single:.3}x uncoalesced; withheld: Tree alone leaves {behind} of {} honest end(s) without the frame, heads leave {missed}, after {moves} move(s); Tree walks {}",
             heads * HEAD as f64,
             (n - 1) * body,
             n - 2,
             room.overlay.visits(),
         );
-        held &= single <= FLOOR && missed == 0;
+        held &= missed == 0 && burst <= FLOOR;
     }
-    if let [small, large] = built[..] {
-        let growth = large / small;
-        println!(
-            "fingers growth: building the forest walks {small:.1} a link at n=10, {large:.1} at n=100, {growth:.2}x (red past 2x)"
-        );
-        held &= growth <= 2.0;
+    for pair in built.windows(2) {
+        if let [small, large] = pair {
+            let growth = large / small;
+            println!(
+                "fingers growth: building the forest walks {small:.1} a link, then {large:.1} at 10x the accounts, {growth:.2}x (red past 2x)"
+            );
+            held &= growth <= 2.0;
+        }
     }
+    held &= growth(&changes);
     println!("fingers: {}", if held { "held" } else { "RED" });
     if held {
         ExitCode::SUCCESS

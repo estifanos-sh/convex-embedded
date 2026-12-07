@@ -104,7 +104,6 @@ struct Far {
 pub struct Stream {
     room: Room,
     me: Author,
-    id: Key,
     key: Key,
     secret: Key,
     members: BTreeMap<Key, Author>,
@@ -146,7 +145,6 @@ impl Stream {
         let mut stream = Self {
             room: Room::new(me),
             me,
-            id: room,
             key,
             secret: *secret,
             members: BTreeMap::new(),
@@ -200,7 +198,7 @@ impl Stream {
                     .push(device.key);
             }
         }
-        self.overlay = Overlay::new(self.id, &seats);
+        self.overlay.seat(&seats);
         self.witness = Witness::new(&self.secret, &roots);
         self.stepping = None;
         let seated: BTreeSet<Author> = self.members.values().copied().collect();
@@ -509,7 +507,7 @@ impl Stream {
                             link: moved.link,
                             message: Message::Take {
                                 author: unpacked(moved.author),
-                                from: moved.from.saturating_add(1),
+                                from: moved.from,
                             },
                         });
                     }
