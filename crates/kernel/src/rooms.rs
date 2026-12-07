@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use binding::PeersRemoval;
-use remote::link::room::{Cells, Lease, Member, Stream};
+use remote::link::room::{Author, Cells, Lease, Member, Stream};
 use storage::push::Push;
 use storage::room::Frame;
 use value::{Digest, Domain, Hasher, Value, Writer};
@@ -52,6 +52,7 @@ impl Lease for Covered<'_> {
 
 struct Room {
     root: Digest,
+    me: Author,
     members: Vec<Member>,
     stream: Stream,
     cells: Cells,
@@ -72,9 +73,10 @@ impl Rooms {
         for seat in seated {
             let room = match self.rooms.remove(&seat.audience) {
                 Some(mut room) if room.root == seat.root => {
-                    if room.members != seat.members {
-                        room.stream.seat(&seat.members);
+                    if room.members != seat.members || room.me != seat.me {
+                        room.stream.seat(seat.me, &seat.members);
                         room.members = seat.members;
+                        room.me = seat.me;
                     }
                     room
                 }
@@ -83,6 +85,7 @@ impl Rooms {
                     stream.dial();
                     Room {
                         root: seat.root,
+                        me: seat.me,
                         members: seat.members,
                         stream,
                         cells: Cells::default(),

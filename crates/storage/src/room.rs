@@ -798,6 +798,7 @@ impl Room {
                 .frames
                 .range((author, 0)..=(author, u32::MAX))
                 .next_back()
+                .filter(|_| !self.removed.contains(&author.account))
             {
                 vector.push((author, turn.saturating_add(1)));
             }
@@ -832,24 +833,24 @@ impl Room {
         lacked
     }
 
+    /// Whether this end may relay the frame `header` names, as `chain` states.
+    #[must_use]
+    pub fn relays(&self, header: &Header) -> bool {
+        !self.removed.contains(&header.author.account)
+            && !self.cut(header.author, header.turn)
+            && !self.rejected.contains(&(header.author, header.turn))
+            && self.entry(header).is_some_and(|(log, _)| log == header.log)
+    }
+
     /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none
     /// its author's `rejected` or an ordered `Remove` decided, and none anchored past the log it
     /// holds or on a log whose digest there is not the frame's (docs/spec/sync/peers.yaml, Room,
     /// Projected).
     #[must_use]
     pub fn chain(&self, author: Author, from: u32) -> Vec<Frame> {
-        if self.removed.contains(&author.account) {
-            return Vec::new();
-        }
         self.frames
             .range((author, from)..=(author, u32::MAX))
-            .filter(|((author, turn), held)| {
-                !self.cut(*author, *turn)
-                    && !self.rejected.contains(&(*author, *turn))
-                    && self
-                        .entry(&held.header)
-                        .is_some_and(|(log, _)| log == held.header.log)
-            })
+            .filter(|(_, held)| self.relays(&held.header))
             .map(|(_, held)| Frame {
                 header: held.header.clone(),
                 writes: held.writes.clone(),

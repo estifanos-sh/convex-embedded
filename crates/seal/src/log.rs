@@ -223,7 +223,7 @@ pub struct Log {
     /// An audience's: the account each device signed its entries of a generation for, by the device
     /// and the generation (docs/spec/sync/keys.yaml, Generation).
     signed: BTreeMap<([u8; 32], usize), Digest>,
-    /// An account's: each entry's digest by its place, and each device's spans of membership, the
+    /// Each entry's digest by its place; an account's also each device's spans of membership, the
     /// place of the entry adding it and of the one removing it (docs/spec/sync/keys.yaml, Anchored).
     tips: Vec<Digest>,
     tenure: BTreeMap<[u8; 32], Vec<(u64, u64)>>,
@@ -345,11 +345,7 @@ impl Log {
             return Err(SealError::unadmitted("a weak signer"));
         }
         let root = first.digest()?;
-        let tips = if tenure.is_empty() {
-            Vec::new()
-        } else {
-            vec![root]
-        };
+        let tips = vec![root];
         Ok(Self {
             root,
             name: name.clone(),
@@ -425,7 +421,10 @@ impl Log {
                 self.own(entry)?;
                 self.tips.push(tip);
             }
-            Name::Audience { .. } => self.audience(entry, &tip, held)?,
+            Name::Audience { .. } => {
+                self.audience(entry, &tip, held)?;
+                self.tips.push(tip);
+            }
         }
         self.tip = tip;
         self.length += 1;
@@ -639,7 +638,8 @@ impl Log {
         }
     }
 
-    /// An account's entries' digests, in log order: what each audience entry's anchor names.
+    /// The entries' digests, in log order: what each audience entry's anchor names of an account's
+    /// log, and the chain digest a room frame's anchor states of an audience's.
     #[must_use]
     pub fn digests(&self) -> &[Digest] {
         &self.tips

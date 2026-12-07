@@ -164,13 +164,20 @@ impl Stream {
             out: Vec::new(),
             counts: Counts::default(),
         };
-        stream.seat(members);
+        stream.seat(me, members);
         stream
     }
 
-    /// The verified logs name `members` now: the ring, the fingers and the witness's order follow
-    /// them, a link to a device they no longer name refused, and the room order kept.
-    pub fn seat(&mut self, members: &[Member]) {
+    /// The verified logs name `members` now, and this device `me` among them: the ring, the
+    /// fingers and the witness's order follow them, a link to a device they no longer name refused,
+    /// and the room order kept. A device the logs seat as a new author, as a re-add makes it, writes
+    /// from turn 0 under it, its first frame naming its last as `prev` (docs/spec/sync/peers.yaml,
+    /// Ranked).
+    pub fn seat(&mut self, me: Author, members: &[Member]) {
+        if self.me != me {
+            self.me = me;
+            self.room.restore(me);
+        }
         let seats: Vec<Seat> = members
             .iter()
             .map(|member| Seat {
@@ -318,6 +325,7 @@ impl Stream {
             return;
         }
         self.withheld.insert(account);
+        self.silence(account);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
             self.out.push(Out::Send {
@@ -327,10 +335,22 @@ impl Stream {
         }
     }
 
+    /// The heads queued for `account`'s links are dropped: the next acknowledgement would send them
+    /// to an account every frame is withheld from.
+    fn silence(&mut self, account: u32) {
+        for (link, far) in &self.links {
+            if far.author.account == account {
+                self.heads.closed(*link);
+            }
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Room: this end holds a membership delete of `account` whose
     /// digest no frame brought it: every frame is withheld from that account at once.
     pub fn withhold(&mut self, account: u32) {
-        self.withheld.insert(account);
+        if self.withheld.insert(account) {
+            self.silence(account);
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
@@ -338,6 +358,7 @@ impl Stream {
         self.room.remove(account);
         self.withheld.insert(account);
         self.deletes.retain(|_, removed| *removed != account);
+        self.silence(account);
     }
 
     /// This end's own write, built in the commit of its write, carrying every delete it holds
@@ -416,6 +437,9 @@ impl Stream {
             }
         }
         self.carry(header);
+        if !self.room.relays(header) {
+            return taken;
+        }
         let author = packed(header.author);
         if let Some(link) = link
             && self

@@ -327,6 +327,27 @@ fn scanned() -> Result<(), String> {
     Ok(())
 }
 
+fn hello() -> Result<(), String> {
+    let mut room = Room::new(author(9, 1));
+    for (account, digest) in [(1, 1), (2, 2)] {
+        let frame = Frame {
+            header: header(author(account, 1), 0, Vec::new(), digest),
+            writes: Vec::new(),
+        };
+        if room.take(&frame) != Taken::Placed {
+            return Err("an honest frame was not placed".to_owned());
+        }
+    }
+    room.remove(2);
+    let vector = room.vector();
+    if vector != [(author(1, 1), 1)] {
+        return Err(format!(
+            "the hello vector after the Remove of account 2 is {vector:?}, not account 1's entry alone"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> bool {
     let mut green = true;
     for (name, outcome) in [
@@ -337,6 +358,7 @@ pub(super) fn run() -> bool {
         ("waiting", waiting()),
         ("absorbed", absorbed()),
         ("scanned", scanned()),
+        ("hello", hello()),
     ] {
         println!(
             "rooms hostile {name}: {}",
