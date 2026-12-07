@@ -79,8 +79,9 @@ interface Part {
  * for a nested query's, whose index this run did not see, and a search's, whose rows no range
  * bounds) and each filter as convex-js serializes it, in JSON, untouched where the handler made no
  * `get` and no `ownKeys` on the array it was handed before returning, and touched where the read
- * handed none; a returned row is a row of the room with the top fields its handler read. Nothing of
- * a table no room holds, and nothing of another room, is in it.
+ * handed none; a returned row is a row of the room with the top fields its handler read, whether
+ * the row holds them or not, the empty field where it listed the row's keys, which names every
+ * field. Nothing of a table no room holds, and nothing of another room, is in it.
  */
 export class Lease {
   constructor(
@@ -145,15 +146,20 @@ export class Lease {
   body(key: Uint8Array): Uint8Array<ArrayBuffer> {
     const reads: Leased[] = [];
     const returned: (Leased & { fields: string[] })[] = [];
+    const read = new Map<string, string[]>();
+    for (const cell of this.read) {
+      const at = cell.lastIndexOf("\u0000");
+      const row = cell.slice(0, at);
+      const fields = read.get(row);
+      if (fields === undefined) read.set(row, [cell.slice(at + 1)]);
+      else fields.push(cell.slice(at + 1));
+    }
     for (const row of this.rows) {
       if (!this.returned.has(row)) {
         reads.push({ table: row.table, rowId: row.rowId });
         continue;
       }
-      const prefix = `${row.table}\u0000${row.rowId}\u0000`;
-      const fields = Object.keys(row.fields)
-        .filter((field) => this.read.has(`${prefix}${field}`))
-        .sort();
+      const fields = (read.get(`${row.table}\u0000${row.rowId}`) ?? []).sort();
       returned.push({ table: row.table, rowId: row.rowId, fields });
     }
     return Writer.encode((out) => {

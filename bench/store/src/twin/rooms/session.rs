@@ -46,6 +46,9 @@ impl Lease for All {
     fn covers(&self, _: u32, _: &[Named]) -> bool {
         true
     }
+    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
 }
 
 /// A lease naming one account alone.
@@ -54,6 +57,9 @@ struct Only(u32);
 impl Lease for Only {
     fn covers(&self, account: u32, _: &[Named]) -> bool {
         account == self.0
+    }
+    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
+        false
     }
 }
 
@@ -796,7 +802,7 @@ fn claimed() -> Result<String, String> {
             ours.bytes(1, &bytes, &All);
         }
     }
-    let claims = ours.claims(&[title("n1"), title("n2")]);
+    let claims = ours.claims(&[title("n1"), title("n2")], "m1").made;
     let cells: Vec<(String, String, String)> = claims
         .iter()
         .flat_map(|claim| claim.cells.iter().cloned())

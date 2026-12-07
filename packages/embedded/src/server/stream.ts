@@ -1,6 +1,7 @@
 import type { GenericDocument } from "convex/server";
 import type { JSONValue } from "convex/values";
 
+import { PLAIN } from "./clones";
 import { IndexKey } from "./key";
 import type { Read } from "./reads";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
@@ -50,7 +51,7 @@ export class Stream {
       get: (target, key, receiver): unknown => {
         // A promise resolved with the array reads its `then`, which reads no row.
         if (key !== "then") this.touch();
-        return Reflect.get(target, key, receiver);
+        return key === PLAIN ? target : Reflect.get(target, key, receiver);
       },
       ownKeys: (target) => {
         this.touch();

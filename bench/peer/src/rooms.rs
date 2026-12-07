@@ -80,6 +80,10 @@ impl Lease for All {
     fn covers(&self, _: u32, _: &[Named]) -> bool {
         true
     }
+
+    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
 }
 
 fn seed(account: u8) -> Option<seal::Seed> {

@@ -40,6 +40,7 @@ import { componentPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
+import { Clones } from "./clones";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -314,6 +315,8 @@ export class QueryRun {
             },
       ),
     };
+    const clones = new Clones();
+    clones.open();
     try {
       const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paged);
@@ -321,6 +324,8 @@ export class QueryRun {
     } catch (thrown) {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
+    } finally {
+      clones.close();
     }
   }
 

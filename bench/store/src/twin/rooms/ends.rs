@@ -594,6 +594,9 @@ impl Lease for Delivered {
     fn covers(&self, _: u32, _: &[remote::link::room::Named]) -> bool {
         true
     }
+    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
 }
 
 /// The device's own room stream over the world's frames and answers, its links the world's: a

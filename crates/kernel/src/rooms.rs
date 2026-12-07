@@ -26,7 +26,7 @@ use remote::link::fingers::Route;
 use remote::link::key::IndexKey;
 use remote::link::lease::{Leased, Range};
 use remote::link::room::{
-    Author, Era, Lease, Member, Motion, Named, Out, Principal, Stream, Unit, frames, units,
+    Author, Era, Lease, Member, Motion, Named, Out, Place, Principal, Stream, Unit, frames, units,
 };
 use storage::push::Push;
 use storage::query::{Expression, Filters};
@@ -258,6 +258,47 @@ impl Lease for Covered<'_> {
                         .any(|lease| lease.leased.covers(&write.table, &write.row, field))
             })
     }
+
+    /// A lease of the member's under the deployment's key read the field: its row withheld, or
+    /// returned with the field read.
+    fn read(&self, account: u32, table: &str, row: &str, field: &str) -> bool {
+        self.leases
+            .and_then(|leases| leases.get(&account))
+            .is_some_and(|presented| {
+                presented.values().any(|lease| {
+                    self.deployment == Some(lease.leased.key)
+                        && lease.leased.read(table, row, field)
+                })
+            })
+    }
+}
+
+/// The claims an earlier queued push drops: each its room, the claimed record's writer and counter,
+/// and the cell.
+type Dropped = BTreeSet<(String, [u8; 17], u64, Place)>;
+
+/// docs/spec/sync/peers.yaml, Superseded: the queued push `earlier` claims none of `dropped`, each
+/// a room, a claimed record and a cell a later record of this device's overwrote and claims; a push
+/// that settled holds none and is left so.
+fn unclaim(store: &EmbeddedStore, earlier: &str, dropped: &Dropped) -> Result<(), StorageError> {
+    let mut frames = store.rooms().pushed(earlier)?;
+    let mut changed = false;
+    for frame in &mut frames {
+        let room = &frame.room;
+        for claim in &mut frame.claims {
+            let before = claim.cells.len();
+            let (writer, counter) = (claim.writer, claim.counter);
+            claim
+                .cells
+                .retain(|cell| !dropped.contains(&(room.clone(), writer, counter, cell.clone())));
+            changed |= claim.cells.len() != before;
+        }
+        frame.claims.retain(|claim| !claim.cells.is_empty());
+    }
+    if changed {
+        store.rooms().framed(earlier, frames)?;
+    }
+    Ok(())
 }
 
 /// This device's own leases as its answers last carried them, by the room each is of, which a room
@@ -910,6 +951,7 @@ impl Rooms {
         let held = store.rooms().held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
+        let mut moved: BTreeMap<String, Dropped> = BTreeMap::new();
         frames(&mut streams, record, &ours, &mut |at, stream, named| {
             let Some(audience) = audiences.get(at) else {
                 return [0; 32];
@@ -926,8 +968,17 @@ impl Rooms {
                 })
                 .cloned()
                 .collect();
-            let claims = stream
-                .claims(named)
+            let claims = stream.claims(named, &push.mutation_id);
+            for (earlier, principal, place) in claims.moved {
+                moved.entry(earlier).or_default().insert((
+                    audience.1.clone(),
+                    principal.writer,
+                    principal.counter,
+                    place,
+                ));
+            }
+            let claims = claims
+                .made
                 .into_iter()
                 .map(|claim| storage::room::Claimed {
                     writer: claim.principal.writer,
@@ -958,13 +1009,16 @@ impl Rooms {
         for (held, room, rank) in &ranked {
             self.ranked.extend(store.rooms().ranked(held, room, *rank)?);
         }
-        if pushed.is_empty() {
-            return Ok(());
+        if !pushed.is_empty() {
+            if let Some(pushing) = &mut self.pushing {
+                pushing.insert(push.mutation_id.clone(), principal);
+            }
+            store.rooms().framed(&push.mutation_id, pushed)?;
         }
-        if let Some(pushing) = &mut self.pushing {
-            pushing.insert(push.mutation_id.clone(), principal);
+        for (earlier, dropped) in moved {
+            unclaim(store, &earlier, &dropped)?;
         }
-        store.rooms().framed(&push.mutation_id, pushed)
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the room units an answer carried, each row's kept by

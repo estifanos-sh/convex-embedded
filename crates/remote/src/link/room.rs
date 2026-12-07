@@ -38,6 +38,9 @@ use super::wire::{self, Records, Tip};
 /// query would show as that answer with the body applied.
 pub trait Lease {
     fn covers(&self, account: u32, writes: &[Named]) -> bool;
+    /// Whether the member's lease read the top field `field` of the row `(table, row)`: while an
+    /// undecided frame writes such a field of a row, the lease is void for every body on the row.
+    fn read(&self, account: u32, table: &str, row: &str, field: &str) -> bool;
 }
 
 /// docs/spec/sync/peers.yaml, Departed: a row's epoch in a room, named by the arrival frame that
@@ -199,6 +202,15 @@ pub struct Claim {
 
 /// A cell in plain: its table, its row and its field.
 pub type Place = (String, String, String);
+
+/// docs/spec/sync/peers.yaml, Superseded: a record's claims, and each claim of an earlier record
+/// of this end's that it takes over, a cell both overwrote: the earlier record's push, which drops
+/// it, the claimed record and the cell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Claims {
+    pub made: Vec<Claim>,
+    pub moved: Vec<(String, Principal, Place)>,
+}
 
 /// A room member device as the verified logs name it: its key and its room author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -847,6 +859,9 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Released: each held frame's `rejected`, its author's signature,
     /// as the room order decided it.
     rejections: BTreeMap<(Author, u32), [u8; 64]>,
+    /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
+    /// by the push of the latest own record that overwrote it, which alone claims it.
+    claimants: BTreeMap<(Author, u32, Place), String>,
 }
 
 fn packed(author: Author) -> u64 {
@@ -907,6 +922,7 @@ impl Stream {
             values: BTreeMap::new(),
             logged: BTreeMap::new(),
             rejections: BTreeMap::new(),
+            claimants: BTreeMap::new(),
         };
         stream.seat(me, members);
         stream
@@ -1402,7 +1418,10 @@ impl Stream {
         }
         let named = self.spoken(&frame.header, &frame.writes);
         let bodied = self.room.bodied(frame.header.author, frame.header.turn);
-        let writes = if bodied && lease.covers(account, &named) {
+        let writes = if bodied
+            && !self.void(account, &frame.header, &named, lease)
+            && lease.covers(account, &named)
+        {
             self.counts.bodies += 1;
             Some(frame.writes.clone())
         } else {
@@ -1417,6 +1436,33 @@ impl Stream {
                 writes,
             }),
         });
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: whether `account`'s lease is void for the frame
+    /// `header` writing `named`: another undecided frame this end holds placed on one of its rows
+    /// writes a field the lease read there, so the answer it names may no longer be the member's,
+    /// its access perhaps revoked by that write. A void lease waits for a newer answer.
+    fn void(&self, account: u32, header: &Header, named: &[Named], lease: &dyn Lease) -> bool {
+        let rows: BTreeSet<(&str, &str, Option<Epoch>)> = named
+            .iter()
+            .map(|write| (write.table.as_str(), write.row.as_str(), write.epoch))
+            .collect();
+        rows.into_iter().any(|(table, row, epoch)| {
+            self.named_cells(table, row, epoch)
+                .any(|(field, cell, own)| {
+                    let top = if own {
+                        field.split_once('.').map_or(field.as_str(), |(top, _)| top)
+                    } else {
+                        field.as_str()
+                    };
+                    lease.read(account, table, row, top)
+                        && self
+                            .room
+                            .placed(cell)
+                            .iter()
+                            .any(|placed| *placed != (header.author, header.turn))
+                })
+        })
     }
 
     /// A frame another end sent or relayed, over `link` or from the deployment's lane: placed,
@@ -2605,10 +2651,12 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Superseded: the foreign records this end holds placed and
     /// undecided at the cells `named` writes, a record of another account's each, with the cells it
-    /// overwrites; called at this device's write's commit, before its own frame places. The
-    /// deployment keeps only the claims whose cells the record's run read none of.
-    #[must_use]
-    pub fn claims(&self, named: &[Named]) -> Vec<Claim> {
+    /// overwrites, claimed by this device's record whose push is `push`; called at its commit,
+    /// before its own frame places. Each foreign cell is claimed once, by the latest own record
+    /// that overwrote it: an earlier record's claim of it moves to this one, so the pushes queued
+    /// hold the foreign cells once, whatever the own records over them. The deployment keeps only
+    /// the claims whose cells the record's run read none of.
+    pub fn claims(&mut self, named: &[Named], push: &str) -> Claims {
         let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
@@ -2634,18 +2682,35 @@ impl Stream {
                 }
             }
         }
-        claimed
-            .into_iter()
-            .filter_map(|((author, turn), cells)| {
-                let (header, signature) = self.room.header(author, turn)?;
-                Some(Claim {
-                    principal: Principal::of(header),
-                    header: header_bytes(header),
-                    signature: *signature,
-                    cells,
-                })
-            })
-            .collect()
+        let mut made = Vec::new();
+        for ((author, turn), cells) in claimed {
+            let Some((header, signature)) = self.room.header(author, turn) else {
+                continue;
+            };
+            let claim = Claim {
+                principal: Principal::of(header),
+                header: header_bytes(header),
+                signature: *signature,
+                cells,
+            };
+            made.push((author, turn, claim));
+        }
+        let mut moved = Vec::new();
+        for (author, turn, claim) in &made {
+            for cell in &claim.cells {
+                if let Some(earlier) = self
+                    .claimants
+                    .insert((*author, *turn, cell.clone()), push.to_owned())
+                    && earlier != push
+                {
+                    moved.push((earlier, claim.principal, cell.clone()));
+                }
+            }
+        }
+        Claims {
+            made: made.into_iter().map(|(_, _, claim)| claim).collect(),
+            moved,
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Observed: each author's route.

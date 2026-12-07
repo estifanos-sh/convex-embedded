@@ -5,14 +5,15 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
+import { type Op, readEntry } from "../lib/sealed";
 import { Writer } from "../lib/writer";
 import { Rank as Held } from "../sequence/chunk/rank";
 import { Header } from "../sequence/room/header";
 import { Marks } from "../sequence/room/marks";
-import { type Era, Rank } from "../sequence/room/rank";
+import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { Replicas } from "./sequenced/replicas";
-import type { MutationCtx, QueryCtx } from "./server";
+import type { Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Ranked,
   Room as RoomLaw,
@@ -81,7 +82,8 @@ export const roomPushValidator = () =>
   });
 export type RoomPush = Infer<ReturnType<typeof roomPushValidator>>;
 
-/** A frame its author's directory key verified: its room, its header, and its 60 B reference. */
+/** A frame the device key the room's logs give its author verified: its room, its header, and its
+ * 60 B reference. */
 interface Verified {
   readonly room: string;
   readonly header: Header;
@@ -111,7 +113,8 @@ const REFERENCE = 60;
 
 /**
  * A room's deployment state ({@link Ranked}, {@link SupersededLaw}): each room record's reference,
- * read from the header its push carries and verified under its writer's directory key; each fold
+ * read from the header its push carries, which names the record, and verified under the device key
+ * the room's logs give its author ({@link RoomLaw}), never the directory's current row; each fold
  * unit's marks and cell sources, written only by the transaction that renders the unit; and the
  * claims a later blind write made, which admission reads by the claimed header's digest alone.
  */
@@ -120,15 +123,24 @@ export class Room {
 
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** {@link Ranked}: the record's frames, verified, each reference kept beside its record once. */
+  /**
+   * {@link Ranked}: the record's frames, verified, each reference kept beside its record once. A
+   * frame whose header names another writer or counter than the record's, or that the device key
+   * the room's logs give its author did not sign, is refused, never taken from the pusher's word.
+   */
   async admit(writer: string, counter: number, frames: readonly RoomFrame[]): Promise<Verified[]> {
     const out: Verified[] = [];
     for (const frame of frames) {
-      const verified = await this.#verify(writer, frame);
-      if (verified === undefined || verified.header.malformed)
+      const verified = await this.#verify(frame);
+      if (
+        verified === undefined ||
+        verified.header.malformed ||
+        Hex.encode(verified.header.writer) !== writer ||
+        verified.header.counter !== BigInt(counter)
+      )
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
-          "A room frame's header does not verify under its writer's device key.",
+          "A room frame's header names another record, or its author's device key did not sign it.",
         );
       const held = await this.ctx.db
         .query("roomRecords")
@@ -149,9 +161,10 @@ export class Room {
 
   /**
    * {@link SupersededLaw}: each claim of the applied record `by` that stands, one `superseded` row a
-   * cell: the claimed header verifies under its writer's directory key and states the claimed
-   * writer and counter, its record is above its writer's `readyThrough`, and the claimant wrote the
-   * cell and read none of the claimed cells.
+   * cell: the claimed header verifies under the key the room's logs give its author and states the
+   * claimed writer and counter, its record is above its writer's `readyThrough`, and the claimant
+   * wrote the cell and read none of the claimed cells, nor listed their row's keys (the empty
+   * field).
    */
   async claim(
     by: { writer: string; counter: number },
@@ -161,8 +174,13 @@ export class Room {
   ): Promise<number> {
     let standing = 0;
     for (const { writer, counter, frame, cells } of claims) {
-      if (cells.some((cell) => read.has(Room.cell(cell)))) continue;
-      const verified = await this.#verify(writer, frame);
+      if (
+        cells.some(
+          (cell) => read.has(Room.cell(cell)) || read.has(Room.cell({ ...cell, cell: "" })),
+        )
+      )
+        continue;
+      const verified = await this.#verify(frame);
       if (
         verified === undefined ||
         Hex.encode(verified.header.writer) !== writer ||
@@ -488,16 +506,10 @@ export class Room {
     return Array.from({ length: input.count() }, () => input.take(REFERENCE).slice());
   }
 
-  async #verify(
-    writer: string,
-    { room, header, signature }: RoomFrame,
-  ): Promise<Verified | undefined> {
-    const key = await this.#key(writer);
-    if (key === null || signature.byteLength !== SIGNATURE) return undefined;
+  async #verify({ room, header, signature }: RoomFrame): Promise<Verified | undefined> {
+    if (signature.byteLength !== SIGNATURE) return undefined;
     const bytes = new Uint8Array(header);
     const digest = Room.digest(room, bytes);
-    const ed25519 = { name: "Ed25519" } as const;
-    if (!(await crypto.subtle.verify(ed25519, key, signature, digest.slice()))) return undefined;
     let decoded: Header;
     try {
       decoded = Header.decode(bytes, digest);
@@ -505,6 +517,10 @@ export class Room {
       // A header that does not decode verifies nothing.
       return undefined;
     }
+    const key = await this.#key(room, decoded);
+    const ed25519 = { name: "Ed25519" } as const;
+    if (key === null || !(await crypto.subtle.verify(ed25519, key, signature, digest.slice())))
+      return undefined;
     const reference = new Reference(
       decoded.author,
       decoded.turn,
@@ -521,15 +537,13 @@ export class Room {
     };
   }
 
-  /** The directory key of `writer`'s device, imported once a call; none where it lists none. */
-  async #key(writer: string): Promise<CryptoKey | null> {
-    const cached = this.#keys.get(writer);
+  /** The device key the room's logs give a header's author ({@link RoomLaw}), imported once a call;
+   * none where they give none. */
+  async #key(room: string, { author, anchor, log }: Header): Promise<CryptoKey | null> {
+    const name = `${room}\u0000${anchor}\u0000${Hex.encode(log)}\u0000${author.account}\u0000${author.device}`;
+    const cached = this.#keys.get(name);
     if (cached !== undefined) return cached;
-    const row = await this.ctx.db
-      .query("directory")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .first();
-    const raw = row === null ? undefined : Hex.decode(row.key);
+    const raw = await this.#device(room, author, anchor, Hex.encode(log));
     let key: CryptoKey | null = null;
     if (raw !== undefined)
       try {
@@ -540,7 +554,76 @@ export class Room {
         // A key that is no point on the curve verifies nothing.
         key = null;
       }
-    this.#keys.set(writer, key);
+    this.#keys.set(name, key);
     return key;
+  }
+
+  /**
+   * {@link RoomLaw}: the key of `author`, `(account place, device place)`, on the audience log of
+   * `room` whose entry ending its first `anchor` entries is `log`: the account the audience entry
+   * at the account place admits, at or before the anchor, and the device its account log's entry
+   * at the device place seats. The logs are append-only, so a key a later `Add` replaced, a
+   * `Remove` removed or a restore listed again still verifies the frames it signed (sync/keys.yaml,
+   * Slot). Reads one entry of each log and the room's roots, whatever the logs' lengths.
+   */
+  async #device(
+    room: string,
+    author: Author,
+    anchor: number,
+    log: string,
+  ): Promise<Uint8Array | undefined> {
+    if (author.account < 1 || author.device < 1 || author.account > anchor) return undefined;
+    for await (const audience of this.ctx.db
+      .query("keyrings")
+      .withIndex("by_row", (q) => q.eq("row", room))) {
+      if (audience.user !== undefined || anchor > audience.length) continue;
+      const tip = await this.#entry(audience._id, anchor - 1);
+      if (
+        tip === undefined ||
+        Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(tip).finish()) !== log
+      )
+        continue;
+      const admitted = Room.#op(await this.#entry(audience._id, author.account - 1));
+      const account =
+        (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
+          ? admitted.member.key
+          : admitted?.op === "invited"
+            ? admitted.member
+            : undefined;
+      if (account === undefined) return undefined;
+      const head = await this.ctx.db
+        .query("keyrings")
+        .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
+        .unique();
+      if (head?.user === undefined) return undefined;
+      const seated = Room.#op(await this.#entry(head._id, author.device - 1));
+      return (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
+        ? seated.member.key
+        : seated?.op === "reset"
+          ? seated.keep
+          : seated?.op === "approved"
+            ? seated.member
+            : undefined;
+    }
+    return undefined;
+  }
+
+  async #entry(keyring: Id<"keyrings">, at: number): Promise<Uint8Array | undefined> {
+    const row = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring).eq("at", at))
+      .unique();
+    return row === null ? undefined : new Uint8Array(row.bytes);
+  }
+
+  /** An entry's op; none for bytes that are no entry, which the component stores none of. */
+  static #op(this: void, bytes: Uint8Array | undefined): Op | undefined {
+    if (bytes === undefined) return undefined;
+    try {
+      return readEntry(new Reader(bytes)).body.op;
+    } catch {
+      // Bytes that do not decode seat no member.
+      return undefined;
+    }
   }
 }

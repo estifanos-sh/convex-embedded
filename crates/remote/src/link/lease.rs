@@ -128,8 +128,27 @@ impl Leased {
             return false;
         }
         self.returned.iter().any(|(returned, id, fields)| {
-            returned == table && id == row && !fields.iter().any(|read| read == field)
+            returned == table && id == row && !fields.iter().any(|read| Self::names(read, field))
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected: whether this answer read the top field `field` of
+    /// the row `(table, row)`: the row withheld, or returned with the field among those its handler
+    /// read.
+    #[must_use]
+    pub fn read(&self, table: &str, row: &str, field: &str) -> bool {
+        self.reads
+            .iter()
+            .any(|(read, id)| read == table && id == row)
+            || self.returned.iter().any(|(returned, id, fields)| {
+                returned == table && id == row && fields.iter().any(|read| Self::names(read, field))
+            })
+    }
+
+    /// Whether a returned row's read field `read` names `field`: itself, or the empty field of a
+    /// row whose keys the handler listed, which names every field.
+    fn names(read: &str, field: &str) -> bool {
+        read.is_empty() || read == field
     }
 
     /// docs/spec/sync/peers.yaml, Departed: whether this answer disclosed the row `(table, row)`,

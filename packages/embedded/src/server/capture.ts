@@ -19,6 +19,7 @@ import { TableNumber } from "../lib/table";
 import { Lineages } from "./lineage";
 import { Lineage } from "../component/sequenced/lineage";
 import { Reads } from "./reads";
+import { Watched } from "./watched";
 import type { Bases } from "./bases";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
@@ -136,12 +137,10 @@ export class Capture implements HostedWriter {
   readonly #replaced = new Set<string>();
   /** The top plain fields each row's writes named, by row ({@link Ranked}). */
   readonly #cells = new Map<string, Set<string>>();
-  /** {@link SupersededLaw}, {@link Projected}: each top field of a room row the run read,
-   * `table\0rowId\0field`: accessed, an index or filter field of a range that met the row, or of a
-   * row used whole, every access counted until the run's answer is sealed. */
-  readonly #fields = new Set<string>();
-  /** {@link Projected}: the room rows the run accessed in any way before its answer was sealed. */
-  readonly #accessed = new Set<string>();
+  /** {@link SupersededLaw}, {@link Projected}: what the run read of its room rows: each field
+   * accessed, present or not, an index or filter field of a range that met the row, every field of a
+   * row whose keys it listed, every access counted until the run's answer is sealed. */
+  readonly #watched = new Watched();
   /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
   readonly #restoring = new Set<string>();
   /** {@link Patch}: the held fields a restore wrote last, by row and field. */
@@ -1092,7 +1091,7 @@ export class Capture implements HostedWriter {
         }
         this.#read.add(key);
         const handed = Capture.#unversioned(declared, Value.clone(row));
-        out.push(roomed ? this.#watched(table, rowId, handed, met) : handed);
+        out.push(roomed ? this.#watch(table, rowId, handed, met) : handed);
         continue;
       }
       const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
@@ -1107,7 +1106,7 @@ export class Capture implements HostedWriter {
       this.#members.set(rowId, captured);
       // A handler may change what it reads in place: what it was handed is its own.
       const tracked = this.#tracked(rowId, declared, Value.clone(row));
-      out.push(roomed ? this.#watched(table, rowId, tracked, met) : tracked);
+      out.push(roomed ? this.#watch(table, rowId, tracked, met) : tracked);
     }
     return out;
   }
@@ -1150,50 +1149,24 @@ export class Capture implements HostedWriter {
   /** {@link SupersededLaw}, {@link Projected}: each top field of a room row the run read,
    * `table\0rowId\0field`. */
   get fields(): ReadonlySet<string> {
-    return this.#fields;
+    return this.#watched.fields;
   }
 
   /** {@link Projected}: whether the run accessed room row `id` before its answer was sealed. */
   accessed(table: string, id: string): boolean {
-    return this.#accessed.has(memberKey(table, id));
+    return this.#watched.accessed(table, id);
   }
 
-  /**
-   * {@link SupersededLaw}, {@link Projected}: a room row as its handler reads it, each top field an
-   * accessor counting its read, `met` counted read at once; a system field's read counts the row
-   * accessed and reads no cell.
-   */
-  #watched(
+  /** {@link SupersededLaw}, {@link Projected}: a room row as its handler reads it, `met`, the
+   * index and filter fields of the range that met it, counted read at once. */
+  #watch(
     table: string,
     rowId: string,
     row: GenericDocument,
     met: readonly string[],
   ): GenericDocument {
-    for (const field of met) this.#field(table, rowId, root(field));
-    for (const top of Object.keys(row)) {
-      const descriptor = Object.getOwnPropertyDescriptor(row, top);
-      if (descriptor === undefined) continue;
-      let held: unknown = descriptor.value;
-      Object.defineProperty(row, top, {
-        enumerable: true,
-        configurable: true,
-        get: () => {
-          this.#field(table, rowId, top);
-          return descriptor.get === undefined ? held : descriptor.get.call(row);
-        },
-        set: (value: GenericDocument[string]) => {
-          if (descriptor.set === undefined) held = value;
-          else descriptor.set.call(row, value);
-        },
-      });
-    }
-    return row;
-  }
-
-  #field(table: string, rowId: string, top: string): void {
-    if (this.#sealed) return;
-    this.#accessed.add(memberKey(table, rowId));
-    if (!top.startsWith("_")) this.#fields.add(`${memberKey(table, rowId)}\u0000${top}`);
+    for (const field of met) this.#watched.field(table, rowId, root(field));
+    return this.#watched.row(table, rowId, row);
   }
 
   #cell(table: string, id: string, fields: readonly string[]): void {
@@ -1238,6 +1211,7 @@ export class Capture implements HostedWriter {
   /** {@link Accessors}, {@link Capability} */
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
+    this.#watched.seal();
     this.reads?.seal();
     if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];

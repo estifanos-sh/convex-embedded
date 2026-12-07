@@ -232,7 +232,9 @@ Members:
     every tree, and from then places none of its frames and sends none on, drops the records of it
     it held to push, which the deployment refuses as a retired replica's, and counts a barrier
     naming one of its frames as met; its cells placed before stay as a vanished member's do
-    (Closed). The directory itself needs no pin: a frame carries only rows and fields the
+    (Closed). No directory row verifies a room frame: the component verifies each against the key
+    the room's logs give its author (Ranked), so a device whose row a new key replaced or a
+    `Remove` deleted still has the records it framed admitted. The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
     account log, which it cannot write, decides who is removed. A device reads its own
     principal's rows, through `embedded:pull`, while its endpoint is open, and the book keeps
@@ -1409,7 +1411,15 @@ Ranked:
     `thru_ahead_hides`, or count it twice, `thru_behind_doubles`), and two ends that landed one
     snapshot hold one decided set whatever each read before (`lean/Embedded/RoomOrder.lean`,
     `p4_history_free`, `p4_per_cell`). The component keeps each room record's reference beside its run, 60 B,
-    read from the header the push carries, never from the pusher's word. Its fold of a field-log
+    read from the header the push carries, never from the pusher's word: it admits a frame only
+    where the header names the pushing record, its writer and counter the record's, and the key
+    the room's logs give the header's author signed it, the account the audience log's entry at
+    the author's account place, at or before the anchor whose entry digest is the header's, admits,
+    and the device that account's log seats at its device place (Room), never the directory's
+    current row, and refuses the record `EMBEDDED_INVALID_ARGUMENT` otherwise; the logs are
+    append-only, so a device whose row a restore's new key replaced, a `Remove` deleted or a
+    conviction ended still has the records it framed admitted (sync/keys.yaml, Slot), and no
+    member's frame sets another's mark. Its fold of a field-log
     field and a row's plain fields is unchanged (fields/conflicts.yaml, Framed): online the commit
     order rules (Released), and admission gains only Superseded. A held field's fold ranks each
     op of a record a room frame made by that frame's rank, its frame of the row's room for a
@@ -1679,7 +1689,11 @@ Projected:
     `ownKeys` on the array a `paginate` or `collect` handed it, or on its rows, before returning,
     and a read that hands no array (`take(n)`, `first()`, `unique()`, an iteration) touched as it
     is made; the rows it returned whole with the fields it read, each field it
-    accessed and each index and filter field of the range that met the row; and the digest of the
+    accessed, whether the row holds it or not (a `get`, an `in`, an `Object.hasOwn` or a
+    descriptor read, through a proxy on each room row as on page arrays, which a `structuredClone`
+    in the handler clones as the plain value Convex would, counted a read of all of it), the empty
+    field where it listed the row's keys, which names every field, and each index and filter field of the range
+    that met the row; and the digest of the
     fold units the answer carries (Ranked), its room state, in place of a snapshot time, which
     would make every room answer observe time and leave Convex's query cache as a timed one
     does. A
@@ -1696,8 +1710,11 @@ Projected:
     handler read otherwise, a stream whose index or filter the device cannot evaluate (a nested
     query's, a search's) among them; the inserted row's other writes cross with it, for its image
     holds them. Each stream's index fields and filters are read once, as its lease is presented. A lease is void for a
-    record whose causal past holds an overlapping write, matched by tags, that the deciding end
-    cannot certify. Bodies travel along certified links; an entitled end behind an uncertified
+    body while the deciding end holds placed another undecided frame on one of the body's rows that
+    writes a field the lease read there, its row withheld or returned with that field read: a write
+    that may have revoked the member's access, a field its query read, keeps every later body on
+    the row from crossing, header alone, until a newer answer, a verdict, a `Remove` or a cut
+    decides it. Bodies travel along certified links; an entitled end behind an uncertified
     relayer asks for a body, and a holder that certifies it answers with an HPKE box the relayer
     forwards blind. A member presents each room's leases on that room's stream at link open,
     where the room is seated after its answers came, and when a lane is lost. A frame held
@@ -1862,9 +1879,10 @@ Superseded:
     only as keyed tags the deployment cannot read; the device builds R's claims at R's commit and
     keeps them with R's room frames in its store until R's push settles, so a restart before the
     push loses none. In a run with such a claim the replicated wrapper
-    counts R's field reads, every field accessed, each index and filter field, and every field of a
-    document used whole, and a claimed cell stands, in a `superseded` row of the component, only
-    where A's header verifies under its author's directory device key and states the claimed
+    counts R's field reads, every field accessed, present or not, each index and filter field, and
+    every field of a document used whole or whose keys it listed, and a claimed cell stands, in a
+    `superseded` row of the component, only where A's header verifies under the key the room's
+    logs give its author (Ranked) and states the claimed
     writer and counter, A is above `readyThrough`, R
     applied and wrote that cell, and R read none of the claimed cells, each checked against R's run
     at R's admission; A's own writes are checked against the standing claims at A's admission, so no
@@ -1881,8 +1899,11 @@ Superseded:
     record whose value R's run read is never refused (`ticket_not_refused`). A claim's row goes at
     A's verdict or at the retirement of A's replica. On its author's device an own pending cell
     renders beneath a held foreign write that outranks it until its verdict. A claim costs about 134
-    B a record and 18 B a cell, each foreign cell claimed once, by the highest own record, so a push
-    is linear in its own slots and the foreign cells; one signature check a claim; one indexed
+    B a record and 18 B a cell, each foreign cell claimed once, by the highest own record: a later
+    own record overwriting a cell an earlier queued one claimed takes that claim over, dropping it
+    from the earlier push, so the pushes queued hold each foreign cell once, linear in the own
+    slots and the foreign cells, never their product; one signature check a claim; the key its
+    author's logs give, one entry of each log and the room's roots, read once a call; one indexed
     lookup a room record at admission; and the reads counted in claim runs alone.
   from:
     [

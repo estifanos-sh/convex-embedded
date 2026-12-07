@@ -9,6 +9,7 @@ import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible } from "../lib/error";
+import { Clones } from "./clones";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
@@ -203,8 +204,14 @@ export class Run {
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
     const args = await this.capture.lineages.bind(Value.clone(authored));
     const run = () => handler(this.#context(), args);
-    if (this.#time === undefined || this.#stream === undefined) return await run();
-    return await withEntropy(this.#time, this.#stream, run);
+    const clones = new Clones();
+    clones.open();
+    try {
+      if (this.#time === undefined || this.#stream === undefined) return await run();
+      return await withEntropy(this.#time, this.#stream, run);
+    } finally {
+      clones.close();
+    }
   }
 
   /**

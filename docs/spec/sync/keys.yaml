@@ -668,9 +668,10 @@ Slot:
     the synced `recovery` slot (Recovery; Unlocked), a device its audiences have not met. It pushes
     the records it holds queued with the signed room headers its store holds, each built and signed
     in the commit of its write (sync/peers.yaml, Ranked), so the backup holds the very bytes the
-    device before signed at those turns and never a second frame at one: the component files their
-    references and the units that render them move their marks as any push does (sync/reclaim.yaml,
-    Copies). Once it unlocks and those pushes are answered, it appends its predecessor's `Remove`
+    device before signed at those turns and never a second frame at one: the component verifies
+    each under the key the room's logs give its author, the predecessor's, whatever key the
+    directory lists for the writer now (sync/peers.yaml, Ranked), files their references, and the
+    units that render them move their marks as any push does (sync/reclaim.yaml, Copies). Once it unlocks and those pushes are answered, it appends its predecessor's `Remove`
     to its account's log, the key its store held naming that device, before any other append or
     push, so every frame the device before sent and never pushed, which no answer will decide, is
     decided by the ordered `Remove` and leaves every end's view (sync/peers.yaml, Room); it signs no

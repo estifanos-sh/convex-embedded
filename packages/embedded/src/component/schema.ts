@@ -566,7 +566,8 @@ export default defineSchema({
     .index("by_writer", ["writer"]),
   /**
    * A room record's reference ({@link Ranked}): 60 B read from the signed header its push carried,
-   * verified under its writer's directory key, beside the record it frames and the header's digest.
+   * which names the record, verified under the key the room's logs give its author, beside the
+   * record it frames and the header's digest.
    */
   roomRecords: defineTable({
     writer: v.string(),
@@ -640,6 +641,7 @@ export default defineSchema({
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])
+    .index("by_row", ["row"])
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
