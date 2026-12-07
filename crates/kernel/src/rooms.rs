@@ -1136,9 +1136,9 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records the rooms' links brought, taken
-    /// by the one verifier as the deployment's answers of the same reads, and each link's tips
-    /// answered with what it lacks of the room's audience (and with this end's tips where it holds
-    /// what this end lacks and its tips asked no reply); whether a key moved.
+    /// by the one verifier as the deployment's answers of the same reads, and each link's tips and
+    /// sender ranges answered with what it lacks of the room's audience (and with this end's tips
+    /// where its log holds what this end lacks and its tips asked no reply); whether a key moved.
     pub(crate) fn keyrings(
         &mut self,
         entropy: &mut seal::Entropy,
@@ -1146,13 +1146,20 @@ impl Rooms {
     ) -> Result<bool, StorageError> {
         let mut asked = Vec::new();
         let mut brought = Vec::new();
+        let mut asks = Vec::new();
         for (audience, room) in &mut self.held {
             let (tips, records) = room.stream.asked();
             asked.extend(
                 tips.into_iter()
                     .map(|(link, tips, reply)| (audience.clone(), link, tips, reply)),
             );
-            brought.extend(records);
+            for (link, mut records) in records {
+                let ranges = std::mem::take(&mut records.ranges);
+                if !ranges.is_empty() {
+                    asks.push((audience.clone(), link, records.root, ranges));
+                }
+                brought.push(records);
+            }
         }
         let moved = outbox.sealer.linked(entropy, brought)?;
         self.tell(outbox)?;
@@ -1163,6 +1170,12 @@ impl Rooms {
                 if more && !reply {
                     room.stream.tell(link, true);
                 }
+            }
+        }
+        for (audience, link, root, ranges) in asks {
+            let records = outbox.sealer.ranged(&root, &ranges)?;
+            if let (Some(records), Some(room)) = (records, self.held.get_mut(&audience)) {
+                room.stream.keys(link, vec![records]);
             }
         }
         Ok(moved)

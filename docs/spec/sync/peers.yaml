@@ -1086,30 +1086,40 @@ Sealed:
 
 Keyrings:
   rule: >-
-    Key records travel as effects: `hello` carries, beside the vector, each keyring the end holds
-    as its tip, its root, its log's length, the digest of its last entry and the XOR of the ids of
-    its sender records, and an end whose held keyrings move (a keep writes an entry, a wrap or a
-    sender record, its own sealing's first record among them) tells every link its tips again.
-    An end answers a link's tips with what the far end lacks of each keyring both hold: where the
-    two tips differ and its log is no shorter, its entries from the far end's length less one, the
-    far end's kept tip's place, each `Key` with the recipients it filed, and an audience's newest
-    wrap to the principal's account; and where the sums differ, every sender record it holds of
-    the keyring. Where the far end holds what it lacks, a longer log, the same length at another
-    tip or another sum, it answers tips that were not themselves an answer with its own, marked
-    an answer, which the far end answers with records alone, so a move costs one exchange a link
-    and none echoes. An end takes a link's records as the deployment's answers of the same reads
-    (sync/keys.yaml, Held): one verifier extends the log past its kept tip, files the wrap and
-    admits each sender record, so a device learns a generation and another device's sender
-    record from a member with the deployment out of reach, and keeps them as it keeps an
-    answer's; a record it refuses is not kept and not told on. Two tips neither extends, entries
-    that do not hold the kept tip at its place, are a split (sync/keys.yaml, Split): raised on
-    the end that holds them, never merged and never replacing the log, so a value sealed under the
-    other side's generation is refused `EMBEDDED_SEALED` `forged` and none of its log is kept or
-    sent on. A keyring only the far end holds is not sent: a device learns a keyring's root from
-    the deployment's answer of the audience row, a stated limit. So an end that holds no keyring
-    relays none of its records, and a member whose every path to an author crosses one, the
-    author's frames reaching it, waits for the author's sender record by the deployment, a
-    stated limit too.
+    Key records travel as effects: `hello` carries, beside the vector, each keyring the end holds as
+    its tip, its root, its log's length, the digest of its last entry and its sender records as one
+    range, their count and the XOR of their ids, and an end whose held keyrings move (a keep writes
+    an entry, a wrap or a sender record, its own sealing's first record among them) tells every link
+    its tips again. An end answers a link's tips with what the far end lacks of each keyring both
+    hold: where the two tips differ and its log is no shorter, its entries from the far end's length
+    less one, the far end's kept tip's place, each `Key` with the recipients it filed, and an
+    audience's newest wrap to the principal's account; and where the sender ranges differ, its
+    answer of the far end's range. Where the far end's log holds what it lacks, a longer log or the
+    same length at another tip, it answers tips that were not themselves an answer with its own,
+    marked an answer, which the far end answers with records alone, so a log's move costs one
+    exchange a link and none echoes. A sender record's id is the leading 16 bytes of its own bytes'
+    digest, which sign its generation and sender key's id, so two records never share one, a sender
+    key id reused under two generations included. Sender records are reconciled by ranges of their
+    ids' leading nibbles, each its count and the XOR of its ids, which every answer of a range
+    answers in turn: a range both ends sum alike is done; one where the far end holds none is
+    answered with every record the end holds under it, and one where it holds one with all but that
+    one, and an ask for that one, a range of none at its whole id, where the end lacks it; where the
+    end holds none or one, its own range; where both hold more, its sixteen ranges a nibble deeper.
+    Each answer is one nibble deeper or ends at a range of at most one, so an exchange ends within
+    an id's 32 nibbles, sends each record the far end lacks once, and a record a member adds costs a
+    link that record and about sixteen ranges for each nibble its id shares with others (log₁₆ of
+    the records held), never the set. An end takes a link's records as the deployment's answers of
+    the same reads (sync/keys.yaml, Held): one verifier extends the log past its kept tip, files the
+    wrap and admits each sender record, so a device learns a generation and another device's sender
+    record from a member with the deployment out of reach, and keeps them as it keeps an answer's; a
+    record it refuses is not kept and not told on. Two tips neither extends, entries that do not
+    hold the kept tip at its place, are a split (sync/keys.yaml, Split): raised on the end that
+    holds them, never merged and never replacing the log, so a value sealed under the other side's
+    generation is refused `EMBEDDED_SEALED` `forged` and none of its log is kept or sent on. A
+    keyring only the far end holds is not sent: a device learns a keyring's root from the
+    deployment's answer of the audience row, a stated limit. So an end that holds no keyring relays
+    none of its records, and a member whose every path to an author crosses one, the author's frames
+    reaching it, waits for the author's sender record by the deployment, a stated limit too.
   from:
     [
       Effects,
@@ -1130,6 +1140,12 @@ Keyrings:
     - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
       what: a hash chain's head compared between replicas makes a fork detectable
       url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+    - name: Meyer, Range-Based Set Reconciliation (2023)
+      what: >-
+        ranges of a sorted id space compared by fingerprint, a differing one split until the items
+        it holds are few and are sent, so the exchange costs what the sets differ by times the
+        ranges' depth
+      url: https://arxiv.org/abs/2212.13567
 
 Disclosed:
   rule: >-

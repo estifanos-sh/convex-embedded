@@ -36,6 +36,13 @@
 //! - `leases`: account 2's device presents a lease for each answer of two queries over N answers;
 //!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
 //!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
+//! - `senders`: N members each add one sender record of the room's audience keyring, each at one
+//!   of two linked ends in turn, which answer each other's tips and sender ranges as the core
+//!   does; the bytes crossing the link a record are within 2x at 10N of N, so a room's record
+//!   traffic is linear in its members, and both ends end holding all N
+//!   (docs/spec/sync/peers.yaml, Keyrings; principles.Cost). `reused` beside it: a member's
+//!   sender key id reused under a second generation reaches the other end too, so two records
+//!   never share a reconciled id.
 //! - `early`: account 2's frame placed at account 1 is decided by the marks of an answer that
 //!   arrives before the store holds its row: the marks are kept by the row's name and land when
 //!   the row does, so the frame leaves the offline view then and is never counted twice
@@ -51,8 +58,11 @@ use binding::CoreEffect;
 use remote::link::room::{
     Author, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
 };
+use remote::link::senders::Senders;
+use remote::link::wire::{Records, Tip};
 use storage::room::Effect;
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, KeyringSender, StorageError};
+use value::Hex;
 
 const NAME: &str = "k57a1room";
 const RING: [u8; 32] = [7; 32];
@@ -1108,6 +1118,206 @@ fn leases(dir: &Path) -> Result<String, String> {
     Ok(format!("{said}, the latest of each query and arguments"))
 }
 
+/// The sender id member `member` draws: `SplitMix64` of its number, spread as drawn keys' ids are.
+fn drawn(member: u64) -> [u8; 16] {
+    let mix = |seed: u64| {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&mix(member * 2).to_le_bytes());
+    id[8..].copy_from_slice(&mix(member * 2 + 1).to_le_bytes());
+    id
+}
+
+/// Member `member`'s sender record of the audience keyring under the generation `key`: 176 bytes,
+/// a sender key's (its 80-byte wrap, signer and signature), which name the generation and the
+/// sender key's id.
+fn sender_under(member: u64, key: [u8; 16]) -> KeyringSender {
+    let id = drawn(member);
+    let mut bytes = vec![0; 176];
+    bytes[..16].copy_from_slice(&key);
+    bytes[16..32].copy_from_slice(&id);
+    KeyringSender {
+        root: RING,
+        key,
+        sender: Hex::encode(&id),
+        bytes,
+    }
+}
+
+fn sender(member: u64) -> KeyringSender {
+    sender_under(member, [9; 16])
+}
+
+/// What an end holding `held` tells of the audience keyring; both ends hold one log.
+fn tip(held: &[KeyringSender]) -> Tip {
+    Tip {
+        root: RING,
+        length: 1,
+        tip: [1; 32],
+        senders: Senders::new(held, &RING).whole(),
+    }
+}
+
+/// One keyring turn at every end, as `kernel::Rooms::keyrings` takes it: the records links
+/// brought kept, the end's tips told where they moved, then each link's tips and sender ranges
+/// answered with what the far end lacks, the records and ranges answered counted in `sent`.
+/// Whether any end had anything to take or answer.
+fn keyed(world: &mut World, held: &mut [Vec<KeyringSender>], sent: &mut [u64; 2]) -> bool {
+    let mut any = false;
+    for (end, held) in world.ends.iter_mut().zip(held.iter_mut()) {
+        let (told, brought) = end.asked();
+        any |= !told.is_empty() || !brought.is_empty();
+        let mut asks = Vec::new();
+        let before = held.len();
+        for (link, records) in brought {
+            if !records.ranges.is_empty() {
+                asks.push((link, records.ranges));
+            }
+            for record in records.senders {
+                if held
+                    .iter()
+                    .all(|kept| (kept.key, &kept.sender) != (record.key, &record.sender))
+                {
+                    held.push(record);
+                }
+            }
+        }
+        if held.len() != before {
+            end.keyrings(&[tip(held)]);
+        }
+        let answers = told
+            .into_iter()
+            .flat_map(|(link, tips, _)| tips.into_iter().map(move |tip| (link, vec![tip.senders])))
+            .chain(asks);
+        for (link, far) in answers {
+            let (senders, ranges) = Senders::new(held, &RING).answer(&far);
+            sent[0] += senders.len() as u64;
+            sent[1] += ranges.len() as u64;
+            end.keys(
+                link,
+                vec![Records {
+                    root: RING,
+                    from: 0,
+                    entries: Vec::new(),
+                    wrap: None,
+                    senders,
+                    ranges,
+                }],
+            );
+        }
+    }
+    any
+}
+
+/// The bytes crossing the link while `members` members each add one sender record, at the two
+/// ends in turn, each settled before the next, the records and ranges sent among them, and the
+/// records each end holds after.
+fn reconciled(members: u64) -> (u64, u64, [u64; 2], [usize; 2]) {
+    let mut world = World::new(2);
+    world.link(0, 1);
+    let mut held = vec![Vec::new(), Vec::new()];
+    let mut answered = [0; 2];
+    let settle = |world: &mut World, held: &mut [Vec<KeyringSender>], sent: &mut [u64; 2]| {
+        loop {
+            world.pump();
+            if !keyed(world, held, sent) {
+                return;
+            }
+        }
+    };
+    settle(&mut world, &mut held, &mut answered);
+    let sent = |world: &World| {
+        world.ends.iter().fold((0, 0), |(all, keys), end| {
+            (all + end.counts.bytes_out, keys + end.counts.key_bytes)
+        })
+    };
+    let before = sent(&world);
+    for member in 0..members {
+        let at = usize::from(member % 2 == 1);
+        if let (Some(end), Some(held)) = (world.ends.get_mut(at), held.get_mut(at)) {
+            held.push(sender(member));
+            end.keyrings(&[tip(held)]);
+        }
+        settle(&mut world, &mut held, &mut answered);
+    }
+    let after = sent(&world);
+    (
+        after.0 - before.0,
+        after.1 - before.1,
+        answered,
+        [
+            held.first().map_or(0, Vec::len),
+            held.get(1).map_or(0, Vec::len),
+        ],
+    )
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings; principles.Cost: the bytes a member's sender record costs
+/// the link at N and 10N members.
+fn senders() -> Result<String, String> {
+    let (small, big) = (10, 100);
+    let (small_bytes, small_keys, small_sent, small_held) = reconciled(small);
+    let (big_bytes, big_keys, big_sent, big_held) = reconciled(big);
+    let wide = |count: u64| f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+    let per = |bytes: u64, members: u64| wide(bytes) / wide(members);
+    let growth = per(big_bytes, big) / per(small_bytes, small);
+    let said = format!(
+        "bytes crossing the link a member's sender record over {small} -> {big} members: {:.0} -> {:.0} ({growth:.2}x; key records messages {small_keys} -> {big_keys} B, all messages {small_bytes} -> {big_bytes} B; records sent {} -> {}, sender ranges sent {} -> {}), each end holding {small_held:?} -> {big_held:?}",
+        per(small_bytes, small),
+        per(big_bytes, big),
+        small_sent[0],
+        big_sent[0],
+        small_sent[1],
+        big_sent[1],
+    );
+    let whole = |held: [usize; 2], members: u64| held.iter().all(|held| *held as u64 == members);
+    if growth > 2.0 || !whole(small_held, small) || !whole(big_held, big) {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings: a member that reuses its sender key's id under a second
+/// generation, both ends holding its first record, adds the second at one end; both ends end
+/// holding both, so the other end opens the member's values under either generation.
+fn reused() -> Result<String, String> {
+    let mut world = World::new(2);
+    world.link(0, 1);
+    let first = sender_under(1, [9; 16]);
+    let mut held = vec![vec![first.clone()], vec![first]];
+    for (end, held) in world.ends.iter_mut().zip(&held) {
+        end.keyrings(&[tip(held)]);
+    }
+    let mut sent = [0; 2];
+    let settle = |world: &mut World, held: &mut [Vec<KeyringSender>], sent: &mut [u64; 2]| {
+        loop {
+            world.pump();
+            if !keyed(world, held, sent) {
+                return;
+            }
+        }
+    };
+    settle(&mut world, &mut held, &mut sent);
+    if let (Some(end), Some(at)) = (world.ends.first_mut(), held.first_mut()) {
+        at.push(sender_under(1, [10; 16]));
+        end.keyrings(&[tip(at)]);
+    }
+    settle(&mut world, &mut held, &mut sent);
+    let counts: Vec<usize> = held.iter().map(Vec::len).collect();
+    let said = format!(
+        "one sender key id under two generations: each end holds {counts:?} record(s), {} record(s) and {} sender range(s) sent",
+        sent[0], sent[1]
+    );
+    if counts != [2, 2] {
+        return Err(said);
+    }
+    Ok(said)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness").join("rooms"),
@@ -1126,6 +1336,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
         Some("leases") => vec![("leases", leases(&dir))],
+        Some("senders") => vec![("senders", senders()), ("reused", reused())],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
@@ -1139,10 +1350,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("restored", restored()),
             ("claimed", claimed(&dir)),
             ("leases", leases(&dir)),
+            ("senders", senders()),
+            ("reused", reused()),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | senders | all [dir]"
             );
             return ExitCode::FAILURE;
         }

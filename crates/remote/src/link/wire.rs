@@ -9,6 +9,8 @@ use storage::{
 };
 use value::{Reader, Refusal, Writer};
 
+use super::senders::Range;
+
 /// What an end holds of one author: its last turn and its chain through that frame, where it
 /// knows the chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,20 +95,20 @@ pub struct Replica {
 }
 
 /// What an end holds of one keyring (docs/spec/sync/peers.yaml, Keyrings): its root, its log's
-/// length and the digest of its last entry, and the sum (XOR) of the ids of the sender records it
-/// holds under it, which two ends holding one set agree on.
+/// length and the digest of its last entry, and the sender records it holds under it as one
+/// range, their count and the sum (XOR) of their ids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tip {
     pub root: [u8; 32],
     pub length: u64,
     pub tip: [u8; 32],
-    pub senders: [u8; 16],
+    pub senders: Range,
 }
 
 /// Key records of one keyring an end holds and the far end's tip showed it lacks
 /// (docs/spec/sync/peers.yaml, Keyrings): the log's entries from `from`, the kept tip's place
-/// first, with the recipients each `Key` filed, its newest wrap to the principal's account, and
-/// its sender records.
+/// first, with the recipients each `Key` filed, its newest wrap to the principal's account, its
+/// sender records, and the ranges of sender records the far end answers ([`Senders::answer`](super::senders::Senders::answer)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Records {
     pub root: [u8; 32],
@@ -114,6 +116,7 @@ pub struct Records {
     pub entries: Vec<KeyringEntry>,
     pub wrap: Option<KeyringWrap>,
     pub senders: Vec<KeyringSender>,
+    pub ranges: Vec<Range>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -511,7 +514,7 @@ pub(super) fn tips(out: &mut Writer, tips: &[Tip]) {
         out.raw(&tip.root);
         out.u64(tip.length);
         out.raw(&tip.tip);
-        out.raw(&tip.senders);
+        tip.senders.encode(out);
     });
 }
 
@@ -521,7 +524,7 @@ pub(super) fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
             root: input.array::<32>()?,
             length: input.u64()?,
             tip: input.array::<32>()?,
-            senders: input.array::<16>()?,
+            senders: Range::decode(input)?,
         })
     })
 }
@@ -548,6 +551,7 @@ pub(super) fn keys(out: &mut Writer, records: &Records) {
         out.str(&sender.sender);
         out.bytes(&sender.bytes);
     });
+    out.list(&records.ranges, &mut |out, range| range.encode(out));
 }
 
 pub(super) fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
@@ -582,12 +586,14 @@ pub(super) fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
             bytes: input.bytes()?,
         })
     })?;
+    let ranges = input.list(&mut |input| Range::decode(input))?;
     Ok(Records {
         root,
         from,
         entries,
         wrap,
         senders,
+        ranges,
     })
 }
 

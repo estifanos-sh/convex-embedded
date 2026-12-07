@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 
 use remote::KeyringAnswer;
+use remote::link::senders::{Range, Senders};
 use remote::link::wire::{Records, Tip};
 use seal::layout::{Entry, Name, Op};
-use storage::{EmbeddedStore, KeyringSender, KeyringWrap, KeyringsHeld, StorageError};
+use storage::{EmbeddedStore, KeyringWrap, KeyringsHeld, StorageError};
 use value::{Hex, Object, Reader, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
@@ -25,20 +26,6 @@ fn decoded(bytes: &[u8]) -> Option<Entry> {
     let entry = Entry::decode(&mut input).ok()?;
     input.finish().ok()?;
     Some(entry)
-}
-
-/// The XOR of the ids of the sender records `held` holds under `root`: the same set sums alike.
-fn senders(held: &KeyringsHeld, root: &[u8; 32]) -> [u8; 16] {
-    let mut sum = [0_u8; 16];
-    for sender in held.senders.iter().filter(|sender| sender.root == *root) {
-        let Some(id) = Hex::decode(&sender.sender) else {
-            continue;
-        };
-        for (at, byte) in sum.iter_mut().zip(id) {
-            *at ^= byte;
-        }
-    }
-    sum
 }
 
 fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
@@ -71,7 +58,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                     root: *root,
                     length: entries.len() as u64,
                     tip,
-                    senders: senders(held, root),
+                    senders: Senders::new(&held.senders, root).whole(),
                 },
             },
         );
@@ -121,8 +108,9 @@ impl Keys {
 
     /// The records each keyring both ends hold, as `far` tells it, lacks of this device's: the
     /// log from the far end's tip's place where this device's tip is another and its log no
-    /// shorter, with the newest wrap of an audience, and every sender record where the two sums
-    /// differ; and whether the far end holds what this device lacks.
+    /// shorter, with the newest wrap of an audience, and where the two sender ranges differ, what
+    /// this device's answers them with ([`Senders::answer`]); and whether the far end's log holds
+    /// what this device's log lacks.
     pub(crate) fn lacks(
         &self,
         store: &EmbeddedStore,
@@ -151,18 +139,9 @@ impl Keys {
             let wrap = (!entries.is_empty() && mine.audience)
                 .then(|| newest(&held, &theirs.root, mine))
                 .flatten();
-            let unsummed = mine.tip.senders != theirs.senders;
-            more |= unsummed;
-            let senders: Vec<KeyringSender> = if unsummed {
-                held.senders
-                    .iter()
-                    .filter(|sender| sender.root == theirs.root)
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if entries.is_empty() && senders.is_empty() {
+            let (senders, ranges) = Senders::new(&held.senders, &theirs.root)
+                .answer(std::slice::from_ref(&theirs.senders));
+            if entries.is_empty() && senders.is_empty() && ranges.is_empty() {
                 continue;
             }
             records.push(Records {
@@ -171,9 +150,35 @@ impl Keys {
                 entries,
                 wrap,
                 senders,
+                ranges,
             });
         }
         Ok((records, more))
+    }
+
+    /// The far end's sender ranges of the keyring `root`, answered with the records it lacks and
+    /// this device's ranges ([`Senders::answer`]); none of a keyring this device holds no log of.
+    pub(crate) fn ranged(
+        &self,
+        store: &EmbeddedStore,
+        root: &[u8; 32],
+        far: &[Range],
+    ) -> Result<Option<Records>, StorageError> {
+        let held = store.keyrings().held(&self.partition)?;
+        if !held.logs.iter().any(|(kept, _)| kept == root) {
+            return Ok(None);
+        }
+        let (senders, ranges) = Senders::new(&held.senders, root).answer(far);
+        Ok(
+            (!senders.is_empty() || !ranges.is_empty()).then_some(Records {
+                root: *root,
+                from: 0,
+                entries: Vec::new(),
+                wrap: None,
+                senders,
+                ranges,
+            }),
+        )
     }
 
     /// A link's key records, read as the deployment's answers of the same reads: each log's

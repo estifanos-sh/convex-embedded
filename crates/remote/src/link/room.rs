@@ -740,7 +740,7 @@ pub struct Stream {
     /// host has not answered, and the key records links brought that it has not taken.
     tips: Vec<Tip>,
     asked: Vec<Told>,
-    brought: Vec<Records>,
+    brought: Vec<(u32, Records)>,
     me: Author,
     key: Key,
     secret: Key,
@@ -1037,7 +1037,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the audience's key records the far end of `link`
     /// lacks: its log entries and sender records, never a wrap, which is to this end's own
-    /// account.
+    /// account, and the sender ranges this end answers it with.
     pub fn keys(&mut self, link: u32, records: Vec<Records>) {
         let records: Vec<Records> = records
             .into_iter()
@@ -1046,7 +1046,11 @@ impl Stream {
                 wrap: None,
                 ..records
             })
-            .filter(|records| !records.entries.is_empty() || !records.senders.is_empty())
+            .filter(|records| {
+                !records.entries.is_empty()
+                    || !records.senders.is_empty()
+                    || !records.ranges.is_empty()
+            })
             .collect();
         if records.is_empty() || !self.reaches(link) {
             return;
@@ -1058,10 +1062,10 @@ impl Stream {
         });
     }
 
-    /// The tips links told and the key records they brought since this was last asked, for the
-    /// host's one verifier to answer and take as the deployment's answers of the same reads
+    /// The tips links told and the key records each link brought since this was last asked, for
+    /// the host's one verifier to answer and take as the deployment's answers of the same reads
     /// (docs/spec/sync/keys.yaml, Held): never trusted by the link that carried them.
-    pub fn asked(&mut self) -> (Vec<Told>, Vec<Records>) {
+    pub fn asked(&mut self) -> (Vec<Told>, Vec<(u32, Records)>) {
         (
             std::mem::take(&mut self.asked),
             std::mem::take(&mut self.brought),
@@ -1078,15 +1082,20 @@ impl Stream {
         }
     }
 
-    fn brought(&mut self, records: Vec<Records>) {
+    fn brought(&mut self, link: u32, records: Vec<Records>) {
         let ring = self.ring;
         self.brought.extend(
             records
                 .into_iter()
                 .filter(|records| records.root == ring)
-                .map(|records| Records {
-                    wrap: None,
-                    ..records
+                .map(|records| {
+                    (
+                        link,
+                        Records {
+                            wrap: None,
+                            ..records
+                        },
+                    )
                 }),
         );
     }
@@ -1471,7 +1480,7 @@ impl Stream {
                 }
             }
             Message::Tips { tips, reply } => self.told(link, tips, reply),
-            Message::Keys { records } => self.brought(records),
+            Message::Keys { records } => self.brought(link, records),
             Message::Lease { lease } => {
                 if let Some(far) = self.links.get(&link) {
                     let account = far.author.account;

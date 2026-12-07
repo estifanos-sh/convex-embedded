@@ -1094,6 +1094,19 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings: a peer's sender ranges of the keyring `root`,
+    /// answered with the records it lacks and this device's ranges.
+    pub(crate) fn ranged(
+        &self,
+        root: &[u8; 32],
+        far: &[remote::link::senders::Range],
+    ) -> Result<Option<remote::link::wire::Records>, storage::StorageError> {
+        match (self.keys.as_ref(), self.store.as_ref()) {
+            (Some(keys), Some(store)) => keys.ranged(store, root, far),
+            _ => Ok(None),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Keyrings: a link's key records, taken as the deployment's
     /// answers of them are, and what they let this device append signed; whether a key moved.
     pub(crate) fn linked(

@@ -59,7 +59,7 @@ pub(crate) struct Session {
     /// the tips of, each link's tips still to answer, and the key records links brought.
     told: Option<u64>,
     asked: Vec<(u32, Vec<Tip>, bool)>,
-    keys: Vec<Records>,
+    keys: Vec<(u32, Records)>,
 }
 
 impl Session {
@@ -584,16 +584,24 @@ impl Session {
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings: the key records links brought taken as the
-    /// deployment's answers are, each link's tips answered with the records it lacks (and with
-    /// this device's tips where it holds what this device lacks and its tips asked no reply), and
-    /// the links told again of the keyrings that moved; whether a key moved.
+    /// deployment's answers are, each link's tips and sender ranges answered with the records it
+    /// lacks (and with this device's tips where its log holds what this device lacks and its tips
+    /// asked no reply), and the links told again of the keyrings that moved; whether a key moved.
     pub(crate) fn keyrings(
         &mut self,
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
     ) -> Result<bool, StorageError> {
         self.drain(outbox);
-        let keys = std::mem::take(&mut self.keys);
+        let mut keys = Vec::new();
+        let mut asks = Vec::new();
+        for (link, mut records) in std::mem::take(&mut self.keys) {
+            let ranges = std::mem::take(&mut records.ranges);
+            if !ranges.is_empty() {
+                asks.push((link, records.root, ranges));
+            }
+            keys.push(records);
+        }
         let moved = outbox.sealer.linked(entropy, keys)?;
         self.tell(outbox)?;
         for (link, tips, reply) in std::mem::take(&mut self.asked) {
@@ -601,6 +609,11 @@ impl Session {
             self.links.keys(link, records);
             if more && !reply {
                 self.links.tips(link, true);
+            }
+        }
+        for (link, root, ranges) in asks {
+            if let Some(records) = outbox.sealer.ranged(&root, &ranges)? {
+                self.links.keys(link, vec![records]);
             }
         }
         self.drain(outbox);
@@ -645,7 +658,10 @@ impl Session {
                 Effect::Resolve { inserts } => self.resolving.extend(inserts),
                 Effect::Pending { held } => self.pending.extend(held),
                 Effect::Tips { link, tips, reply } => self.asked.push((link, tips, reply)),
-                Effect::Keys { records } => self.keys.extend(records),
+                Effect::Keys { link, records } => {
+                    self.keys
+                        .extend(records.into_iter().map(|records| (link, records)));
+                }
             }
         }
         let through = self.links.through(self.me);

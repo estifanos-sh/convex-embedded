@@ -28,6 +28,7 @@ pub mod fingers;
 pub mod key;
 pub mod lease;
 pub mod room;
+pub mod senders;
 mod tree;
 pub mod wire;
 
@@ -69,9 +70,9 @@ pub enum Effect {
         tips: Vec<Tip>,
         reply: bool,
     },
-    /// docs/spec/sync/peers.yaml, Keyrings: key records a link brought, which this end verifies as
-    /// it does the deployment's answers of them.
-    Keys { records: Vec<Records> },
+    /// docs/spec/sync/peers.yaml, Keyrings: key records `link` brought, which this end verifies as
+    /// it does the deployment's answers of them, and the sender ranges it answers.
+    Keys { link: u32, records: Vec<Records> },
 }
 
 /// What the machine counted, for the gates.
@@ -1332,7 +1333,7 @@ impl Links {
                 Ok(())
             }
             Message::Keys(records) => {
-                self.effects.push(Effect::Keys { records });
+                self.effects.push(Effect::Keys { link, records });
                 Ok(())
             }
             Message::Admitted(admitted) => {
