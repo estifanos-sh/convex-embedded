@@ -23,10 +23,10 @@ const NIL = -1;
 /** Each run's first key, and the leaf holding it. */
 
 /**
- * Which end of its range a search answers from: the first run a test accepts, passing over one the
- * range enters in its middle (`starts`) or not (`first`), or the last.
+ * Which run of its range a search answers with: the first a test accepts, passing over one the
+ * range enters in its middle (`starts`) or not (`first`).
  */
-type Toward = "first" | "starts" | "last";
+type Toward = "first" | "starts";
 export interface Index<K> {
   /** The leaf filed under the last key at or before `key`. */
   floor(key: K): number | undefined;
@@ -837,16 +837,6 @@ export class Tree<U, S, T, K> {
     return this.#searched(from, upto, test, hit, starts ? "starts" : "first");
   }
 
-  /** The end, within `from..to`, of the last run there `hit` accepts: `search` from the other end. */
-  searchLast(
-    from: number,
-    upto: number,
-    test: (sum: S) => boolean,
-    hit: (unit: U) => boolean,
-  ): number | undefined {
-    return this.#searched(from, upto, test, hit, "last");
-  }
-
   #searched(
     from: number,
     upto: number,
@@ -872,17 +862,14 @@ export class Tree<U, S, T, K> {
   ): number | undefined {
     const kind = this.kind;
     this.#steps += 1;
-    const last = toward === "last";
     if (!slot.leaf) {
       const held = this.#nodes.get(slot.handle);
       const count = held.children.length;
       let at = start;
-      if (last) for (const sum of held.sums) at += kind.items(sum);
-      for (let step = 0; step < count; step++) {
-        const index = last ? count - 1 - step : step;
+      for (let index = 0; index < count; index++) {
         const sum = held.sums[index] as S;
-        const low = last ? at - kind.items(sum) : at;
-        const high = last ? at : at + kind.items(sum);
+        const low = at;
+        const high = at + kind.items(sum);
         if (high > from && low < to && test(this.#seen(tag, sum))) {
           const inner = this.#within(held.tags[index] as T, tag);
           const child = held.children[index] as number;
@@ -898,8 +885,8 @@ export class Tree<U, S, T, K> {
           );
           if (found !== undefined) return found;
         }
-        at = last ? low : high;
-        if (last ? at <= from : at >= to) break;
+        at = high;
+        if (at >= to) break;
       }
       return undefined;
     }
@@ -907,12 +894,11 @@ export class Tree<U, S, T, K> {
     const units = this.#leaves.get(slot.handle).units;
     const count = units.length;
     let at = start;
-    if (last) for (const unit of units) at += kind.len(unit);
     for (let step = 0; step < count; step++) {
-      const unit = units[last ? count - 1 - step : step];
+      const unit = units[step];
       if (unit === undefined) break;
-      const low = last ? at - kind.len(unit) : at;
-      const high = last ? at : at + kind.len(unit);
+      const low = at;
+      const high = at + kind.len(unit);
       if (high > from && low < to && !(toward === "starts" && low < from)) {
         let found: boolean;
         if (empty) found = hit(unit);
@@ -921,10 +907,10 @@ export class Tree<U, S, T, K> {
           kind.apply(tag, copy);
           found = hit(copy);
         }
-        if (found) return last ? Math.min(high, to) : Math.max(low, from);
+        if (found) return Math.max(low, from);
       }
-      at = last ? low : high;
-      if (last ? at <= from : at >= to) break;
+      at = high;
+      if (at >= to) break;
     }
     return undefined;
   }

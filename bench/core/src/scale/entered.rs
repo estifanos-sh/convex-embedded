@@ -934,28 +934,6 @@ fn outranked(pack: &str, path: &Path) -> Result<(Vec<User>, u64), String> {
     Ok((deployment.named, asked))
 }
 
-/// `holder <pack> [dir]`: E9 alone.
-pub(crate) fn holder(args: &[String]) -> ExitCode {
-    let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale holder <pack> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("holder-harness"),
-        std::path::PathBuf::from,
-    );
-    let gated = frozen(pack, &dir);
-    std::fs::remove_dir_all(&dir).ok();
-    match gated {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("holder: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 /// What the partition of `a` holds.
 struct Held {
     key: String,

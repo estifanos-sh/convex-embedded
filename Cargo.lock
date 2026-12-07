@@ -281,7 +281,6 @@ dependencies = [
  "binding",
  "host",
  "kernel",
- "libc",
  "pack",
  "remote",
  "runtime",

@@ -20,9 +20,6 @@
 //!   identity answers, from the core's own start, a refused token and a kept one, and the
 //!   deployment's own mutations it sends under a mismatch and after a failed token fetch, in call order
 //!   (`entered.rs`, the `device` feature).
-//! - `holder <pack> [dir]`: `entered`'s E9 alone: a page holding the session that never answers a
-//!   token read, then leaves as a frozen page's suspend tells its leader, or turns hidden while
-//!   another page is visible, or while every page is.
 //! - `cleared [dir]`: a clear of a partition whose push is on the wire, its answer lost, then
 //!   another identity's session or a reopen: the replicas the push goes under and the rotation
 //!   once it is answered (`cleared.rs`, the `device` feature).
@@ -132,8 +129,6 @@
 //!   table no collaborative value names, against plain Convex's row each (`inserted.rs`).
 //! - `written <pack> <socket> [dir]`: the `ceiling` check's bytes and rows ceilings searched over
 //!   the same deployment, past Convex's documents and bytes written (`written.rs`).
-//! - `floor <pack> [dir]`: what a native host's process is charged for one store, stage by stage
-//!   (`floor.rs`); reported, never gated.
 //! - `bounded <pack> [dir]`: whether that process's resident footprint plateaus as the store
 //!   grows from 1,000 to 100,000 rows under the same watches (`bounded.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
@@ -162,7 +157,6 @@ mod epochs;
 mod failover;
 mod fielded;
 mod first;
-mod floor;
 mod foreign;
 mod forwarded;
 mod found;
@@ -280,7 +274,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sign") => sign::run(&args[1..]),
         Some("fresh") => fresh::run(&args[1..]),
         Some("typing") => typing::run(&args[1..]),
-        Some("floor") => floor::run(&args[1..]),
         Some("bounded") => bounded::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
@@ -335,7 +328,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => cleared::run(&args[1..]),
         Some("masked") => masked::run(&args[1..]),
         Some("entered") => entered::run(&args[1..]),
-        Some("holder") => entered::holder(&args[1..]),
         Some("fielded") => fielded::run(),
         Some("held") => held::run(),
         Some("inserted") => inserted::run(),
@@ -344,7 +336,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | floor | bounded | taken | slid | keysload | members | owned | paired | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | waited | watched | stand | cleared | masked | entered | holder | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | members | owned | paired | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | keeps | parented | roomless | ended | closed | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | waited | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }
