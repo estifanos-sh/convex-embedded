@@ -696,12 +696,6 @@ impl RemoteDriver {
         operations
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: the leases the held pages' answers carried, where one
-    /// moved since this was last asked.
-    pub fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
-        self.rows.leases()
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked: the room units each answer landed since this was last
     /// asked carried, in the order they landed.
     pub fn rooms(&mut self) -> Vec<Vec<u8>> {

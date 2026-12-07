@@ -447,19 +447,9 @@ pub struct PullPage {
     pub seam: Option<Value>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PullTail>,
-    /// What the answer carried for its room rows, none where it returned none.
-    pub roomed: Option<Box<Roomed>>,
-}
-
-/// What an answer returning a room's rows carries for them, each as the answer carried it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Roomed {
-    /// docs/spec/sync/peers.yaml, Projected: the leases the deployment signed with this answer,
-    /// one a room it names, which this device presents to that room's members.
-    pub leases: Option<Vec<Vec<u8>>>,
     /// docs/spec/sync/peers.yaml, Ranked: each room row's fold units, marks and cells' sources,
-    /// which this device lands in its rooms.
-    pub units: Option<Vec<u8>>,
+    /// which this device lands in its rooms; none where the answer returned no room row.
+    pub roomed: Option<Vec<u8>>,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail: one tail a `rows` answer carries, by its `fieldRef`.
@@ -702,26 +692,13 @@ impl PullPage {
             roomed: Self::roomed(fields)?,
         })
     }
-    /// What the answer carried for its room rows: its leases, `count × bytes`, and its rows' units.
-    fn roomed(fields: &Spans<'_>) -> RemoteResult<Option<Box<Roomed>>> {
-        let leases = fields
-            .present("leases")
-            .is_some()
-            .then(|| {
-                let bytes = fields.bytes("leases")?;
-                let mut input = value::Reader::new(&bytes);
-                let leases = input
-                    .list(&mut value::Reader::bytes)
-                    .and_then(|leases| input.finish().map(|()| leases));
-                leases.map_err(|_| fields.invalid("leases", "a list of leases"))
-            })
-            .transpose()?;
-        let units = fields
+    /// What the answer carried for its room rows: their units.
+    fn roomed(fields: &Spans<'_>) -> RemoteResult<Option<Vec<u8>>> {
+        fields
             .present("rooms")
             .is_some()
             .then(|| fields.bytes("rooms"))
-            .transpose()?;
-        Ok((leases.is_some() || units.is_some()).then(|| Box::new(Roomed { leases, units })))
+            .transpose()
     }
 }
 

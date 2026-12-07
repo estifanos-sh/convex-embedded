@@ -1,10 +1,10 @@
 import Embedded.RoomOrder
 
 /-!
-# Online and offline: the switch, re-placement, one snapshot, superseded, leases
+# Online and offline: the switch, re-placement, one snapshot, superseded
 
-The executable model of `docs/spec/sync/peers.yaml` Released, Waited, Ranked, Superseded and
-Projected as revision 7 states them.
+The executable model of `docs/spec/sync/peers.yaml` Released, Waited, Ranked and Superseded as
+revision 7 states them.
 
 * **The switch** (`reconnect_holds`, `switch_lands`, `switch_once`): reaching the deployment or a
   stale answer moves no row; the row's fresh answer moves it once, to the answer under own writes.
@@ -18,7 +18,6 @@ Projected as revision 7 states them.
   content and its unit's fold mark land from one snapshot, or a sum is hidden or counted twice;
   `RoomOrder.counter_exact` is the mark that does.
 * **Superseded** (`superseded_power`, `superseded_whole`, `superseded_no_move`, `superseded_kept`).
-* **Leases** (`lease_edit_exact`, `lease_insert_exact`, `touched_splits`, `take_splits`).
 * **The render is the order's view** (`place_sorted`, `run_sorted`, `render_view`, `shown_live`,
   `fork_by_rank`, `floor_absorbs`): every run keeps the held cells in rank order, and shows only
   those above their row's landed floor and below every proof it holds, so a row's shown foreign
@@ -584,69 +583,6 @@ theorem mixed_commits_whole :
 Ben reopen what he could not after it committed, so the claim does not stand. -/
 theorem ticket_not_refused :
     refused ⟨[(1, 0)], false⟩ (cellRun [1] [(1, 1)]) (fun _ => 1) = false := by
-  decide
-
-/-! ## Leases (L10)
-
-The deployment's last answer is the disclosure: a record's body crosses to an end only when the
-end's query over the new state is its answer with the record applied, which Convex's read-set
-test decides at field grain. -/
-
-abbrev Row := Nat × (Nat → Nat)
-
-def setF (id f v : Nat) (s : List Row) : List Row :=
-  s.map fun r => if r.1 = id then (r.1, fun g => if g = f then v else r.2 g) else r
-
-/-- An untouched stream: the handler passed the stream through by a predicate on `reads`. -/
-structure Stream where
-  reads : List Nat
-  p : (Nat → Nat) → Bool
-  only : ∀ x y, (∀ f ∈ reads, x f = y f) → p x = p y
-
-def Stream.q (st : Stream) (s : List Row) : List Row := s.filter (st.p ·.2)
-
-/-- **Lease edit exact.** An edit to a field the stream's handler did not read crosses: the end's
-answer with it applied is the query over the new state. -/
-theorem lease_edit_exact (st : Stream) (s : List Row) (id f v : Nat) (hf : f ∉ st.reads) :
-    st.q (setF id f v s) = setF id f v (st.q s) := by
-  unfold Stream.q setF
-  rw [List.filter_map]
-  congr 1
-  apply List.filter_congr
-  intro r _
-  simp only [Function.comp]
-  split
-  · apply st.only
-    intro g hg
-    have : g ≠ f := fun e => hf (e ▸ hg)
-    simp [this]
-  · rfl
-
-/-- **Lease insert exact.** An insert into an untouched stream crosses with its predicate. -/
-theorem lease_insert_exact (st : Stream) (s : List Row) (r : Row) :
-    st.q (s ++ [r]) = st.q s ++ (if st.p r.2 then [r] else []) := by
-  unfold Stream.q
-  rw [List.filter_append]
-  cases h : st.p r.2 <;> simp [h]
-
-/-- **Touched splits** (L10 T4). `all` and `noEve` answer alike on every state seen so far; eve's
-offline insert splits them, so a write whose inclusion depends on values never crosses. -/
-def allRows (s : List Row) : List Nat := s.map (·.1)
-def noEve (s : List Row) : List Nat := (s.filter (·.2 0 != 7)).map (·.1)
-def seen : List Row := [(1, fun _ => 3)]
-def eveRow : Row := (2, fun _ => 7)
-
-theorem touched_splits :
-    allRows seen = noEve seen ∧ allRows (seen ++ [eveRow]) ≠ noEve (seen ++ [eveRow]) := by
-  decide
-
-/-- **Take splits.** A `take(n)` stream is never untouched: an insert evicts a row the answer
-held, so the answer plus the insert is not the query. -/
-def ids (s : List Row) : List Nat := s.map (·.1)
-def held2 : List Row := [(1, fun _ => 0), (2, fun _ => 0)]
-def front : Row := (5, fun _ => 0)
-
-theorem take_splits : ids ((front :: held2).take 2) ≠ ids (held2.take 2 ++ [front]) := by
   decide
 
 /-! ## The render is the order's RoomOrder.view

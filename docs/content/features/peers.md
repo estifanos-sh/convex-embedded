@@ -68,6 +68,20 @@ Two devices link only when they run the same wire contract and the same schema. 
 `schema` (another schema), `identity` (a key the directory does not list for this user) or `limit`
 (a frame past a bound). Both devices keep their writes, and each reaches the deployment on its own.
 
+## Rooms
+
+A table with an `e.audience(v.id(table))` or `e.sealed(validator, audience)` field shares its
+rows with the audience's members, users of other accounts as well as your own: each audience row
+is a **room**, and its members' devices link to each other as a session's do.
+
+**Everyone in a room sees every row of it on their devices.** Each write to a room's rows
+reaches every current member's devices whole, every field of every row of every table that names
+the audience, and the audience row itself, whatever your queries return to that member. Put
+private data in a different room or table: a row or field one member must not read belongs in
+another room, or in a table that names no audience. Online, your queries still answer what the
+deployment answers; only what crosses between members' devices is decided by membership. A
+member removed from the audience receives nothing written after its removal reached the writer.
+
 ## Finding peers
 
 A device finds its peers on the local network by DNS-SD (Bonjour), advertising the service

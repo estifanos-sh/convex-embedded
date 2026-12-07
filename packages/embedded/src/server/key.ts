@@ -43,17 +43,6 @@ export class IndexKey {
     return declared.at(-1) === "_id" ? [...declared] : [...declared, "_id"];
   }
 
-  /** Keys encoded one element each, joined into the key of their tuple. */
-  static join(parts: readonly Uint8Array[]): Uint8Array {
-    const joined = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-    let offset = 0;
-    for (const part of parts) {
-      joined.set(part, offset);
-      offset += part.length;
-    }
-    return joined;
-  }
-
   /** An exclusive lower bound just below `key`: every key ends in the id's `0x00` terminator. */
   static below(key: Uint8Array): Uint8Array {
     return key.slice(0, -1);

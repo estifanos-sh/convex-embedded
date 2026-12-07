@@ -25,10 +25,8 @@ import type { Boundary, Measured } from "./query";
 import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
-import type { Stream } from "./stream";
 import type { Grown, Spent } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
@@ -76,8 +74,7 @@ interface Source {
    * unfiltered, to count them as Convex does.
    */
   predicates: readonly ((row: GenericDocument) => boolean)[];
-  /** Each `filter` as convex-js serializes it, and the top fields its expressions read. */
-  filters: readonly JSONValue[];
+  /** The top fields each `filter`'s expression reads. */
   read: readonly string[];
 }
 
@@ -100,7 +97,6 @@ export class ProjectedQuery implements HostedQuery {
       range: Range.record(undefined),
       order: "asc",
       predicates: [],
-      filters: [],
       read: [],
     },
     /** `null` for a search, whose order no index range bounds. */
@@ -148,7 +144,6 @@ export class ProjectedQuery implements HostedQuery {
       }
     };
     this.source.predicates = [...this.source.predicates, test];
-    this.source.filters = [...this.source.filters, encoded];
     this.source.read = [...this.source.read, ...expression.fields];
     return this;
   }
@@ -176,45 +171,24 @@ export class ProjectedQuery implements HostedQuery {
       this.capture.measure = undefined;
       this.capture.measured = await this.measured(page, measure);
     }
-    const stream = this.capture.reads?.range(
-      this.table,
-      index,
-      range,
-      { order, rows: page.page, isDone: page.isDone, filtered },
-      this.source.filters,
-      this.rebuild === null,
-    );
-    const rows = await this.capture.projectRows(this.table, page.page, this.#met);
-    return { ...page, page: stream === undefined ? rows : stream.watch(rows) };
+    this.capture.reads?.range(this.table, index, range, {
+      order,
+      rows: page.page,
+      isDone: page.isDone,
+      filtered,
+    });
+    return { ...page, page: await this.capture.projectRows(this.table, page.page, this.#met) };
   }
 
   async collect(): Promise<GenericDocument[]> {
-    const rows = await this.capture.projectRows(
+    return await this.capture.projectRows(
       this.table,
       await this.capture.turn.after(() => this.inner.collect()),
       this.#met,
     );
-    const stream = this.#whole(false);
-    return stream === undefined ? rows : stream.watch(rows);
-  }
-
-  /** {@link Projected}: this query's range as a lease names it, `touched` where the read hands
-   * its handler no array of the range's rows. */
-  #whole(touched: boolean): Stream | undefined {
-    const { index, range, order, filters } = this.source;
-    const searched = this.rebuild === null;
-    return this.capture.reads?.whole(
-      this.table,
-      searched ? "" : index,
-      range,
-      order,
-      filters,
-      touched,
-    );
   }
 
   async take(n: number): Promise<GenericDocument[]> {
-    this.#whole(true);
     return this.capture.projectRows(
       this.table,
       await this.capture.turn.after(() => this.inner.take(n)),
@@ -223,7 +197,6 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async first(): Promise<GenericDocument | null> {
-    this.#whole(true);
     return this.capture.project(
       this.table,
       await this.capture.turn.after(() => this.inner.first()),
@@ -233,7 +206,6 @@ export class ProjectedQuery implements HostedQuery {
 
   /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
-    this.#whole(true);
     const rows = await this.capture.turn.after(() => this.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
@@ -248,7 +220,6 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
-    this.#whole(true);
     const rows = this.inner[Symbol.asyncIterator]();
     let open = true;
     try {

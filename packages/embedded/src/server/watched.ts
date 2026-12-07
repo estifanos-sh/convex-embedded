@@ -2,36 +2,28 @@ import type { GenericDocument } from "convex/server";
 
 import { PLAIN } from "./clones";
 
-import type { Projected, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 
 /**
- * {@link SupersededLaw}, {@link Projected}: what a run read of its room rows until its answer is
- * sealed: each top field, `table\0rowId\0field`, read by a `get`, an `in`, an `Object.hasOwn` or a
- * descriptor read, whether the row holds it or not, for a write that sets it moves what such a
- * read saw; the empty field for a row whose keys the run listed (`Object.keys`, a spread), which a
- * write to any field moves; and each row it accessed in any way.
+ * {@link SupersededLaw}: what a mutation's run read of its room rows until it is sealed: each top
+ * field, `table\0rowId\0field`, read by a `get`, an `in`, an `Object.hasOwn` or a descriptor read,
+ * whether the row holds it or not, for a write that sets it moves what such a read saw; and the
+ * empty field for a row whose keys the run listed (`Object.keys`, a spread), which a write to any
+ * field moves.
  */
 export class Watched {
   readonly fields = new Set<string>();
-  readonly #accessed = new Set<string>();
   #sealed = false;
-
-  /** {@link Projected}: whether the run accessed room row `rowId` of `table`. */
-  accessed(table: string, rowId: string): boolean {
-    return this.#accessed.has(`${table}\u0000${rowId}`);
-  }
 
   /** The answer is sealed: what reads a row from now on is its encoding, not the handler. */
   seal(): void {
     this.#sealed = true;
   }
 
-  /** A read of `top` of the row: a system field's counts the row accessed and reads no cell. */
+  /** A read of `top` of the row: a system field's reads no cell. */
   field(table: string, rowId: string, top: string): void {
-    if (this.#sealed) return;
-    const key = `${table}\u0000${rowId}`;
-    this.#accessed.add(key);
-    if (!top.startsWith("_")) this.fields.add(`${key}\u0000${top}`);
+    if (!this.#sealed && !top.startsWith("_"))
+      this.fields.add(`${table}\u0000${rowId}\u0000${top}`);
   }
 
   /** Room row `rowId` of `table` as its handler is handed it, every read of it counted, a clone

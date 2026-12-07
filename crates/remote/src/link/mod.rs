@@ -26,8 +26,6 @@
 
 pub mod fingers;
 mod inbound;
-pub mod key;
-pub mod lease;
 pub mod room;
 pub mod senders;
 mod tree;

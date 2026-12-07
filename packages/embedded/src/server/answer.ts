@@ -27,7 +27,7 @@ import { WithheldRow } from "./withheld";
 import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Projected as Leased, Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
   Known,
@@ -125,17 +125,15 @@ export const askValidator = () =>
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
 /**
- * {@link Reduced}, {@link Tail}, {@link Leased}: `prints` empty for an open's run, which names none
+ * {@link Reduced}, {@link Tail}: `prints` empty for an open's run, which names none
  * and answers none; a withheld change as its `WithheldRow` text.
  */
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
-    /** {@link Leased}: the signed leases of an answer returning a room's rows, one a room,
-     * `count × bytes`, with each such row's fold units, marks and cells' sources (`Answer.rooms`),
-     * carried with every answer of them, so a mark that moves while the rows and result do not
-     * still reaches the device ({@link Ranked}). */
-    leases: v.optional(v.bytes()),
+    /** {@link Ranked}: an answer returning a room's rows carries each such row's fold units,
+     * marks and cells' sources (`Answer.rooms`), with every answer of them, so a mark that moves
+     * while the rows and result do not still reaches the device. */
     rooms: v.optional(v.bytes()),
     members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(
@@ -207,7 +205,7 @@ export class Answer {
   }
 
   /** {@link Unreturned}: the rows of `rows` the result `value` returns, which its answer carries
-   * and its lease lists returned; every other is withheld, and a lease lists it read. */
+   * whole; every other is withheld. */
   static disclosed(this: void, value: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
     let named: Map<string, QueryRow> | undefined;
     const byName = () => {

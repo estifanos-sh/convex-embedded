@@ -17,14 +17,11 @@
  * `moved`, from the envelope and the deployment's own records, never a device's word: a device
  * appends its sender record before any push that seals under it. A run again of a
  * room's rows carries their units whenever it runs, so a mark that moves where the rows do not
- * reaches the device; and a keyless `e.audience` table is a room table as a sealed one is. A lease lists exactly the rows
- * read and not returned, the streams with their index, filters and whether the handler touched
- * them, and each returned room row's fields its handler read, names the units its answer carries
- * in place of a snapshot time, so one answer signs one lease, and verifies under the deployment's
- * lease key. A member reads the home relays of the listed devices its audience seats among the keys
+ * reaches the device; and a keyless `e.audience` table is a room table as a sealed one is. A
+ * mutation's run counts every read of a room row its claims need. A member reads the home relays of the listed devices its audience seats among the keys
  * it names, and of no other key; a caller the audience does not name is refused ({@link Homes}).
  */
-import { ConvexError, type JSONValue, v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { Keyrings } from "../../src/component/keyring";
 import { homeValidator } from "../../src/component/listed";
@@ -39,17 +36,12 @@ import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
 import { Reference } from "../../src/sequence/room/reference";
 import type { Author, Era } from "../../src/sequence/room/rank";
-import { IndexKey } from "../../src/server/key";
-import { Answer } from "../../src/server/answer";
-import { Lease } from "../../src/server/lease";
 import { Clones } from "../../src/server/clones";
-import { Stream } from "../../src/server/stream";
 import { Watched } from "../../src/server/watched";
 import { Page } from "../../src/server/page";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { replicatedTable } from "../../src/schema/table";
 import { e } from "../../src/schema/values";
-import type { QueryRow } from "../../src/server/query";
 import { Writer } from "../../src/sequence/id";
 import { Registry } from "./registry";
 import { type Used, Versions } from "./store";
@@ -829,7 +821,8 @@ export class Roomed {
     );
 
     await this.#bound(a, r);
-    await this.#lease();
+    this.#watched();
+    this.#cloned();
     await this.#homes();
     this.lines.push(`roomed: ${this.#held ? "held" : "RED"}`);
     return this.#held;
@@ -956,198 +949,11 @@ export class Roomed {
     );
   }
 
-  /** {@link Projected}: a lease's read set against what its run read. */
-  async #lease(): Promise<void> {
-    const rows: QueryRow[] = [
-      {
-        table: "notes",
-        rowId: "n1",
-        fields: { _id: "n1", title: "t", body: "b", tag: "x" },
-        mergeFields: [],
-      },
-      {
-        table: "notes",
-        rowId: "n2",
-        fields: { _id: "n2", title: "u", body: "c" },
-        mergeFields: [],
-      },
-      {
-        table: "users",
-        rowId: "u1",
-        fields: { _id: "u1", name: "n", body: "b" },
-        mergeFields: [],
-      },
-      {
-        table: "users",
-        rowId: "u2",
-        fields: { _id: "u2", name: "m" },
-        mergeFields: ["body"],
-        lazy: ["body"],
-      },
-    ];
-    const disclosed = Answer.disclosed(
-      [rows[0]?.fields, { ...rows[2]?.fields, role: "owner" }, rows[3]?.fields],
-      rows,
-    );
-    const read = {
-      table: "notes",
-      lo: new ArrayBuffer(0),
-      hi: Uint8Array.of(0xff).buffer,
-      page: { order: "asc" as const, edge: null, rows: 1 },
-    };
-    const filter: JSONValue = { $eq: [{ $field: "tag" }, { $literal: "x" }] };
-    const prefix = IndexKey.encode(["s1"]);
-    const untouched = new Stream(read, "by_title", [filter], prefix);
-    const touched = new Stream(
-      { ...read, lo: Uint8Array.of(1).buffer },
-      "by_creation_time",
-      [],
-      new Uint8Array(0),
-    );
-    const page = touched.watch([{ _id: "n1" }]);
-    this.#expect("a stream whose page its handler read is touched", page[0]?._id, "n1");
-    untouched.watch([{ _id: "n1" }]);
-    untouched.seal();
-    touched.seal();
-    const caps = new Uint8Array(32).fill(7);
-    const units = Lease.units(Uint8Array.of(1, 2, 3));
-    const fields = new Set(["notes\u0000n1\u0000title", "notes\u0000n2\u0000title"]);
-    const roomed = {
-      roomed: (table: string) => table === "notes",
-      room: (table: string, rowId: string, row: Record<string, unknown> | undefined) =>
-        table === "notes" ? (row?.space ?? (rowId === "n3" ? "s2" : "s1")) : undefined,
-      audiences: { notes: "space" },
-    };
-    const pinned = new Stream(
-      { ...read, lo: Uint8Array.of(2).buffer },
-      "by_space",
-      [],
-      IndexKey.encode(["s2"]),
-      false,
-      new Map([["space", "s2"]]),
-    );
-    pinned.seal();
-    const other: QueryRow = {
-      table: "notes",
-      rowId: "n3",
-      fields: { _id: "n3", title: "v" },
-      mergeFields: [],
-    };
-    const parts = Lease.split(roomed, [untouched, touched, pinned], [...rows, other]);
-    const part = (room: string) => {
-      const held = parts.get(room);
-      return `${held?.rows.map(({ rowId }) => rowId).join(",")}/${held?.streams.map((each) => (each instanceof Stream ? each.index : "")).join(",")}`;
-    };
-    this.#expect(
-      "an answer's leases, one a room: each its room's rows, its room's pinned streams and the unpinned ones, no table no room holds",
-      `${[...parts.keys()].join(",")} ${part("s1")} ${part("s2")}`,
-      "s1,s2 n1,n2/by_title,by_creation_time n3/by_space,by_title,by_creation_time",
-    );
-    const s1 = parts.get("s1");
-    const signed = async (key: Uint8Array, units: Uint8Array) =>
-      new Uint8Array(
-        await new Lease(
-          "s1",
-          "user|alice",
-          "notes:list",
-          { space: "s1" },
-          units,
-          s1?.streams ?? [],
-          s1?.rows ?? [],
-          disclosed,
-          fields,
-        ).sign(key),
-      );
-    const lease = await signed(caps, units);
-    const again = await signed(caps, units);
-    const moved = await signed(caps, Lease.units(Uint8Array.of(1, 2, 4)));
-    const body = lease.subarray(0, lease.length - 64);
-    const input = new Reader(body);
-    input.byte();
-    const key = input.take(32).slice();
-    const room = input.str();
-    const principal = input.str();
-    const named = Hex.encode(input.take(32));
-    const query = input.str();
-    input.take(32);
-    const reads = Array.from({ length: input.count() }, () => {
-      const table = input.str();
-      const id = input.str();
-      return `${table}/${id}`;
-    });
-    const streams = Array.from({ length: input.count() }, () => {
-      const table = input.str();
-      const index = input.str();
-      const lo = Hex.encode(input.bytes());
-      const hi = Hex.encode(input.bytes());
-      input.byte();
-      const clean = input.byte();
-      const filters = Array.from({ length: input.count() }, () => input.str());
-      return `${table}/${index}/${lo}-${hi}/${clean}/${filters.join("|")}`;
-    });
-    const returned = Array.from({ length: input.count() }, () => {
-      const table = input.str();
-      const id = input.str();
-      const fields = Array.from({ length: input.count() }, () => input.str());
-      return `${table}/${id}:${fields.join(",")}`;
-    });
-    const verifier = await crypto.subtle.importKey("raw", key, ED25519, false, ["verify"]);
-    this.#expect("the lease names its query", query, "notes:list");
-    this.#expect(
-      "the lease names its room and its caller",
-      `${room} ${principal}`,
-      "s1 user|alice",
-    );
-    this.#expect(
-      "the lease's reads: the rows read, not returned, a row its answer withholds for an unread collaborative field among them",
-      reads.join(" "),
-      "notes/n2",
-    );
-    this.#expect(
-      "the lease's streams: index, whole-key bounds after the equality prefix, untouched, filters",
-      streams.join(" "),
-      `notes/by_title/${Hex.encode(prefix)}-${Hex.encode(prefix)}ff/1/${JSON.stringify(filter)} notes/by_creation_time/01-ff/0/`,
-    );
-    this.#expect(
-      "the lease's returned rows: a room row's fields read, nothing of another table",
-      returned.join(" "),
-      "notes/n1:title",
-    );
-    this.#expect("the lease names its answer's units", named, Hex.encode(units));
-    this.#expect(
-      "one answer's units sign one lease, other units another",
-      `${Hex.encode(lease) === Hex.encode(again)} ${Hex.encode(lease) === Hex.encode(moved)}`,
-      "true false",
-    );
-    this.#expect(
-      "the lease verifies under its key",
-      await crypto.subtle.verify(ED25519, verifier, lease.subarray(lease.length - 64), body),
-      true,
-    );
-    this.costs.push(
-      `roomed lease: ${lease.length} B for 1 read, 2 streams (1 filter), 1 returned row of 4 fields`,
-    );
-    await this.#watched(caps, units);
-    this.#cloned();
-  }
-
-  /** {@link Projected}: `structuredClone` of a room row and of a page array as the handler holds
-   * them returns the plain value Convex would, and counts the clone a read of all of it. */
+  /** {@link SupersededLaw}: `structuredClone` of a room row as a mutation's handler holds it
+   * returns the plain value Convex would, and counts the clone a read of all of it. */
   #cloned(): void {
     const watched = new Watched();
     const row = watched.row("notes", "n5", { _id: "n5", title: "t", tags: ["a"] });
-    const stream = new Stream(
-      {
-        table: "notes",
-        lo: new ArrayBuffer(0),
-        hi: Uint8Array.of(0xff).buffer,
-        page: { order: "asc", edge: null, rows: 1 },
-      },
-      "by_title",
-      [],
-      new Uint8Array(0),
-    );
-    const page = stream.watch([watched.row("notes", "n6", { _id: "n6", title: "u" })]);
     const clone = (value: unknown): string => {
       try {
         return JSON.stringify(structuredClone(value));
@@ -1157,21 +963,21 @@ export class Roomed {
     };
     const clones = new Clones();
     clones.open();
-    const cloned = `${clone(row)} ${clone(page)}`;
+    const cloned = clone(row);
     clones.close();
     this.#expect(
-      "a room row and a page array clone as their plain values, each clone a read of all of it",
-      `${cloned} ${stream.untouched} ${[...watched.fields]
+      "a room row clones as its plain value, the clone a read of all of it",
+      `${cloned} ${[...watched.fields]
         .map((field) => field.replaceAll("\u0000", "/"))
         .sort()
         .join(" ")}`,
-      '{"_id":"n5","title":"t","tags":["a"]} [{"_id":"n6","title":"u"}] false notes/n5/ notes/n6/',
+      '{"_id":"n5","title":"t","tags":["a"]} notes/n5/',
     );
   }
 
-  /** {@link Projected}, {@link SupersededLaw}: a room row's reads as its handler makes them: a field
-   * the row lacks, an `in`, an `Object.hasOwn`, and a listing of its keys, the lease naming each. */
-  async #watched(caps: Uint8Array, units: Uint8Array): Promise<void> {
+  /** {@link SupersededLaw}: a room row's reads as a mutation's handler makes them: a field the row
+   * lacks, an `in`, an `Object.hasOwn`, and a listing of its keys, each counted. */
+  #watched(): void {
     const watched = new Watched();
     const handed = watched.row("notes", "n3", { _id: "n3", title: "t", shared: ["carol"] });
     const visible =
@@ -1187,44 +993,6 @@ export class Roomed {
         .sort()
         .join(" ")}`,
       'true 2 ["carol"] notes/n3/archived notes/n3/hidden notes/n3/title notes/n4/ notes/n4/title',
-    );
-    const rows: QueryRow[] = [
-      { table: "notes", rowId: "n3", fields: { _id: "n3", title: "t" }, mergeFields: [] },
-      { table: "notes", rowId: "n4", fields: { _id: "n4", title: "u" }, mergeFields: [] },
-    ];
-    const lease = new Uint8Array(
-      await new Lease(
-        "s1",
-        "user|alice",
-        "notes:get",
-        {},
-        units,
-        [],
-        rows,
-        new Set(rows),
-        watched.fields,
-      ).sign(caps),
-    );
-    const input = new Reader(lease.subarray(0, lease.length - 64));
-    input.byte();
-    input.take(32);
-    input.str();
-    input.str();
-    input.take(32);
-    input.str();
-    input.take(32);
-    input.count();
-    input.count();
-    const returned = Array.from({ length: input.count() }, () => {
-      const table = input.str();
-      const id = input.str();
-      const fields = Array.from({ length: input.count() }, () => input.str());
-      return `${table}/${id}:${fields.join(",")}`;
-    });
-    this.#expect(
-      "the lease names a room row's absent fields read, and the empty field for its listed keys",
-      returned.join(" "),
-      "notes/n3:archived,hidden,title notes/n4:,title",
     );
   }
 }

@@ -539,9 +539,8 @@ Released:
     moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
     deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
-    again, at or past the reconnect, each of the application's queries whose lease a shown foreign
-    cell crossed under (Projected), so the read discloses what those queries return and nothing
-    more: a row such a query returns lands and switches, and a row none of them returns any longer
+    again, at or past the reconnect, the application's queries it holds, so the read shows what
+    those queries return online, the deployment's answer ruling (Projected): a row such a query returns lands and switches, and a row none of them returns any longer
     is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving with that answer, so
     each row a shown foreign cell is on switches at the first answer after it
     (`lean/Embedded/RoomSwitch.lean`, `read_lands_all`). Reaching the deployment moves nothing, nor
@@ -1186,7 +1185,7 @@ Disclosed:
   rule: >-
     A member sees the rows and fields other members' runs wrote, never their arguments, identity
     claims or records but where Carried sends one; a member of another principal sees only the
-    room's projection of them (Projected); a receiver checks no authorization, which runs on the
+    room's projection of them, every row of the room whole (Projected); a receiver checks no authorization, which runs on the
     author and at the deployment, and a foreign write is advisory until the deployment's answer
     releases it, the switch drops it (Released), or its author's signed verdict takes it back
     (`lean/Embedded/Room.lean`,
@@ -1202,7 +1201,11 @@ Room:
     `Add` or an `Invited` less those it removed and those a membership delete this end holds removed
     (sync/keys.yaml, Added), read from the logs this end verified alone and never from a directory
     row, so a key only entries no member device signed vouch for is never a room's
-    (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`); a device
+    (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). The room
+    is the boundary of what crosses peer to peer: every current member's devices receive every row
+    of every table that names the audience, and the audience row, whole, whatever the application's
+    queries return to that member (Projected), so finer access is another room or a table naming no
+    audience; online the deployment's answers still rule what a query returns. A device
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
     offline view in the commit that takes it, its committed writes standing in the answer
@@ -1723,81 +1726,36 @@ Projected:
     frame, and an end places a record's parts together, by its id (Placed), so no record is torn
     between them. A relayer never cuts a frame, and a room stream's relayer holds only its room's
     frames (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`).
-    A frame's header reaches every member, with the keyed tags `HMAC(room key, table|id|field)` of
-    what it writes; its body crosses to an end only under that end's lease, for the deployment's
-    last answer is the disclosure. With each answer to a member's device that returns a room's row
-    or reads a range of a room table the replicated wrapper, its
-    proxies extended to plain fields and page arrays (fields/disclosure.yaml, Accessors), signs a
-    lease for each room the rows it read are in or its range reads of a room table name as their
-    audience in their equality prefix (Ed25519, under a key derived from Capability's secret by
-    `sync/room-lease`, its bytes `packages/embedded/src/server/lease.ts`'s `Lease`), naming its
-    room and its caller as the keyrings name the account, and holding only that room's rows and
-    the range reads of room tables that name that room or none, nothing of a table no room holds
-    and nothing of another room. A member presents each lease on its room's stream alone, so a
-    lease reaches only the members whose crossings it decides; a device verifies a member's lease
-    under the key it names, holds it only where that key is the one its own answers' leases name,
-    the deployment's, and files it only where it names the stream's room and, as its caller, the
-    user the keyrings give the account whose link presents it, so no member replays another's,
-    keeping of each member account the latest lease of each query and arguments, a later answer of
-    the same query and arguments superseding it, so what it holds grows with the member's queries,
-    never with its answers. A lease holds each of the room's rows its run read and its answer
-    withheld (sync/pages.yaml, Unreturned), whichever read met it and whatever fields it read, as
-    `(table, id)`, never among the rows it returned; each stream as `(table, index, range, filter)`, its range the whole keys
-    of its index (`packages/embedded/src/server/key.ts`'s `IndexKey`, the equality prefix and then
-    the bound), a search's naming no index, untouched where the handler made no `get` and no
-    `ownKeys` on the array a `paginate` or `collect` handed it, or on its rows, before returning,
-    and a read that hands no array (`take(n)`, `first()`, `unique()`, an iteration) touched as it
-    is made; the rows it returned whole with the fields it read, each field it
-    accessed, whether the row holds it or not (a `get`, an `in`, an `Object.hasOwn` or a
-    descriptor read, through a proxy on each room row as on page arrays, which a `structuredClone`
-    in the handler clones as the plain value Convex would, counted a read of all of it), the empty
-    field where it listed the row's keys, which names every field, and each index and filter field of the range
-    that met the row; and the digest of the
-    fold units the answer carries (Ranked), its room state, in place of a snapshot time, which
-    would make every room answer observe time and leave Convex's query cache as a timed one
-    does. A
-    body crosses only where each of its writes is an edit to an unread field of a row returned
-    whole, a collaborative field's unit named by its top field, or an insert, edit or delete inside an untouched stream that meets its range and filter,
-    a row leaving it crossing as a bare drop, or is a departure or a withdrawn arrival, the row's id
-    alone, of a row the answer returned or read (Departed), and touches no row it withheld
-    and no read field: so the end's answer with the body applied is its query over the new state
-    (`lean/Embedded/RoomSwitch.lean`, `lease_edit_exact`, `lease_insert_exact`), and a write whose
-    inclusion a value decides never crosses (`touched_splits`, `take_splits`). An insert crosses
-    where one lease places its image inside an untouched stream, every key the row can take among
-    the rows sharing its index values (their creation time and id are the deployment's) within the
-    range and the image passing each filter as the store evaluates it, and inside no stream the
-    handler read otherwise, a stream whose index or filter the device cannot evaluate (a nested
-    query's, a search's) among them; the inserted row's other writes cross with it, for its image
-    holds them. Each stream's index fields and filters are read once, as its lease is presented. A lease is void for a
-    body while the deciding end holds placed another undecided frame on one of the body's rows that
-    writes a field the lease read there, its row withheld or returned with that field read: a write
-    that may have revoked the member's access, a field its query read, keeps every later body on
-    the row from crossing, header alone, until a newer answer, a verdict, a `Remove` or a cut
-    decides it. A body crosses a link only to an end whose lease covers it: a body outside a
-    member's lease, whichever relayer holds it, reaches that member through the deployment alone,
-    in the next answer that discloses its rows, never boxed or forwarded around the lease, so one
-    path carries every body a lease withholds. A member presents each room's leases on that room's
-    stream at link open, where the room is seated after its answers came, and when a lane is lost.
-    A frame held as a header alone places nothing and waits for the next answer that lands for its
-    rows, or its author's removal or conviction, which drops it, and a record's parts whose bodies
-    this end holds place without it (Placed), so no covered part waits offline on one no event
-    brings; a void lease waits for a newer answer, a `Remove` or a contract's rotation. A take on
-    a room stream streams the frames the far end's vector lacks that this end holds undecided and
-    the signed headers of decided frames those name (Forked), the deployment's answer carrying the
-    rest to whoever its queries disclose them to, so a member that joins receives the room's
-    undecided frames and not their history. The audience decides a room's admission, its links, its
-    keyring and its rank domain, never what a member reads (fields/sealed.yaml, Audience). An end
-    that has heard of no removal of a member streams to it what it projects, until it holds the
-    removal: an ordered `Remove`, or the membership delete a frame carries, which withholds at once
-    (Room; `lean/Embedded/Room.lean`, `stale_crosses`, `heard_withholds`;
-    `lean/Embedded/RoomRemove.lean`, `removal_withheld`, `ordered_withheld`; sync/keys.yaml, Added).
-    Offline every end seals under the newest ordered generation until the deployment orders the
-    `Remove` and its `Key`: a sealed value written offline before that is under the generation the
-    removed account holds, which receives no frame of it from an end that held the delete as it
-    wrote or relayed it, and reads it only by the deployment's order, where the value commits before
-    the `Remove` does and the account is still a member, as online Convex would show it, or where
-    the deployment colludes and serves the envelope outside the application's queries
-    (sync/keys.yaml, Added).
+    The room is the boundary of what crosses peer to peer: a frame crosses whole, its signed header
+    and its body, to the devices of every current member, each account the room's logs seat that no
+    membership delete or `Remove` the sending end holds removed (Room), whatever the application's
+    queries return to that member, so every member's devices receive every field, plain,
+    collaborative and held, of every row of every table that names the audience, and of the audience
+    row itself, an insert whole with its image, a move as Departed frames it. An application models
+    finer access, a row or field one member must not read, with another room or a table that names
+    no audience (fields/sealed.yaml, Audience). Online the deployment's answers still rule what a
+    query returns (principles.Authorization; fields/disclosure.yaml, Capability): only what crosses
+    peer to peer between members is decided by membership. A frame crosses as its signed header
+    alone only where the sending end holds no body of it, a decided frame whose body it pruned,
+    which a take names (Forked); a frame held as a header alone places nothing and waits for its
+    body, the next answer that lands for its rows, or its author's removal or conviction, which
+    drops it, and a record's parts whose bodies this end holds place without it (Placed), so no
+    part waits offline on one no event brings. A take on a room stream streams the frames the far
+    end's vector lacks that this end holds undecided and the signed headers of decided frames those
+    name (Forked), the deployment's answer carrying the rest to whoever its queries disclose them
+    to, so a member that joins receives the room's undecided frames and not their history. The
+    audience decides a room's admission, its links, what crosses them, its keyring and its rank
+    domain (fields/sealed.yaml, Audience). An end that has heard of no removal of a member streams
+    to it what it projects, until it holds the removal: an ordered `Remove`, or the membership
+    delete a frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`,
+    `stale_crosses`, `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`,
+    `ordered_withheld`; sync/keys.yaml, Added). Offline every end seals under the newest ordered
+    generation until the deployment orders the `Remove` and its `Key`: a sealed value written
+    offline before that is under the generation the removed account holds, which receives no frame
+    of it from an end that held the delete as it wrote or relayed it, and reads it only by the
+    deployment's order, where the value commits before the `Remove` does and the account is still
+    a member, as online Convex would show it, or where the deployment colludes and serves the
+    envelope outside the application's queries (sync/keys.yaml, Added).
   from:
     [
       Room,
@@ -1806,7 +1764,6 @@ Projected:
       Sealed,
       Placed,
       fields/sealed.Audience,
-      fields/disclosure.Accessors,
       fields/disclosure.Capability,
       principles.Authorization,
       principles.OnePath,

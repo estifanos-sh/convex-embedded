@@ -227,11 +227,6 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "The principal a room row's held writes rank under: the room.",
   },
-  roomLease: {
-    path: "sync/room-lease",
-    hash: "hmac",
-    about: "The key a deployment signs its answers' leases under, from the capability key.",
-  },
 
   sealKey: {
     path: "seal/key",

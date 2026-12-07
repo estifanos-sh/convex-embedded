@@ -639,15 +639,9 @@ export class Page {
     );
   }
 
-  /** An answer's room part, its leases and units, as the wire carries it (`answer.ts`, `leases`). */
-  static roomed(
-    this: void,
-    { leases, rooms }: Answered,
-  ): { leases?: ArrayBuffer; rooms?: ArrayBuffer } {
-    return {
-      ...(leases === undefined ? {} : { leases }),
-      ...(rooms === undefined ? {} : { rooms }),
-    };
+  /** An answer's room part, its units, as the wire carries it (`answer.ts`, `rooms`). */
+  static roomed(this: void, { rooms }: Answered): { rooms?: ArrayBuffer } {
+    return rooms === undefined ? {} : { rooms };
   }
 
   /** {@link Withholds}: how many withheld rows the answer leaves out of its fingerprints. */

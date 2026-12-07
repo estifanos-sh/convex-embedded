@@ -241,11 +241,6 @@ impl Client {
         self.driver.carried()
     }
 
-    /// docs/spec/sync/peers.yaml, Projected
-    pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
-        self.driver.leases()
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
         self.driver.rooms()

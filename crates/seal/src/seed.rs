@@ -113,16 +113,6 @@ pub fn roomed_by(key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> boo
     verified(key, digest, signature)
 }
 
-/// docs/spec/sync/peers.yaml, Projected: whether `signature` is the lease key `key`'s of a lease's
-/// `body`, which the deployment signs whole, verified strictly (docs/spec/sync/keys.yaml, Strict).
-#[must_use]
-pub fn leased_by(key: &[u8; 32], body: &[u8], signature: &[u8; 64]) -> bool {
-    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| {
-        key.verify_strict(body, &ed25519_dalek::Signature::from_bytes(signature))
-            .is_ok()
-    })
-}
-
 fn verified(key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
     ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| {
         key.verify_strict(digest, &ed25519_dalek::Signature::from_bytes(signature))

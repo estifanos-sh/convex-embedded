@@ -13,18 +13,13 @@ import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { Writer } from "../lib/writer";
 import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
 import { boundaryValidator } from "../component/pages";
 import { Crossed } from "./crossed";
 import { componentIdentity, QueryRun, type QueryRow, transportResultValidator } from "./query";
-import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import { Lease } from "./lease";
-import { Principal } from "./principal";
-import { Stream } from "./stream";
-import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import { Transport } from "./transport";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
@@ -104,12 +99,7 @@ export class Queried {
           ran.capture.minted,
           transport.ask,
         );
-        if (transport.keys !== undefined)
-          answered = await Queried.#leased(ctx, installation, name, authored, ran.capture, rows, {
-            answered,
-            returned,
-            caps: new Uint8Array(transport.keys.caps),
-          });
+        answered = await Queried.#roomed(ctx, installation, rows, answered);
       } catch (thrown) {
         ran = {
           kind: "thrown",
@@ -158,70 +148,25 @@ export class Queried {
   }
 
   /**
-   * {@link Projected}, {@link Ranked}: every answer returning a room's rows, a row of a table with
-   * an audience, sealed or keyless, carries each such row's fold units, whether or not its part
-   * moved, so a moved mark always reaches the device, one component read for them all; and one
-   * signed lease of what its run read for each room its rows are in or its streams' equality
-   * prefixes name, bound to its caller. The leases name the units the answer carries in place of a
-   * snapshot time, so the answer observes no time. An answer of no room row carries neither and
-   * costs nothing more.
+   * {@link Ranked}: every answer returning a room's rows, a row of a table with an audience,
+   * sealed or keyless, carries each such row's fold units, whether or not its part moved, so a
+   * moved mark always reaches the device, one component read for them all. An answer of no room
+   * row carries none and costs nothing more.
    */
-  static async #leased(
+  static async #roomed(
     this: void,
     ctx: GenericQueryCtx<GenericDataModel>,
     installation: Installation,
-    query: string,
-    args: Record<string, unknown>,
-    capture: Capture,
     rows: readonly QueryRow[],
-    {
-      answered,
-      returned,
-      caps,
-    }: { answered: Answered; returned: ReadonlySet<QueryRow>; caps: Uint8Array },
+    answered: Answered,
   ): Promise<Answered> {
     const roomed = rows.filter(({ table }) => installation.roomed(table));
-    const streams = capture.reads?.streams() ?? [];
-    const streamed = streams.some((each) =>
-      installation.roomed(each instanceof Stream ? each.read.table : each.table),
-    );
-    if (roomed.length === 0 && !streamed) return answered;
-    const units =
-      roomed.length === 0
-        ? []
-        : await ctx.runQuery(installation.component.rooms.units, {
-            rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
-          });
-    const rooms = Answer.rooms(units);
-    const parts = Lease.split(installation, streams, roomed);
-    const caller = parts.size === 0 ? undefined : await Principal.open(ctx);
-    // The encoding's own bytes: `Writer.encode` answers a view of a buffer with room to spare.
-    const room = { ...answered, rooms: rooms.slice().buffer };
-    if (caller === undefined) return room;
-    const principal = caller.user ?? caller.identity.tokenIdentifier;
-    const digest = Lease.units(rooms);
-    const leases: Uint8Array[] = [];
-    for (const [audience, part] of parts)
-      leases.push(
-        new Uint8Array(
-          await new Lease(
-            audience,
-            principal,
-            query,
-            args,
-            digest,
-            part.streams,
-            part.rows,
-            returned,
-            capture.fields,
-          ).sign(caps),
-        ),
-      );
-    const carried = Writer.encode((out) => {
-      out.count(leases.length);
-      for (const lease of leases) out.bytes(lease);
+    if (roomed.length === 0) return answered;
+    const units = await ctx.runQuery(installation.component.rooms.units, {
+      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
     });
-    return { ...room, leases: carried.slice().buffer };
+    // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
+    return { ...answered, rooms: Answer.rooms(units).slice().buffer };
   }
 }
 

@@ -338,7 +338,6 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "binding",
- "ed25519-dalek",
  "endpoint",
  "host",
  "iroh",

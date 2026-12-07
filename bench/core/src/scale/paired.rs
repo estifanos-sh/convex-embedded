@@ -21,9 +21,9 @@
 //! - `planted`: Alice plants two nodes in the vault row's own tree (`vaults:plant`), online, which
 //!   both devices show.
 //! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
-//!   on its own device, and its frame crosses the link with its body: the insert lands inside the
-//!   untouched stream the co-member's `vaults:list` answer read (its lease), so each device shows
-//!   both rows (docs/spec/sync/peers.yaml, Projected).
+//!   on its own device, and its frame crosses the link with its body, the insert whole to the
+//!   co-member as to every member of the room, so each device shows both rows
+//!   (docs/spec/sync/peers.yaml, Projected).
 //! - `peers`: each device's `peers` report names its room by the vault's id and its co-member by
 //!   the user id the verified log roots, taken directly from that co-member's own device, the
 //!   co-member's offline write held (docs/spec/sync/peers.yaml, Observed).

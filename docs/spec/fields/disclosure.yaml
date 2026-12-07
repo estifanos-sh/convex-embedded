@@ -42,10 +42,9 @@ Returned:
   rule: >-
     A page's run on the deployment whose result holds a row it was handed with a top-level field
     the handler never read (no property read, spread or copy; a value the handler assigned is its
-    own) discloses that field as a read one, a room row's too, whose `_id` and every field its run
-    holds as accessors (sync/peers.yaml, Projected): an audience row returned whole is disclosed
-    whole, and its device reads it offline. A nested query's result is its
-    caller's data, so its run reads what it returns.
+    own) discloses that field as a read one. A nested query's result is its caller's data, so its
+    run reads what it returns. What crosses peer to peer between a room's members is not a page's
+    disclosure: every member's devices receive the room's rows whole (sync/peers.yaml, Projected).
   from: [Accessors, Capability, sync/peers.Projected, principles.Cost, principles.Convex]
   checked: [unread]
 

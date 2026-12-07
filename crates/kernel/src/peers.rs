@@ -320,9 +320,6 @@ impl Peers {
         outbox: &mut Outbox,
         watches: &mut Watches,
     ) -> Result<(), StorageError> {
-        if let Some(leases) = client.leases() {
-            self.rooms.present(&leases);
-        }
         for units in client.rooms() {
             let sealer = &outbox.sealer;
             self.rooms.land(

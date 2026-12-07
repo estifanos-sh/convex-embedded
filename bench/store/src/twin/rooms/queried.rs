@@ -63,9 +63,8 @@
 //! decided frames (`retained`, `hello`, `reopened`, at 100 and 1,000), each across a reopen from
 //! the store (docs/spec/sync/peers.yaml, Forked, Room); and the growth of a keystroke's
 //! stream-side work at 1x and 10x (`costed`, `twin rooms costs` alone): the placed writes a
-//! collaborative cell's renders walk, the claims an own keystroke builds at a collaborative cell
-//! and over one plain cell, and the placed writes the void rule visits (Released, Superseded,
-//! Projected).
+//! collaborative cell's renders walk, and the claims an own keystroke builds at a collaborative
+//! cell and over one plain cell (Released, Superseded).
 //!
 //! `main` reads the row with the render step skipped, as main's core did: the co-member's edit
 //! never reaches the read.
@@ -74,12 +73,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use remote::link::room::{
-    Author, Claim, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream, frames,
-};
+use remote::link::room::{Author, Claim, Device, Member, Message, Out, Principal, Stream, frames};
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
-use storage::room::Effect;
 use storage::{
     AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, Rejection, RemoteMember,
     RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, SettledRows,
@@ -98,17 +94,6 @@ const NOTES: &str = "notes";
 const SPACES: &str = "spaces";
 const TITLE: &str = "title";
 const REVISIONS: &str = "__e_revisions";
-
-struct All;
-
-impl Lease for All {
-    fn covers(&self, _: u32, _: &[Named]) -> bool {
-        true
-    }
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
 
 /// The seed of `author`'s device key: an account's first device's is the account's byte, a later
 /// device's that byte past 100.
@@ -444,7 +429,7 @@ impl Room {
                 &mut |_, stream, named| {
                     framed += named.len();
                     stream
-                        .frame(named, principal, &mut |digest| signer.roomed(digest), &All)
+                        .frame(named, principal, &mut |digest| signer.roomed(digest))
                         .map(|frame| frame.header.digest)
                 },
             );
@@ -471,7 +456,7 @@ impl Room {
                 let to = usize::try_from(link).unwrap_or(usize::MAX).wrapping_sub(1);
                 let at = u32::try_from(from + 1).unwrap_or(0);
                 if let Some(end) = self.ends.get_mut(to) {
-                    end.bytes(at, &bytes, &All);
+                    end.bytes(at, &bytes);
                 }
             }
         }
@@ -1908,7 +1893,6 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
             vector: Vec::new(),
             log: (end.room().successions(), end.room().length()),
         },
-        &All,
     );
     let (mut bodies, mut hello) = (0, 0);
     let effects: Vec<Out> = end.effects().collect();
@@ -2380,7 +2364,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
                 let claims = stream.claims(named, &record.mutation_id);
                 queued.push((record.mutation_id.clone(), claims));
                 stream
-                    .frame(named, Principal::default(), &mut |d| signer.roomed(d), &All)
+                    .frame(named, Principal::default(), &mut |d| signer.roomed(d))
                     .map(|frame| frame.header.digest)
             },
         );
@@ -2458,12 +2442,9 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
                     made += claims.len();
                     cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
                     stream
-                        .frame(
-                            named,
-                            Principal::default(),
-                            &mut |digest| signer.roomed(digest),
-                            &All,
-                        )
+                        .frame(named, Principal::default(), &mut |digest| {
+                            signer.roomed(digest)
+                        })
                         .map(|frame| frame.header.digest)
                 },
             );
@@ -2521,12 +2502,9 @@ fn claimed_commits() -> Vec<String> {
                         made += claims.len();
                         cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
                         stream
-                            .frame(
-                                named,
-                                Principal::default(),
-                                &mut |digest| signer.roomed(digest),
-                                &All,
-                            )
+                            .frame(named, Principal::default(), &mut |digest| {
+                                signer.roomed(digest)
+                            })
                             .map(|frame| frame.header.digest)
                     },
                 );
@@ -2552,84 +2530,12 @@ fn claimed_commits() -> Vec<String> {
     }
 }
 
-/// A lease reading every field of every row, covering every write.
-struct Whole;
-
-impl Lease for Whole {
-    fn covers(&self, _: u32, _: &[Named]) -> bool {
-        true
-    }
-
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        true
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Projected: this end's `k` undecided writes of one row's title,
-/// offline from the deployment, each crossing to two co-members whose leases read the title: the
-/// placed writes the void rule visits to cross each, at most twice as many a write at 10x.
-fn void_cost() -> Vec<String> {
-    let mut counted = Vec::new();
-    for k in [20_usize, 200] {
-        let mut room = Room::new(3);
-        room.pump();
-        let id = row(0);
-        let signer = seal::Seed::take(seed(author(1)));
-        let before = visited();
-        for at in 0..k {
-            let named = [Named {
-                table: NOTES.to_owned(),
-                row: id.clone(),
-                field: TITLE.to_owned(),
-                own: false,
-                effect: Effect::Reset,
-                epoch: None,
-                motion: Motion::Stay,
-                value: Some(Value::String(format!("a{at}"))),
-            }];
-            if let (Some(stream), Some(signer)) = (room.ends.get_mut(0), signer.as_ref()) {
-                stream.frame(
-                    &named,
-                    Principal::default(),
-                    &mut |digest| signer.roomed(digest),
-                    &Whole,
-                );
-                stream.effects().for_each(drop);
-            }
-        }
-        counted.push((k, visited() - before));
-    }
-    let [(k, walked), (k_m, walked_m)] = counted.as_slice() else {
-        return vec!["void cost: unmeasured".to_owned()];
-    };
-    let wide = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
-    let (green, ratio) = within((wide(*walked), *k), (wide(*walked_m), *k_m));
-    println!(
-        "queried void cost: {}, {k} writes crossing visit {walked} placed writes; {k_m} visit \
-         {walked_m}; a write {ratio:.2}x",
-        if green { "green" } else { "red" }
-    );
-    if green {
-        Vec::new()
-    } else {
-        vec![format!("void cost {ratio:.2}x")]
-    }
-}
-
-/// The placed writes every room's void checks, claims and renders visited (`storage::room::WORK`).
-fn visited() -> u64 {
-    storage::room::WORK.get(9).map_or(0, |counter| {
-        counter.load(std::sync::atomic::Ordering::Relaxed)
-    })
-}
-
-/// The growth rows of a keystroke's stream-side work: [`typed`], [`claimed_collaborative`],
-/// [`claimed_commits`] and [`void_cost`].
+/// The growth rows of a keystroke's stream-side work: [`typed`], [`claimed_collaborative`] and
+/// [`claimed_commits`].
 fn costed(dir: &Path) -> Ran<Vec<String>> {
     let mut failed = typed(dir)?;
     failed.extend(claimed_collaborative(dir)?);
     failed.extend(claimed_commits());
-    failed.extend(void_cost());
     Ok(failed)
 }
 
@@ -2696,7 +2602,6 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
             vector: Vec::new(),
             log,
         },
-        &All,
     );
     let (mut bodies, mut hello) = (0, 0);
     let effects: Vec<Out> = end.effects().collect();

@@ -54,11 +54,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type {
-  Projected,
-  Ranked,
-  Superseded as SupersededLaw,
-} from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -137,9 +133,9 @@ export class Capture implements HostedWriter {
   readonly #replaced = new Set<string>();
   /** The top plain fields each row's writes named, by row ({@link Ranked}). */
   readonly #cells = new Map<string, Set<string>>();
-  /** {@link SupersededLaw}, {@link Projected}: what the run read of its room rows: each field
-   * accessed, present or not, an index or filter field of a range that met the row, every field of a
-   * row whose keys it listed, every access counted until the run's answer is sealed. */
+  /** {@link SupersededLaw}: what a mutation's run read of its room rows: each field accessed,
+   * present or not, an index or filter field of a range that met the row, every field of a row
+   * whose keys it listed, every access counted until the run is sealed. */
   readonly #watched = new Watched();
   /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
   readonly #restoring = new Set<string>();
@@ -1105,8 +1101,7 @@ export class Capture implements HostedWriter {
       if (versions !== undefined) captured.embedded = versions;
       this.#members.set(rowId, captured);
       // A handler may change what it reads in place: what it was handed is its own.
-      const tracked = this.#tracked(rowId, declared, Value.clone(row));
-      out.push(roomed ? this.#watch(table, rowId, tracked, met) : tracked);
+      out.push(this.#tracked(rowId, declared, Value.clone(row)));
     }
     return out;
   }
@@ -1146,19 +1141,13 @@ export class Capture implements HostedWriter {
     return this.#read;
   }
 
-  /** {@link SupersededLaw}, {@link Projected}: each top field of a room row the run read,
-   * `table\0rowId\0field`. */
+  /** {@link SupersededLaw}: each top field of a room row the run read, `table\0rowId\0field`. */
   get fields(): ReadonlySet<string> {
     return this.#watched.fields;
   }
 
-  /** {@link Projected}: whether the run accessed room row `id` before its answer was sealed. */
-  accessed(table: string, id: string): boolean {
-    return this.#watched.accessed(table, id);
-  }
-
-  /** {@link SupersededLaw}, {@link Projected}: a room row as its handler reads it, `met`, the
-   * index and filter fields of the range that met it, counted read at once. */
+  /** {@link SupersededLaw}: a room row as a mutation's handler reads it, `met`, the index and
+   * filter fields of the range that met it, counted read at once. */
   #watch(
     table: string,
     rowId: string,
@@ -1212,7 +1201,6 @@ export class Capture implements HostedWriter {
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
     this.#watched.seal();
-    this.reads?.seal();
     if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];
     for (const [key, row] of this.#members) {
@@ -1251,8 +1239,7 @@ export class Capture implements HostedWriter {
       }
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
       const descriptors = Object.getOwnPropertyDescriptors(next);
-      // A room row's `_id` is an accessor too ({@link Projected}); the capture is sealed, so its
-      // read counts nothing.
+      // The capture is sealed, so reading an accessor `_id` counts nothing.
       const id: unknown = descriptors._id?.get?.call(next) ?? descriptors._id?.value;
       const key = typeof id === "string" && this.#members.has(id) ? id : undefined;
       for (const [name, descriptor] of Object.entries(descriptors))

@@ -498,7 +498,7 @@ impl HeldPage {
         if answer.stands()
             && page.changes.is_empty()
             && page.tails.is_empty()
-            && page.roomed.as_ref().is_none_or(|roomed| roomed.units.is_none())
+            && page.roomed.is_none()
             && page.prints.as_deref().is_some_and(|prints| {
                 prints.len() == self.prints.len() * 8
                     && prints.as_chunks::<8>().0.iter().all(|print| {
@@ -705,10 +705,6 @@ pub(crate) struct RowsLane {
     /// Boxed: a page is several times the size of its key, and a map node holds eleven slots
     /// whether or not they are filled.
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
-    /// docs/spec/sync/peers.yaml, Projected: the leases the last answer of each page carried, one
-    /// a room, and whether one moved since the core last took them.
-    leases: BTreeMap<String, Vec<Vec<u8>>>,
-    leased: bool,
     /// docs/spec/sync/peers.yaml, Ranked: the room units each answer carried since they were last
     /// taken, in the order the answers landed.
     roomed: Vec<Vec<u8>>,
@@ -1094,12 +1090,6 @@ impl RowsLane {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: every lease the held pages' last answers carried,
-    /// where one moved since this was last asked.
-    pub(crate) fn leases(&mut self) -> Option<Vec<Vec<u8>>> {
-        std::mem::take(&mut self.leased).then(|| self.leases.values().flatten().cloned().collect())
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked: the room units the answers landed since this was last
     /// asked carried, in order.
     pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
@@ -1117,9 +1107,6 @@ impl RowsLane {
         self.resetting.remove(page_id);
         self.lapse(page_id);
         self.printed.remove(page_id);
-        if self.leases.remove(page_id).is_some() {
-            self.leased = true;
-        }
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
         self.landed -= usize::from(std::mem::take(&mut held.landed));
@@ -3132,17 +3119,8 @@ impl RowsLane {
     }
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
-        if let Some(roomed) = page.roomed.take() {
-            let pull::Roomed { leases, units } = *roomed;
-            if let Some(leases) = leases
-                && self.leases.get(page_id) != Some(&leases)
-            {
-                self.leases.insert(page_id.to_owned(), leases);
-                self.leased = true;
-            }
-            if let Some(units) = units {
-                self.roomed.push(units);
-            }
+        if let Some(units) = page.roomed.take() {
+            self.roomed.push(units);
         }
         let (tails, again) = self.tails.taken(std::mem::take(&mut page.tails));
         self.tailing.insert(page_id.to_owned(), tails);

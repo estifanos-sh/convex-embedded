@@ -248,6 +248,10 @@ joiner's membership row, the joiner's device completes the join itself.
 
 An `e.audience(v.id(table))` field names a table's audience without sealing anything.
 
+Everyone in a room sees every row of it on their devices: a table that names an audience shares
+every row and field with every member's devices directly ([Rooms](/features/peers#rooms)), so put
+private data in a different room or table.
+
 ## What the deployment still learns
 
 The deployment learns metadata: who wrote, to which audience, and when. It learns each value's

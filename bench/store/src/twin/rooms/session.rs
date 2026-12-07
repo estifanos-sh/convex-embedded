@@ -8,7 +8,7 @@
 //!   taker dialing the author's account within as many session events as the room has accounts;
 //! - **refused**: a frame its author's `rejected` decided never renders again where an end that
 //!   had not heard of the verdict streams it back, and is relayed to no one;
-//! - **leased**: a body crosses only within the far member's lease, its header alone outside it;
+//! - **bounded**: a body crosses whole to every member of the room, whatever its queries returned;
 //! - **projected**: a record's frame holds its writes to the room's rows alone, nothing of another
 //!   table or room;
 //! - **silenced**: heads queued for a member behind an unacknowledged message are dropped when a
@@ -20,8 +20,8 @@
 //!   frame naming its last as `prev`;
 //! - **logged**: a verified audience log holds the digest of every entry, which its members'
 //!   room frames anchor at;
-//! - **headed**: a frame whose body crossed outside the far end's lease is held there as its
-//!   signed header alone, placing nothing, and places once its body arrives;
+//! - **headed**: a frame whose body its sender no longer held crosses as its signed header and is
+//!   held so, placing nothing, and places once its body arrives;
 //! - **summed**: a count's write frames as the sum of its differences, not as a reset;
 //! - **claimed**: a write over a cell another account's frame holds placed and undecided claims
 //!   that record, by its principal, signed header and the cell in plain, and no other cell.
@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use remote::link::room::{
-    Author, Cells, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream, statement,
+    Author, Cells, Device, Member, Message, Motion, Named, Out, Principal, Stream, statement,
 };
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
@@ -40,29 +40,6 @@ use value::{Digest, Object, Value};
 
 const ROOM: [u8; 32] = [7; 32];
 const NAME: &str = "s1";
-
-struct All;
-
-impl Lease for All {
-    fn covers(&self, _: u32, _: &[Named]) -> bool {
-        true
-    }
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
-
-/// A lease naming one account alone.
-struct Only(u32);
-
-impl Lease for Only {
-    fn covers(&self, account: u32, _: &[Named]) -> bool {
-        account == self.0
-    }
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
 
 /// The device key of `account`'s one device, whose seed signs its deletes.
 fn key(account: u8) -> [u8; 32] {
@@ -168,16 +145,16 @@ impl World {
                         dials.push(key);
                     }
                 }
-                Out::Fence | Out::Refuse { .. } | Out::Fault { .. } | Out::Leased { .. } => {}
+                Out::Fence | Out::Refuse { .. } | Out::Fault { .. } => {}
             }
         }
     }
 
-    fn pump(&mut self, lease: &dyn Lease) {
+    fn pump(&mut self) {
         for end in 0..self.ends.len() {
             self.collect(end);
         }
-        while self.step(lease) {}
+        while self.step() {}
     }
 
     /// `end`'s `rejected` of its frame at `turn`, signed by its device key and taken off the link
@@ -212,7 +189,6 @@ impl World {
                 turn,
                 signature: signer.said(&statement(&digest)),
             },
-            &All,
         );
         let taken = stream.counts.verdicts > before;
         self.collect(to);
@@ -220,7 +196,7 @@ impl World {
     }
 
     /// The oldest message in flight delivered; whether there was one.
-    fn step(&mut self, lease: &dyn Lease) -> bool {
+    fn step(&mut self) -> bool {
         let Some((from, link, message)) = self.flight.pop_front() else {
             return false;
         };
@@ -238,19 +214,19 @@ impl World {
             *heard += 1;
         }
         if let Some(end) = self.ends.get_mut(to) {
-            end.received(at, message, lease);
+            end.received(at, message);
         }
         self.collect(to);
         true
     }
 
-    fn write(&mut self, end: usize, cell: u32, lease: &dyn Lease) {
-        self.compose(end, cell, lease);
-        self.pump(lease);
+    fn write(&mut self, end: usize, cell: u32) {
+        self.compose(end, cell);
+        self.pump();
     }
 
     /// `end`'s own write, its messages collected and none delivered.
-    fn compose(&mut self, end: usize, cell: u32, lease: &dyn Lease) {
+    fn compose(&mut self, end: usize, cell: u32) {
         if let Some(stream) = self.ends.get_mut(end) {
             let turn = u8::try_from(stream.room().vector().len()).unwrap_or(0);
             stream.write(
@@ -269,7 +245,6 @@ impl World {
                     digest[3] = 0xaa;
                     (digest, [0; 64])
                 },
-                lease,
             );
         }
         self.collect(end);
@@ -287,7 +262,7 @@ fn withheld() -> Result<String, String> {
     world.link(0, 1);
     world.link(1, 2);
     world.link(0, 2);
-    world.pump(&All);
+    world.pump();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
         end.deleted(&[103; 32], 0, &mut |digest| {
@@ -296,9 +271,9 @@ fn withheld() -> Result<String, String> {
                 .map_or([0; 64], |signer| signer.roomed(digest))
         });
     }
-    world.pump(&All);
-    world.write(0, 1, &All);
-    world.write(0, 2, &All);
+    world.pump();
+    world.write(0, 1);
+    world.write(0, 2);
     let (to_b, to_c) = (world.got(1, author(1)), world.got(2, author(1)));
     if to_b == 0 {
         return Err("the writer's co-member received none of its frames".to_owned());
@@ -319,8 +294,8 @@ fn around() -> Result<String, String> {
     world.link(0, 1);
     world.link(1, 2);
     world.link(1, 3);
-    world.pump(&All);
-    world.write(0, 1, &All);
+    world.pump();
+    world.write(0, 1);
     if world.got(2, author(1)) > 0 {
         return Err("the withholding relayer forwarded a frame".to_owned());
     }
@@ -346,7 +321,7 @@ fn around() -> Result<String, String> {
                 world.link(2, far);
             }
         }
-        world.pump(&All);
+        world.pump();
     }
     Ok(format!(
         "the author's frame reached the taker past the withholder in {events} session event(s)"
@@ -357,13 +332,13 @@ fn refused() -> Result<String, String> {
     let mut world = World::new(4);
     world.link(0, 1);
     world.link(0, 2);
-    world.pump(&All);
-    world.write(0, 5, &All);
+    world.pump();
+    world.write(0, 5);
     if !world.reject(0, 1, 0) {
         return Err("the member did not take the author's signed verdict".to_owned());
     }
     world.link(2, 1);
-    world.pump(&All);
+    world.pump();
     let shown = world.ends.get(1).map(|end| end.room().render(5).standing);
     if let Some(Some(standing)) = shown {
         return Err(format!(
@@ -371,7 +346,7 @@ fn refused() -> Result<String, String> {
         ));
     }
     world.link(1, 3);
-    world.pump(&All);
+    world.pump();
     let relayed = world.got(3, author(1));
     if relayed > 0 {
         return Err(format!(
@@ -381,12 +356,12 @@ fn refused() -> Result<String, String> {
     Ok("the refused write stays out at its holder and is relayed to no one".to_owned())
 }
 
-fn leased() -> Result<String, String> {
+fn bounded() -> Result<String, String> {
     let mut world = World::new(3);
     world.link(0, 1);
     world.link(0, 2);
-    world.pump(&Only(2));
-    world.write(0, 1, &Only(2));
+    world.pump();
+    world.write(0, 1);
     let bodies = |end: usize| {
         world.got.get(end).map_or((0, 0), |got| {
             let bodies = got.iter().filter(|(_, body)| *body).count();
@@ -394,30 +369,31 @@ fn leased() -> Result<String, String> {
         })
     };
     let ((b_bodies, b_headers), (c_bodies, c_headers)) = (bodies(1), bodies(2));
-    if b_bodies != 1 || c_bodies != 0 || c_headers != 1 {
+    let placed = (1..3)
+        .filter(|end| {
+            world
+                .ends
+                .get(*end)
+                .is_some_and(|end| end.room().render(1).standing.is_some())
+        })
+        .count();
+    if (b_bodies, b_headers, c_bodies, c_headers, placed) != (1, 0, 1, 0, 2) {
         return Err(format!(
-            "leased member got {b_bodies} bodies and {b_headers} headers, unleased {c_bodies} bodies and {c_headers} headers"
+            "members got {b_bodies} and {c_bodies} bodies, {b_headers} and {c_headers} headers alone; {placed} placed the write (1, 1, 0, 0, 2 expected)"
         ));
     }
-    let placed = world
-        .ends
-        .get(2)
-        .is_some_and(|end| end.room().render(1).standing.is_some());
-    if placed {
-        return Err("a header alone placed a write".to_owned());
-    }
-    Ok("the body crossed within the lease, the header alone outside it".to_owned())
+    Ok("the body crossed whole to every member and placed at each".to_owned())
 }
 
 fn silenced() -> Result<String, String> {
     let mut world = World::new(3);
     world.link(0, 1);
     world.link(0, 2);
-    world.pump(&All);
-    world.compose(1, 1, &All);
-    world.compose(1, 2, &All);
-    world.step(&All);
-    world.step(&All);
+    world.pump();
+    world.compose(1, 1);
+    world.compose(1, 2);
+    world.step();
+    world.step();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
         end.deleted(&[103; 32], 0, &mut |digest| {
@@ -427,7 +403,7 @@ fn silenced() -> Result<String, String> {
         });
     }
     world.collect(0);
-    world.pump(&All);
+    world.pump();
     let heard = world.heard.get(2).copied().unwrap_or(0);
     if heard > 1 {
         return Err(format!(
@@ -445,7 +421,7 @@ fn relayed() -> Result<String, String> {
     let mut world = World::new(3);
     world.link(0, 1);
     world.link(1, 2);
-    world.pump(&All);
+    world.pump();
     let Some(link) = world
         .links
         .iter()
@@ -461,11 +437,11 @@ fn relayed() -> Result<String, String> {
             from: 0,
         },
     ));
-    world.pump(&All);
+    world.pump();
     if let Some(end) = world.ends.get_mut(0) {
         end.order().extend(Era::default(), [1; 32]);
     }
-    world.write(0, 1, &All);
+    world.write(0, 1);
     let held_back = world.got(1, author(1));
     if held_back > 0 {
         return Err(format!(
@@ -493,7 +469,7 @@ fn relayed() -> Result<String, String> {
             writes: Some(frame.writes),
         },
     ));
-    world.pump(&All);
+    world.pump();
     let waits = world.ends.get(1).map_or(0, |end| end.room().waits());
     if waits != 1 {
         return Err(format!("the relayer holds {waits} waiting frame(s), not 1"));
@@ -511,13 +487,9 @@ fn reseated() -> Result<String, String> {
     let members = members(2);
     let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members);
     let write = |stream: &mut Stream, digest: u8| {
-        stream.write(
-            Vec::new(),
-            [0; 32],
-            Principal::default(),
-            &mut |_| ([digest; 32], [0; 64]),
-            &All,
-        )
+        stream.write(Vec::new(), [0; 32], Principal::default(), &mut |_| {
+            ([digest; 32], [0; 64])
+        })
     };
     let Some(first) = write(&mut stream, 1) else {
         return Err("the device wrote no frame".to_owned());
@@ -705,8 +677,31 @@ fn projected() -> Result<String, String> {
 fn headed() -> Result<String, String> {
     let mut world = World::new(2);
     world.link(0, 1);
-    world.pump(&All);
-    world.write(0, 0, &Only(99));
+    world.pump();
+    world.compose(0, 0);
+    world.flight.clear();
+    let (header, signature) = world
+        .ends
+        .first()
+        .and_then(|end| end.room().header(author(1), 0))
+        .map(|(header, signature)| (header.clone(), *signature))
+        .ok_or("the writer holds no header")?;
+    let at = world
+        .links
+        .iter()
+        .find(|((near, _), (far, _))| (*near, *far) == (1, 0))
+        .map(|((_, at), _)| *at)
+        .ok_or("no link")?;
+    if let Some(end) = world.ends.get_mut(1) {
+        end.received(
+            at,
+            Message::Frame {
+                header,
+                signature,
+                writes: None,
+            },
+        );
+    }
     let writer = author(1);
     let reader = world.ends.get(1).ok_or("no reader")?;
     let held = reader.room().header(writer, 0).is_some();
@@ -724,7 +719,7 @@ fn headed() -> Result<String, String> {
         .chain(writer, 0);
     let frame = frames.first().ok_or("the writer holds no frame")?;
     let reader = world.ends.get_mut(1).ok_or("no reader")?;
-    let taken = reader.take(None, frame, &All);
+    let taken = reader.take(None, frame);
     let standing = reader.room().render(0).standing;
     if taken != storage::room::Taken::Placed || standing != Some((writer, 0, 0)) {
         return Err(format!(
@@ -809,7 +804,7 @@ fn claimed() -> Result<String, String> {
     for out in hello {
         if let Out::Send { message, .. } = out {
             let bytes = ours.encode(&message);
-            theirs.bytes(2, &bytes, &All);
+            theirs.bytes(2, &bytes);
         }
     }
     let title = |row: &str| Named {
@@ -827,19 +822,16 @@ fn claimed() -> Result<String, String> {
         writer: [2; 17],
         counter: 7,
     };
-    theirs.frame(
-        &[title("n1")],
-        principal,
-        &mut |digest| signer.roomed(digest),
-        &All,
-    );
+    theirs.frame(&[title("n1")], principal, &mut |digest| {
+        signer.roomed(digest)
+    });
     let sent: Vec<Out> = theirs.effects().collect();
     for out in sent {
         if let Out::Send { message, .. } = out
             && matches!(*message, Message::Frame { .. })
         {
             let bytes = theirs.encode(&message);
-            ours.bytes(1, &bytes, &All);
+            ours.bytes(1, &bytes);
         }
     }
     let claims = ours.claims(&[title("n1"), title("n2")], "m1");
@@ -866,7 +858,7 @@ pub(super) fn run() -> bool {
         ("withheld", withheld()),
         ("around", around()),
         ("refused", refused()),
-        ("leased", leased()),
+        ("bounded", bounded()),
         ("projected", projected()),
         ("silenced", silenced()),
         ("relayed", relayed()),

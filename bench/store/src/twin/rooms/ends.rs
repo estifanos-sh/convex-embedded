@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use remote::link::room::{Device, Lease, Member, Message, Motion, Named, Principal, Stream};
+use remote::link::room::{Device, Member, Message, Motion, Named, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
 use storage::room::{self as rooms, Effect, Write};
 use storage::{EmbeddedStore, StoreSchema};
@@ -621,18 +621,6 @@ impl End for Rev6 {
     }
 }
 
-/// The world delivers every body: each end takes what it was handed.
-struct Delivered;
-
-impl Lease for Delivered {
-    fn covers(&self, _: u32, _: &[remote::link::room::Named]) -> bool {
-        true
-    }
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
-
 /// A link id no world link takes: the one a verdict arrives on, opened to the device that relays
 /// it and closed once it is heard.
 const RELAYED: u32 = u32::MAX;
@@ -1003,7 +991,6 @@ impl End for Product {
                 let digest = remote::link::room::digest(NAME, &bytes.finish());
                 (digest, seed.map_or([0; 64], |seed| seed.roomed(&digest)))
             },
-            &Delivered,
         )?;
         let header = &written.header;
         self.records
@@ -1052,7 +1039,6 @@ impl End for Product {
                 signature,
                 writes: Self::writes(&frame.record),
             },
-            &Delivered,
         );
         self.kept();
     }
@@ -1146,7 +1132,6 @@ impl End for Product {
                 turn,
                 signature,
             },
-            &Delivered,
         );
         self.room.unlinked(RELAYED);
         self.room.effects().for_each(drop);

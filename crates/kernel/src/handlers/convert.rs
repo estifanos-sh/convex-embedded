@@ -17,7 +17,7 @@ fn invalid(message: impl Into<String>) -> StorageError {
 }
 
 /// A filter expression as the shim serializes it (`runtime/context/expression.ts`), or as
-/// convex-js does (`client/filter.ts`), whose literals a lease carries.
+/// convex-js does (`client/filter.ts`).
 pub(crate) fn expression(value: &Value) -> Result<Expression, StorageError> {
     let Value::Object(node) = value else {
         return Err(invalid("an expression is an object"));

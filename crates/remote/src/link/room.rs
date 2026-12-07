@@ -2,8 +2,8 @@
 //! the room order (`storage::room`) its frames place in, the links to the room's members, which a
 //! member's key alone opens, and what crosses each of them. A frame this end wrote or took crosses
 //! a link only to a member account no membership delete this end holds removed (Room), the delete
-//! streamed before the first frame carrying it; its body only within the far member's lease, else
-//! its signed header alone (Projected). Each link takes an author's frames from the one link it
+//! streamed before the first frame carrying it, and crosses whole, for the room is the boundary of
+//! what crosses between its members (Projected). Each link takes an author's frames from the one link it
 //! chose as the author's upstream and hears the author's heads from every other, so a withholder
 //! is passed on evidence (Fingers), and the witness steps through the room's accounts on this end's
 //! own session events. The machine keeps no timer: every move is an input's (Principle 3).
@@ -30,19 +30,8 @@ use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 use super::BOUND;
 use super::fingers::{Head, Heads, Overlay, Route, Routes, Seat, Witness};
 use super::inbound::{Inbound, Next};
-use super::lease::Leased;
 use super::tree::Key;
 use super::wire::{self, Records, Tip};
-
-/// docs/spec/sync/peers.yaml, Projected: the deployment's last answer to a member, as the lease it
-/// signed: whether every write of a frame's body, by its cell's name, is an edit the member's
-/// query would show as that answer with the body applied.
-pub trait Lease {
-    fn covers(&self, account: u32, writes: &[Named]) -> bool;
-    /// Whether the member's lease read the top field `field` of the row `(table, row)`: while an
-    /// undecided frame writes such a field of a row, the lease is void for every body on the row.
-    fn read(&self, account: u32, table: &str, row: &str, field: &str) -> bool;
-}
 
 /// docs/spec/sync/peers.yaml, Departed: a row's epoch in a room, named by the arrival frame that
 /// opened it, `(room author, room turn, digest)`; a row that never arrived is in none.
@@ -285,8 +274,8 @@ pub enum Message {
     },
     /// A membership delete this end holds, in its signed form.
     Delete { deletion: Deletion },
-    /// A frame's signed header and its signature, with its writes where the far end's lease
-    /// covers them.
+    /// A frame's signed header and its signature, with its writes where the sending end holds
+    /// them (docs/spec/sync/peers.yaml, Projected, Forked).
     Frame {
         header: Header,
         signature: [u8; 64],
@@ -298,9 +287,6 @@ pub enum Message {
     Acked,
     /// Stream `author`'s frames from `from` on: this link is now the author's upstream.
     Take { author: Author, from: u32 },
-    /// docs/spec/sync/peers.yaml, Projected: a lease the deployment signed with an answer to the
-    /// sending member, its bytes as the answer carried them, presented at link open.
-    Lease { lease: Vec<u8> },
     /// docs/spec/sync/peers.yaml, Forked: two headers of one author its chain cannot hold both of,
     /// each with its signature.
     Proof { proof: Box<Proof> },
@@ -352,7 +338,6 @@ const FRAME: u64 = 2;
 const HEADS: u64 = 3;
 const ACKED: u64 = 4;
 const TAKE: u64 = 5;
-const LEASE: u64 = 6;
 const PROOF: u64 = 7;
 const TIPS: u64 = 8;
 /// The tag a `Keys` message's body opens with.
@@ -493,10 +478,6 @@ impl Wired {
                 author_encode(out, *author);
                 out.u32(*from);
             }
-            Message::Lease { lease } => {
-                out.u64(LEASE);
-                out.bytes(lease);
-            }
             Message::Proof { proof } => {
                 out.u64(PROOF);
                 signed_encode(out, &proof.first);
@@ -573,9 +554,6 @@ impl Wired {
                 author: author_decode(&mut input)?,
                 from: input.u32()?,
             }),
-            LEASE => Self::Message(Message::Lease {
-                lease: input.bytes()?,
-            }),
             PROOF => Self::Message(Message::Proof {
                 proof: Box::new(Proof {
                     first: signed_decode(&mut input, room)?,
@@ -597,9 +575,10 @@ impl Wired {
                 turn: input.u32()?,
                 signature: input.array::<64>()?,
             }),
-            _ => Self::Message(Message::Chain {
+            CHAIN => Self::Message(Message::Chain {
                 headers: input.list(&mut |input| signed_decode(input, room))?,
             }),
+            _ => return Err(input.refusal_at(0, "a room message's tag")),
         };
         input.finish()?;
         Ok(wired)
@@ -834,16 +813,10 @@ pub enum Out {
     Refuse {
         link: u32,
     },
-    /// docs/spec/sync/peers.yaml, Signed, Bounded: the link sent a frame, proof or lease no key of
-    /// the room signs, bytes that do not decode, or a message past the bound: closed.
+    /// docs/spec/sync/peers.yaml, Signed, Bounded: the link sent a frame or proof no key of the
+    /// room signs, bytes that do not decode, or a message past the bound: closed.
     Fault {
         link: u32,
-    },
-    /// docs/spec/sync/peers.yaml, Projected: a member's lease its link presented, its signature
-    /// verified under the lease key it names, which the host holds against the deployment's.
-    Leased {
-        account: u32,
-        lease: Box<Leased>,
     },
 }
 
@@ -881,7 +854,7 @@ pub struct Counts {
     pub taken: u64,
     /// Frames the room refused or convicted.
     pub refused: u64,
-    /// Frames, proofs and leases whose signature or body did not verify.
+    /// Frames and proofs whose signature or body did not verify.
     pub forged: u64,
     /// Proofs that convicted an author.
     pub proofs: u64,
@@ -1041,8 +1014,6 @@ pub struct Stream {
     /// The device key the room's logs give each author.
     keys: BTreeMap<Author, Key>,
     cells: Cells,
-    /// This device's leases, presented to each link as it opens.
-    leases: Vec<Vec<u8>>,
     /// docs/spec/storage/durability.md, Marker: what the store keeps of the room.
     kept: Kept,
     /// docs/spec/sync/peers.yaml, Released: this device's own records framed here whose answer has
@@ -1132,7 +1103,6 @@ impl Stream {
             members: BTreeMap::new(),
             keys: BTreeMap::new(),
             cells: Cells::default(),
-            leases: Vec::new(),
             kept: Kept::default(),
             owed: BTreeSet::new(),
             accounts: BTreeMap::new(),
@@ -1309,14 +1279,6 @@ impl Stream {
             self.counts.withheld += 1;
             return;
         }
-        for lease in &self.leases {
-            self.out.push(Out::Send {
-                link,
-                message: Box::new(Message::Lease {
-                    lease: lease.clone(),
-                }),
-            });
-        }
         let deletions: Vec<Deletion> = self
             .deletes
             .values()
@@ -1434,7 +1396,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room: a link's tips of the room's audience keyring, which show
     /// how far the far end's log reaches, releasing the frames held back from it there.
-    fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool, lease: &dyn Lease) {
+    fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool) {
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.ring)
@@ -1445,7 +1407,7 @@ impl Stream {
         {
             let length = u32::try_from(length).unwrap_or(u32::MAX);
             far.log = far.log.max(Some((successions, length)));
-            self.release(link, lease);
+            self.release(link);
         }
         if !tips.is_empty() {
             self.asked.push((link, tips, reply));
@@ -1454,7 +1416,7 @@ impl Stream {
 
     /// The frames held back from `link` that the log its far end showed now reaches, streamed in
     /// anchor order, so each author's in turn order.
-    fn release(&mut self, link: u32, lease: &dyn Lease) {
+    fn release(&mut self, link: u32) {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
@@ -1467,7 +1429,7 @@ impl Stream {
         let reached = std::mem::replace(&mut far.ahead, past);
         for (_, _, author, turn) in reached {
             if let Some(frame) = self.room.frame(author, turn) {
-                self.cross(link, &frame, lease);
+                self.cross(link, &frame);
             }
         }
     }
@@ -1654,7 +1616,6 @@ impl Stream {
         body: [u8; 32],
         principal: Principal,
         sign: &mut Sign<'_>,
-        lease: &dyn Lease,
     ) -> Option<Frame> {
         if self.silenced() {
             return None;
@@ -1668,7 +1629,7 @@ impl Stream {
             sign,
         );
         self.owe(principal);
-        self.sent(&frame, lease);
+        self.sent(&frame);
         Some(frame)
     }
 
@@ -1697,12 +1658,12 @@ impl Stream {
     }
 
     /// This end's own frame, written: kept, and crossed to every link.
-    fn sent(&mut self, frame: &Frame, lease: &dyn Lease) {
+    fn sent(&mut self, frame: &Frame) {
         self.keep(frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
-            self.cross(link, frame, lease);
+            self.cross(link, frame);
         }
     }
 
@@ -1752,10 +1713,10 @@ impl Stream {
     }
 
     /// `frame` to `link`'s far end: nothing to an account this end withholds from, held back while
-    /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else the
-    /// body within the far end's lease and the header alone outside it; an own frame first behind
-    /// the fence of its burst.
-    fn cross(&mut self, link: u32, frame: &Frame, lease: &dyn Lease) {
+    /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else
+    /// whole, its header alone where this end holds no body of it (Projected); an own frame first
+    /// behind the fence of its burst.
+    fn cross(&mut self, link: u32, frame: &Frame) {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
@@ -1771,17 +1732,11 @@ impl Stream {
             self.counts.ahead += 1;
             return;
         }
-        let account = far.author.account;
         self.held_by(link, frame.header.author, frame.header.turn);
         if self.room.send(frame.header.author, frame.header.turn) {
             self.out.push(Out::Fence);
         }
-        let named = self.spoken(&frame.header, &frame.writes);
-        let bodied = self.room.bodied(frame.header.author, frame.header.turn);
-        let writes = if bodied
-            && !self.void(account, &frame.header, &named, lease)
-            && lease.covers(account, &named)
-        {
+        let writes = if self.room.bodied(frame.header.author, frame.header.turn) {
             self.counts.bodies += 1;
             Some(frame.writes.clone())
         } else {
@@ -1798,39 +1753,16 @@ impl Stream {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: whether `account`'s lease is void for the frame
-    /// `header` writing `named`: another undecided frame this end holds placed on one of its rows
-    /// writes a field the lease read there, so the answer it names may no longer be the member's,
-    /// its access perhaps revoked by that write. A void lease waits for a newer answer.
-    fn void(&self, account: u32, header: &Header, named: &[Named], lease: &dyn Lease) -> bool {
-        let rows: BTreeSet<(&str, &str, Option<Epoch>)> = named
-            .iter()
-            .map(|write| (write.table.as_str(), write.row.as_str(), write.epoch))
-            .collect();
-        rows.into_iter().any(|(table, row, epoch)| {
-            self.named_cells(table, row, epoch)
-                .any(|(field, cell, own)| {
-                    let top = if own {
-                        field.split_once('.').map_or(field.as_str(), |(top, _)| top)
-                    } else {
-                        field.as_str()
-                    };
-                    lease.read(account, table, row, top)
-                        && self.room.other(cell, header.author, header.turn)
-                })
-        })
-    }
-
     /// A frame another end sent or relayed, over `link` or from the deployment's lane: placed,
     /// then streamed to the links that take its author and headed to the others; a fork it proves
     /// sent round (docs/spec/sync/peers.yaml, Forked).
-    pub fn take(&mut self, link: Option<u32>, frame: &Frame, lease: &dyn Lease) -> Taken {
-        let taken = self.taking(link, frame, lease);
+    pub fn take(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
+        let taken = self.taking(link, frame);
         self.proving();
         taken
     }
 
-    fn taking(&mut self, link: Option<u32>, frame: &Frame, lease: &dyn Lease) -> Taken {
+    fn taking(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
         self.counts.taken += 1;
         let taken = self.room.take(frame);
         let header = &frame.header;
@@ -1883,7 +1815,7 @@ impl Stream {
                 continue;
             }
             if far.takes.contains(&header.author) {
-                self.cross(other, frame, lease);
+                self.cross(other, frame);
             } else if let Some(heads) = self.heads.durable(
                 other,
                 Head {
@@ -1901,10 +1833,10 @@ impl Stream {
         taken
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: a frame whose body this end's lease did not cover, its
-    /// signed header alone: kept for the body that a later take brings, placing nothing and
-    /// waited on by nothing, and streamed on as a header to the links that take its author.
-    fn headed(&mut self, header: &Header, signature: [u8; 64], lease: &dyn Lease) {
+    /// docs/spec/sync/peers.yaml, Projected, Forked: a frame whose body the sending end no longer
+    /// held, its signed header alone: kept for the body that a later take brings, placing nothing
+    /// and waited on by nothing, and streamed on as a header to the links that take its author.
+    fn headed(&mut self, header: &Header, signature: [u8; 64]) {
         self.counts.headers += 1;
         let taken = self.room.take_header(header, signature);
         self.verdicted(header.author, header.turn);
@@ -1941,22 +1873,22 @@ impl Stream {
             .map(|(link, _)| *link)
             .collect();
         for link in takers {
-            self.cross(link, &frame, lease);
+            self.cross(link, &frame);
         }
     }
 
     /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
-    pub fn received(&mut self, link: u32, message: Message, lease: &dyn Lease) {
+    pub fn received(&mut self, link: u32, message: Message) {
         if !self.links.contains_key(&link) {
             return;
         }
-        self.message(link, message, lease);
+        self.message(link, message);
         self.proving();
     }
 
-    fn message(&mut self, link: u32, message: Message, lease: &dyn Lease) {
+    fn message(&mut self, link: u32, message: Message) {
         match message {
-            Message::Hello { vector, log } => self.hello(link, vector, log, lease),
+            Message::Hello { vector, log } => self.hello(link, vector, log),
             Message::Chain { headers } => self.compare(link, headers),
             Message::Undecided { records } => self.undecided(link, records),
             Message::Rejected {
@@ -1980,29 +1912,13 @@ impl Stream {
                         signature,
                         writes,
                     };
-                    self.taking(Some(link), &frame, lease);
+                    self.taking(Some(link), &frame);
                 } else {
-                    self.headed(&header, signature, lease);
+                    self.headed(&header, signature);
                 }
             }
-            Message::Tips { tips, reply } => self.told(link, tips, reply, lease),
+            Message::Tips { tips, reply } => self.told(link, tips, reply),
             Message::Keys { records } => self.brought(link, records),
-            Message::Lease { lease } => {
-                if let Some(far) = self.links.get(&link) {
-                    let account = far.author.account;
-                    if let Some(leased) =
-                        Leased::decode(&lease).filter(|leased| leased.room == self.name)
-                    {
-                        self.out.push(Out::Leased {
-                            account,
-                            lease: Box::new(leased),
-                        });
-                    } else {
-                        self.counts.forged += 1;
-                        self.out.push(Out::Fault { link });
-                    }
-                }
-            }
             Message::Proof { proof } => {
                 let (first, second) = (&proof.first, &proof.second);
                 if proof.cut().is_some()
@@ -2047,7 +1963,7 @@ impl Stream {
                     far.takes.insert(author);
                 }
                 for frame in self.room.chain(author, from) {
-                    self.cross(link, &frame, lease);
+                    self.cross(link, &frame);
                 }
             }
         }
@@ -2064,13 +1980,7 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Room: the frames anchored past the log the far end holds are held
     /// back until its tips show that log reaching them, so the entries they stand on cross first
     /// and no honest frame waits there.
-    fn hello(
-        &mut self,
-        link: u32,
-        vector: Vec<(Author, u32, [u8; 32])>,
-        log: (u32, u32),
-        lease: &dyn Lease,
-    ) {
+    fn hello(&mut self, link: u32, vector: Vec<(Author, u32, [u8; 32])>, log: (u32, u32)) {
         let held: BTreeMap<Author, u32> = vector
             .iter()
             .map(|(author, turn, _)| (*author, *turn))
@@ -2084,7 +1994,7 @@ impl Stream {
             far.vector = held;
         }
         for frame in lacked {
-            self.cross(link, &frame, lease);
+            self.cross(link, &frame);
         }
         self.verdicts(link);
         for (author, turn, chain) in vector {
@@ -3051,7 +2961,6 @@ impl Stream {
         &mut self,
         departure: &[u8; 32],
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-        lease: &dyn Lease,
     ) -> Option<Frame> {
         let (table, row, epoch) = self.moved.own.get(departure).cloned()?;
         let withdrawal = Named {
@@ -3064,7 +2973,7 @@ impl Stream {
             motion: Motion::Withdraw(epoch.digest),
             value: None,
         };
-        self.frame(&[withdrawal], Principal::default(), sign, lease)
+        self.frame(&[withdrawal], Principal::default(), sign)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
@@ -3216,7 +3125,6 @@ impl Stream {
         named: &[Named],
         principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-        lease: &dyn Lease,
     ) -> Option<Frame> {
         if self.silenced() {
             return None;
@@ -3244,28 +3152,8 @@ impl Stream {
             },
         );
         self.owe(principal);
-        self.sent(&frame, lease);
+        self.sent(&frame);
         Some(frame)
-    }
-
-    /// docs/spec/sync/peers.yaml, Projected: this device's leases, each as its answer carried it,
-    /// presented to every link now and to each as it opens.
-    pub fn present(&mut self, leases: Vec<Vec<u8>>) {
-        if leases == self.leases {
-            return;
-        }
-        self.leases = leases;
-        let links: Vec<u32> = self.links.keys().copied().collect();
-        for link in links {
-            for lease in &self.leases {
-                self.out.push(Out::Send {
-                    link,
-                    message: Box::new(Message::Lease {
-                        lease: lease.clone(),
-                    }),
-                });
-            }
-        }
     }
 
     /// Whether `signature` is the device key's the room's logs give `header`'s author, of the
@@ -3304,7 +3192,7 @@ impl Stream {
     /// room's, its signature its author's device key's, its body's digest the header's, before
     /// [`Self::received`] takes it. A message past the bound, bytes that do not decode or a frame
     /// that does not verify faults the link.
-    pub fn bytes(&mut self, link: u32, bytes: &[u8], lease: &dyn Lease) {
+    pub fn bytes(&mut self, link: u32, bytes: &[u8]) {
         self.counts.bytes_in += bytes.len() as u64;
         let Some(far) = self.links.get_mut(&link) else {
             return;
@@ -3353,7 +3241,7 @@ impl Stream {
                     }
                 }
             };
-            self.received(link, message, lease);
+            self.received(link, message);
         }
         if fault {
             self.out.push(Out::Fault { link });

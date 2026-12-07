@@ -33,23 +33,16 @@
 //!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
 //!   nothing is dialed; once the book holds the relay the endpoint shares, the core dials account
 //!   2 through it, and the link that comes up carries the room's stream, its id written first.
-//! - `leases`: account 2's device presents a lease for each answer of two queries over N answers;
-//!   account 1 keeps the latest of each query and arguments alone, so the leases it holds of
-//!   account 2 are 2 at N and at 10N (docs/spec/sync/peers.yaml, Projected; principles.Cost).
 //! - `once`: account 1's device commits k records over one cell where account 2's m undecided
 //!   records stand: the kernel's commit (`Rooms::committed`) claims each foreign cell once, in the
 //!   first push over it, and no later commit rewrites an earlier push, so the queued pushes hold m
 //!   claims, never k × m; and once
 //!   account 2's signed verdicts decide its records, the claimed cells the room holds are none
 //!   (docs/spec/sync/peers.yaml, Superseded).
-//! - `voided`: account 2 presents a lease the deployment signed that returned `notes/n1` whole,
-//!   its `shared` read. A commit of account 1 writing `title` alone crosses as a body; one writing
-//!   `shared`, a field the query read, crosses as its header, and the `title` commit after it too,
-//!   for the lease is void while that frame is undecided: both judged by the kernel's own filing of
-//!   the presented lease (docs/spec/sync/peers.yaml, Projected).
-//! - `scoped`: a device's leases of two rooms' answers: its room's stream carries that room's alone.
-//! - `replayed`: a lease the deployment signed for another account's caller, presented by account
-//!   2, is never filed; account 2's own is.
+//! - `bounded`: account 2 is a member no answer of the deployment ever returned `notes/n1` to; account
+//!   1's commits writing its `title` and then its `shared` each cross to account 2 whole and render
+//!   there, for the room is the boundary; a device linked to a key the room's members do not name
+//!   is sent nothing of the room (docs/spec/sync/peers.yaml, Projected, Room).
 //! - `declared`: a message or a room's name declaring 2^40 bytes faults its link at its first
 //!   bytes, never buffered toward its length (docs/spec/sync/peers.yaml, Bounded). `chunked`
 //!   beside it: a message arriving in 4 KiB chunks moves each byte inside its link's buffer at
@@ -105,7 +98,7 @@ use bench_trace::KEY;
 use bench_trace::fixture::inputs::Inputs;
 use binding::CoreEffect;
 use remote::link::room::{
-    Author, Device, Era, Lease, Member, Message, Motion, Named, Out, Principal, Proof, Stream,
+    Author, Device, Era, Member, Message, Motion, Named, Out, Principal, Proof, Stream,
 };
 use remote::link::senders::Senders;
 use remote::link::wire::{Records, Tip};
@@ -115,18 +108,6 @@ use value::Hex;
 
 const NAME: &str = "k57a1room";
 const RING: [u8; 32] = [7; 32];
-
-struct All;
-
-impl Lease for All {
-    fn covers(&self, _: u32, _: &[Named]) -> bool {
-        true
-    }
-
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
 
 fn seed(account: u8) -> Option<seal::Seed> {
     seal::Seed::take(vec![account; 32])
@@ -254,7 +235,6 @@ impl World {
                 &[named(row, "title")],
                 Principal::default(),
                 &mut sign(account),
-                &All,
             );
         }
     }
@@ -279,8 +259,7 @@ impl World {
                     match effect {
                         Out::Send { link, message } => sends.push((link, at.encode(&message))),
                         Out::Fault { link } => self.faults.push((near, link)),
-                        Out::Fence | Out::Dial { .. } | Out::Refuse { .. } | Out::Leased { .. } => {
-                        }
+                        Out::Fence | Out::Dial { .. } | Out::Refuse { .. } => {}
                     }
                 }
                 for (link, bytes) in sends {
@@ -288,7 +267,7 @@ impl World {
                     if let Some((far, at)) = self.far.get(&(near, link)).copied()
                         && let Some(end) = self.ends.get_mut(far)
                     {
-                        end.bytes(at, &bytes, &All);
+                        end.bytes(at, &bytes);
                     }
                 }
             }
@@ -306,7 +285,7 @@ impl World {
             .find(|((near, _), (far, _))| *near == from && *far == to)
             .map(|(_, (_, at))| *at);
         if let (Some(link), Some(end)) = (link, self.ends.get_mut(to)) {
-            end.bytes(link, bytes, &All);
+            end.bytes(link, bytes);
         }
     }
 
@@ -367,13 +346,8 @@ fn forked() -> Result<String, String> {
     let copies = [0, 4].map(|at| {
         world.convicts(at, author(1))
             && world.ends.get_mut(at).is_some_and(|end| {
-                end.frame(
-                    &[named("n3", "title")],
-                    Principal::default(),
-                    &mut sign(1),
-                    &All,
-                )
-                .is_none()
+                end.frame(&[named("n3", "title")], Principal::default(), &mut sign(1))
+                    .is_none()
             })
     });
     if before.iter().any(|held| *held)
@@ -420,12 +394,7 @@ fn chained() -> Result<String, String> {
     world.writes(0, 1, "n1");
     world.pump();
     for row in ["n1'", "n2'"] {
-        copy.frame(
-            &[named(row, "title")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        );
+        copy.frame(&[named(row, "title")], Principal::default(), &mut sign(1));
     }
     let Some((header, signature)) = copy
         .room()
@@ -603,12 +572,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
         ..named("n1", "title")
     };
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(
-            &[titled("rejected")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        );
+        end.frame(&[titled("rejected")], Principal::default(), &mut sign(1));
     }
     world.pump();
     let away_before = world.shows(2, "n1", "title");
@@ -626,7 +590,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
         counter: 2,
     };
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(&[titled("applied")], applied, &mut sign(1), &All);
+        end.frame(&[titled("applied")], applied, &mut sign(1));
     }
     world.pump();
     for (at, store) in stores.iter().enumerate() {
@@ -720,15 +684,10 @@ fn cut_at(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     }
     let mut copy = copy(2);
     let forked = copy
-        .frame(
-            &[named("n0'", "title")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        )
+        .frame(&[named("n0'", "title")], Principal::default(), &mut sign(1))
         .ok_or("the copy wrote no frame")?;
     let end = world.ends.get_mut(1).ok_or("no end")?;
-    end.take(None, &forked, &All);
+    end.take(None, &forked);
     if !end.room().convicts(author(1)) {
         return Err("the fork convicted nothing".to_owned());
     }
@@ -784,12 +743,7 @@ fn exchange() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(
-            &[named("n1", "title")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        );
+        end.frame(&[named("n1", "title")], Principal::default(), &mut sign(1));
     }
     world.pump();
     let held = world.holds(1, author(1));
@@ -813,12 +767,8 @@ fn forged() -> Result<String, String> {
     world.pump();
     // Account 3 signs a frame as account 1's author: its own key, not the one the logs give it.
     let mut liar = end(1, 3);
-    let Some(frame) = liar.frame(
-        &[named("n1", "title")],
-        Principal::default(),
-        &mut sign(3),
-        &All,
-    ) else {
+    let Some(frame) = liar.frame(&[named("n1", "title")], Principal::default(), &mut sign(3))
+    else {
         return Err("an unconvicted end wrote no frame".to_owned());
     };
     let message = Message::Frame {
@@ -839,12 +789,8 @@ fn forged() -> Result<String, String> {
     }
     // Account 1's own frame, its body altered after signing.
     let mut honest = end(1, 3);
-    let Some(frame) = honest.frame(
-        &[named("n2", "title")],
-        Principal::default(),
-        &mut sign(1),
-        &All,
-    ) else {
+    let Some(frame) = honest.frame(&[named("n2", "title")], Principal::default(), &mut sign(1))
+    else {
         return Err("an unconvicted end wrote no frame".to_owned());
     };
     let message = Message::Frame {
@@ -884,24 +830,9 @@ fn restart(dir: &Path) -> Result<String, String> {
         let (Some(a), Some(b)) = (a.first_mut(), b.first_mut()) else {
             return Err("two ends".to_owned());
         };
-        a.frame(
-            &[named("n1", "title")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        );
-        b.frame(
-            &[named("n2", "title")],
-            Principal::default(),
-            &mut sign(2),
-            &All,
-        );
-        b.frame(
-            &[named("n3", "title")],
-            Principal::default(),
-            &mut sign(2),
-            &All,
-        );
+        a.frame(&[named("n1", "title")], Principal::default(), &mut sign(1));
+        b.frame(&[named("n2", "title")], Principal::default(), &mut sign(2));
+        b.frame(&[named("n3", "title")], Principal::default(), &mut sign(2));
         world.pump();
         let Some(b) = world.ends.get_mut(1) else {
             return Err("account 2".to_owned());
@@ -919,12 +850,8 @@ fn restart(dir: &Path) -> Result<String, String> {
     let shown = reopened
         .render("notes", "n1", "title")
         .is_some_and(|shown| shown.standing.is_some());
-    let Some(next) = reopened.frame(
-        &[named("n4", "title")],
-        Principal::default(),
-        &mut sign(2),
-        &All,
-    ) else {
+    let Some(next) = reopened.frame(&[named("n4", "title")], Principal::default(), &mut sign(2))
+    else {
         return Err("the reopened end wrote no frame".to_owned());
     };
     if after != before || next.header.turn != 2 || !shown {
@@ -943,12 +870,7 @@ fn removed() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.frame(
-            &[named("n1", "title")],
-            Principal::default(),
-            &mut sign(1),
-            &All,
-        );
+        end.frame(&[named("n1", "title")], Principal::default(), &mut sign(1));
     }
     world.pump();
     if !world.shows(1, "n1", "title") {
@@ -1010,12 +932,7 @@ fn deleted() -> Result<String, String> {
     }
     world.pump();
     if let Some(end) = world.ends.get_mut(1) {
-        end.frame(
-            &[named("n5", "title")],
-            Principal::default(),
-            &mut sign(2),
-            &All,
-        );
+        end.frame(&[named("n5", "title")], Principal::default(), &mut sign(2));
     }
     world.pump();
     let to_removed = world.holds(2, author(2));
@@ -1167,7 +1084,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
                     if std::mem::take(&mut naming) {
                         continue;
                     }
-                    peer.bytes(9, &bytes, &All);
+                    peer.bytes(9, &bytes);
                     moved = true;
                 }
             }
@@ -1195,7 +1112,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
         writer: [0xcd; 17],
         counter: 9,
     };
-    peer.frame(&[named("n1", "title")], theirs, &mut sign(2), &All);
+    peer.frame(&[named("n1", "title")], theirs, &mut sign(2));
     pump(&mut device, &mut peer)?;
     let (push, written) = record(1, "title", "ours");
     device
@@ -1272,7 +1189,7 @@ fn early(dir: &Path) -> Result<String, String> {
                     if std::mem::take(&mut naming) {
                         continue;
                     }
-                    peer.bytes(9, &bytes, &All);
+                    peer.bytes(9, &bytes);
                     moved = true;
                 }
             }
@@ -1296,12 +1213,7 @@ fn early(dir: &Path) -> Result<String, String> {
         }
     };
     pump(&mut device, &mut peer)?;
-    peer.frame(
-        &[named("n1", "title")],
-        Principal::default(),
-        &mut sign(2),
-        &All,
-    );
+    peer.frame(&[named("n1", "title")], Principal::default(), &mut sign(2));
     pump(&mut device, &mut peer)?;
     let placed = device.shows("notes", "n1", "title");
     let mut marks = sequence::room::Marks::default();
@@ -1369,12 +1281,7 @@ fn anchored_at(
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    peer.frame(
-        &[named("n1", "title")],
-        Principal::default(),
-        &mut sign(2),
-        &All,
-    );
+    peer.frame(&[named("n1", "title")], Principal::default(), &mut sign(2));
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
     let frame = peer
         .room()
@@ -1544,12 +1451,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
     world.writes(0, 1, "n1");
     world.pump();
     let before = world.shows(2, "n1", "title");
-    copy.frame(
-        &[named("n1'", "title")],
-        Principal::default(),
-        &mut sign(1),
-        &All,
-    );
+    copy.frame(&[named("n1'", "title")], Principal::default(), &mut sign(1));
     let (header, signature) = copy
         .room()
         .header(author(1), 1)
@@ -1612,7 +1514,7 @@ fn principal() -> Result<String, String> {
     altered.link(0, 1);
     altered.pump();
     let mut writer = end(1, 2);
-    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All) else {
+    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1)) else {
         return Err("an unconvicted end wrote no frame".to_owned());
     };
     let message = Message::Frame {
@@ -1670,7 +1572,7 @@ fn restored() -> Result<String, String> {
     world.link(0, 1);
     world.pump();
     let mut writer = end(1, 2);
-    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1), &All) else {
+    let Some(frame) = writer.frame(&[named("n1", "title")], stated, &mut sign(1)) else {
         return Err("an unconvicted end wrote no frame".to_owned());
     };
     let honest = writer.encode(&Message::Frame {
@@ -1754,168 +1656,6 @@ fn parked(dir: &Path) -> Result<String, String> {
     ))
 }
 
-/// A lease of version 4 as `packages/embedded/src/server/lease.ts` writes it, signed whole by the
-/// deployment's lease key `deployment`: an answer of `query` to account 2's caller, whose room
-/// units digest is `units`, returning the room's row `notes/n1` whole.
-fn lease(deployment: &ed25519_dalek::SigningKey, query: &str, units: u64) -> Vec<u8> {
-    signed(deployment, query, units, NAME, "user 2")
-}
-
-/// A lease of version 4 of the room `room`, answered to the caller `principal`.
-fn signed(
-    deployment: &ed25519_dalek::SigningKey,
-    query: &str,
-    units: u64,
-    room: &str,
-    principal: &str,
-) -> Vec<u8> {
-    use ed25519_dalek::Signer as _;
-    let mut body = value::Writer::new();
-    body.byte(4);
-    body.raw(&deployment.verifying_key().to_bytes());
-    body.str(room);
-    body.str(principal);
-    let mut digest = [0; 32];
-    digest[..8].copy_from_slice(&units.to_le_bytes());
-    body.raw(&digest);
-    body.str(query);
-    body.raw(&[3; 32]);
-    body.count(0);
-    body.count(0);
-    body.count(1);
-    body.str("notes");
-    body.str("n1");
-    body.count(0);
-    let mut bytes = body.finish();
-    let signature = deployment.sign(&bytes).to_bytes();
-    bytes.extend_from_slice(&signature);
-    bytes
-}
-
-/// The leases account 1 holds of account 2 after `answers` answers, each a new lease of one of two
-/// queries, presented over the room's stream as the client presents its pages' leases.
-fn leased(dir: &Path, answers: u64) -> Result<usize, String> {
-    let home = dir.join(format!("rooms-leases-{answers}"));
-    std::fs::remove_dir_all(&home).ok();
-    let store = open(&home).map_err(|error| error.to_string())?;
-    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-    let mut device = kernel::Rooms::open(
-        &store,
-        ("teams".to_owned(), NAME.to_owned()),
-        RING,
-        author(1),
-        members(2),
-        &key(1),
-        &[1; 32],
-    )
-    .map_err(|error| error.to_string())?;
-    device.user(root(2), "user 2");
-    device.present(&[lease(&deployment, "notes:mine", 0)]);
-    let mut peer = end(2, 2);
-    let open = kernel::Reach::Open(None);
-    device.linked(7, key(2), true);
-    device
-        .turn(&store, open)
-        .map_err(|error| error.to_string())?;
-    device.streamed(7, Some(4), true);
-    peer.linked(9, &key(1));
-    let mut naming = true;
-    let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
-        loop {
-            let effects = device
-                .turn(&store, open)
-                .map_err(|error| error.to_string())?;
-            let mut moved = false;
-            for effect in effects {
-                if let CoreEffect::Transmit { link: 7, bytes, .. } = effect {
-                    if std::mem::take(&mut naming) {
-                        continue;
-                    }
-                    peer.bytes(9, &bytes, &All);
-                    moved = true;
-                }
-            }
-            let sends: Vec<Vec<u8>> = peer
-                .effects()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .filter_map(|out| match out {
-                    Out::Send { link: 9, message } => Some(message),
-                    _ => None,
-                })
-                .map(|message| peer.encode(&message))
-                .collect();
-            for bytes in sends {
-                device.received(7, 4, &bytes);
-                moved = true;
-            }
-            if !moved {
-                return Ok(());
-            }
-        }
-    };
-    pump(&mut device, &mut peer)?;
-    let mut latest = [
-        lease(&deployment, "notes:a", 0),
-        lease(&deployment, "notes:b", 0),
-    ];
-    for answer in 1..=answers {
-        let at = usize::from(answer % 2 == 1);
-        if let Some(slot) = latest.get_mut(at) {
-            *slot = lease(
-                &deployment,
-                if at == 0 { "notes:a" } else { "notes:b" },
-                answer,
-            );
-        }
-        peer.present(latest.to_vec());
-        pump(&mut device, &mut peer)?;
-    }
-    Ok(device.leases())
-}
-
-/// docs/spec/sync/peers.yaml, Projected; principles.Cost: the leases a device holds of a member
-/// over N and 10N answers of two queries.
-fn leases(dir: &Path) -> Result<String, String> {
-    let (small, big) = (leased(dir, 20)?, leased(dir, 200)?);
-    let growth = f64::from(u32::try_from(big).unwrap_or(u32::MAX))
-        / f64::from(u32::try_from(small.max(1)).unwrap_or(u32::MAX));
-    let said = format!(
-        "leases held of account 2 over 20 -> 200 answers of two queries: {small} -> {big} ({growth:.2}x)"
-    );
-    if small != 2 || big != 2 {
-        return Err(said);
-    }
-    Ok(format!("{said}, the latest of each query and arguments"))
-}
-
-/// A lease of version 4 of the room `NAME`, answered to the caller `principal`, returning the
-/// room's row `notes/n1` whole with the fields of `read` read.
-fn reading(deployment: &ed25519_dalek::SigningKey, principal: &str, read: &[&str]) -> Vec<u8> {
-    use ed25519_dalek::Signer as _;
-    let mut body = value::Writer::new();
-    body.byte(4);
-    body.raw(&deployment.verifying_key().to_bytes());
-    body.str(NAME);
-    body.str(principal);
-    body.raw(&[0; 32]);
-    body.str("notes:get");
-    body.raw(&[3; 32]);
-    body.count(0);
-    body.count(0);
-    body.count(1);
-    body.str("notes");
-    body.str("n1");
-    body.count(read.len());
-    for field in read {
-        body.str(field);
-    }
-    let mut bytes = body.finish();
-    let signature = deployment.sign(&bytes).to_bytes();
-    bytes.extend_from_slice(&signature);
-    bytes
-}
-
 /// The record `counter` of account 1's device writing `field` of `notes/n1` to `value`, and
 /// what its run wrote.
 fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, storage::Writes) {
@@ -1961,49 +1701,42 @@ fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, stora
     (push, written)
 }
 
-/// docs/spec/sync/peers.yaml, Projected: account 1's commits of `fields` in turn, each over
-/// `notes/n1`, against account 2's presented lease that read `shared`: how each crossed to account
-/// 2, a body where its write stands there, its header alone otherwise.
-fn crossed(dir: &Path, label: &str, fields: &[&str]) -> Result<Vec<String>, String> {
-    let (store, mut device, mut peer) = device(dir, label)?;
-    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-    device.present(&[bound(&deployment, "notes:mine", NAME, "user 1")]);
+/// docs/spec/sync/peers.yaml, Projected, Room: see the module's `bounded`.
+fn bounded(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "bounded")?;
     joined(&store, &mut device, &mut peer)?;
+    device.linked(8, key(3), true);
     let (mut naming, mut sent) = (true, Vec::new());
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    peer.present(vec![reading(&deployment, "user 2", &["shared"])]);
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    if device.leases() != 1 {
-        return Err(format!(
-            "{} lease(s) filed of account 2, want 1",
-            device.leases()
-        ));
-    }
     let mut crossed = Vec::new();
-    for (at, field) in fields.iter().enumerate() {
+    let mut stranger = 0;
+    for (at, field) in ["title", "shared"].iter().enumerate() {
         let (push, written) = record(at as u64 + 1, field, "v");
         device
             .committed(&store, (&push, &written), [1; 16])
             .map_err(|error| error.to_string())?;
+        for effect in device
+            .turn(&store, kernel::Reach::Open(None))
+            .map_err(|error| error.to_string())?
+        {
+            match effect {
+                CoreEffect::Transmit { link: 8, .. } => stranger += 1,
+                CoreEffect::Transmit { link: 7, bytes, .. } => peer.bytes(9, &bytes),
+                _ => {}
+            }
+        }
         carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
         let body = peer
             .render("notes", "n1", field)
             .is_some_and(|rendered| rendered.standing.is_some());
         crossed.push(format!("{field} {}", if body { "body" } else { "header" }));
     }
-    Ok(crossed)
-}
-
-/// docs/spec/sync/peers.yaml, Projected: see the module's `voided`.
-fn voided(dir: &Path) -> Result<String, String> {
-    let covered = crossed(dir, "covered", &["title"])?.join(", ");
-    let voided = crossed(dir, "voided", &["shared", "title"])?.join(", ");
-    let said =
-        format!("under the lease alone: {covered}; behind a write of a read field: {voided}");
-    if covered != "title body" || voided != "shared header, title header" {
-        return Err(format!(
-            "{said} (want title body; shared header, title header)"
-        ));
+    let crossed = crossed.join(", ");
+    let said = format!(
+        "a member no answer returned notes/n1 to: {crossed}; {stranger} message(s) to a non-member's link"
+    );
+    if crossed != "title body, shared body" || stranger != 0 {
+        return Err(format!("{said} (want title body, shared body; 0)"));
     }
     Ok(said)
 }
@@ -2025,7 +1758,7 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, usiz
             value: Some(value::Value::String(format!("b{counter}"))),
             ..named("n1", "title")
         };
-        peer.frame(&[write], theirs(counter), &mut sign(2), &All);
+        peer.frame(&[write], theirs(counter), &mut sign(2));
     }
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
     for counter in 1..=k {
@@ -2075,16 +1808,6 @@ fn once(dir: &Path) -> Result<String, String> {
         ));
     }
     Ok(said)
-}
-
-/// A lease of `query` signed by `deployment` for the room `room` and the caller `principal`.
-fn bound(
-    deployment: &ed25519_dalek::SigningKey,
-    query: &str,
-    room: &str,
-    principal: &str,
-) -> Vec<u8> {
-    signed(deployment, query, 0, room, principal)
 }
 
 /// Account 1's device seated in the room `NAME` with account 2, and account 2's end of the room.
@@ -2141,7 +1864,7 @@ fn carry(
                     continue;
                 }
                 sent.extend_from_slice(&bytes);
-                peer.bytes(9, &bytes, &All);
+                peer.bytes(9, &bytes);
                 moved = true;
             }
         }
@@ -2163,62 +1886,6 @@ fn carry(
             return Ok(());
         }
     }
-}
-
-/// How many times `lease`'s signature appears in `bytes`.
-fn seen(bytes: &[u8], lease: &[u8]) -> usize {
-    let signature = lease
-        .get(lease.len().saturating_sub(64)..)
-        .unwrap_or_default();
-    bytes.windows(64).filter(|at| *at == signature).count()
-}
-
-/// docs/spec/sync/peers.yaml, Projected: the device presents its leases of two rooms' answers, and
-/// its room's stream carries only that room's: a lease of another room never reaches this room's
-/// members.
-fn scoped(dir: &Path) -> Result<String, String> {
-    let (store, mut device, mut peer) = device(dir, "scoped")?;
-    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-    let own = bound(&deployment, "notes:mine", NAME, "user 1");
-    let other = bound(&deployment, "notes:theirs", "k57a1other", "user 1");
-    device.present(&[own.clone(), other.clone()]);
-    joined(&store, &mut device, &mut peer)?;
-    let (mut naming, mut sent) = (true, Vec::new());
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let (mine, theirs) = (seen(&sent, &own), seen(&sent, &other));
-    let said = format!(
-        "the room's stream carried its own room's lease {mine} time(s) and another room's {theirs} ({} B of leases on it)",
-        own.len() * mine + other.len() * theirs
-    );
-    if mine != 1 || theirs != 0 {
-        return Err(said);
-    }
-    Ok(said)
-}
-
-/// docs/spec/sync/peers.yaml, Projected: account 2 presents a lease the deployment signed for
-/// account 3's caller, then one of its own: the device files its own alone, so no member replays
-/// another's lease to read what that member's answers disclose.
-fn replayed(dir: &Path) -> Result<String, String> {
-    let (store, mut device, mut peer) = device(dir, "replayed")?;
-    let deployment = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-    device.present(&[bound(&deployment, "notes:mine", NAME, "user 1")]);
-    joined(&store, &mut device, &mut peer)?;
-    let (mut naming, mut sent) = (true, Vec::new());
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    peer.present(vec![bound(&deployment, "notes:admin", NAME, "user 3")]);
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let replayed = device.leases();
-    peer.present(vec![bound(&deployment, "notes:own", NAME, "user 2")]);
-    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let own = device.leases();
-    let said = format!(
-        "account 2 presenting account 3's lease: {replayed} filed; its own: {own} filed (0, 1 is the law)"
-    );
-    if replayed != 0 || own != 1 {
-        return Err(said);
-    }
-    Ok(said)
 }
 
 /// docs/spec/sync/peers.yaml, Bounded: a message declaring 2^40 bytes, followed by 64 KiB of them,
@@ -2506,10 +2173,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("parked") => vec![("parked", parked(&dir))],
         Some("restored") => vec![("restored", restored())],
         Some("claimed") => vec![("claimed", claimed(&dir))],
-        Some("leases") => vec![("leases", leases(&dir))],
-        Some("scoped") => vec![("scoped", scoped(&dir))],
-        Some("replayed") => vec![("replayed", replayed(&dir))],
-        Some("voided") => vec![("voided", voided(&dir))],
+        Some("bounded") => vec![("bounded", bounded(&dir))],
         Some("once") => vec![("once", once(&dir))],
         Some("declared") => vec![("declared", declared(&dir)), ("chunked", chunked())],
         Some("senders") => vec![("senders", senders()), ("reused", reused())],
@@ -2533,10 +2197,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("parked", parked(&dir)),
             ("restored", restored()),
             ("claimed", claimed(&dir)),
-            ("leases", leases(&dir)),
-            ("scoped", scoped(&dir)),
-            ("replayed", replayed(&dir)),
-            ("voided", voided(&dir)),
+            ("bounded", bounded(&dir)),
             ("once", once(&dir)),
             ("declared", declared(&dir)),
             ("chunked", chunked()),
@@ -2553,7 +2214,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | verdict [dir] | cut [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | bounded [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | verdict [dir] | cut [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

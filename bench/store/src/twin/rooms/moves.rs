@@ -24,8 +24,7 @@
 use std::collections::BTreeMap;
 
 use remote::link::room::{
-    Author, Device, Lease, Member, Message, Motion, Named, Presence, Principal, Stream, frames,
-    statement,
+    Author, Device, Member, Message, Motion, Named, Presence, Principal, Stream, frames, statement,
 };
 use storage::push::{Image, Push, Runtime};
 use storage::room::{Effect, Frame, Shown};
@@ -33,17 +32,6 @@ use value::{Object, Value};
 
 const TABLE: &str = "notes";
 const ROW: &str = "n1";
-
-struct All;
-
-impl Lease for All {
-    fn covers(&self, _: u32, _: &[Named]) -> bool {
-        true
-    }
-    fn read(&self, _: u32, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-}
 
 fn seed(account: u8) -> Option<seal::Seed> {
     seal::Seed::take(vec![account; 32])
@@ -135,12 +123,9 @@ impl World {
         let signer = seed(account).ok_or("no seed")?;
         let stream = self.stream(account, room)?;
         let frame = stream
-            .frame(
-                named,
-                Principal::default(),
-                &mut |digest| signer.roomed(digest),
-                &All,
-            )
+            .frame(named, Principal::default(), &mut |digest| {
+                signer.roomed(digest)
+            })
             .ok_or("the end wrote no frame")?;
         stream.effects().for_each(drop);
         Ok(frame)
@@ -175,7 +160,7 @@ impl World {
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
-        stream.bytes(1 + u32::from(from), &bytes, &All);
+        stream.bytes(1 + u32::from(from), &bytes);
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -192,7 +177,7 @@ impl World {
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
         let before = stream.counts.verdicts;
-        stream.bytes(1 + u32::from(from), &bytes, &All);
+        stream.bytes(1 + u32::from(from), &bytes);
         stream.effects().for_each(drop);
         if stream.counts.verdicts == before {
             return Err(format!(
@@ -293,12 +278,9 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
         (push, &written, &[]),
         &ours,
         &mut |at, stream, named| {
-            let frame = stream.frame(
-                named,
-                Principal::default(),
-                &mut |digest| signer.roomed(digest),
-                &All,
-            )?;
+            let frame = stream.frame(named, Principal::default(), &mut |digest| {
+                signer.roomed(digest)
+            })?;
             stream.effects().for_each(drop);
             let digest = frame.header.digest;
             framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
@@ -511,7 +493,7 @@ fn concurrent() -> Result<String, String> {
     let signer = seed(loser).ok_or("no seed")?;
     let withdrawal = world
         .stream(loser, "sB")?
-        .withdraw(&digest, &mut |digest| signer.roomed(digest), &All)
+        .withdraw(&digest, &mut |digest| signer.roomed(digest))
         .ok_or("the loser holds no arrival naming its lost departure")?;
     world.stream(loser, "sB")?.effects().for_each(drop);
     world.carry(loser, 3, "sB", &withdrawal)?;

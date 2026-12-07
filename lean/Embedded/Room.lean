@@ -6,7 +6,7 @@ import Embedded.Peer
 
 The executable model of the room rules in `docs/spec/sync/peers.yaml` (Room, Projected, Fingers)
 that do not need a frame's rank; `RoomOrder.lean` models Ranked, Checked and Placed,
-`RoomSwitch.lean` the switch, the snapshot, Superseded and Leased, `RoomPin.lean` the keyrings'
+`RoomSwitch.lean` the switch, the snapshot and Superseded, `RoomPin.lean` the keyrings'
 pins, `RoomJoin.lean` the invites and `RoomRemove.lean` removal.
 
 * **Catch-up** (`stream_inv`, `drained_whole`, `once_misses`): a write during a take reaches the
@@ -17,9 +17,8 @@ pins, `RoomJoin.lean` the invites and `RoomRemove.lean` removal.
   `deployment_cannot_invite`, `token_unlinked`, `log_reader_cannot_invite`).
 * **Disclosure** (`crossing_allowed`, `projected_closed`, `stranger_nothing`, `stale_crosses`,
   `heard_withholds`): the frames that reach a member's end are the room's projection by the row's
-  room as the deployment answered it or its author's own write set it, and a body among them
-  crosses only by lease (`RoomSwitch.lean`, `lease_edit_exact`); an end that has not heard a
-  `Remove` still crosses.
+  room as the deployment answered it or its author's own write set it, each crossing whole to every
+  member; an end that has not heard a `Remove` still crosses.
 * **Fingers** (`successor_cycle`, `fingers_live`, `join_local`): Chord's fingers by hash place keep
   a room's links joined around a withholding coalition, and a join moves only the fingers of its gap.
 * **No loss** (`retracted`, `forged_verdict_ignored`, `own_verdict_ignored`, `kept_grows`,

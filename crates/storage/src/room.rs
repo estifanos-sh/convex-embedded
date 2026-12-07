@@ -141,7 +141,7 @@ pub enum Taken {
 /// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
 /// burst carrying a room frame took, frames a conviction visited, waiting frames a log's growth
 /// visited, placed resets a landed floor's move or a record's absorption crossed, and placed
-/// writes a void check, a claim or a render's changes visited.
+/// writes a claim or a render's changes visited.
 #[cfg(feature = "counters")]
 pub static WORK: [std::sync::atomic::AtomicU64; 10] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 10];
@@ -450,21 +450,6 @@ impl Room {
         self.fresh.remove(&cell);
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: whether a write of a record other than `author`'s at
-    /// `turn` stands placed and undecided at `cell`.
-    #[must_use]
-    pub fn other(&self, cell: u32, author: Author, turn: u32) -> bool {
-        let mut visited = 0;
-        let found = self.cells.get(&cell).is_some_and(|held| {
-            held.authored.keys().any(|(by, at, _)| {
-                visited += 1;
-                (*by, *at) != (author, turn)
-            })
-        });
-        count(VISITED, visited);
-        found
-    }
-
     /// docs/spec/sync/peers.yaml, Superseded: the records whose writes stand placed and undecided
     /// at `cell`, each once.
     #[must_use]
@@ -637,7 +622,7 @@ impl Room {
         self.admit(frame, true)
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: a frame whose body crossed outside this end's lease,
+    /// docs/spec/sync/peers.yaml, Projected, Forked: a frame whose body its sender no longer held,
     /// its signed header alone: checked and held as any header, kept for the body a later take
     /// brings, placing nothing until then.
     pub fn take_header(&mut self, header: &Header, signature: [u8; 64]) -> Taken {
