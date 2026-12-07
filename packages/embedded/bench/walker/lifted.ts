@@ -181,6 +181,7 @@ export class LiftedCheck {
           need: {},
           rows: {},
           seen: [],
+          judged: true,
           heads: ids.map((id) => ({
             table: "notes",
             rowId: id,
@@ -223,7 +224,7 @@ export class LiftedCheck {
       flat &&= pass;
       lines.push(
         `lifted ${nested}: of ${n} rows ${JSON.stringify(at)}; of ${10 * n}, ${JSON.stringify(atM)}`,
-        `gate ${JSON.stringify({ item: "S14", gate: `nested call over a held head (${nested})`, unit: "rows a nested call and its caller read as Convex's subtransaction does", n, m: 10 * n, at, atM, bound: "every row", pass })}`,
+        `gate ${JSON.stringify({ item: "S14", gate: `nested call over a held head (${nested})`, unit: "rows a nested call and its caller read as Convex's subtransaction does", n, m: 10 * n, at: at.after, atM: atM.after, counted: [at, atM], bound: "every row", pass })}`,
       );
     }
     return { lines, flat };

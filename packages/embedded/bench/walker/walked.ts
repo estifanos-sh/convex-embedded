@@ -112,6 +112,9 @@ export class Walked {
   #seen = 0;
   #draw: Draw;
   #learning: Row[] = [];
+  /** What the row showed at the last fold, and the rows merged since, in their order. */
+  #shown: Uint8Array | undefined;
+  #since: Row[] = [];
 
   private constructor(readonly shape: Shape) {
     this.waves = new Waves(this.store);
@@ -125,7 +128,12 @@ export class Walked {
   static async open(shape: Shape): Promise<Walked> {
     const walked = new Walked(shape);
     await walked.store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     const ops = walked.device.write(undefined, [HOST, 1], [HOST, 1], shape.seed);
     for (const held of [walked.host, walked.merged])
@@ -152,6 +160,7 @@ export class Walked {
     this.host.settle(HOST, counter, at);
     const row = new Row(HOST, counter, at, frontier, ops);
     this.merged.apply(row);
+    this.#since.push(row);
     this.#learning.push(row);
   }
 
@@ -251,6 +260,7 @@ export class Walked {
   }> {
     const out = await this.#walked(ctx, snapshot, held, records);
     const answers: Answered[] = [];
+    const heads = this.#heads(records);
     let value = this.stored;
     for (const [at, record] of out.records.entries()) {
       const cuts = record[0];
@@ -259,7 +269,7 @@ export class Walked {
       const base = Cuts.apply(cuts.chained ? value : this.stored, cuts.step);
       const through = Cuts.apply(cuts.chained ? base : this.stored, cuts.own);
       if (cuts.chained) value = through;
-      answers.push(this.#held("walk", at, written, base, through, cuts.chained));
+      answers.push(this.#held("walk", at, written, heads[at], base, through, cuts.chained));
     }
     return {
       answers,
@@ -286,11 +296,11 @@ export class Walked {
       at: snapshot,
       inserting: [],
       fields: [{ field: REF, kind: this.shape.kind, digest: held }],
-      records: records.map((written, at) => ({
+      records: records.map((written) => ({
         counter: written.counter,
         clock: written.clock,
         minted: 8,
-        seq: at + 1,
+        seq: written.counter + 1,
         rows: [{ field: 0, row: Walked.sent(written).encode().slice().buffer }],
       })),
     });
@@ -327,23 +337,24 @@ export class Walked {
       {
         writer: DEVICE.bytes.slice().buffer,
         at: snapshot,
-        records: records.map(({ counter, clock }, at) => ({
+        records: records.map(({ counter, clock }) => ({
           asks: 1,
           counter,
           clock,
           minted: 8,
-          seq: at + 1,
+          seq: counter + 1,
           inserting: [],
         })),
       },
     );
     const answers: Answered[] = [];
+    const heads = this.#heads(records);
     for (const [at, seen] of out.fields.entries()) {
       const written = records[at];
       if (written === undefined) break;
       const base = Cuts.apply(this.stored, seen.cuts);
       const through = Cuts.apply(this.stored, seen.through ?? []);
-      answers.push(this.#held("view", at, written, base, through, false));
+      answers.push(this.#held("view", at, written, heads[at], base, through, false));
     }
     return {
       answers,
@@ -353,18 +364,40 @@ export class Walked {
     };
   }
 
+  /** Each record's head as the walk and the view answer it (docs/spec/fields/log.yaml, Reads):
+   * what the row shows, then the rows since that the record's frontier names and the call's
+   * earlier records, its own row applied there. */
+  #heads(records: readonly Written[]): { before: string; after: string }[] {
+    const head = Fold.decode(this.shape.kind, 3, this.#shown ?? this.merged.encode());
+    const since = [...this.#since];
+    return records.map((written) => {
+      const { frontier } = Walked.sent(written);
+      for (let at = 0; at < since.length;) {
+        const row = since[at];
+        if (row !== undefined && frontier.get(row.writer) >= row.counter) {
+          head.apply(row);
+          since.splice(at, 1);
+        } else at += 1;
+      }
+      const before = digested(head.value(undefined));
+      head.apply(Walked.sent(written));
+      return { before, after: digested(head.value(undefined)) };
+    });
+  }
+
   #held(
     path: string,
     at: number,
-    { before, after, counter }: Written,
+    { counter }: Written,
+    head: { before: string; after: string } | undefined,
     base: Value | undefined,
     through: Value | undefined,
     chained: boolean,
   ): Answered {
     const answered = { base: digested(base), through: digested(through), chained };
-    if (answered.base !== digested(before))
+    if (answered.base !== head?.before)
       this.mismatches.push(`${path} record ${at} (counter ${counter}): base is not the device's`);
-    if (answered.through !== digested(after))
+    if (answered.through !== head?.after)
       this.mismatches.push(`${path} record ${at} (counter ${counter}): not faithful`);
     return answered;
   }
@@ -419,9 +452,9 @@ export class Walked {
               acked: (records[0]?.counter ?? 0) - 1,
               epoch: null,
               outcome: "merge",
-              effects: { inserts: [], schedules: [], uploads: [], revisions: [] },
+              effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
               filed: [],
-              seq: at + 1,
+              seq: counter + 1,
               fields: [
                 {
                   field: REF,
@@ -450,7 +483,7 @@ export class Walked {
                     : {}),
                 },
               ],
-              rendering: renders,
+              rendering: renders || heads.has(at),
               fence: [],
               bump: [],
               tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
@@ -478,6 +511,7 @@ export class Walked {
       this.device.settle(DEVICE, row.counter, at);
       this.host.apply(learned);
       this.merged.apply(learned);
+      this.#since.push(learned);
       this.#seen = row.counter;
     }
     return {
@@ -509,6 +543,8 @@ export class Walked {
       more = folded.more;
       this.stored = Cuts.apply(this.stored, folded.fields[0]?.cuts ?? []);
     }
+    this.#shown = this.merged.encode();
+    this.#since = [];
     const merged = JSON.stringify(this.merged.value(undefined));
     const stored = JSON.stringify(this.stored ?? null);
     if (stored !== merged)

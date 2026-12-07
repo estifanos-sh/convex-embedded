@@ -35,7 +35,10 @@ fn peak(pack: &str, dir: &Path, cycles: u32) -> Result<u64, String> {
 }
 
 pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
-    let calls = 50;
+    // Each cycle's nested call spends its module's context in the index ranges the device meters
+    // for its replay (docs/spec/runtime/limits/transactions.yaml, Guarded), tens a cycle: 50
+    // cycles stay under Convex's 4,096.
+    let calls = 5;
     let (small, large) = (peak(pack, dir, calls)?, peak(pack, dir, 10 * calls)?);
     let pass = large.saturating_sub(small) <= u64::from(9 * calls);
     println!(

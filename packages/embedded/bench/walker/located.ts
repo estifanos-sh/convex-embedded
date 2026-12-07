@@ -282,7 +282,12 @@ export class LocatedCheck {
   static async open(text: string): Promise<LocatedCheck> {
     const check = new LocatedCheck();
     await check.store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     const written = { text, marks: [] };
     const digest = hashValue(Domain.PLAIN, written);

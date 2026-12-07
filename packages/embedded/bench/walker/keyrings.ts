@@ -556,7 +556,7 @@ export class KeyringAppends {
     const pass = outcome.admitted === admitted;
     if (!pass) this.#failed += 1;
     this.#lines.push(
-      `keyrings ${JSON.stringify({ what, admitted: outcome.admitted, expected: admitted, ...outcome.counts, pass, ...(outcome.refusal === undefined ? {} : { refusal: outcome.refusal.split("\n")[0] }) })}`,
+      `gate ${JSON.stringify({ gate: `keyrings ${what}`, admitted: outcome.admitted, expected: admitted, ...outcome.counts, pass, ...(outcome.refusal === undefined ? {} : { refusal: outcome.refusal.split("\n")[0] }) })}`,
     );
   }
 

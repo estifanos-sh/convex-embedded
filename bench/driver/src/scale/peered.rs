@@ -473,7 +473,10 @@ fn p7(dir: &Path) -> Result<bool, Failed> {
         unlanded.fed_under(vec![&base], 5)?;
         let (waiting, woken) = unlanded.store.session().waiting()?;
         let same = unlanded.value()? == world.author.value()?;
-        let pass = waits == k && early == 0 && waiting == 0 && woken == k as u64 && same;
+        // docs/spec/sync/peers.yaml, Placed: each frame waits on the row it lacks, the author's
+        // later frames on the row behind the one before them, so the landing wakes one wait and
+        // the frames place in turn from it.
+        let pass = waits == k && early == 0 && waiting == 0 && woken == 1 && same;
         line(&format!(
             "P7 unlanded {k}: {waits} rows waited for the landing, {early} filed before it, {woken} \
              woken at it, {waiting} waiting after, the author's value {same}: {pass}"
@@ -511,11 +514,14 @@ fn p8(dir: &Path) -> Result<bool, Failed> {
             .place(std::slice::from_ref(&typed[lost].1), &[], &[])?;
         let (after, woken) = other.store.session().waiting()?;
         let same = other.value()? == world.author.value()?;
-        let pass = waiting == k - lost - 1
+        // docs/spec/sync/peers.yaml, Placed: the frame above the lost one waits on its row; the
+        // author's later frames wait behind it on the row, out of this index, and place in turn
+        // once its arrival wakes the one.
+        let pass = waiting == 1
             && kept == waiting
             && woken_open == 0
             && placed.fields == k - lost
-            && woken == (k - lost - 1) as u64
+            && woken == 1
             && after == 0
             && same
             && shown.is_some();
@@ -535,7 +541,7 @@ fn p8(dir: &Path) -> Result<bool, Failed> {
         "entries",
         (N as u64, 10 * N as u64),
         (sizes[0], sizes[1]),
-        "the rows above the lost frame",
+        "1, the frame above the lost one; the rest wait in turn on the row",
         held,
     ));
     Ok(held)
@@ -863,9 +869,15 @@ fn chained(
     let mut rest = true;
     for member in &world.others {
         let (waiting, _) = member.store.session().waiting()?;
-        rest &= waiting == 0
-            && member.store.fields().asking(1)?.is_empty()
-            && !member.store.fields().pending(&member.place())?;
+        let asking = member.store.fields().asking(1)?.len();
+        let pending = member.store.fields().pending(&member.place())?;
+        if waiting != 0 || asking != 0 || pending {
+            line(&format!(
+                "P4 {shape:?} {fate:?}: a member at rest holds {waiting} waiting rows, {asking} \
+                 asks, pending {pending}"
+            ));
+        }
+        rest &= waiting == 0 && asking == 0 && !pending;
     }
     Ok(Chained {
         same,
@@ -929,6 +941,7 @@ fn own_chain(dir: &Path, k: usize, shape: Shape, fate: Fate) -> Result<usize, Fa
 /// docs/spec/fields/log.yaml, Lowered, Spent; docs/spec/sync/peers.yaml, Released
 fn p4(dir: &Path) -> Result<bool, Failed> {
     let mut held = true;
+    let (mut cases, mut passed) = (0u64, 0u64);
     for shape in [Shape::Insert, Shape::Delete, Shape::Mark] {
         let refused = own_chain(dir, N, shape, Fate::Refused)?;
         let resolved = own_chain(dir, N, shape, Fate::Resolved)?;
@@ -966,8 +979,19 @@ fn p4(dir: &Path) -> Result<bool, Failed> {
                 run.rest,
             ));
             held &= pass;
+            cases += 1;
+            passed += u64::from(pass);
         }
     }
+    line(&super::gate(
+        "P4",
+        "peered: chained frames past a record that left, every member at rest after",
+        "cases held",
+        (N as u64, N as u64),
+        (passed, passed),
+        &format!("= {cases}, each shape and fate"),
+        passed == cases,
+    ));
     let small = chained(dir, N, Fate::Refused, Shape::Insert, true)?;
     let large = chained(dir, 10 * N, Fate::Refused, Shape::Insert, true)?;
     line(&format!(

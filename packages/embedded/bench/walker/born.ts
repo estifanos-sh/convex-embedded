@@ -158,6 +158,7 @@ export class BornCheck {
           need: {},
           rows: {},
           seen: [],
+          judged: true,
           heads: ids.map((id) => ({
             table: "notes",
             rowId: id,

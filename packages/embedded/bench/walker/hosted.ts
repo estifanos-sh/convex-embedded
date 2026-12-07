@@ -151,7 +151,12 @@ export class HostedCost {
   static async #pasted(n: number, shape: Shape = TEXT): Promise<Pasted> {
     const store = new Store();
     await store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     let seed = 0x9e3779b9;
     const draw = (below: number): number => {
@@ -262,7 +267,12 @@ export class HostedCost {
   static async run(n: number): Promise<Counts> {
     const store = new Store();
     await store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     const field = "hosted text";
     let text = "";

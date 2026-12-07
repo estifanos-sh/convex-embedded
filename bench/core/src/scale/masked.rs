@@ -124,6 +124,7 @@ impl Deployment {
                     }
                     updates.push(match request["kind"].as_str() {
                         Some("identity") => Self::updated(query, &super::driver::signed_out()),
+                        Some("contract") => Self::updated(query, "null"),
                         Some("resolve") => Self::updated(query, &self.resolve(request)),
                         Some("rows") => {
                             self.reads.push((query, request.clone()));

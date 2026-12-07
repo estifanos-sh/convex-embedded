@@ -121,8 +121,9 @@ fn deployed(calls: u32) -> u64 {
 /// The index ranges the reused context of `ceilings:write`'s module adds to each call, as the
 /// application's build counted them into `pack` (docs/spec/runtime/limits/transactions.yaml,
 /// Guarded).
-fn context(pack: &str) -> Result<usize, String> {
-    let (folder, file) = pack::Folder::of(pack).map_err(|error| error.to_string())?;
+fn context(pack: &str, dir: &Path) -> Result<usize, String> {
+    let placed = super::device::place(pack, &dir.join("context"))?;
+    let (folder, file) = pack::Folder::of(&placed.root).map_err(|error| error.to_string())?;
     let mut pack = pack::Installed::open(std::rc::Rc::new(folder), &file, &runtime::ENGINE)
         .map_err(|error| error.to_string())?;
     let described = runtime::functions(&mut pack).map_err(|error| error.to_string())?;
@@ -249,24 +250,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let calls = [10, 160];
-    let met = match context(pack) {
+    let met = match context(pack, &dir) {
         Ok(context) => metered(&calls, context),
         Err(error) => {
             eprintln!("ceiling: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match dry(pack, &dir, 160, &calls) {
-        Ok(true) if met => ExitCode::SUCCESS,
-        Ok(_) => {
-            println!(
-                "ceiling: the device admitted a dry run the deployment refuses, or refused one it reads"
-            );
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("ceiling: {error}");
-            ExitCode::FAILURE
-        }
+    let dried = dry(pack, &dir, 160, &calls);
+    let pass = met && matches!(dried, Ok(true));
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a nested call's ceiling: the device's meter and its dry run refuse exactly the calls the deployment's replay reads past Convex's index ranges",
+            "metered": met,
+            "dry": dried.as_ref().map_err(String::as_str),
+            "pass": pass,
+        })
+    );
+    if let Err(error) = &dried {
+        eprintln!("ceiling: {error}");
+    }
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

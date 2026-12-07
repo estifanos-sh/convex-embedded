@@ -1532,6 +1532,8 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const scale = new Scale(ran);
   writeFileSync(at(prefix, "scale.txt"), scale.table.text);
   console.log(scale.table.text);
+  if (scale.listed.length > 0)
+    console.log(`listed scale reds (bench/oracle/reds.json):\n${scale.listed.join("\n")}`);
   quiet(before);
   fail("scale gates are red", [
     ...scale.failures,

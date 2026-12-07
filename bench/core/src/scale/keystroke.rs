@@ -89,7 +89,20 @@ impl Counted {
     fn answered(&mut self, kind: &str, answer: CoreAnswer) {
         let failure = match answer {
             CoreAnswer::Returned { .. } => return,
-            CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => failure.message,
+            CoreAnswer::Threw { failure } => {
+                format!(
+                    "threw {} {}",
+                    failure.code.as_deref().unwrap_or("-"),
+                    failure.message
+                )
+            }
+            CoreAnswer::Failed { failure } => {
+                format!(
+                    "failed {} {}",
+                    failure.code.as_deref().unwrap_or("-"),
+                    failure.message
+                )
+            }
             _ => "no return".to_owned(),
         };
         if failure.contains("does not hold") {

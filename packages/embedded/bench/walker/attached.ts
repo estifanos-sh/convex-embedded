@@ -170,7 +170,7 @@ export class AttachedCost {
       atM.asked * 10 * r <= Math.max(1, at.asked * r);
     return {
       lines: [
-        `gate ${JSON.stringify({ item: "F1", gate: "run attached (TS)", unit: "records of r naming a hosted _storage id that apply, and db.system.normalizeId calls a record", n: r, m: 10 * r, applied: [at.applied, atM.applied], refused: at.refused ?? atM.refused ?? null, asked: [at.asked, atM.asked], bound: "every record applies; the run asks once", pass })}`,
+        `gate ${JSON.stringify({ item: "F1", gate: "run attached (TS)", unit: "records of r naming a hosted _storage id that apply, and db.system.normalizeId calls a record", n: r, m: 10 * r, at: at.applied, atM: atM.applied, applied: [at.applied, atM.applied], refused: at.refused ?? atM.refused ?? null, asked: [at.asked, atM.asked], bound: "every record applies; the run asks once", pass })}`,
       ],
       flat: pass,
     };

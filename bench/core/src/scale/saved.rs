@@ -7,7 +7,7 @@ use storage::EmbeddedStore;
 use storage::push::Push;
 use value::{Object, Value};
 
-use super::device::{Driven, now};
+use super::device::{Driven, now, placing, schema};
 
 fn called(driven: &mut Driven, name: &str, args: Object) -> Result<(), String> {
     driven
@@ -16,10 +16,13 @@ fn called(driven: &mut Driven, name: &str, args: Object) -> Result<(), String> {
         .ok_or_else(|| format!("{name} did not settle"))
 }
 
-fn queued(db: &Path) -> Result<Vec<Push>, String> {
+/// The pushes the store at `path` queued, read with the tables of `pack`'s schema laid out, as
+/// the core that wrote them had them.
+fn queued(pack: &str, path: &Path) -> Result<Vec<Push>, String> {
     let error = |error: storage::StorageError| error.to_string();
+    let schema = schema(&placing(pack, None, &path.join("reread"))?)?;
     let store = EmbeddedStore::open(
-        &db.to_string_lossy(),
+        &path.join("device.db").to_string_lossy(),
         "",
         super::driver::SIGNED_OUT,
         [9; 32],
@@ -27,6 +30,7 @@ fn queued(db: &Path) -> Result<Vec<Push>, String> {
         now(1),
     )
     .map_err(error)?;
+    store.migration().prepare(&schema).map_err(error)?;
     let mut pushes = Vec::new();
     let mut after: Option<(i64, String)> = None;
     while let Some(queued) = store
@@ -83,7 +87,7 @@ fn measured(pack: &str, dir: &Path, calls: u32) -> Result<(u64, u64), String> {
     args.insert("run", Value::String("saves".to_owned()));
     called(&mut driven, "nests:saves", args)?;
     drop(driven);
-    let pushes = queued(&path.join("device.db"))?;
+    let pushes = queued(pack, &path)?;
     let by = |name: &str| {
         pushes
             .iter()

@@ -68,7 +68,11 @@ pub(crate) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
 }
 
 /// Places `pack` as `place` does, its manifest read from the file `manifest` when one is named.
-fn placing(pack: &str, manifest: Option<&Path>, to: &Path) -> Result<kernel::Placed, String> {
+pub(super) fn placing(
+    pack: &str,
+    manifest: Option<&Path>,
+    to: &Path,
+) -> Result<kernel::Placed, String> {
     let icu = pack::Section::new("icu", runtime::ICU, 0).ok_or("no icu section")?;
     let mut files = vec![(icu.file(), ICU.to_owned())];
     if let Some(manifest) = manifest {
@@ -1610,7 +1614,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             search_overlay(pack, &dir, 1)?,
             search_overlay(pack, &dir, 10)?,
         );
-        pass &= super::flat(
+        pass &= super::linear(
             "D9",
             "search overlay",
             "bytes a staged search stream allocates",
@@ -1621,28 +1625,31 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         // The floors are the cost research's of 2026-11-26, corrected past floors.md: a replay
         // reads the push's state row and the replica's admission row under Pushed and Epoch, and
         // a page's call spends its own load and its stamp's and secret's rows beside its run's
-        // load. Each ceiling is 1.6x.
+        // load. The replay's are raised by the record's log the device holds back since
+        // 7c93562c1d (docs/spec/runtime/limits/transactions.yaml, Replay): the fields module's
+        // call or the admit, 17 ranges, and the settle, 6; a second replay read, 2 documents and
+        // 512 bytes, and two settle reads, 1 and 256 each. Each ceiling is 1.6x.
         let predicted = kernel::meter_predicted()?;
         for (item, name, unit, ceiling, at) in [
             (
                 "D5",
-                "replay index ranges (floor 19)",
+                "replay index ranges (floor 58)",
                 "ranges a record",
-                30,
+                92,
                 predicted.replay[0],
             ),
             (
                 "D5",
-                "replay documents read (floor 2)",
+                "replay documents read (floor 6)",
                 "documents a record",
-                3,
+                9,
                 predicted.replay[1],
             ),
             (
                 "D5",
-                "replay bytes read (floor 512)",
+                "replay bytes read (floor 1536)",
                 "bytes a record",
-                819,
+                2457,
                 predicted.replay[2],
             ),
             (

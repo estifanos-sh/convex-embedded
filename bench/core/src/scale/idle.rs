@@ -220,11 +220,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                     "gate": "a watched read's change reads idle only once the rows read it owes is subscribed again",
                     "rows": ROWS,
                     "idle": idle.line(order),
+                    "pass": idle.pass(),
                 })
             }
             Err(error) => {
                 pass = false;
-                serde_json::json!({ "gate": "idle", "order": order, "error": error, "pass": false })
+                serde_json::json!({ "gate": format!("idle {order}"), "error": error, "pass": false })
             }
         };
         println!("gate {line}");

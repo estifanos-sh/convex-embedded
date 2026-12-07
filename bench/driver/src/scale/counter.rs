@@ -2,6 +2,8 @@
 //! (docs/spec/runtime/limits/fields.yaml, Counter), the records' counter in one store and the
 //! clock they mint from in another: every record short of the bound lands, the next is refused
 //! `limitExceeded`, and the refused one writes nothing: no record queued, no counter or clock moved.
+//! Each record edits the list of a row the device inserted first, whose insert lays its fields on
+//! their seed and mints nothing (docs/spec/fields/log.yaml, Born).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -67,7 +69,8 @@ fn failed(error: impl ToString) -> String {
     error.to_string()
 }
 
-/// One pushed record inserting row `at` with a one-item list.
+/// One pushed record: the first inserts the row with a one-item list, each later one patches the
+/// item's title to another char, which mints the same clocks every time.
 fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
@@ -85,14 +88,27 @@ fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     })?;
     let mut row = Object::new();
     let mut item = Object::new();
-    item.insert("title", Value::String("x".to_owned()));
+    let title = if at % 2 == 0 { "x" } else { "y" };
+    item.insert("title", Value::String(title.to_owned()));
     row.insert(FIELD, Value::Array(vec![Value::Object(item)]));
-    store.run().write(
-        &RunWrite::Insert {
-            table: TABLE.to_owned(),
-            id: crate::fixture::minted(TABLE, at),
+    let (table, id) = (TABLE.to_owned(), crate::fixture::minted(TABLE, 0));
+    let write = if at == 0 {
+        RunWrite::Insert {
+            table,
+            id,
             root: true,
-        },
+        }
+    } else {
+        RunWrite::Patch {
+            table,
+            id,
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        }
+    };
+    store.run().write(
+        &write,
         RunRoom {
             read: usize::MAX,
             written: usize::MAX,
@@ -125,8 +141,9 @@ type Seed = dyn Fn((u64, u64), u64) -> (u64, u64);
 fn probe(dir: &Path, name: &str, margin: u64, seed: &Seed) -> Result<Probed, String> {
     let (store, _) = store(dir, name)?;
     prepare(&store, &schema()).map_err(failed)?;
-    let (_, before) = store.fields().counters().map_err(failed)?;
     record(&store, 0).map_err(failed)?;
+    let (_, before) = store.fields().counters().map_err(failed)?;
+    record(&store, 1).map_err(failed)?;
     let stood = store.fields().counters().map_err(failed)?;
     let minted = stood.1 - before;
     if minted == 0 {
@@ -140,7 +157,7 @@ fn probe(dir: &Path, name: &str, margin: u64, seed: &Seed) -> Result<Probed, Str
     };
     let start = queued()?;
     let mut landed = 0;
-    for at in 1..=margin + 1 {
+    for at in 2..=margin + 2 {
         let stood = store.fields().counters().map_err(failed)?;
         match record(&store, usize::try_from(at).unwrap_or(usize::MAX)) {
             Ok(()) => landed += 1,

@@ -31,7 +31,15 @@ import { Push } from "../../src/server/push";
 import { Transport } from "../../src/server/transport";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
-import type { Ran, Replayed, RunRequest, SentBatch } from "../../src/server/batch";
+import {
+  type Ran,
+  type Replayed,
+  type RunRequest,
+  type SentBatch,
+  ranValidator,
+  runValidator,
+} from "../../src/server/batch";
+import { Crossed } from "../../src/server/crossed";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
@@ -135,12 +143,12 @@ class Model {
       };
     }
     if (name.endsWith("walk")) {
-      const { records } = args as { records: { seq: number; rows: unknown[] }[] };
+      const { records } = args as { records: { seq: number; counter: number; rows: unknown[] }[] };
       this.counts.walked += records.length;
       const walked = new Set<number>();
       return {
-        records: records.map(({ seq, rows }) => {
-          const at = seq - 1;
+        records: records.map(({ seq, counter, rows }) => {
+          const at = counter - 1;
           const first = !walked.has(this.row(at));
           walked.add(this.row(at));
           this.#first.set(seq, first);
@@ -158,10 +166,7 @@ class Model {
     throw new EmbeddedInvariantError(`prepared: a query ${name}`);
   }
 
-  private mutation(
-    name: string,
-    args: unknown,
-  ): Ran | { bound: true; answers: []; admission: null } {
+  private mutation(name: string, args: unknown): unknown {
     if (name.endsWith("fields/admit")) return { bound: true, answers: [], admission: null };
     if (name.endsWith("/refuse"))
       throw new EmbeddedInvariantError(
@@ -169,8 +174,13 @@ class Model {
       );
     if (!name.endsWith(`:${Transport.RUN}`))
       throw new EmbeddedInvariantError(`prepared: a mutation ${name}`);
-    const run = (args as Record<string, RunRequest>)[Transport.FIELD];
-    if (run === undefined) throw new EmbeddedInvariantError("prepared: a run without its request");
+    const crossed: unknown = Reflect.get(Object(args), Transport.FIELD);
+    if (crossed === undefined)
+      throw new EmbeddedInvariantError("prepared: a run without its request");
+    return Crossed.encode(ranValidator(), this.#run(Crossed.decode(runValidator(), crossed)));
+  }
+
+  #run(run: RunRequest): Ran {
     let taken = Math.min(this.short, run.records.length);
     let why: Why = this.why;
     this.counts.runs += 1;
@@ -181,7 +191,7 @@ class Model {
     const chain = new Chain(run.chain);
     const answers: Replayed[] = [];
     for (const [k, record] of run.records.slice(0, taken).entries()) {
-      const at = record.seq - 1;
+      const at = record.pushed.counter - 1;
       const from = chain.bases(
         record,
         record.pushed.fields.map((field) => ({

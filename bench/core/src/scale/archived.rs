@@ -215,9 +215,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             Ok(archived) => {
                 pass &= archived.pass();
                 println!(
-                    "archived {}",
+                    "gate {}",
                     serde_json::json!({
-                        "case": case,
+                        "gate": format!("archived {case}"),
                         "applied": archived.applied,
                         "refused": archived.refused,
                         "replaced": archived.replaced,
@@ -235,6 +235,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             Err(error) => {
                 pass = false;
                 eprintln!("archived {case}: {error}");
+                println!(
+                    "gate {}",
+                    serde_json::json!({ "gate": format!("archived {case}"), "error": error, "pass": false })
+                );
             }
         }
     }

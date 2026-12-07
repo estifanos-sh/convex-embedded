@@ -1,25 +1,53 @@
 /**
  * The scale gates' lines, read back: every harness that holds a quadratics audit item or a G-series
- * cost law prints one `gate` line per gate, its JSON naming the item, the gate, what it counts,
- * the two sizes it ran at, its count at each, its bound and whether it holds.
+ * cost law prints one `gate` line per gate. A measured gate's JSON names the item, the gate, what
+ * it counts, the two sizes it ran at, its count at each, its bound and whether it holds; a verdict
+ * gate's names the gate and whether it holds, beside the facts its harness reports.
  */
+import { readFileSync } from "node:fs";
+
+import { records } from "./json.ts";
 import { Table } from "./table.ts";
 
 type Count = number | boolean | string;
 
-interface Gate {
-  readonly harness: string;
-  readonly item: string;
-  readonly gate: string;
+/** What a measured gate counted: its unit, the two sizes, its count at each and its bound. */
+interface Measure {
   readonly unit: string;
   readonly n: number;
   readonly m: number;
   readonly at: Count;
   readonly atM: Count;
   readonly bound: string;
+}
+
+interface Gate {
+  readonly harness: string;
+  /** The gate's name in its harness: a measured gate's item and gate, a verdict gate's text. */
+  readonly name: string;
   readonly pass: boolean;
+  readonly measure: Measure | undefined;
   /** The listed row a red stands within (`bench/oracle/reds.json`): its owner and listed growth. */
   readonly listed: string | undefined;
+  /** A verdict gate's line, the facts its red is read from. */
+  readonly detail: string;
+}
+
+/**
+ * A red the integrator listed in `bench/oracle/reds.json` (side `scale`): a harness's red gate,
+ * or with no `gate` the harness's own failure, with its owner and counted cause. A listed red is
+ * reported, not failed; a listed row no longer red fails, so its owner's fix deletes it.
+ */
+interface Known {
+  readonly harness: string;
+  readonly gate: string | undefined;
+  readonly owner: string;
+  readonly cause: string;
+}
+
+interface Broken {
+  readonly harness: string;
+  readonly why: string;
 }
 
 /** One harness's run: its name, its standard output and its exit code. */
@@ -32,26 +60,32 @@ export interface Ran {
 export class Scale {
   readonly gates: readonly Gate[];
   /** Harnesses that failed, or printed no gate. */
-  readonly broken: readonly string[];
+  readonly broken: readonly Broken[];
+  readonly known: readonly Known[];
+  readonly #ran: ReadonlySet<string>;
 
   constructor(runs: readonly Ran[]) {
     const gates: Gate[] = [];
-    const broken: string[] = [];
+    const broken: Broken[] = [];
     for (const { harness, output, code } of runs) {
       const printed = output.split("\n").filter((line) => line.startsWith("gate "));
       const found = printed.flatMap((line) => Scale.decode(harness, line.slice(5)) ?? []);
       gates.push(...found);
       if (found.length < printed.length)
-        broken.push(`${harness} printed ${printed.length - found.length} malformed gates`);
+        broken.push({ harness, why: `printed ${printed.length - found.length} malformed gates` });
       // A harness whose gates all printed may exit non-zero for a red one; that is the gate's.
       if (found.length === 0 || (code !== 0 && found.every((gate) => gate.pass)))
-        broken.push(`${harness} exited ${code} with ${found.length} gates`);
+        broken.push({ harness, why: `exited ${code} with ${found.length} gates` });
     }
     this.gates = gates;
     this.broken = broken;
+    this.known = records(
+      JSON.parse(readFileSync(new URL("../oracle/reds.json", import.meta.url), "utf8")),
+    ).flatMap((row) => Scale.known(row) ?? []);
+    this.#ran = new Set(runs.map(({ harness }) => harness));
   }
 
-  /** A gate line's JSON, or `undefined` when it lacks a name, a count or a verdict. */
+  /** A gate line's JSON, or `undefined` when it lacks a name or a verdict. */
   static decode(harness: string, text: string): Gate | undefined {
     let parsed: unknown;
     try {
@@ -61,30 +95,37 @@ export class Scale {
     }
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const field = (name: string): unknown => Reflect.get(parsed, name);
-    const { item, gate, unit, bound } = {
-      item: field("item"),
-      gate: field("gate"),
+    const [item, gate, pass] = [field("item"), field("gate"), field("pass")];
+    if (typeof gate !== "string" || typeof pass !== "boolean") return undefined;
+    if (item === undefined)
+      return { harness, name: gate, pass, measure: undefined, listed: undefined, detail: text };
+    const { unit, bound, n, m, listed } = {
       unit: field("unit"),
       bound: field("bound"),
+      n: field("n"),
+      m: field("m"),
+      listed: field("listed"),
     };
-    const [n, m] = ["n", "m"].map(field);
     const [at, atM] = ["at", "atM"].map((name) => Scale.count(field(name)));
-    const pass = field("pass");
-    const listed = field("listed");
     if (
       typeof item !== "string" ||
-      typeof gate !== "string" ||
       typeof unit !== "string" ||
       typeof bound !== "string" ||
       typeof n !== "number" ||
       typeof m !== "number" ||
       at === undefined ||
       atM === undefined ||
-      typeof pass !== "boolean" ||
       (listed !== undefined && typeof listed !== "string")
     )
       return undefined;
-    return { harness, item, gate, unit, n, m, at, atM, bound, pass, listed };
+    return {
+      harness,
+      name: `${item} ${gate}`,
+      pass,
+      measure: { unit, n, m, at, atM, bound },
+      listed,
+      detail: "",
+    };
   }
 
   static count(value: unknown): Count | undefined {
@@ -93,13 +134,65 @@ export class Scale {
       : undefined;
   }
 
+  /** A `reds.json` row of side `scale` naming a harness, or `undefined` for any other row. */
+  static known(row: object): Known | undefined {
+    const field = (name: string): unknown => Reflect.get(row, name);
+    const [side, harness, gate, owner, cause] = ["side", "harness", "gate", "owner", "cause"].map(
+      field,
+    );
+    return side === "scale" &&
+      typeof harness === "string" &&
+      (gate === undefined || typeof gate === "string") &&
+      typeof owner === "string" &&
+      typeof cause === "string"
+      ? { harness, gate, owner, cause }
+      : undefined;
+  }
+
+  /** The listed row `harness`'s red `gate` (or, `undefined`, its own failure) stands within. */
+  #within(harness: string, gate: string | undefined): Known | undefined {
+    return this.known.find((row) => row.harness === harness && row.gate === gate);
+  }
+
+  /** Whether the listed `row` is red in this run. */
+  #red(row: Known): boolean {
+    return row.gate === undefined
+      ? this.broken.some(({ harness }) => harness === row.harness)
+      : this.gates.some(
+          ({ harness, name, pass }) => !pass && harness === row.harness && name === row.gate,
+        );
+  }
+
   get failures(): string[] {
     return [
-      ...this.broken,
+      ...this.broken
+        .filter(({ harness }) => this.#within(harness, undefined) === undefined)
+        .map(({ harness, why }) => `${harness} ${why}`),
       ...this.gates
-        .filter((gate) => !gate.pass)
-        .map((gate) => `${gate.item} ${gate.gate} (${gate.unit}): ${gate.at} -> ${gate.atM}`),
+        .filter(({ harness, name, pass }) => !pass && this.#within(harness, name) === undefined)
+        .map(({ harness, name, measure, detail }) =>
+          measure === undefined
+            ? `${harness}: ${name}: ${detail.slice(0, 600)}`
+            : `${harness}: ${name} (${measure.unit}): ${measure.at} -> ${measure.atM}`,
+        ),
+      ...this.known
+        .filter((row) => this.#ran.has(row.harness) && !this.#red(row))
+        .map(
+          (row) =>
+            `${Scale.line(row)} is no longer red: delete its row (owner ${row.owner}) in bench/oracle/reds.json`,
+        ),
     ];
+  }
+
+  /** The listed reds this run stood within, each with its owner and cause. */
+  get listed(): string[] {
+    return this.known
+      .filter((row) => this.#red(row))
+      .map((row) => `${Scale.line(row)} (owner ${row.owner}): ${row.cause}`);
+  }
+
+  static line(row: Known): string {
+    return row.gate === undefined ? row.harness : `${row.harness}: ${row.gate}`;
   }
 
   get table(): Table {
@@ -109,22 +202,29 @@ export class Scale {
         : Number.isInteger(value)
           ? Table.number(value)
           : Table.number(value, 1);
+    const verdict = (gate: Gate): string =>
+      gate.pass
+        ? gate.listed === undefined
+          ? "pass"
+          : `listed (${gate.listed})`
+        : this.#within(gate.harness, gate.name) === undefined
+          ? "RED"
+          : "listed red";
     return new Table(
-      ["item", "gate", "counts", "N", "at N", "M", "at M", "bound", "verdict", "harness"],
+      ["gate", "counts", "N", "at N", "M", "at M", "bound", "verdict", "harness"],
       this.gates.map((gate) => [
-        gate.item,
-        gate.gate,
-        gate.unit,
-        Table.number(gate.n),
-        count(gate.at),
-        Table.number(gate.m),
-        count(gate.atM),
-        gate.bound,
-        !gate.pass ? "RED" : gate.listed === undefined ? "pass" : `listed (${gate.listed})`,
+        gate.name,
+        gate.measure?.unit ?? "",
+        gate.measure === undefined ? "" : Table.number(gate.measure.n),
+        gate.measure === undefined ? "" : count(gate.measure.at),
+        gate.measure === undefined ? "" : Table.number(gate.measure.m),
+        gate.measure === undefined ? "" : count(gate.measure.atM),
+        gate.measure?.bound ?? "",
+        verdict(gate),
         gate.harness,
       ]),
-      "Scale gates (each count at N and at M, M = 10N unless the gate's own law names another size)",
-      [3, 4, 5, 6],
+      "Scale gates (each count at N and at M, M = 10N unless the gate's own law names another size; a verdict gate holds or not)",
+      [2, 3, 4, 5],
     );
   }
 }

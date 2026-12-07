@@ -787,14 +787,34 @@ fn doubled(n: usize) -> Result<bool, String> {
         n as u64,
         probe_doubled(&dir, n).map_err(fail)?,
         probe_doubled(&dir, 10 * n).map_err(fail)?,
-    ) & super::none(
-        "F18",
-        "outbox kept twice, a full disk between the copies: rows left at the older copy",
-        "rows",
-        n as u64,
-        probe_doubled_full(&dir, n).map_err(fail)?,
-        probe_doubled_full(&dir, 10 * n).map_err(fail)?,
-    ))
+    ) & full_between(&dir, n))
+}
+
+/// F18's full disk between the copies: a probe whose fault never fails the restore measures
+/// nothing, so it prints a red gate naming why rather than ending the harness.
+fn full_between(dir: &std::path::Path, n: usize) -> bool {
+    const NAME: &str =
+        "outbox kept twice, a full disk between the copies: rows left at the older copy";
+    match probe_doubled_full(dir, n).and_then(|small| Ok((small, probe_doubled_full(dir, 10 * n)?)))
+    {
+        Ok((small, large)) => super::none("F18", NAME, "rows", n as u64, small, large),
+        Err(error) => {
+            eprintln!("outbox: {error}");
+            println!(
+                "{}",
+                super::gate(
+                    "F18",
+                    NAME,
+                    "rows",
+                    (n as u64, 10 * n as u64),
+                    ("\"unmeasured\"", "\"unmeasured\""),
+                    "= 0",
+                    false
+                )
+            );
+            false
+        }
+    }
 }
 
 /// docs/spec/storage/outbox.md, Compact, Kept, Renames

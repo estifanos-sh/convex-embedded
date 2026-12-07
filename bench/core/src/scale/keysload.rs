@@ -510,7 +510,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             }
             let pending = |counted: &Counted| counted.states.iter().any(|state| state == "pending");
             let typed = |counted: &Counted, answer: &str| counted.answered == answer;
-            if signed_in.minted
+            let pass = signed_in.minted
                 && !pending(&signed_in)
                 && ready.minted
                 && !pending(&ready)
@@ -523,8 +523,15 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 && root.roots > 0
                 && typed(&root, "EMBEDDED_INVALID_ARGUMENT")
                 && unread.minted
-                && unread.appends > 0
-            {
+                && unread.appends > 0;
+            println!(
+                "gate {}",
+                serde_json::json!({
+                    "gate": "keys load: a session mints its slots once signed in, reports pending signed out, and refuses a principal past its bound, a find and a root typed",
+                    "pass": pass,
+                })
+            );
+            if pass {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

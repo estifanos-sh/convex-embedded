@@ -164,7 +164,10 @@ export class SliceCost {
       slices += 1;
       most = Math.max(most, model.walked);
       walked += model.walked;
-      if (model.first("contracts")?.resetting === false) break;
+      const resume = model.first("slices")?.resume;
+      // The clearing ends where the reset's remint begins, which the application's handle runs.
+      if (typeof resume === "object" && resume !== null && Reflect.get(resume, "remint") === true)
+        break;
       if (slices > rows) throw new EmbeddedInvariantError("sliced: the reset never ends");
     }
     for (const table of CLEARED)

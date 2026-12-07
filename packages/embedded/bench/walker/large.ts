@@ -293,6 +293,7 @@ export class LargeCost {
           need: {},
           rows: {},
           seen: [],
+          judged: true,
           heads: ids.map((id, at) => ({
             table: "notes",
             rowId: id,
@@ -399,8 +400,8 @@ export class LargeCost {
         `large ${text}: check ${JSON.stringify(check)}`,
         `large ${text}: run ${JSON.stringify(run)}`,
         `large ${text}: hold ${JSON.stringify(hold)}`,
-        `gate ${JSON.stringify({ item: "large", gate: "a held record's call reads beside plain Convex's", unit: "bytes read", text, plain: plain.bytes, check: check.bytes, run: run.bytes, hold: hold.bytes, call: call.bytes, documents: call.documents, ratio: Number(ratio.toFixed(2)), bound: BOUND, landed, pass: landed === 1 && ratio <= BOUND })}`,
-        `gate ${JSON.stringify({ item: "large reserve", gate: "the call's hold reserve once its record ran: at least the hold's reads, and within Convex's bytes read past the check and run", unit: "bytes read", text, spent, reserve: reserve.held, unseated: reserve.before, hold: hold.bytes, limit: Limit.OF.bytesRead, pass: held })}`,
+        `gate ${JSON.stringify({ item: "large", gate: `a held record's call reads beside plain Convex's, ${text} characters`, unit: "bytes read, plain Convex's then the call's", n: text, m: text, at: plain.bytes, atM: call.bytes, text, plain: plain.bytes, check: check.bytes, run: run.bytes, hold: hold.bytes, call: call.bytes, documents: call.documents, ratio: Number(ratio.toFixed(2)), bound: `<= ${BOUND}x`, landed, pass: landed === 1 && ratio <= BOUND })}`,
+        `gate ${JSON.stringify({ item: "large reserve", gate: `the call's hold reserve once its record ran: at least the hold's reads, and within Convex's bytes read past the check and run, ${text} characters`, unit: "bytes read, the hold's then the reserve's", n: text, m: text, at: hold.bytes, atM: reserve.held, bound: "hold <= reserve <= bytes read left", text, spent, reserve: reserve.held, unseated: reserve.before, hold: hold.bytes, limit: Limit.OF.bytesRead, pass: held })}`,
       );
     }
     return { lines, flat };

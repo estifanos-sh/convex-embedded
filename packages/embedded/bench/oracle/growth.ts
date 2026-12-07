@@ -198,6 +198,15 @@ interface Scaled {
   readonly owner: string;
 }
 
+/** A scale race red listed in `reds.json` (`runner/scale.ts` reads it): not a growth row. */
+interface Harnessed {
+  readonly side: string;
+  readonly harness: string;
+  readonly gate?: string;
+  readonly owner: string;
+  readonly cause: string;
+}
+
 /** The known reds, a baseline of debt as the shape rules' are: a red it lists at no worse growth
  * than listed is reported, not failed; an unlisted red, a listed one grown worse, and a listed row
  * no longer red fail the sweep. Only the integrator adds a row; a fix deletes its row. */
@@ -206,9 +215,11 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Stepped | Scaled)[] = reds;
+    const rows: readonly (Listed | Classed | Stepped | Scaled | Harnessed)[] = reds;
     this.#listed = rows.flatMap((row) =>
-      "class" in row || "step" in row || "item" in row || row.side !== side ? [] : [row],
+      "class" in row || "step" in row || "item" in row || "harness" in row || row.side !== side
+        ? []
+        : [row],
     );
   }
 

@@ -131,7 +131,12 @@ export class ViewCost {
   ): Promise<{ ranges: number; documents: number }> {
     const store = new Store();
     await store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     const field = `viewed ${shape.name}`;
     const counters = new Map<string, number>();

@@ -11,6 +11,7 @@ import { serialize, deserialize } from "node:v8";
 import { Coordinator } from "../../src/browser/coordinator/runtime";
 import { Writer } from "../../src/lib/writer";
 import { Answers } from "../../src/client/answers";
+import { ScriptDecoder } from "../../src/storage/decoder";
 import type { Core } from "../../src/client/core";
 import { Leader, type RunnerState } from "../../src/worker/leader";
 import type { WorkerResponse } from "../../src/worker/protocol";
@@ -91,7 +92,10 @@ export class CloneCost {
     const file = "https://device.example/__convex_embedded/file/kg2abc";
     const value = Writer.encode((out) => out.value(CloneCost.rows(rows, file)));
     const core = {
-      store: { file: { readMany: async (ids: string[]) => ids.map(() => ({})) } },
+      store: {
+        decoder: new ScriptDecoder(),
+        file: { readMany: async (ids: string[]) => ids.map(() => ({})) },
+      },
       objects: { open: async () => "blob:local", delete: () => undefined },
     };
     const answers = new Answers(core as unknown as Core);

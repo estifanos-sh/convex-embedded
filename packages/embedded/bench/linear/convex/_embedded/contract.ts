@@ -193,6 +193,7 @@ const entries = {
     notes: { kind: "query", placement: "replicated", visibility: "public" },
     own: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    slots: { kind: "query", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
     staff: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -557,9 +558,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "86d0f5b09912595ec85b2b861d153eb54d6b0ac3d6af7c561a56c385ddc55bd7";
+export const moduleGraphHash = "a1cc1e9fc21c6ded6f21cad7c61ddd4ae2efe382d4ab9cffebb9e6296021b8b5";
 
 export const schemaHash = "06ed35f60d1a5dbd09137a318ba96baa5a938d94605b4b2612626199b47bccef";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -32,6 +32,7 @@ const INDEXES: Record<string, readonly string[]> = {
   fieldNodes: ["field"],
   fieldRoots: ["field"],
   fieldControl: ["field"],
+  fieldClocks: ["field"],
   fieldFences: ["table", "rowId", "at"],
   rowControls: ["table", "rowId"],
 };
@@ -150,7 +151,10 @@ export class CollectCost {
     );
     const collect = new Collect({
       db: model.db,
-      meta: { getTransactionMetrics: async () => unspent },
+      meta: {
+        getTransactionMetrics: async () => unspent,
+        getSnapshotTs: () => BigInt(documents + 1),
+      },
     } as never);
     let work: Work = { pass: "collect", rows: [{ table: "notes", rowId: "n", fields }] };
     let steps = 0;

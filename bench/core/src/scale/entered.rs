@@ -1166,7 +1166,7 @@ fn apart(pack: &str, path: &Path) -> Result<u64, String> {
     Ok(deployment.mutations.len() as u64)
 }
 
-const ORDERED: [&str; 2] = ["sequencer:mark", "fieldlog:owner"];
+const ORDERED: [&str; 2] = ["sequencer:mark", "scheduler:begun"];
 
 /// docs/spec/mutations/online.yaml, Barrier: the mutations of the deployment's own the session
 /// sends once a token answers, called in [`ORDERED`] while its start's token fetch failed.

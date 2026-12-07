@@ -20,7 +20,7 @@
 //! the unwritten splits rewrote, with no unheld block between, as the check does: the device runs
 //! every one of them itself, the unwritten split's record leaving its fields' view only with the
 //! rows it wrote (docs/spec/fields/log.yaml, Prepared), never a row half its write: every page the
-//! core publishes shows each block's `stamp` and its children's alike. The refiled cases split, with
+//! core publishes shows each block's `stamp` and its `seen`'s alike. The refiled cases split, with
 //! the unwritten gate, the block the last split created once it refiled, so a record answered
 //! retracted waits on the release under the block's hosted id. The reopened cases close the core
 //! once the unwritten split's push is answered, before its transition, the cut case killing it as
@@ -75,7 +75,7 @@ fn shown(driven: &Driven, watch: u32) -> Option<Value> {
         .and_then(|bytes| Value::decode(bytes).ok())
 }
 
-/// Each block the page last published shows with its `stamp` apart from its children's, which
+/// Each block the page last published shows with its `stamp` apart from its `seen`'s, which
 /// every write of the bench application's sets alike (`rewritten`).
 fn tear(driven: &Driven, write: &str, torn: &mut Vec<String>) {
     let Some(Value::Object(page)) = shown(driven, 2) else {
@@ -89,13 +89,13 @@ fn tear(driven: &Driven, write: &str, torn: &mut Vec<String>) {
             continue;
         };
         let stamp = block.get("stamp");
-        let children = match block.get("children") {
-            Some(Value::Object(children)) => children.get("stamp"),
+        let seen = match block.get("seen") {
+            Some(Value::Object(seen)) => seen.get("stamp"),
             _ => None,
         };
-        if stamp != children && torn.len() < 8 {
+        if stamp != seen && torn.len() < 8 {
             torn.push(format!(
-                "{write}: {:?} stamp {stamp:?} children {children:?}",
+                "{write}: {:?} stamp {stamp:?} seen {seen:?}",
                 block.get("_id")
             ));
         }
@@ -117,7 +117,7 @@ struct Refiled {
     page: usize,
     deployed: usize,
     failures: Vec<String>,
-    /// Each block a published page showed with its `stamp` apart from its children's, a row half
+    /// Each block a published page showed with its `stamp` apart from its `seen`'s, a row half
     /// the device's write and half the deployment's answer: the write being split, the block and
     /// both stamps.
     torn: Vec<String>,

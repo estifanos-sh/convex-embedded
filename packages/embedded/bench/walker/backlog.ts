@@ -62,7 +62,12 @@ export class BacklogCost {
   static async run({ kind, next }: Shape, rows: number): Promise<Drained> {
     const store = new Store();
     await store.run(async ({ db }) => {
-      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+      await db.insert("contracts", {
+        wire: CURRENT_WIRE_CONTRACT_ID,
+        resetting: false,
+        epoch: "0".repeat(32),
+        first: true,
+      });
     });
     let held: Written | undefined;
     for (let at = 0; at < rows; at += 1) {

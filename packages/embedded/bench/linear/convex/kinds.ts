@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
@@ -160,6 +160,20 @@ export const listed = replicated.query({
       .query("kinds")
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect(),
+});
+
+/** The run's `watch` rows a page at a time, beside `notes` read by id (`bench-core scale device`'s `slotted`). */
+export const slots = replicated.query({
+  args: { run: v.string(), notes: v.array(v.id("watch")), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, notes, paginationOpts }) => ({
+    ...(await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts)),
+    notes: Object.fromEntries(
+      await Promise.all(notes.map(async (id, at) => [`n${at}`, await ctx.db.get(id)] as const)),
+    ),
+  }),
 });
 
 /**
