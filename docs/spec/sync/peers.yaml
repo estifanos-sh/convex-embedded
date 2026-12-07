@@ -565,7 +565,15 @@ Released:
     the record's turn (Signed), and an end takes one only so, refusing the link that brings another
     `identity`, so no member can take back what another wrote; an accepted verdict needs no
     signature, for the hosted ids it names are asked of the deployment, whose answer alone files
-    them (sync/pages.yaml, Echo). A rejection no member can prove to another, a carried record its
+    them (sync/pages.yaml, Echo). On a room stream (Room) the author's device sends the record's
+    frame's `rejected` in the turn its own deployment's answer rejects the record, its frame leaving
+    that device's room order then, and keeps it beside the frame in the store, so a reopen decides
+    the frame again: the frame's author and turn, signed, under that same domain, as the room
+    verdict's tag and then the frame's digest, by a device key the room's logs seat under the
+    frame's author's account, its own or, for a restored device's predecessor, its successor's
+    (sync/keys.yaml, Slot); an end takes one only of a frame it holds, its body, its header alone or
+    waiting, faulting the link that brings a signature that does not verify, and relays no frame a
+    `rejected` decided. A rejection no member can prove to another, a carried record its
     own deployment answered rejected (Carried), is decided at that end alone and sent on by none:
     the author's own verdict goes round once its deployment answers it (mutations/admission.yaml,
     Asked). A verdict goes round the tree once as it is heard and is then kept by no end in memory,

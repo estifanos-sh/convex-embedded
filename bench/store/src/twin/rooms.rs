@@ -413,8 +413,12 @@ struct Device {
     /// Every record the device holds: its own and every frame that reached it.
     held: BTreeSet<usize>,
     landed: [u32; ROWS],
-    /// Records the device holds a refusal of: its own push's answer, or a landing.
+    /// Records the device holds a refusal of: its own push's answer, a landing where its design
+    /// takes refusals from landings, or else a `rejected` verdict a link brought.
     refusals: BTreeSet<usize>,
+    /// The `rejected` verdicts the device can send on: its own account's records its deployment
+    /// refused, and those links brought (docs/spec/sync/peers.yaml, Released).
+    verdicts: BTreeSet<usize>,
     /// Principals a landing showed removed.
     removed: BTreeSet<u32>,
     /// Queued records a restore took the room author of: they push with their frames dropped
@@ -629,6 +633,11 @@ impl Counted {
 struct World {
     /// A restore drops its queued records' room frames (revision 6).
     drops: bool,
+    /// The design takes a co-member's refusal from its author's signed verdict alone, which links
+    /// carry after the frame and exchange as they heal, never from a landing (the product).
+    told: bool,
+    /// Each link's verdicts in flight, by record.
+    told_links: BTreeMap<(usize, usize), Vec<usize>>,
     records: Vec<Record>,
     frames: BTreeMap<usize, Frame>,
     ends: Vec<Box<dyn End>>,
@@ -688,6 +697,7 @@ impl World {
                 held: BTreeSet::new(),
                 landed: [0; ROWS],
                 refusals: BTreeSet::new(),
+                verdicts: BTreeSet::new(),
                 removed: BTreeSet::new(),
                 unframed: BTreeSet::new(),
                 restores: 0,
@@ -703,6 +713,8 @@ impl World {
         }
         let mut world = Self {
             drops: design.drops(),
+            told: design == Design::Product,
+            told_links: BTreeMap::new(),
             records: Vec::new(),
             frames: BTreeMap::new(),
             ends,
@@ -734,6 +746,9 @@ impl World {
     }
 
     fn enqueue(&mut self, from: usize, id: usize) {
+        if self.unrelayed(from, id) {
+            return;
+        }
         for to in 0..self.devices.len() {
             if to == from || !self.up.contains(&pair(from, to)) {
                 continue;
@@ -787,6 +802,13 @@ impl World {
     }
 
     fn deliver(&mut self, from: usize, to: usize, at: f64, lose: bool) {
+        self.frame(from, to, at, lose);
+        if !lose {
+            self.told(from, to);
+        }
+    }
+
+    fn frame(&mut self, from: usize, to: usize, at: f64, lose: bool) {
         let Some(queue) = self.links.get_mut(&(from, to)) else {
             return;
         };
@@ -820,6 +842,14 @@ impl World {
         self.enqueue(to, id);
     }
 
+    fn cut(&mut self, a: usize, b: usize) {
+        self.up.remove(&pair(a, b));
+        for link in [(a, b), (b, a)] {
+            self.links.remove(&link);
+            self.told_links.remove(&link);
+        }
+    }
+
     fn heal(&mut self, a: usize, b: usize) {
         self.up.insert(pair(a, b));
         for (from, to) in [(a, b), (b, a)] {
@@ -828,6 +858,9 @@ impl World {
                 .get(from)
                 .map_or_else(Vec::new, |device| device.held.iter().copied().collect());
             for id in held {
+                if self.unrelayed(from, id) {
+                    continue;
+                }
                 if self
                     .devices
                     .get(to)
@@ -837,6 +870,23 @@ impl World {
                     if !queue.contains(&id) {
                         queue.push(id);
                     }
+                }
+            }
+            // The far end's `Undecided` names what it holds and shows; this end answers with
+            // the verdicts it holds of them.
+            let answered: Vec<usize> = match (self.devices.get(from), self.devices.get(to)) {
+                (Some(near), Some(far)) => near
+                    .verdicts
+                    .iter()
+                    .copied()
+                    .filter(|id| far.held.contains(id) && !far.verdicts.contains(id))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let queue = self.told_links.entry((from, to)).or_default();
+            for id in answered {
+                if !queue.contains(&id) {
+                    queue.push(id);
                 }
             }
         }
@@ -862,6 +912,7 @@ impl World {
         if !device.online {
             return;
         }
+        let mut signed = Vec::new();
         for (id, stamp) in std::mem::take(&mut device.flight) {
             let header = if device.unframed.contains(&id) {
                 None
@@ -886,6 +937,76 @@ impl World {
             if let Some(end) = self.ends.get_mut(e) {
                 end.verdict(id, refused);
             }
+            if refused && self.told {
+                device.verdicts.insert(id);
+                signed.push(id);
+            }
+        }
+        for id in signed {
+            self.tell(e, id, None);
+        }
+    }
+
+    /// Device `from` sends its verdict of `id` on every link that is up but `except`'s.
+    fn tell(&mut self, from: usize, id: usize, except: Option<usize>) {
+        for to in 0..self.devices.len() {
+            if to == from || Some(to) == except || !self.up.contains(&pair(from, to)) {
+                continue;
+            }
+            let queue = self.told_links.entry((from, to)).or_default();
+            if !queue.contains(&id) {
+                queue.push(id);
+            }
+        }
+    }
+
+    /// Whether device `from` relays no frame of `id`: it holds its author's `rejected`, and a
+    /// stream relays no rejected frame (docs/spec/sync/peers.yaml, Room).
+    fn unrelayed(&self, from: usize, id: usize) -> bool {
+        self.told
+            && self
+                .devices
+                .get(from)
+                .is_some_and(|device| device.verdicts.contains(&id))
+    }
+
+    /// The verdicts in flight from `from` reach `to`, after the frames sent before them: each of a
+    /// frame `to` holds is taken and goes round, one whose frame is still in flight on the link
+    /// waits behind it, and one of a frame `to` neither holds nor has coming is dropped
+    /// (docs/spec/sync/peers.yaml, Released).
+    fn told(&mut self, from: usize, to: usize) {
+        let Some(queue) = self.told_links.remove(&(from, to)) else {
+            return;
+        };
+        let mut behind = Vec::new();
+        for id in queue {
+            let Some(device) = self.devices.get_mut(to) else {
+                return;
+            };
+            if !device.held.contains(&id) {
+                if self
+                    .links
+                    .get(&(from, to))
+                    .is_some_and(|frames| frames.contains(&id))
+                {
+                    behind.push(id);
+                }
+                continue;
+            }
+            if !device.verdicts.insert(id) {
+                continue;
+            }
+            device.refusals.insert(id);
+            if let Some(end) = self.ends.get_mut(to) {
+                end.rejected(id);
+            }
+            self.tell(to, id, Some(from));
+        }
+        if !behind.is_empty() {
+            self.told_links
+                .entry((from, to))
+                .or_default()
+                .extend(behind);
         }
     }
 
@@ -903,7 +1024,28 @@ impl World {
         if let Some(slot) = device.landed.get_mut(at) {
             *slot = answer.version;
         }
-        device.refusals.extend(answer.refused());
+        if self.told {
+            // Ranked: a landing's marks decide every turn of an author below its mark at the
+            // row, a refused record's among them.
+            let marks = answer.marks();
+            device.refusals.extend(
+                answer
+                    .commits
+                    .iter()
+                    .filter(|commit| commit.refused)
+                    .filter_map(|commit| {
+                        let frame = self.frames.get(&commit.record)?;
+                        let writes = frame.record.writes.iter().any(|(cell, _)| row(*cell) == at);
+                        (writes
+                            && marks
+                                .get(&frame.author)
+                                .is_some_and(|mark| frame.turn < *mark))
+                        .then_some(commit.record)
+                    }),
+            );
+        } else {
+            device.refusals.extend(answer.refused());
+        }
         device.removed.extend(answer.removed.iter().copied());
     }
 
@@ -946,11 +1088,7 @@ impl World {
             }
             Step::Deliver { from, to, pick } => self.deliver(from, to, pick, false),
             Step::Drop { from, to, pick } => self.deliver(from, to, pick, true),
-            Step::Cut { a, b } => {
-                self.up.remove(&pair(a, b));
-                self.links.remove(&(a, b));
-                self.links.remove(&(b, a));
-            }
+            Step::Cut { a, b } => self.cut(a, b),
             Step::Heal { a, b } => self.heal(a, b),
             Step::Reopen { e } => {
                 if let Some(end) = self.ends.get_mut(e) {
@@ -1236,6 +1374,18 @@ impl World {
         Ok(())
     }
 
+    /// Every frame and verdict in flight delivered.
+    fn drain(&mut self) {
+        while let Some((&(from, to), _)) = self
+            .links
+            .iter()
+            .chain(&self.told_links)
+            .find(|(_, queue)| !queue.is_empty())
+        {
+            self.deliver(from, to, 0.0, false);
+        }
+    }
+
     /// Every device online, every link healed and drained, every push committed, settled and
     /// landed; then (a), (b) and (f).
     fn quiesce(&mut self) -> Result<(), (&'static str, String)> {
@@ -1248,14 +1398,13 @@ impl World {
                 self.heal(a, b);
             }
         }
-        while let Some((&(from, to), _)) = self.links.iter().find(|(_, queue)| !queue.is_empty()) {
-            self.deliver(from, to, 0.0, false);
-        }
+        self.drain();
         for e in 0..count {
             self.commit(e);
             self.begin(e);
             self.commit(e);
         }
+        self.drain();
         self.deployment.settle();
         for e in 0..count {
             for at in 0..ROWS {

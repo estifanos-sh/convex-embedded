@@ -53,7 +53,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             same histories on the device's real held state, its store crashed
                             and reopened, held to the Lean token model (bench-store twin),
                             and two principals' real cores sharing a room over that deployment
-                            (bench-core scale paired);
+                            (bench-core scale paired), one room's streams over real keys and
+                            a store and its overlay (bench-peer rooms all, fingers), and the
+                            sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
                             unit grows more than twofold (bench/oracle/growth.ts),
@@ -1585,6 +1587,17 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       if (parted !== 0) process.exitCode = parted;
+      // One room's streams as bytes between real device keys and a real store
+      // (`bench/peer/src/rooms.rs`), and its overlay's degree, heads and routes (`fingers.rs`).
+      await workspace.cargo("-p", "bench-peer", "--profile", "trace");
+      const peer = join(workspace.target, "trace/bench-peer");
+      for (const args of [
+        ["rooms", "all", mkdtempSync(join(workspace.scratch, "rooms-"))],
+        ["fingers"],
+      ]) {
+        const code = await workspace.run(peer, args, { cwd: workspace.root });
+        if (code !== 0) process.exitCode = code;
+      }
       // Two principals' real cores sharing a room over the deployment's own code in process
       // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket.
       await deviceArtifacts();
@@ -1609,6 +1622,13 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       if (paired !== 0) process.exitCode = paired;
+      // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
+      // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
+      const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [
+        "scale",
+        "rooms",
+      ]);
+      if (sealed !== 0) process.exitCode = sealed;
     }
     return;
   }

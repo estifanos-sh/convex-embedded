@@ -278,7 +278,7 @@ impl Peers {
             .map_or_default(|session| session.pending(outbox))
     }
 
-    /// The deployment decided the record `mutation_id`.
+    /// The deployment decided the record `mutation_id`: its session and its rooms hear it.
     pub(crate) fn settled(
         &mut self,
         store: &EmbeddedStore,
@@ -286,6 +286,7 @@ impl Peers {
         rejected: bool,
         inserts: &[(String, String, String)],
     ) -> Result<(), StorageError> {
+        self.rooms.settled(mutation_id, rejected);
         match &mut self.session {
             Some(session) => session.settled(store, mutation_id, rejected, inserts),
             None => Ok(()),

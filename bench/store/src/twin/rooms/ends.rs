@@ -56,6 +56,10 @@ pub(super) trait End {
     fn land(&mut self, answer: &Answer<'_>);
     /// The deployment's answer to this end's own push of `record`.
     fn verdict(&mut self, record: usize, refused: bool);
+    /// The `rejected` verdict of `record` its author's device signed, as a link brought it
+    /// (docs/spec/sync/peers.yaml, Released): an end whose design takes refusals from its
+    /// landings alone ignores it.
+    fn rejected(&mut self, _record: usize) {}
     /// The store closed and opened again under a fresh writer (docs/spec/sync/reclaim.yaml, Fresh).
     fn reopen(&mut self);
     /// A backup restored onto a new device: no device key, so a new room author
@@ -680,6 +684,15 @@ impl Product {
         }
     }
 
+    /// The principal record a frame of the world's record `id` projects: one counter a record,
+    /// so an end finds its own frame of a push its deployment answered.
+    fn principal(id: usize) -> Principal {
+        Principal {
+            writer: [0; 17],
+            counter: id as u64 + 1,
+        }
+    }
+
     fn writes(record: &Record) -> Vec<Write> {
         record
             .writes
@@ -752,7 +765,7 @@ impl Product {
             },
             body: Self::digest(frame.id),
             writer: [0; 17],
-            counter: 0,
+            counter: Self::principal(frame.record.id).counter,
             deletes: Vec::new(),
             references: frame
                 .refs
@@ -770,7 +783,7 @@ impl End for Product {
         let written = self.room.write(
             Self::writes(record),
             digest,
-            Principal::default(),
+            Self::principal(record.id),
             &mut |_| (digest, [0; 64]),
             &Delivered,
         );
@@ -847,13 +860,6 @@ impl End for Product {
         for principal in &answer.removed {
             self.room.order().remove(*principal);
         }
-        for commit in answer.commits.iter().filter(|commit| commit.refused) {
-            if let Some(frame) = &commit.header {
-                self.room
-                    .order()
-                    .reject(Self::author(&self.principals, frame.author), frame.turn);
-            }
-        }
         let mut marks = Marks::default();
         for (author, mark) in answer.marks() {
             if let Some(turn) = mark.checked_sub(1) {
@@ -876,16 +882,20 @@ impl End for Product {
     }
 
     fn verdict(&mut self, record: usize, refused: bool) {
-        if !refused {
-            return;
+        if refused {
+            self.room
+                .rejected(Self::principal(record), &mut |_| [0; 64]);
         }
+    }
+
+    fn rejected(&mut self, record: usize) {
         let written = self
             .records
             .iter()
             .find(|(_, held)| held.id == record)
             .map(|(key, _)| *key);
         if let Some((author, turn)) = written {
-            self.room.order().reject(author, turn);
+            self.room.decide(None, author, turn, [0; 64]);
         }
     }
 

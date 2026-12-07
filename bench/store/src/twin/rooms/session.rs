@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use remote::link::room::{
-    Author, Cells, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream,
+    Author, Cells, Device, Lease, Member, Message, Motion, Named, Out, Principal, Stream, statement,
 };
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
@@ -173,6 +173,45 @@ impl World {
         while self.step(lease) {}
     }
 
+    /// `end`'s `rejected` of its frame at `turn`, signed by its device key and taken off the link
+    /// to `to` alone, through the stream's own check of the signature; whether `to` took it.
+    fn reject(&mut self, end: usize, to: usize, turn: u32) -> bool {
+        let account = u8::try_from(end + 1).unwrap_or(0);
+        let digest = self.ends.get(end).and_then(|stream| {
+            stream
+                .room()
+                .header(author(account), turn)
+                .map(|(header, _)| header.digest)
+        });
+        let (Some(digest), Some(signer)) = (digest, seal::Seed::take(vec![account; 32])) else {
+            return false;
+        };
+        let Some(at) = self
+            .links
+            .iter()
+            .find(|((near, _), (far, _))| *near == to && *far == end)
+            .map(|((_, at), _)| *at)
+        else {
+            return false;
+        };
+        let Some(stream) = self.ends.get_mut(to) else {
+            return false;
+        };
+        let before = stream.counts.verdicts;
+        stream.received(
+            at,
+            Message::Rejected {
+                author: author(account),
+                turn,
+                signature: signer.said(&statement(&digest)),
+            },
+            &All,
+        );
+        let taken = stream.counts.verdicts > before;
+        self.collect(to);
+        taken
+    }
+
     /// The oldest message in flight delivered; whether there was one.
     fn step(&mut self, lease: &dyn Lease) -> bool {
         let Some((from, link, message)) = self.flight.pop_front() else {
@@ -313,9 +352,8 @@ fn refused() -> Result<String, String> {
     world.link(0, 2);
     world.pump(&All);
     world.write(0, 5, &All);
-    let turn = 0;
-    if let Some(end) = world.ends.get_mut(1) {
-        end.order().reject(author(1), turn);
+    if !world.reject(0, 1, 0) {
+        return Err("the member did not take the author's signed verdict".to_owned());
     }
     world.link(2, 1);
     world.pump(&All);

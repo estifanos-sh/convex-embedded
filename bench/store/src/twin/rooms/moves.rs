@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 
 use remote::link::room::{
     Author, Device, Lease, Member, Message, Motion, Named, Presence, Principal, Stream, frames,
+    statement,
 };
 use storage::push::{Image, Push, Runtime};
 use storage::room::{Effect, Frame};
@@ -172,6 +173,28 @@ impl World {
         stream.bytes(1 + u32::from(from), &bytes, &All);
         stream.effects().for_each(drop);
         Ok(())
+    }
+
+    /// `from`'s `rejected` of its `frame` in `room`, signed by its device key and carried to `to`
+    /// over the wire; answers its bytes there.
+    fn reject(&mut self, from: u8, to: u8, room: &str, frame: &Frame) -> Result<usize, String> {
+        let signer = seed(from).ok_or("no seed")?;
+        let message = Message::Rejected {
+            author: frame.header.author,
+            turn: frame.header.turn,
+            signature: signer.said(&statement(&frame.header.digest)),
+        };
+        let bytes = self.stream(from, room)?.encode(&message);
+        let stream = self.stream(to, room)?;
+        let before = stream.counts.verdicts;
+        stream.bytes(1 + u32::from(from), &bytes, &All);
+        stream.effects().for_each(drop);
+        if stream.counts.verdicts == before {
+            return Err(format!(
+                "account {to} did not take account {from}'s signed verdict"
+            ));
+        }
+        Ok(bytes.len())
     }
 
     /// `frame`'s bytes on the wire as `account`'s stream of `room` sends it, its body whole.
@@ -363,10 +386,7 @@ fn departed() -> Result<String, String> {
             "the departure wrote {written} cell(s) (1 expected, the row's id alone); the old room's end holds the row {withheld:?} showing {shown:?} (Departed, none expected)"
         ));
     }
-    world
-        .stream(2, "sA")?
-        .order()
-        .reject(departure.header.author, departure.header.turn);
+    let verdict = world.reject(1, 2, "sA", &departure)?;
     let restored = world.presence(2, "sA")?;
     let shown = world.standing(2, "sA", "title")?;
     if restored != (Presence::Here(None)) || shown != Some((2, 0)) {
@@ -374,7 +394,9 @@ fn departed() -> Result<String, String> {
             "after the move's rejection the old room's end holds the row {restored:?} showing {shown:?} (Here, account 2's title expected)"
         ));
     }
-    Ok("the departure wrote the row's id alone; the old room withheld the row, and its rejection restored it".to_owned())
+    Ok(format!(
+        "the departure wrote the row's id alone; the old room withheld the row, and its rejection ({verdict} B on the wire) restored it"
+    ))
 }
 
 fn edited() -> Result<String, String> {

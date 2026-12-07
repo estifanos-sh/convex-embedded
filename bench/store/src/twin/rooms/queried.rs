@@ -11,8 +11,8 @@
 //!   writes alone;
 //! - **replaced**: offline again, the undecided frame shows again over that answer;
 //! - **ranked**: a later frame of the co-member stands over its earlier one;
-//! - **rejected**: its author's `rejected` takes a frame back, the earlier frame standing again,
-//!   then the answer once none stands;
+//! - **rejected**: its author's `rejected`, signed by its device key and taken off the wire, takes
+//!   a frame back, the earlier frame standing again, then the answer once none stands;
 //! - **own**: this end's own later write stands over the co-member's, and stays when the
 //!   co-member's frame is decided;
 //! - **deleted**: a co-member's delete hides the row, its rejection brings it back;
@@ -28,6 +28,11 @@
 //!   co-member's rejection takes the row back to this end's;
 //! - **landed unchanged**: the deployment's copy landing unchanged (the hash the store holds) on a
 //!   row showing a co-member's value lands and shows that copy;
+//! - **refused own** (offline, online): this end's own record the deployment refused leaves its
+//!   room's order as the settle answers it (`kernel::Rooms::settled`), the row back at the
+//!   deployment's copy; **refused foreign** (online, offline again, reopened): a co-member's
+//!   refused record leaves at its author's signed verdict alone, and stays out once the device is
+//!   offline again and after a reopen, the verdict kept beside its frame;
 //! - **crash rejected**: a crash between an answer's page and the core's landing of its row, the
 //!   row rendered again at the reopen, and the co-member's frame then rejected: the row shows that
 //!   answer, never what it held before it;
@@ -305,6 +310,9 @@ struct Room {
     authors: Vec<Author>,
     left: Vec<BTreeSet<String>>,
     counter: u64,
+    /// The principal records framed so far: each frame projects one of its own, so an end finds
+    /// its own frame of a record its deployment answered.
+    principals: u64,
     /// The rows whose answer landed online, which show the reading end's own writes alone.
     switched: BTreeSet<String>,
 }
@@ -335,6 +343,7 @@ impl Room {
             authors: authors.to_vec(),
             left: vec![BTreeSet::new(); count],
             counter: 0,
+            principals: 0,
             switched: BTreeSet::new(),
         }
     }
@@ -399,6 +408,11 @@ impl Room {
         (record, written, held): (&Push, &Writes, &[storage::room::Framed]),
     ) -> usize {
         let mut framed = 0;
+        self.principals += 1;
+        let principal = Principal {
+            writer: [0; 17],
+            counter: self.principals,
+        };
         let left = self.left.get(end).cloned().unwrap_or_default();
         let signer = self
             .authors
@@ -414,12 +428,7 @@ impl Room {
                 &mut |_, stream, named| {
                     framed += named.len();
                     stream
-                        .frame(
-                            named,
-                            Principal::default(),
-                            &mut |digest| signer.roomed(digest),
-                            &All,
-                        )
+                        .frame(named, principal, &mut |digest| signer.roomed(digest), &All)
                         .header
                         .digest
                 },
@@ -481,12 +490,23 @@ impl Room {
             .unwrap_or_else(|| author(u8::try_from(end + 1).unwrap_or(0)))
     }
 
-    /// `end`'s `rejected` verdict of its frame at `turn`, as `end` itself takes it.
-    fn rejected(&mut self, end: usize, turn: u32) {
+    /// `end`'s deployment answered the record it framed at `turn` rejected: `end` takes it as
+    /// its own record's answer (`kernel::Rooms::settled`), its device key signing the `rejected`
+    /// that every other end takes off the wire (docs/spec/sync/peers.yaml, Released).
+    fn reject(&mut self, end: usize, turn: u32) {
         let author = self.author(end);
-        if let Some(own) = self.ends.get_mut(end) {
-            own.order().reject(author, turn);
+        let signer = seal::Seed::take(seed(author));
+        if let Some(stream) = self.ends.get_mut(end)
+            && let Some(signer) = signer
+            && let Some((header, _)) = stream.room().header(author, turn)
+        {
+            let principal = Principal {
+                writer: header.writer,
+                counter: header.counter,
+            };
+            stream.rejected(principal, &mut |statement| signer.said(statement));
         }
+        self.pump();
     }
 
     /// What the co-member (end 1) reads of `field` of row `id`: the value of the reading end's
@@ -507,14 +527,6 @@ impl Room {
                 storage::room::Shown::Value(Some(Value::String(text))) if at == field => Some(text),
                 _ => None,
             })
-    }
-
-    /// `end`'s `rejected` verdict of its frame at `turn`, as the reading end takes it.
-    fn reject(&mut self, end: usize, turn: u32) {
-        let author = self.author(end);
-        if let Some(reading) = self.ends.first_mut() {
-            reading.order().reject(author, turn);
-        }
     }
 }
 
@@ -1330,7 +1342,6 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     room.committed(0, (&same, &wrote));
     room.show(&store, &none, &switched)?;
     room.reject(1, 2);
-    room.rejected(1, 2);
     room.show(&store, &none, &switched)?;
     expect(
         &mut failed,
@@ -1343,6 +1354,81 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
         "own equal render",
         read(&store, &equal, TITLE)?.as_deref(),
         Some("e5"),
+    );
+    Ok(failed)
+}
+
+/// **refused own** and **refused foreign**: a refused record leaves the room's order by the real
+/// path alone, its author's settle and the verdict it signs.
+fn refused(dir: &Path) -> Ran<Vec<String>> {
+    let db = dir.join("refused.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let (own, foreign) = (row(21), row(22));
+    land(&store, &[(&own, "q0"), (&foreign, "p0")], 1)?;
+    let mut room = Room::new(2);
+    let mut failed = Vec::new();
+    let none = BTreeSet::new();
+    let (push, wrote) = queued(&store, &own, (TITLE, "q1"), "refused-own")?;
+    room.committed(0, (&push, &wrote));
+    room.show(&store, &none, &room.switched.clone())?;
+    refuse(&store, &push, &own, true)?;
+    room.reject(0, 0);
+    let again = BTreeSet::from([(NOTES.to_owned(), own.clone())]);
+    room.show(&store, &again, &room.switched.clone())?;
+    expect(
+        &mut failed,
+        "refused own offline",
+        title(&store, &own)?.as_deref(),
+        Some("q0"),
+    );
+    land(&store, &[(&own, "q0")], 3)?;
+    room.switched.insert(own.clone());
+    room.show(&store, &again, &room.switched.clone())?;
+    expect(
+        &mut failed,
+        "refused own online",
+        title(&store, &own)?.as_deref(),
+        Some("q0"),
+    );
+    room.write(1, vec![edit(&foreign, "f1")]);
+    room.show(&store, &none, &room.switched.clone())?;
+    room.reject(1, 0);
+    land(&store, &[(&foreign, "p0")], 4)?;
+    room.switched.insert(foreign.clone());
+    let again = BTreeSet::from([(NOTES.to_owned(), foreign.clone())]);
+    room.show(&store, &again, &room.switched.clone())?;
+    expect(
+        &mut failed,
+        "refused foreign online",
+        title(&store, &foreign)?.as_deref(),
+        Some("p0"),
+    );
+    let offline: BTreeSet<(String, String)> = std::mem::take(&mut room.switched)
+        .into_iter()
+        .map(|id| (NOTES.to_owned(), id))
+        .collect();
+    room.show(&store, &offline, &room.switched.clone())?;
+    expect(
+        &mut failed,
+        "refused foreign offline again",
+        title(&store, &foreign)?.as_deref(),
+        Some("p0"),
+    );
+    if let Some(reader) = room.ends.first_mut() {
+        reader.persist(&store).map_err(held)?;
+    }
+    room.reopen(&store)?;
+    let rows: BTreeSet<(String, String)> =
+        store.rooms().rows().map_err(held)?.into_iter().collect();
+    room.show(&store, &rows, &BTreeSet::new())?;
+    expect(
+        &mut failed,
+        "refused foreign reopened",
+        title(&store, &foreign)?.as_deref(),
+        Some("p0"),
     );
     Ok(failed)
 }
@@ -1821,6 +1907,7 @@ pub(super) fn run() -> bool {
     let ran = history(&dir, false).and_then(|mut failed| {
         fields(&dir, false, &mut failed)?;
         failed.extend(written(&dir)?);
+        failed.extend(refused(&dir)?);
         waiting(&dir, &mut failed)?;
         failed.extend(view(&dir)?);
         failed.extend(held_rows(&dir)?);

@@ -285,6 +285,9 @@ pub struct Room {
     touched: BTreeMap<u32, BTreeSet<u32>>,
     units: BTreeMap<u32, Marks>,
     rejected: BTreeSet<(Author, u32)>,
+    /// docs/spec/sync/peers.yaml, Released: each record with a write placed at a cell, and how
+    /// many: the records whose cells this end shows, which a link's `Undecided` names.
+    shown: BTreeMap<(Author, u32), u32>,
     removed: BTreeSet<u32>,
     cuts: BTreeMap<Author, u32>,
     tops: BTreeMap<Era, Tops>,
@@ -313,6 +316,7 @@ impl Room {
             touched: BTreeMap::new(),
             units: BTreeMap::new(),
             rejected: BTreeSet::new(),
+            shown: BTreeMap::new(),
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
             tops: BTreeMap::new(),
@@ -688,8 +692,14 @@ impl Room {
         let record = (rank.author, rank.turn);
         let absorbed = self.under.contains_key(&record);
         let cell = self.cells.entry(write.cell).or_default();
-        cell.authored
-            .insert((rank.author, rank.turn, rank.op), (rank, write.effect));
+        if cell
+            .authored
+            .insert((rank.author, rank.turn, rank.op), (rank, write.effect))
+            .is_none()
+        {
+            let count = self.shown.entry(record).or_default();
+            *count = count.saturating_add(1);
+        }
         match write.effect {
             Effect::Sum(amount) => {
                 cell.sums.insert(rank, amount);
@@ -716,6 +726,12 @@ impl Room {
         let Some((rank, effect)) = held.authored.remove(&key) else {
             return false;
         };
+        if let Some(count) = self.shown.get_mut(&(key.0, key.1)) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.shown.remove(&(key.0, key.1));
+            }
+        }
         match effect {
             Effect::Sum(amount) => {
                 held.total -= i128::from(amount);
@@ -1031,6 +1047,12 @@ impl Room {
         if self.rejected.insert((author, turn)) {
             self.unplace((author, turn));
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the records with a write placed at a cell, in order:
+    /// those whose cells this end shows.
+    pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
+        self.shown.keys().copied()
     }
 
     /// docs/spec/sync/peers.yaml, Room: the ordered `Remove` of `account`, which decides its

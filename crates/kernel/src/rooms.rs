@@ -358,6 +358,10 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,
+    /// docs/spec/sync/peers.yaml, Released: the principal record each queued push that carries a
+    /// room frame projects, by its mutation id, until the deployment decides it; none before the
+    /// first room stands, which reads the queue, then kept as each commit frames a record.
+    pushing: Option<BTreeMap<String, Principal>>,
 }
 
 impl Rooms {
@@ -428,6 +432,9 @@ impl Rooms {
         if opened {
             self.landing.extend(store.rooms().rows()?);
         }
+        if self.pushing.is_none() && !self.held.is_empty() {
+            self.pushing = Some(Self::queue(store)?);
+        }
         self.asks = self
             .held
             .values()
@@ -468,6 +475,52 @@ impl Rooms {
         }
         self.unpark();
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the principal record of each queued push that carries
+    /// a room frame, which its settle finds its frames by.
+    fn queue(store: &EmbeddedStore) -> Result<BTreeMap<String, Principal>, StorageError> {
+        let queue = store.remote().envelope();
+        let mut pushing = BTreeMap::new();
+        let mut cursor: Option<(i64, String)> = None;
+        while let Some(queued) =
+            queue.after(cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
+        {
+            let push = queued.push;
+            if !queued.frames.is_empty() {
+                let replica = store.replica().writer_of(push.commit_seq)?;
+                pushing.insert(
+                    push.mutation_id.clone(),
+                    Principal::replica(&replica, push.counter),
+                );
+            }
+            cursor = Some((push.commit_seq, push.mutation_id));
+        }
+        Ok(pushing)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment decided this device's record
+    /// `mutation_id`; rejected, each room's frame of it leaves the room's order in this turn, its
+    /// rows rendering back over the deployment's last answer, the verdict kept beside the frame
+    /// and, signed by the device key, sent round the room.
+    pub(crate) fn settled(&mut self, mutation_id: &str, rejected: bool) {
+        let Some(principal) = self
+            .pushing
+            .as_mut()
+            .and_then(|pushing| pushing.remove(mutation_id))
+        else {
+            return;
+        };
+        let Some(seed) = &self.seed else {
+            return;
+        };
+        if !rejected {
+            return;
+        }
+        for room in self.held.values_mut() {
+            room.stream
+                .rejected(principal, &mut |statement| seed.said(statement));
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Room: the streams the rooms seated now want on each link this
@@ -903,6 +956,9 @@ impl Rooms {
         }
         if pushed.is_empty() {
             return Ok(());
+        }
+        if let Some(pushing) = &mut self.pushing {
+            pushing.insert(push.mutation_id.clone(), principal);
         }
         store.rooms().framed(&push.mutation_id, pushed)
     }

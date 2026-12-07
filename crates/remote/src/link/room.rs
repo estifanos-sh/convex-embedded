@@ -292,7 +292,33 @@ pub enum Message {
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the audience's log entries and sender records
     /// the far end's tips showed it lacks.
     Keys { records: Vec<Records> },
+    /// docs/spec/sync/peers.yaml, Released: the records whose cells this end still shows, sent as
+    /// a link opens, a page of Convex's array bound each, for the far end to answer with the
+    /// verdicts it holds of them.
+    Undecided { records: Vec<(Author, u32)> },
+    /// docs/spec/sync/peers.yaml, Released, Signed: `author`'s `rejected` of its record at `turn`,
+    /// the signature of [`statement`] over the frame's digest by a device key of the author's
+    /// account.
+    Rejected {
+        author: Author,
+        turn: u32,
+        signature: [u8; 64],
+    },
 }
+
+/// docs/spec/sync/peers.yaml, Released: what an author's device key signs of its room frame
+/// `digest` rejected, under the statement domain beside the session's verdicts
+/// (`crate::link::wire`), whose tags it does not share.
+#[must_use]
+pub fn statement(digest: &[u8; 32]) -> Vec<u8> {
+    let mut out = Writer::with_capacity(33);
+    out.byte(ROOM_REJECTED);
+    out.raw(digest);
+    out.finish()
+}
+
+/// The statement tag of a room verdict, apart from the session's `rejected` (1) and `noted` (2).
+const ROOM_REJECTED: u8 = 3;
 
 /// docs/spec/sync/peers.yaml, Keyrings: tips a link told: the link, its tips of the room's
 /// audience keyring, and whether they answer this end's.
@@ -316,6 +342,8 @@ const PROOF: u64 = 7;
 const TIPS: u64 = 8;
 /// The tag a `Keys` message's body opens with.
 pub const KEYS: u64 = 9;
+const UNDECIDED: u64 = 10;
+const REJECTED: u64 = 11;
 
 /// A message as the wire carries it, its frames' writes named.
 enum Wired {
@@ -462,12 +490,30 @@ impl Wired {
                 out.u64(KEYS);
                 out.list(records, &mut |out, records| wire::keys(out, records));
             }
+            Message::Undecided { records } => {
+                out.u64(UNDECIDED);
+                out.count(records.len());
+                for (author, turn) in records {
+                    author_encode(out, *author);
+                    out.u32(*turn);
+                }
+            }
+            Message::Rejected {
+                author,
+                turn,
+                signature,
+            } => {
+                out.u64(REJECTED);
+                author_encode(out, *author);
+                out.u32(*turn);
+                out.raw(signature);
+            }
         }
     }
 
     fn decode(bytes: &[u8], room: &str) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let wired = match input.tag(KEYS + 1)? {
+        let wired = match input.tag(REJECTED + 1)? {
             HELLO => Self::Message(Message::Hello {
                 vector: input.list(&mut |input| Ok((author_decode(input)?, input.u32()?)))?,
             }),
@@ -509,8 +555,16 @@ impl Wired {
                 reply: input.bool()?,
                 tips: wire::decode_tips(&mut input)?,
             }),
-            _ => Self::Message(Message::Keys {
+            KEYS => Self::Message(Message::Keys {
                 records: input.list(&mut |input| wire::decode_keys(input))?,
+            }),
+            UNDECIDED => Self::Message(Message::Undecided {
+                records: input.list(&mut |input| Ok((author_decode(input)?, input.u32()?)))?,
+            }),
+            _ => Self::Message(Message::Rejected {
+                author: author_decode(&mut input)?,
+                turn: input.u32()?,
+                signature: input.array::<64>()?,
             }),
         };
         input.finish()?;
@@ -616,11 +670,18 @@ pub struct Counts {
     pub tips: u64,
     pub keys: u64,
     pub key_bytes: u64,
+    /// docs/spec/sync/peers.yaml, Released: `rejected` verdicts taken, those dropped for a frame
+    /// this end does not hold, and those sent answering a link's `Undecided`.
+    pub verdicts: u64,
+    pub dropped: u64,
+    pub answered: u64,
 }
 
 struct Far {
     author: Author,
     takes: BTreeSet<Author>,
+    /// The turn past the greatest the far end's `hello` showed it holds of each author.
+    vector: BTreeMap<Author, u32>,
     /// The link's bytes not yet read as whole messages.
     buffer: Vec<u8>,
 }
@@ -782,6 +843,9 @@ pub struct Stream {
     /// The writes each collaborative cell's last render offered the store, so one a verdict takes
     /// back since is asked of the deployment's log (fields/log.yaml, Spent).
     logged: BTreeMap<u32, BTreeSet<(Author, u32, u32)>>,
+    /// docs/spec/sync/peers.yaml, Released: each held frame's `rejected`, its author's signature,
+    /// as the room order decided it.
+    rejections: BTreeMap<(Author, u32), [u8; 64]>,
 }
 
 fn packed(author: Author) -> u64 {
@@ -841,6 +905,7 @@ impl Stream {
             moved: Moved::default(),
             values: BTreeMap::new(),
             logged: BTreeMap::new(),
+            rejections: BTreeMap::new(),
         };
         stream.seat(me, members);
         stream
@@ -964,6 +1029,7 @@ impl Stream {
             Far {
                 author,
                 takes: BTreeSet::new(),
+                vector: BTreeMap::new(),
                 buffer: Vec::new(),
             },
         );
@@ -997,6 +1063,20 @@ impl Stream {
                 vector: self.room.vector(),
             }),
         });
+        let me = self.me;
+        let shown: Vec<(Author, u32)> = self
+            .room
+            .shown()
+            .filter(|(author, _)| *author != me)
+            .collect();
+        for page in shown.chunks(value::Limits::ARRAY_ITEMS) {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Undecided {
+                    records: page.to_vec(),
+                }),
+            });
+        }
         self.tell(link, false);
     }
 
@@ -1452,12 +1532,13 @@ impl Stream {
             return;
         }
         match message {
-            Message::Hello { vector } => {
-                let held: BTreeMap<Author, u32> = vector.into_iter().collect();
-                for frame in self.room.lacks(&held) {
-                    self.cross(link, &frame, lease);
-                }
-            }
+            Message::Hello { vector } => self.hello(link, vector, lease),
+            Message::Undecided { records } => self.undecided(link, records),
+            Message::Rejected {
+                author,
+                turn,
+                signature,
+            } => self.heard(link, author, turn, signature),
             Message::Delete { deletion } => {
                 if !self.delete(&deletion) {
                     self.counts.refused += 1;
@@ -1545,6 +1626,125 @@ impl Stream {
                 }
             }
         }
+    }
+
+    /// A link's `hello`: the frames its vector shows it lacks, streamed, and the vector kept for its
+    /// `Undecided` (docs/spec/sync/peers.yaml, Link, Released).
+    fn hello(&mut self, link: u32, vector: Vec<(Author, u32)>, lease: &dyn Lease) {
+        let held: BTreeMap<Author, u32> = vector.into_iter().collect();
+        for frame in self.room.lacks(&held) {
+            self.cross(link, &frame, lease);
+        }
+        if let Some(far) = self.links.get_mut(&link) {
+            far.vector = held;
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a link's `Undecided`, answered with the verdict this
+    /// end holds of each record its `hello` showed it holds, one page at most.
+    fn undecided(&mut self, link: u32, mut records: Vec<(Author, u32)>) {
+        let Some(far) = self.links.get(&link) else {
+            return;
+        };
+        records.retain(|(author, turn)| far.vector.get(author).is_some_and(|held| turn < held));
+        records.truncate(value::Limits::ARRAY_ITEMS);
+        for (author, turn) in records {
+            let Some(signature) = self.rejections.get(&(author, turn)).copied() else {
+                continue;
+            };
+            self.counts.answered += 1;
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Rejected {
+                    author,
+                    turn,
+                    signature,
+                }),
+            });
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Signed: a `rejected` a link brought, taken only as its
+    /// author's account's: signed, of the frame this end holds, by a device key the room's logs
+    /// seat under the author's account, the author's own or, for a restored device's
+    /// predecessor, its successor's (docs/spec/sync/keys.yaml, Slot); one of a frame this end
+    /// does not hold is dropped, and one of this device's own records is not taken, for its own
+    /// deployment's answer alone decides it. A signature that does not verify is forged and
+    /// faults the link.
+    fn heard(&mut self, link: u32, author: Author, turn: u32, signature: [u8; 64]) {
+        if author == self.me {
+            return;
+        }
+        let Some((header, _)) = self.room.header(author, turn) else {
+            self.counts.dropped += 1;
+            return;
+        };
+        let said = statement(&header.digest);
+        let vouched = self
+            .accounts
+            .get(&author.account)
+            .is_some_and(|keys| keys.iter().any(|key| seal::said_by(key, &said, &signature)));
+        if !vouched {
+            self.counts.forged += 1;
+            self.out.push(Out::Fault { link });
+            return;
+        }
+        self.decide(Some(link), author, turn, signature);
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: `author`'s `rejected` of its frame at `turn`, which this
+    /// end holds (with its body, its header alone, or waiting on its anchor), signed by its device
+    /// key: its writes leave every cell, so a decided frame never places again, offline or online;
+    /// the verdict is kept beside the frame in the store, and goes round once, to every link but
+    /// `from` this end does not withhold from. Whether it was new here.
+    pub fn decide(
+        &mut self,
+        from: Option<u32>,
+        author: Author,
+        turn: u32,
+        signature: [u8; 64],
+    ) -> bool {
+        if self.rejections.contains_key(&(author, turn)) || self.room.header(author, turn).is_none()
+        {
+            return false;
+        }
+        self.counts.verdicts += 1;
+        self.rejections.insert((author, turn), signature);
+        self.room.reject(author, turn);
+        let message = Message::Rejected {
+            author,
+            turn,
+            signature,
+        };
+        self.unkept.push(Wired::Message(message.clone()).encode());
+        let links: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(link, far)| {
+                Some(**link) != from && !self.withheld.contains(&far.author.account)
+            })
+            .map(|(link, _)| *link)
+            .collect();
+        for link in links {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(message.clone()),
+            });
+        }
+        true
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: this device's deployment answered its own record
+    /// `principal` rejected. The frame of it this end holds, which this device or its predecessor
+    /// wrote under its account (docs/spec/sync/keys.yaml, Slot), is decided, the device key
+    /// signing the verdict that goes round.
+    pub fn rejected(&mut self, principal: Principal, sign: &mut dyn FnMut(&[u8]) -> [u8; 64]) {
+        let Some((header, _)) = self.room.principal(&principal.writer, principal.counter) else {
+            return;
+        };
+        let (author, turn) = (header.author, header.turn);
+        let signature = sign(&statement(&header.digest));
+        self.decide(None, author, turn, signature);
     }
 
     /// A frame's named writes numbered here, each in the epoch it states, and the values they set
@@ -2359,9 +2559,10 @@ impl Stream {
         Ok(())
     }
 
-    /// The frames `store` kept of this room, taken again in the order this end first took them:
-    /// the room order, its conviction index and this end's own turns stand as they stood. Answers
-    /// how many it took.
+    /// The frames `store` kept of this room, taken again in the order this end first took them,
+    /// each `rejected` it kept after its frame decided again: the room order, its conviction
+    /// index, its verdicts and this end's own turns stand as they stood. Answers how many it
+    /// took.
     pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
         let kept = store.rooms().read(&self.name)?;
         for bytes in &kept {
@@ -2371,13 +2572,24 @@ impl Stream {
                 .ok()
                 .and_then(|length| bytes.get(reader.at()..reader.at() + length))
                 .and_then(|body| Wired::decode(body, &self.name).ok());
-            let Some(Wired::Frame {
-                header,
-                signature,
-                writes,
-            }) = wired
-            else {
-                return Err(undecoded());
+            let (header, signature, writes) = match wired {
+                Some(Wired::Frame {
+                    header,
+                    signature,
+                    writes,
+                }) => (header, signature, writes),
+                Some(Wired::Message(Message::Rejected {
+                    author,
+                    turn,
+                    signature,
+                })) => {
+                    if self.room.header(author, turn).is_some() {
+                        self.rejections.insert((author, turn), signature);
+                        self.room.reject(author, turn);
+                    }
+                    continue;
+                }
+                _ => return Err(undecoded()),
             };
             match writes {
                 Some(writes) => {
