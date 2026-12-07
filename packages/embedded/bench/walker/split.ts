@@ -157,11 +157,13 @@ export class SplitCost {
           mergeFields: [FIELD],
         }));
         const items = layout.augmented ? page.map((row) => ({ ...row, x: 0 })) : page;
+        const value = { page: items, isDone, continueCursor, splitCursor: null, pageStatus: null };
         const answered = await Answer.of(
           ctx,
           installation,
-          { page: items, isDone, continueCursor, splitCursor: null, pageStatus: null },
+          value,
           joined,
+          Answer.disclosed(value, joined),
           [],
           ask,
         );

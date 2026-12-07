@@ -82,11 +82,13 @@ export class KnownCost {
           mergeFields: [],
         }));
         const continueCursor = String(to);
+        const value = { page, isDone: to >= rows, continueCursor };
         const answered = await Answer.of(
           ctx,
           installation,
-          { page, isDone: to >= rows, continueCursor },
+          value,
           joined,
+          Answer.disclosed(value, joined),
           [],
           ask,
         );

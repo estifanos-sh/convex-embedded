@@ -35,8 +35,9 @@ impl Range {
 }
 
 /// One signed lease: the deployment's lease key, the digest of the room units its answer carried
-/// in place of a snapshot time, the query and its arguments' digest, the rows read outside every
-/// range by version, the ranges, and each row returned whole with the top fields its handler read.
+/// in place of a snapshot time, the query and its arguments' digest, the rows its answer withheld
+/// by version, whichever read met them, the ranges, and each row returned whole with the top fields
+/// its handler read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leased {
     pub key: [u8; 32],

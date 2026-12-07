@@ -6,6 +6,7 @@ import type { Read } from "./reads";
 import { Stream } from "./stream";
 import type { QueryRow } from "./query";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 /** The PKCS #8 prefix of an Ed25519 private key's 32-byte seed (RFC 8410). */
 const PKCS8 = Uint8Array.of(
@@ -29,8 +30,8 @@ const PKCS8 = Uint8Array.of(
 const VERSION = 3;
 const ED25519 = { name: "Ed25519" } as const;
 
-/** A row a lease names: read outside every stream by version, or returned whole with the fields
- * its handler read. */
+/** A row a lease names: read and withheld by version, or returned whole with the fields its
+ * handler read. */
 interface Leased {
   readonly table: string;
   readonly rowId: string;
@@ -58,12 +59,13 @@ interface Leased {
  * Convex's query cache keeps it no longer than a timed one's. `args` is `sha256` under
  * `sync/room-source` of the query's name and its arguments' encoding, a read's `version` the first
  * eight bytes of its value's digest under the same domain. A read is a row the handler read and
- * did not return; a stream is a range read, its bounds whole keys of its index (`IndexKey`, the
- * equality prefix and then the bound), `lo <= key <= hi`, its index (empty for a nested query's,
- * whose index this run did not see, and a search's, whose rows no range bounds) and each filter as
- * convex-js serializes it, in JSON, untouched where the handler made no `get` and no `ownKeys` on
- * the array it was handed before returning, and touched where the read handed none; a returned row
- * lists the top fields its handler read, every one of a row no room table holds.
+ * its answer withheld ({@link Unreturned}), whatever fields it read; a stream is a range read,
+ * its bounds whole keys of its index (`IndexKey`, the equality prefix and then the bound),
+ * `lo <= key <= hi`, its index (empty for a nested query's, whose index this run did not see, and
+ * a search's, whose rows no range bounds) and each filter as convex-js serializes it, in JSON,
+ * untouched where the handler made no `get` and no `ownKeys` on the array it was handed before
+ * returning, and touched where the read handed none; a returned row lists the top fields its
+ * handler read, every one of a row no room table holds.
  */
 export class Lease {
   constructor(
@@ -72,6 +74,9 @@ export class Lease {
     readonly units: Uint8Array,
     readonly streams: readonly (Stream | Read)[],
     readonly rows: readonly QueryRow[],
+    /** The rows of `rows` the answer returned ({@link Unreturned}, `Answer.disclosed`); every
+     * other is a read. */
+    readonly returned: ReadonlySet<QueryRow>,
     /** The top fields the run read of each room row, `table\0rowId\0field`, and whether a
      * table is a room table, whose reads alone are counted. */
     readonly read: { fields: ReadonlySet<string>; roomed: (table: string) => boolean },
@@ -87,18 +92,15 @@ export class Lease {
     const reads: (Leased & { version: Uint8Array })[] = [];
     const returned: (Leased & { fields: string[] })[] = [];
     for (const row of this.rows) {
-      if (row.handed !== undefined) {
+      if (!this.returned.has(row)) {
         const digest = Hex.decode(hashValue(Domain.ROOM_SOURCE, row.fields)) ?? new Uint8Array(8);
         reads.push({ table: row.table, rowId: row.rowId, version: digest.slice(0, 8) });
         continue;
       }
-      const lazy = new Set(row.lazy ?? []);
       const prefix = `${row.table}\u0000${row.rowId}\u0000`;
       const fields = Object.keys(row.fields)
-        .filter((field) =>
-          this.read.roomed(row.table)
-            ? this.read.fields.has(`${prefix}${field}`)
-            : !lazy.has(field),
+        .filter(
+          (field) => !this.read.roomed(row.table) || this.read.fields.has(`${prefix}${field}`),
         )
         .sort();
       returned.push({ table: row.table, rowId: row.rowId, fields });

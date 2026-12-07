@@ -92,17 +92,20 @@ export class Queried {
     ) {
       try {
         const rows = ran.capture.read(ran.value);
+        const returned = Answer.disclosed(ran.value, rows);
         answered = await Answer.of(
           ctx,
           installation,
           ran.value,
           rows,
+          returned,
           ran.capture.minted,
           transport.ask,
         );
         if (transport.keys !== undefined)
           answered = await Queried.#leased(ctx, installation, name, authored, ran.capture, rows, {
             answered,
+            returned,
             caps: new Uint8Array(transport.keys.caps),
           });
       } catch (thrown) {
@@ -168,7 +171,11 @@ export class Queried {
     args: Record<string, unknown>,
     capture: Capture,
     rows: readonly QueryRow[],
-    { answered, caps }: { answered: Answered; caps: Uint8Array },
+    {
+      answered,
+      returned,
+      caps,
+    }: { answered: Answered; returned: ReadonlySet<QueryRow>; caps: Uint8Array },
   ): Promise<Answered> {
     const roomed = rows.filter(({ table }) => installation.roomed(table));
     const streams = capture.reads?.streams() ?? [];
@@ -183,7 +190,7 @@ export class Queried {
             rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
           });
     const rooms = Answer.rooms(units);
-    const lease = await new Lease(query, args, Lease.units(rooms), streams, rows, {
+    const lease = await new Lease(query, args, Lease.units(rooms), streams, rows, returned, {
       fields: capture.fields,
       roomed: (table) => installation.roomed(table),
     }).sign(caps);

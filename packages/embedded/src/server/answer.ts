@@ -205,19 +205,47 @@ export class Answer {
     });
   }
 
+  /** {@link Unreturned}: the rows of `rows` the result `value` returns, which its answer carries
+   * and its lease lists returned; every other is withheld, and a lease lists it read. */
+  static disclosed(this: void, value: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
+    let named: Map<string, QueryRow> | undefined;
+    const byName = () => {
+      if (named !== undefined) return named;
+      named = new Map();
+      for (const row of rows) {
+        const handed = record(row.handed);
+        named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
+      }
+      return named;
+    };
+    const returned = new Set<QueryRow>();
+    objects(value, (held) => {
+      const name = held._id ?? held.revId;
+      const row = typeof name === "string" ? byName().get(name) : undefined;
+      const fields = record(row?.handed ?? row?.fields);
+      if (
+        row !== undefined &&
+        fields !== undefined &&
+        row.lazy === undefined &&
+        whole(held, fields)
+      )
+        returned.add(row);
+    });
+    return returned;
+  }
+
   static async of(
     this: void,
     ctx: Reader,
     installation: Installation,
     value: unknown,
-    joined: readonly QueryRow[],
+    rows: readonly QueryRow[],
+    returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
-    const rows = joined;
-    const returned = disclosed(value, rows);
     const stored = new Map<string, StoredFile | null>();
     const known = new KnownPrints(ask.known);
     const printing = ask.prints !== false;
@@ -442,29 +470,6 @@ function whole(held: Record<string, unknown>, row: Record<string, unknown>): boo
   return Object.entries(row).every(
     ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
   );
-}
-
-/** {@link Unreturned}: the rows of `rows` the result returns; every other is withheld. */
-function disclosed(authored: unknown, rows: readonly QueryRow[]): Set<QueryRow> {
-  let named: Map<string, QueryRow> | undefined;
-  const byName = () => {
-    if (named !== undefined) return named;
-    named = new Map();
-    for (const row of rows) {
-      const handed = record(row.handed);
-      named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
-    }
-    return named;
-  };
-  const returned = new Set<QueryRow>();
-  objects(authored, (held) => {
-    const name = held._id ?? held.revId;
-    const row = typeof name === "string" ? byName().get(name) : undefined;
-    const fields = record(row?.handed ?? row?.fields);
-    if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
-      returned.add(row);
-  });
-  return returned;
 }
 
 function resultPart(

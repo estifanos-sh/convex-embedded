@@ -1631,8 +1631,9 @@ Projected:
     the key it names and holds it only where that key is the one its own answers' leases name,
     the deployment's, keeping of each member account the latest lease of each query and arguments,
     a later answer of the same query and arguments superseding it, so what it holds grows with the
-    member's queries, never with its answers): the reads outside its streams as
-    `(table, id, version)`; each stream as `(table, index, range, filter)`, its range the whole keys
+    member's queries, never with its answers): each row its run read and its answer withheld
+    (sync/pages.yaml, Unreturned), whichever read met it and whatever fields it read, as
+    `(table, id, version)`, never among the rows it returned; each stream as `(table, index, range, filter)`, its range the whole keys
     of its index (`packages/embedded/src/server/key.ts`'s `IndexKey`, the equality prefix and then
     the bound), a search's naming no index, untouched where the handler made no `get` and no
     `ownKeys` on the array a `paginate` or `collect` handed it, or on its rows, before returning,
@@ -1645,7 +1646,7 @@ Projected:
     body crosses only where each of its writes is an edit to an unread field of a row returned
     whole, a collaborative field's unit named by its top field, or an insert, edit or delete inside an untouched stream that meets its range and filter,
     a row leaving it crossing as a bare drop, or is a departure or a withdrawn arrival, the row's id
-    alone, of a row the answer returned or read (Departed), and touches no read outside the streams
+    alone, of a row the answer returned or read (Departed), and touches no row it withheld
     and no read field: so the end's answer with the body applied is its query over the new state
     (`lean/Embedded/RoomSwitch.lean`, `lease_edit_exact`, `lease_insert_exact`), and a write whose
     inclusion a value decides never crosses (`touched_splits`, `take_splits`). An insert crosses

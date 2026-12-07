@@ -51,12 +51,13 @@ export class FilesCost {
       mergeFields: [],
     }));
     const value = { page: items };
-    const everything = await Answer.of(ctx, installation, value, joined, [], {
+    const returned = Answer.disclosed(value, joined);
+    const everything = await Answer.of(ctx, installation, value, joined, returned, [], {
       known: new ArrayBuffer(0),
       whole: false,
     });
     counted.urls = 0;
-    const answered = await Answer.of(ctx, installation, value, joined, [], {
+    const answered = await Answer.of(ctx, installation, value, joined, returned, [], {
       known: everything.prints.slice(8),
       whole: false,
     });

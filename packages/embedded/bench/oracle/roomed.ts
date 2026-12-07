@@ -35,6 +35,7 @@ import { Marks } from "../../src/sequence/room/marks";
 import { Reference } from "../../src/sequence/room/reference";
 import type { Author } from "../../src/sequence/room/rank";
 import { IndexKey } from "../../src/server/key";
+import { Answer } from "../../src/server/answer";
 import { Lease } from "../../src/server/lease";
 import { Stream } from "../../src/server/stream";
 import { Page } from "../../src/server/page";
@@ -749,23 +750,31 @@ export class Roomed {
         rowId: "n1",
         fields: { _id: "n1", title: "t", body: "b", tag: "x" },
         mergeFields: [],
-        lazy: ["body"],
       },
       {
         table: "notes",
         rowId: "n2",
-        fields: { _id: "n2", title: "u" },
+        fields: { _id: "n2", title: "u", body: "c" },
         mergeFields: [],
-        handed: true,
       },
       {
         table: "users",
         rowId: "u1",
         fields: { _id: "u1", name: "n", body: "b" },
         mergeFields: [],
+      },
+      {
+        table: "users",
+        rowId: "u2",
+        fields: { _id: "u2", name: "m" },
+        mergeFields: ["body"],
         lazy: ["body"],
       },
     ];
+    const disclosed = Answer.disclosed(
+      [rows[0]?.fields, { ...rows[2]?.fields, role: "owner" }, rows[3]?.fields],
+      rows,
+    );
     const read = {
       table: "notes",
       lo: new ArrayBuffer(0),
@@ -789,7 +798,7 @@ export class Roomed {
     const caps = new Uint8Array(32).fill(7);
     const units = Lease.units(Uint8Array.of(1, 2, 3));
     const fields = {
-      fields: new Set(["notes\u0000n1\u0000title"]),
+      fields: new Set(["notes\u0000n1\u0000title", "notes\u0000n2\u0000title"]),
       roomed: (table: string) => table === "notes",
     };
     const lease = new Uint8Array(
@@ -799,6 +808,7 @@ export class Roomed {
         units,
         [untouched, touched],
         rows,
+        disclosed,
         fields,
       ).sign(caps),
     );
@@ -809,6 +819,7 @@ export class Roomed {
         units,
         [untouched, touched],
         rows,
+        disclosed,
         fields,
       ).sign(caps),
     );
@@ -819,6 +830,7 @@ export class Roomed {
         Lease.units(Uint8Array.of(1, 2, 4)),
         [untouched, touched],
         rows,
+        disclosed,
         fields,
       ).sign(caps),
     );
@@ -853,16 +865,20 @@ export class Roomed {
     });
     const verifier = await crypto.subtle.importKey("raw", key, ED25519, false, ["verify"]);
     this.#expect("the lease names its query", query, "notes:list");
-    this.#expect("the lease's reads: the rows read, not returned", reads.join(" "), "notes/n2");
+    this.#expect(
+      "the lease's reads: the rows read, not returned, a row its answer withholds for an unread collaborative field among them",
+      reads.join(" "),
+      "notes/n2 users/u2",
+    );
     this.#expect(
       "the lease's streams: index, whole-key bounds after the equality prefix, untouched, filters",
       streams.join(" "),
       `notes/by_title/${Hex.encode(prefix)}-${Hex.encode(prefix)}ff/1/${JSON.stringify(filter)} notes/by_creation_time/01-ff/0/`,
     );
     this.#expect(
-      "the lease's returned rows: a room row's fields read, another table's every unlazy field",
+      "the lease's returned rows: a room row's fields read, another table's every field",
       returned.join(" "),
-      "notes/n1:title users/u1:_id,name",
+      "notes/n1:title users/u1:_id,body,name",
     );
     this.#expect("the lease names its answer's units", named, Hex.encode(units));
     this.#expect(
@@ -876,7 +892,7 @@ export class Roomed {
       true,
     );
     this.costs.push(
-      `roomed lease: ${lease.length} B for 1 read, 2 streams (1 filter), 2 returned rows of 3 fields`,
+      `roomed lease: ${lease.length} B for 2 reads, 2 streams (1 filter), 2 returned rows of 4 fields`,
     );
   }
 }
