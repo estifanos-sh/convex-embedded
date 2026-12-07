@@ -223,8 +223,10 @@ const remove = useMutation(keys.remove);
 - **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
   slots. The device is then locked under a fresh key.
 - **`keys.invite({ audience, url })`** mints an invite to the audience row `audience` and answers
-  `{ token }` once the deployment orders it. The platform's share carries the link `<url>#<text>`;
-  `url` is the application's absolute URL that takes a join, with no fragment of its own.
+  `{ token }` once the deployment orders it. The platform's share carries the link `<url>#<text>`
+  and opens as the call starts, within the tap that made it, before the deployment answers; `url`
+  is the application's absolute URL that takes a join, with no fragment of its own. A join of a
+  link opened before its invite is ordered waits for it.
 
 A code is 26 letters and digits in four groups (`H2K9QWX-...`). A fingerprint is 40 digits in eight
 groups of five. A QR code carries the same text. Neither a code nor a fingerprint ever reaches

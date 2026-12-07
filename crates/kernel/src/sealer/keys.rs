@@ -798,6 +798,10 @@ pub(crate) struct Keys {
     filing: BTreeMap<u64, String>,
     /// The links minted invites owe the host's share.
     shares: Vec<(String, String)>,
+    /// docs/spec/sync/keys.yaml, Invited: each invite whose link a call before the last open
+    /// shared, by its audience row, with the url its link carries: registered in the turns until
+    /// its `Invite` is ordered, and continued by the next `keys.invite` call on that audience.
+    resumed: BTreeMap<(String, String), (String, invites::Minted)>,
     /// docs/spec/sync/keys.yaml, Anchored: the keyless audiences a removal of a device of this
     /// account owes an `Anchor{}`, kept in the store.
     anchors: BTreeSet<(String, String)>,
@@ -1085,6 +1089,7 @@ impl Keys {
             entering: BTreeMap::new(),
             filing: BTreeMap::new(),
             shares: Vec::new(),
+            resumed: BTreeMap::new(),
             anchors: BTreeSet::new(),
             joined: BTreeSet::new(),
             predecessors: BTreeMap::new(),
@@ -1203,9 +1208,7 @@ impl Keys {
                 })
                 .collect(),
         );
-        for join in held.joins {
-            keys.rejoin(join);
-        }
+        keys.retake(held.joins, held.minted);
         keys.prune();
         Ok(keys)
     }
@@ -5598,6 +5601,9 @@ impl Keys {
             self.staged(&root, id, result.is_ok());
             return false;
         }
+        if let Err(refusal) = result {
+            self.invite_refused(id, refusal);
+        }
         let Some(root) = self.proposals.remove(&id) else {
             return false;
         };
@@ -5996,6 +6002,8 @@ impl Keys {
             && self.unkept.undeleted.is_empty()
             && self.unkept.joins.is_empty()
             && self.unkept.unjoined.is_empty()
+            && self.unkept.minted.is_empty()
+            && self.unkept.unminted.is_empty()
             && self.unkept.links.is_empty()
             && self.unkept.anchors.is_empty()
             && self.unkept.anchored.is_empty()
@@ -6064,6 +6072,7 @@ impl Keys {
         moved |= self.unadd(entropy);
         moved |= self.complete(entropy);
         moved |= self.reanchor();
+        moved |= self.register(entropy);
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
@@ -7042,13 +7051,14 @@ impl Bench {
         self.keys.pin();
     }
 
-    /// The joins this device filed completed and the removals and anchors it owes appended, as a
-    /// turn does: whether any was signed.
+    /// The joins this device filed completed, the invites it shared before an open registered, and
+    /// the removals and anchors it owes appended, as a turn does: whether any was signed.
     pub fn settle_owed(&mut self) -> bool {
         self.keys.prune();
         let unadded = self.keys.unadd(&mut self.entropy);
         let completed = self.keys.complete(&mut self.entropy);
-        unadded | completed | self.keys.reanchor()
+        let registered = self.keys.register(&mut self.entropy);
+        unadded | completed | registered | self.keys.reanchor()
     }
 
     /// The `via` an `Add` of the account `root` to the audience row `audience` would name, none

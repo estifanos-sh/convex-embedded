@@ -192,8 +192,9 @@ export class KeyringAppends {
   }
 
   /**
-   * {@link Invited}: an invite a member mints, its join filed, admitted by the application's join
-   * and completed by the joiner's own `Invited`; a phished join, a forwarded link, a replayed
+   * {@link Invited}: an invite a member mints, a join asked before its `Invite` is ordered waiting
+   * on it, its join filed, admitted by the application's join and completed by the joiner's own
+   * `Invited`; a phished join, a forwarded link, a replayed
    * proof, an escrow asked before the application's join and an `Invited` past a `Remove`, each
    * refused.
    */
@@ -241,6 +242,12 @@ export class KeyringAppends {
     const invitation = await Invitation.open();
     const token = Hex.encode(random(16));
     const escrowed = { key: Hex.encode(audience.key ?? ZERO), bytes: random(80).slice().buffer };
+    const unordered = await this.#call(escrow, { principal: bob.user, token });
+    this.#expect(
+      "a join asked before its Invite is ordered: the escrow read answers null, held to wait",
+      { ...unordered, admitted: unordered.admitted && unordered.value === null },
+      true,
+    );
     this.#expect(
       "an Invite registering its token and escrow",
       await this.#append(alice.user, {
@@ -251,6 +258,21 @@ export class KeyringAppends {
       true,
     );
     const invite = audience.tip;
+    const ordered = await this.#call(escrow, { principal: bob.user, token });
+    const named: unknown = ordered.value;
+    this.#expect(
+      "that read once its Invite is ordered: the audience it names",
+      {
+        ...ordered,
+        admitted:
+          ordered.admitted &&
+          typeof named === "object" &&
+          named !== null &&
+          Reflect.get(named, "root") === audience.root &&
+          Reflect.get(named, "invite") === Hex.encode(invite),
+      },
+      true,
+    );
     const escrowedKey = audience.key;
     const rekey = await audience.chain(audience.rekey());
     const rekeyed = {

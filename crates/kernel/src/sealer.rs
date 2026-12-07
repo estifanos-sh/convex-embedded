@@ -1347,11 +1347,19 @@ impl Sealer {
         Some((table, row))
     }
 
-    /// Hands each link a minted invite owes to `host`'s share.
-    pub(crate) fn present(&mut self, host: &mut dyn Share) {
+    /// Hands each link a minted invite owes to `host`'s share, once the store keeps its seed: the
+    /// link leaves the device, so a restart registers it (docs/spec/sync/keys.yaml, Invited).
+    ///
+    /// # Errors
+    /// A store that could not keep the seed, which presents nothing.
+    pub(crate) fn present(&mut self, host: &mut dyn Share) -> Result<(), storage::StorageError> {
+        if self.keys.as_ref().is_some_and(Keys::sharing) {
+            self.keep()?;
+        }
         if let Some(keys) = self.keys.as_mut() {
             keys.present(host);
         }
+        Ok(())
     }
 
     /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed.

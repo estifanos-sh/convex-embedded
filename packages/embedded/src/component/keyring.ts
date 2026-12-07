@@ -493,13 +493,17 @@ export class Keyrings {
    * {@link Invited}: the invite `token` names, answered to a caller naming its token while it is
    * open or holds that caller's join: its keyring and audience row, so the joiner reads the log
    * before it files; and the escrow to the caller whose join it holds only once the application's
-   * join admitted it (`escrow_gated`). A spent, voided, or another's join answers refused.
+   * join admitted it (`escrow_gated`). A spent, voided, or another's join answers refused; a token
+   * no `Invite` registers yet answers `null`, which its `Invite`'s order answers again, since the
+   * inviter's link is shared before its `Invite` reaches the deployment.
    */
   async escrow(
     principal: string,
     token: string,
-  ): Promise<Infer<ReturnType<typeof joinedValidator>>> {
-    const invite = await this.#token(token);
+  ): Promise<Infer<ReturnType<typeof joinedValidator>> | null> {
+    if (!TOKEN.test(token)) throw refused(`no invite ${token}`);
+    const invite = await this.#registered(token);
+    if (invite === null) return null;
     const own = invite.user === principal;
     if (invite.state === "void" || (invite.state !== "open" && !own))
       throw refused(`invite ${token} is spent, voided or holds another account's join`);
@@ -517,14 +521,16 @@ export class Keyrings {
   }
 
   async #token(token: string): Promise<Doc<"invites">> {
-    const invite = TOKEN.test(token)
-      ? await this.ctx.db
-          .query("invites")
-          .withIndex("by_token", (q) => q.eq("token", token))
-          .unique()
-      : null;
+    const invite = TOKEN.test(token) ? await this.#registered(token) : null;
     if (invite === null) throw refused(`no invite ${token}`);
     return invite;
+  }
+
+  #registered(token: string): Promise<Doc<"invites"> | null> {
+    return this.ctx.db
+      .query("invites")
+      .withIndex("by_token", (q) => q.eq("token", token))
+      .unique();
   }
 
   /** {@link Invited}: an audience keyring a joining caller appends its `Invited` to. */

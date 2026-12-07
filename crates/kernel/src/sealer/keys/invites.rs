@@ -6,7 +6,7 @@
 
 use seal::layout::{Entry, Kind, Op, Wrap};
 use seal::{Entropy, Fingerprint, Invitation};
-use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink};
+use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Moved};
@@ -50,11 +50,30 @@ pub(crate) struct Entering {
     refused: Option<(String, String)>,
 }
 
-/// An invite `keys.invite` minted, until the log orders its `Invite`.
+/// An invite `keys.invite` drew and shared, until the log orders its `Invite` or the deployment
+/// refuses it: every append of it signs this one seed, so a link already shared stays the one the
+/// log orders (docs/spec/sync/keys.yaml, Invited).
 pub(crate) struct Minted {
     invitation: Invitation,
     key: [u8; 32],
-    appended: u64,
+    token: String,
+    /// The append registering it and the tip it was signed on, once one is sent.
+    appended: Option<(u64, Digest)>,
+    /// The refusal the deployment answered that append with.
+    refused: Option<(String, String)>,
+}
+
+impl Minted {
+    fn drawn(entropy: &mut Entropy) -> Result<Self, seal::SealError> {
+        let invitation = Invitation::fresh(entropy);
+        Ok(Self {
+            key: invitation.key()?,
+            token: invitation.token()?,
+            invitation,
+            appended: None,
+            refused: None,
+        })
+    }
 }
 
 #[cold]
@@ -96,8 +115,8 @@ fn absolute(url: &str) -> bool {
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Invited: the invite act on the audience row `name`, started or
-    /// continued; it answers the token once the log orders and this device verifies the `Invite`,
-    /// and the link goes to the host's share alone.
+    /// continued; the link goes to the host's share alone, in the run that drew its seed, and the
+    /// call answers the token once the log orders and this device verifies the `Invite`.
     pub(crate) fn invite(
         &mut self,
         entropy: &mut Entropy,
@@ -139,12 +158,23 @@ impl Keys {
         let Some(mut act) = self.act.take() else {
             return Moved::Done;
         };
-        let moved = match &mut act {
-            Act::Invite { name, url, minted } => self.minting(entropy, name, url, minted),
-            _ => Moved::Waits,
+        let (moved, shared) = match &mut act {
+            Act::Invite { name, url, minted } => {
+                let moved = self.minting(entropy, name, url, minted, online);
+                let token = minted.as_ref().map(|held| held.token.clone());
+                if let Some(token) = &token
+                    && !matches!(moved, Moved::Waits)
+                {
+                    self.unkept.unminted.push(token.clone());
+                }
+                (moved, token.is_some())
+            }
+            _ => (Moved::Waits, false),
         };
         match moved {
-            Moved::Waits if !online => refused(
+            // docs/spec/sync/keys.yaml, Invited: a link already shared keeps its seed until the
+            // log orders its `Invite` or the deployment refuses it, offline or not.
+            Moved::Waits if !online && !shared => refused(
                 "EMBEDDED_PENDING",
                 "the deployment is out of reach, which orders the audience's invite",
             ),
@@ -156,12 +186,17 @@ impl Keys {
         }
     }
 
+    /// The invite act once its audience's log is held: its seed drawn, kept in the store and its
+    /// link shared within the run of the call that asked, before anything reaches the deployment,
+    /// or the one a call before the last open shared on that audience shared again; then
+    /// registered.
     fn minting(
         &mut self,
         entropy: &mut Entropy,
         name: &(String, String),
         url: &str,
         minted: &mut Option<Minted>,
+        online: bool,
     ) -> Moved {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Moved::Waits;
@@ -179,25 +214,73 @@ impl Keys {
                 "keys.invite: this device's account is no member of the audience",
             );
         }
-        if let Some(held) = minted.as_ref() {
-            if log.invite(&held.key).is_some() {
-                let Ok(token) = held.invitation.token() else {
-                    return refused("EMBEDDED_INVARIANT", "an invite's token");
-                };
-                let link = format!("{url}#{}", held.invitation.text(&own));
-                self.shares.push((link, token.clone()));
-                return Moved::Token(token);
+        if minted.is_none() {
+            let (url, drawn) = match self.resumed.remove(name) {
+                Some(resumed) => resumed,
+                None if !online => return Moved::Waits,
+                None => {
+                    let Ok(drawn) = Minted::drawn(entropy) else {
+                        return refused("EMBEDDED_INVARIANT", "an invite's token");
+                    };
+                    self.unkept.minted.push(KeyringMint {
+                        token: drawn.token.clone(),
+                        table: name.0.clone(),
+                        row: name.1.clone(),
+                        url: url.to_owned(),
+                        seed: *drawn.invitation.seed(),
+                    });
+                    (url.to_owned(), drawn)
+                }
+            };
+            if drawn.refused.is_none() {
+                let link = format!("{url}#{}", drawn.invitation.text(&own));
+                self.shares.push((link, drawn.token.clone()));
             }
-            if self.proposals.contains_key(&held.appended) {
-                return Moved::Waits;
-            }
+            *minted = Some(drawn);
         }
-        if !audience.ring.settled(log.length()) {
+        let Some(held) = minted.as_mut() else {
+            return Moved::Waits;
+        };
+        self.registering(entropy, name, held)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: the `Invite` of `held` on the audience `name`, appended on
+    /// its one seed until the log orders it, which answers its token; signed again on the tip
+    /// another append moved to; and refused as the deployment refused it on a tip that did not
+    /// move, the refusal held until the call it answers ends.
+    fn registering(
+        &mut self,
+        entropy: &mut Entropy,
+        name: &(String, String),
+        held: &mut Minted,
+    ) -> Moved {
+        let Some(audience) = self.audiences.get(name) else {
+            self.audiences.insert(name.clone(), Audience::new());
+            return Moved::Waits;
+        };
+        let Some(log) = &audience.ring.log else {
+            return Moved::Waits;
+        };
+        if log.invite(&held.key).is_some() {
+            return Moved::Token(held.token.clone());
+        }
+        if held
+            .appended
+            .is_some_and(|(id, _)| self.proposals.contains_key(&id))
+            || !audience.ring.settled(log.length())
+        {
             return Moved::Waits;
         }
-        match self.mint(entropy, name) {
-            Ok(Some(held)) => {
-                *minted = Some(held);
+        let tip = audience.ring.tip();
+        if let Some((code, message)) = &held.refused {
+            if held.appended.is_some_and(|(_, prev)| Some(prev) == tip) {
+                return answered(code, message.clone());
+            }
+            held.refused = None;
+        }
+        match self.mint(entropy, name, &held.invitation, held.key, &held.token) {
+            Ok(Some(appended)) => {
+                held.appended = Some(appended);
                 Moved::Waits
             }
             Ok(None) => Moved::Waits,
@@ -208,13 +291,100 @@ impl Keys {
         }
     }
 
-    /// Signs the `Invite` of a fresh seed on the audience `name` with, keyed, one wrap of its
-    /// newest generation to the invite's recipient, and appends it registering its token.
+    /// docs/spec/sync/keys.yaml, Invited: the joins and the shared invites the store kept, taken
+    /// back at an open.
+    pub(super) fn retake(&mut self, joins: Vec<KeyringJoin>, minted: Vec<KeyringMint>) {
+        for join in joins {
+            self.rejoin(join);
+        }
+        for mint in minted {
+            self.remint(mint);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: an invite the store kept from a call before this open,
+    /// whose link is out, taken back to be registered under its one seed.
+    fn remint(&mut self, mint: KeyringMint) {
+        let invitation = Invitation::new(mint.seed);
+        let (Ok(key), Ok(token)) = (invitation.key(), invitation.token()) else {
+            self.unkept.unminted.push(mint.token);
+            return;
+        };
+        if token != mint.token {
+            self.unkept.unminted.push(mint.token);
+            return;
+        }
+        self.resumed.insert(
+            (mint.table, mint.row),
+            (
+                mint.url,
+                Minted {
+                    invitation,
+                    key,
+                    token,
+                    appended: None,
+                    refused: None,
+                },
+            ),
+        );
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: each invite a call before this open shared, registered
+    /// with no call waiting on it; one the log ordered is let go, from the store too, and one the
+    /// deployment refused is held, with its refusal, for the next `keys.invite` call on its audience
+    /// to answer. Whether an append was signed or an invite ended.
+    pub(super) fn register(&mut self, entropy: &mut Entropy) -> bool {
+        if self.account.is_none() {
+            return false;
+        }
+        let names: Vec<(String, String)> = self.resumed.keys().cloned().collect();
+        let mut moved = false;
+        for name in names {
+            let Some((url, mut held)) = self.resumed.remove(&name) else {
+                continue;
+            };
+            let before = self.appended;
+            if let Moved::Token(token) = self.registering(entropy, &name, &mut held) {
+                self.unkept.unminted.push(token);
+                moved = true;
+                continue;
+            }
+            moved |= self.appended != before;
+            self.resumed.insert(name, (url, held));
+        }
+        moved
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited: the deployment refused the append `id`; an invite's is
+    /// kept, so its call ends as refused unless the log moved past the tip it was signed on.
+    pub(super) fn invite_refused(&mut self, id: u64, refusal: &remote::KeyringRefusal) {
+        let acting = match self.act.as_mut() {
+            Some(Act::Invite {
+                minted: Some(held), ..
+            }) => Some(held),
+            _ => None,
+        };
+        let held = acting
+            .into_iter()
+            .chain(self.resumed.values_mut().map(|(_, held)| held));
+        for held in held {
+            if held.appended.is_some_and(|(appended, _)| appended == id) {
+                held.refused = Some((refusal.code.clone(), refusal.message.clone()));
+            }
+        }
+    }
+
+    /// Signs the `Invite` of `invitation`, its public key `key`, on the audience `name` with, keyed,
+    /// one wrap of its newest generation to the invite's recipient, and appends it registering its
+    /// token: the append's number and the tip it was signed on.
     fn mint(
         &mut self,
         entropy: &mut Entropy,
         name: &(String, String),
-    ) -> Result<Option<Minted>, seal::SealError> {
+        invitation: &Invitation,
+        key: [u8; 32],
+        token: &str,
+    ) -> Result<Option<(u64, Digest)>, seal::SealError> {
         let own = self
             .account
             .as_ref()
@@ -234,10 +404,7 @@ impl Keys {
             .ring
             .root()
             .ok_or(seal::SealError::Malformed("a root"))?;
-        let invitation = Invitation::fresh(entropy);
-        let key = invitation.key()?;
         let recipient = *invitation.holder()?.public();
-        let token = invitation.token()?;
         let escrow = match (log.key(), audience.opened.last_key_value()) {
             (Some((id, _)), Some((_, (newest, _)))) if newest.id() == id => {
                 self.counted.wrapped += 1;
@@ -258,7 +425,7 @@ impl Keys {
             vec![Op::Invite { key, recipient }],
         )?;
         let mut registered = Object::with_capacity(2);
-        registered.insert("token", text(&token));
+        registered.insert("token", text(token));
         if let Some((id, wrap)) = &escrow {
             let mut escrowed = Object::with_capacity(2);
             escrowed.insert("key", text(&Hex::encode(id)));
@@ -275,11 +442,7 @@ impl Keys {
                 call.insert("invite", Value::Object(registered));
             },
         )?;
-        Ok(Some(Minted {
-            invitation,
-            key,
-            appended,
-        }))
+        Ok(Some((appended, prev)))
     }
 
     /// Files `bytes`, signed past `prev` on the audience `name`'s log `held` long, as this
@@ -492,7 +655,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Invited: a join the store kept, taken back at an open; one whose
     /// text no longer decodes is let go.
-    pub(super) fn rejoin(&mut self, join: KeyringJoin) {
+    fn rejoin(&mut self, join: KeyringJoin) {
         let Some((inviter, invitation)) = Invitation::decode(&join.text) else {
             self.unkept.unjoined.push(join.token);
             return;
@@ -777,6 +940,11 @@ impl Keys {
             .iter()
             .find(|(_, entering)| entering.root.as_ref() == Some(root))
             .map(|(token, _)| token.as_str())
+    }
+
+    /// Whether an invite owes its share a link.
+    pub(crate) fn sharing(&self) -> bool {
+        !self.shares.is_empty()
     }
 
     /// Hands each link an invite owes its share to `host`.

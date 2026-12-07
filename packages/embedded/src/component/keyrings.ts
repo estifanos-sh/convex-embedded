@@ -148,7 +148,7 @@ export const escrow = query({
     return { principal: v.string(), token: v.string() };
   },
   get returns() {
-    return joinedValidator();
+    return v.union(joinedValidator(), v.null());
   },
   handler: async (ctx, { principal, token }) => new Keyrings(ctx).escrow(principal, token),
 });

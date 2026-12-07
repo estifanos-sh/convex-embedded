@@ -45,8 +45,8 @@ pub use keyspace::book::{Addresses, Member};
 pub use keyspace::documents::keyed;
 pub use keyspace::keyrings::{
     KeyringAudience, KeyringDeleted, KeyringEntry, KeyringHeal, KeyringJoin, KeyringLink,
-    KeyringMember, KeyringOwed, KeyringPin, KeyringPredecessor, KeyringProposed, KeyringRecipient,
-    KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
+    KeyringMember, KeyringMint, KeyringOwed, KeyringPin, KeyringPredecessor, KeyringProposed,
+    KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use keyspace::session::{Chain, Prior, Rank, Signature, Turn};

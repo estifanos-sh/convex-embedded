@@ -46,7 +46,11 @@
 //! - predecessors: `[Keyrings][15][principal][device]` → the newest commit sequence the queue
 //!   held at the open that found the restore's predecessor `device`, one for each device the
 //!   keys were held under whose `Remove` is not yet ordered, so a second restore before the
-//!   first's `Remove` lands removes both (docs/spec/sync/keys.yaml, Slot).
+//!   first's `Remove` lands removes both (docs/spec/sync/keys.yaml, Slot);
+//! - mints: `[Keyrings][16][principal][token]` → the audience row, the url and the seed of an
+//!   invite whose link this device shared, kept from before the share until its `Invite` is
+//!   ordered or its refusal answered, so a restart registers that link and no other
+//!   (docs/spec/sync/keys.yaml, Invited). Like a join's text, the seed is held unwrapped until then.
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -75,6 +79,7 @@ const DEVICE: u8 = 12;
 const CONFIRMED: u8 = 13;
 const HEALS: u8 = 14;
 const PREDECESSOR: u8 = 15;
+const MINTS: u8 = 16;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +171,17 @@ pub struct KeyringJoin {
     pub filed: bool,
 }
 
+/// An invite this device minted and shared, until its `Invite` is ordered or refused: its token,
+/// the audience row `row` of `table`, the url its link carries and its seed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringMint {
+    pub token: String,
+    pub table: String,
+    pub row: String,
+    pub url: String,
+    pub seed: [u8; 16],
+}
+
 /// The inviter root an invite text pinned for the audience row `row` of `table` alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringLink {
@@ -221,9 +237,9 @@ pub struct KeyringProposed {
 }
 
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined` and `anchored` name
-/// the owes, unsent marks, pending deletes, membership rows, unanswered appends, joins and anchors
-/// that end.
+/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined`, `unminted` and
+/// `anchored` name the owes, unsent marks, pending deletes, membership rows, unanswered appends,
+/// joins, mints and anchors that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -242,6 +258,8 @@ pub struct KeyringsHeld {
     pub answered: Vec<[u8; 32]>,
     pub joins: Vec<KeyringJoin>,
     pub unjoined: Vec<String>,
+    pub minted: Vec<KeyringMint>,
+    pub unminted: Vec<String>,
     pub links: Vec<KeyringLink>,
     pub anchors: Vec<KeyringAudience>,
     pub anchored: Vec<KeyringAudience>,
@@ -484,6 +502,24 @@ impl Keys<'_> {
         self.delete(key);
     }
 
+    pub(crate) fn keyrings_mint(&mut self, principal: &str, mint: &KeyringMint) {
+        let key = self
+            .keyrings(MINTS, principal)
+            .text(&mint.token)
+            .into_bytes();
+        let record = Record::with_capacity(mint.table.len() + mint.row.len() + mint.url.len() + 32)
+            .text(&mint.table)
+            .text(&mint.row)
+            .text(&mint.url)
+            .bytes(&mint.seed);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unmint(&mut self, principal: &str, token: &str) {
+        let key = self.keyrings(MINTS, principal).text(token).into_bytes();
+        self.delete(key);
+    }
+
     pub(crate) fn keyrings_link(&mut self, principal: &str, link: &KeyringLink) {
         let key = self
             .keyrings(LINKS, principal)
@@ -701,8 +737,8 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// The joins, link pins, owed anchors and the device key `principal`'s partition holds, into
-    /// `held`.
+    /// The joins, mints, link pins, owed anchors and the device key `principal`'s partition holds,
+    /// into `held`.
     fn keyrings_joins(&self, principal: &str, held: &mut KeyringsHeld) -> Result<(), StorageError> {
         self.keyrings_visit(JOINS, principal, &mut |mut fields, bytes| {
             let token = fields.text()?;
@@ -712,6 +748,18 @@ impl Keys<'_> {
                 text: values.text()?,
                 over: values.int()? != 0,
                 filed: values.int()? != 0,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(MINTS, principal, &mut |mut fields, bytes| {
+            let token = fields.text()?;
+            let mut values = Values::new(bytes);
+            held.minted.push(KeyringMint {
+                token,
+                table: values.text()?,
+                row: values.text()?,
+                url: values.text()?,
+                seed: <[u8; 16]>::try_from(values.bytes()?).map_err(|_| malformed())?,
             });
             Ok(())
         })?;

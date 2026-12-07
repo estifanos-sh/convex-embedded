@@ -1,11 +1,18 @@
 //! The `sealer: rooms` acts rows: the keys' own acts over invites and pins, each a seed held to its
 //! rule through `kernel::Sealing`, the core's keys, with the deployment's answers given by hand:
 //!
-//! - **invite act**: `keys.invite` signs an `Invite` with its escrow and registered token, answers
-//!   the token once the log orders it and hands the link `<url>#<text>` to the host's share; the
-//!   joiner's `keys.unlock` of that text files its join with a proof the invite key made, and,
-//!   once the application's join admits it, opens the escrow and appends its own `Invited`, whose
-//!   wrap opens the owner's generation (docs/spec/sync/keys.yaml, Invited);
+//! - **invite act**: `keys.invite` hands the link `<url>#<text>` to the host's share in the run that
+//!   drew its seed, before the deployment answers anything, signs an `Invite` with its escrow and
+//!   registered token, and answers the token once the log orders it; the joiner's `keys.unlock` of
+//!   that text before the `Invite` is ordered waits on it, then files its join with a proof the
+//!   invite key made, and, once the application's join admits it, opens the escrow and appends its
+//!   own `Invited`, whose wrap opens the owner's generation (docs/spec/sync/keys.yaml, Invited);
+//! - **re-mint**: an `Invite` another append outran is signed again on the new tip under the one
+//!   seed, so the link already shared is the one the log orders, shared once;
+//! - **refused invite**: an `Invite` the deployment refused on a tip that did not move ends its
+//!   call refused, typed;
+//! - **restart**: a link shared before a restart that came ahead of its `Invite` is registered
+//!   from the seed the store kept, with no call; a refusal of it is typed to the next call;
 //! - **scoped link pin**: the inviter's root an invite text pinned counts in that audience alone,
 //!   so a second room the same inviter added this account to is not trusted (Trusted);
 //! - **via escalation**: a via pin of a member another member added fits only an audience naming
@@ -87,7 +94,11 @@ pub(super) fn member_wrap(
 /// What the invite act seed held, each 0 or 1.
 struct Acted {
     minted: u64,
+    /// The link shared before the deployment answered the `Invite`, and never again.
+    early: u64,
     shared: u64,
+    /// The joiner's `keys.unlock` before the `Invite` was ordered waited, filing nothing.
+    waited: u64,
     filed: u64,
     completed: u64,
     scoped: u64,
@@ -145,6 +156,9 @@ fn acted(seed: Digest) -> Result<Acted, String> {
 
     let mut owning = Sealing::load(&owner.seed, "owner", held_owner)?;
     let waited = owning.invite((TABLE, "invited"), URL)?;
+    let mut host = Recorded::default();
+    owning.present(&mut host);
+    let early = host.0.len() == 1;
     let appends = owning.appends();
     let minting = appends.first().ok_or("an invite that appended nothing")?;
     let registered = match minting.args.get("invite") {
@@ -157,10 +171,46 @@ fn acted(seed: Digest) -> Result<Acted, String> {
         .and_then(|bytes| decoded(bytes))
         .ok_or("an invite with no entry")?;
     let invite = invite_entry.digest().map_err(fail)?;
+    let text_of = |host: &Recorded| {
+        host.0
+            .first()
+            .and_then(|link| link.strip_prefix(&format!("{URL}#")))
+            .map(str::to_owned)
+    };
+    let early_text = text_of(&host);
+
+    // The joiner opens the link before the owner's `Invite` is ordered: the deployment answers its
+    // escrow read `null` until it is, and the join waits, filing nothing.
+    let mut joining = Sealing::load(&joiner.seed, "joiner", held_joiner)?;
+    let waited_join = match &early_text {
+        Some(text) => {
+            let token = Invitation::decode(text)
+                .and_then(|(_, invitation)| invitation.token().ok())
+                .unwrap_or_default();
+            let first = joining.unlock(text)?;
+            let read = joining.reads().contains_key(&format!("escrow:{token}"));
+            joining.answer(vec![remote::KeyringAnswer::Read {
+                key: format!("escrow:{token}"),
+                result: Ok(Value::Null),
+            }]);
+            let unordered = joining.unlock(text)?;
+            let filed = joining
+                .appends()
+                .iter()
+                .any(|append| append.path == "_embedded/keyrings:join");
+            !first && read && !unordered && !filed
+        }
+        None => false,
+    };
+
     owning.extend((TABLE, "invited"), kept(invite_bytes.clone()));
     let token = owning.invite((TABLE, "invited"), URL)?;
-    let mut host = Recorded::default();
     owning.present(&mut host);
+    let text = text_of(&host).unwrap_or_default();
+    let invitation = Invitation::decode(&text);
+    if early_text.is_none() {
+        joining.unlock(&text)?;
+    }
     let escrow = registered
         .as_ref()
         .and_then(|registered| match field(registered, "escrow") {
@@ -176,22 +226,13 @@ fn acted(seed: Digest) -> Result<Acted, String> {
                 == Some(&Value::String(token.to_owned()))
         })
         && escrow.is_some();
-    let link = host.0.first().cloned().unwrap_or_default();
-    let text = link
-        .strip_prefix(&format!("{URL}#"))
-        .unwrap_or_default()
-        .to_owned();
-    let invitation = Invitation::decode(&text);
     let shared = host.0.len() == 1
         && invitation.as_ref().is_some_and(|(inviter, invitation)| {
             owner.root().is_ok_and(|root| inviter.names(&root)) && invitation.token().ok() == token
         });
     let token = token.unwrap_or_default();
 
-    let mut joining = Sealing::load(&joiner.seed, "joiner", held_joiner)?;
     joining.extend((TABLE, "invited"), kept(invite_bytes));
-    let first = joining.unlock(&text)?;
-    let read = joining.reads().contains_key(&format!("escrow:{token}"));
     let mut answer = Object::with_capacity(4);
     answer.insert("root", Value::String(Hex::encode(&root)));
     answer.insert("invite", Value::String(Hex::encode(&invite)));
@@ -222,7 +263,7 @@ fn acted(seed: Digest) -> Result<Acted, String> {
         result: Ok(Value::Object(Object::new())),
     }]);
     let ended = joining.unlock(&text)?;
-    let filed = u64::from(!first && read && !filing && proved && ended);
+    let filed = u64::from(!filing && proved && ended);
 
     answer.insert("admitted", Value::Boolean(true));
     if let Some(escrow) = escrow {
@@ -265,11 +306,254 @@ fn acted(seed: Digest) -> Result<Acted, String> {
     let scoped = u64::from(first_room && !apart);
     Ok(Acted {
         minted: u64::from(minted),
+        early: u64::from(early),
         shared: u64::from(shared),
+        waited: u64::from(waited_join),
         filed,
         completed,
         scoped,
     })
+}
+
+/// The `Invite` key and registered token an invite act's append carries.
+fn registered(append: &remote::KeyringAppend) -> Option<([u8; 32], String)> {
+    let key = entries_of(append)
+        .first()
+        .and_then(|bytes| decoded(bytes))
+        .and_then(|entry| match entry.body.op {
+            Op::Invite { key, .. } => Some(key),
+            _ => None,
+        })?;
+    let token = match append.args.get("invite") {
+        Some(Value::Object(invite)) => match invite.get("token") {
+            Some(Value::String(token)) => token.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((key, token))
+}
+
+/// The deployment's answer of the audience log `root` read to `length`.
+fn read_to(root: &Digest, length: usize) -> remote::KeyringAnswer {
+    let mut read = Object::with_capacity(2);
+    read.insert("entries", Value::Array(Vec::new()));
+    read.insert(
+        "length",
+        Value::Float64(f64::from(u32::try_from(length).unwrap_or(u32::MAX))),
+    );
+    remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(root)),
+        result: Ok(Value::Object(read)),
+    }
+}
+
+/// An append's refusal, as the deployment's `ConvexError` names it.
+fn refusal(message: &str) -> remote::KeyringRefusal {
+    remote::KeyringRefusal {
+        code: "EMBEDDED_INVALID_ARGUMENT".to_owned(),
+        refusal: None,
+        message: message.to_owned(),
+    }
+}
+
+/// The re-mint seed: another member's append outruns the `Invite`, which the deployment refuses
+/// for its stale `prev`; the act signs it again on the new tip under the same seed, so the one
+/// link shared at the first mint is the invite the log orders, and the call answers its token.
+fn reminted(seed: Digest) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "again", &owner, &[], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let prev = log
+        .last()
+        .ok_or("an audience with no entry")?
+        .digest()
+        .map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    device.invite((TABLE, "again"), URL)?;
+    let mut host = Recorded::default();
+    device.present(&mut host);
+    let first = device.appends();
+    let sent = first.first().ok_or("an invite that appended nothing")?;
+    let minted = registered(sent).ok_or("an invite registering nothing")?;
+    let other = Invitation::fresh(&mut entropy);
+    let outran = Entry::signed(
+        &owner.device,
+        prev,
+        Some(owner.anchor().map_err(fail)?),
+        Op::Invite {
+            key: other.key().map_err(fail)?,
+            recipient: *other.holder().map_err(fail)?.public(),
+        },
+    )
+    .map_err(fail)?;
+    device.extend(
+        (TABLE, "again"),
+        kept(vec![encoded(&outran, Entry::encode)]),
+    );
+    device.answer(vec![
+        remote::KeyringAnswer::Appended {
+            id: sent.id,
+            result: Err(refusal(
+                "an entry whose prev is not the head of the keyring",
+            )),
+        },
+        read_to(&root, log.len() + 1),
+    ]);
+    let waits = device.invite((TABLE, "again"), URL)?;
+    let again = device.appends();
+    let resent = again
+        .iter()
+        .find_map(registered)
+        .ok_or("an outrun invite signed nothing again")?;
+    let bytes = again.first().map_or_default(entries_of);
+    device.extend((TABLE, "again"), kept(bytes));
+    let token = device.invite((TABLE, "again"), URL)?;
+    device.present(&mut host);
+    let link = host
+        .0
+        .first()
+        .and_then(|link| link.split_once('#'))
+        .and_then(|(_, text)| Invitation::decode(text))
+        .and_then(|(_, invitation)| invitation.token().ok());
+    Ok(u64::from(
+        waits.is_none()
+            && resent == minted
+            && token.as_deref() == Some(minted.1.as_str())
+            && link.as_deref() == Some(minted.1.as_str())
+            && host.0.len() == 1,
+    ))
+}
+
+/// The refused invite seed: the deployment refuses the `Invite` and the log does not move, so the
+/// call ends refused with the deployment's code, its link shared once, never minted again.
+fn refusing(seed: Digest) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "refused", &owner, &[], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    device.invite((TABLE, "refused"), URL)?;
+    let mut host = Recorded::default();
+    device.present(&mut host);
+    let sent = device.appends();
+    let sent = sent.first().ok_or("an invite that appended nothing")?;
+    device.answer(vec![
+        remote::KeyringAnswer::Appended {
+            id: sent.id,
+            result: Err(refusal("a second invite of its token")),
+        },
+        read_to(&root, log.len()),
+    ]);
+    let ended = device.invite((TABLE, "refused"), URL);
+    device.present(&mut host);
+    let typed = ended
+        .as_ref()
+        .is_err_and(|refused| refused.starts_with("EMBEDDED_INVALID_ARGUMENT"));
+    Ok(u64::from(
+        typed && device.appends().is_empty() && host.0.len() == 1,
+    ))
+}
+
+/// The restart seed: the link is shared and the device restarts before its `Invite` is appended,
+/// so the store holds only the seed; the reopened device registers that one seed with no call
+/// waiting, presenting nothing, and lets it go once the log orders it. A second restart whose
+/// `Invite` the deployment refuses on an unmoved tip types that refusal to the next `keys.invite`
+/// call on the audience, sharing nothing. Whether each held.
+fn restarted(seed: Digest) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "kept", &owner, &[], &mut held).map_err(fail)?;
+    let (refused_log, _) = audience(&mut entropy, "lost", &owner, &[], &mut held).map_err(fail)?;
+    let refused_root = refused_log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let reheld = |held: &KeyringsHeld, minted| KeyringsHeld {
+        logs: held.logs.clone(),
+        wraps: held.wraps.clone(),
+        senders: held.senders.clone(),
+        minted,
+        ..KeyringsHeld::default()
+    };
+
+    let mut device = Sealing::load(&owner.seed, "owner", reheld(&held, Vec::new()))?;
+    device.invite((TABLE, "kept"), URL)?;
+    let mut host = Recorded::default();
+    device.present(&mut host);
+    let shared = host
+        .0
+        .first()
+        .and_then(|link| link.split_once('#'))
+        .and_then(|(_, text)| Invitation::decode(text))
+        .and_then(|(_, invitation)| invitation.token().ok())
+        .ok_or("no link shared at mint")?;
+    let minted = device.kept().minted;
+    let kept_seed = minted.len() == 1 && minted.first().is_some_and(|mint| mint.token == shared);
+
+    let mut reopened = Sealing::load(&owner.seed, "owner", reheld(&held, minted))?;
+    reopened.settle_owed();
+    let mut after = Recorded::default();
+    reopened.present(&mut after);
+    let sent = reopened.appends();
+    let Some(resent) = sent.iter().find_map(registered) else {
+        return Ok((0, 0));
+    };
+    let bytes = sent.first().map_or_default(entries_of);
+    reopened.extend((TABLE, "kept"), kept(bytes));
+    reopened.settle_owed();
+    let unminted = reopened.kept().unminted;
+    let ordered = kept_seed
+        && resent.1 == shared
+        && after.0.is_empty()
+        && unminted == [shared]
+        && log.len() + 1 == reopened.log((TABLE, "kept")).len();
+
+    let mut device = Sealing::load(&owner.seed, "owner", reheld(&held, Vec::new()))?;
+    device.invite((TABLE, "lost"), URL)?;
+    device.present(&mut Recorded::default());
+    let minted = device.kept().minted;
+    let mut reopened = Sealing::load(&owner.seed, "owner", reheld(&held, minted))?;
+    reopened.settle_owed();
+    let sent = reopened.appends();
+    let Some(sent) = sent.first() else {
+        return Ok((u64::from(ordered), 0));
+    };
+    reopened.answer(vec![
+        remote::KeyringAnswer::Appended {
+            id: sent.id,
+            result: Err(refusal("a second invite of its token")),
+        },
+        read_to(&refused_root, refused_log.len()),
+    ]);
+    reopened.settle_owed();
+    let quiet = reopened.appends().is_empty();
+    let called = reopened.invite((TABLE, "lost"), URL);
+    let mut after = Recorded::default();
+    reopened.present(&mut after);
+    let typed = quiet
+        && called
+            .as_ref()
+            .is_err_and(|refused| refused.starts_with("EMBEDDED_INVALID_ARGUMENT"))
+        && after.0.is_empty()
+        && reopened.kept().unminted.len() == 1;
+    Ok((u64::from(ordered), u64::from(typed)))
 }
 
 /// The via escalation seed: the owner pins the member a member added through that member alone,
@@ -528,10 +812,25 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let refreshed = refreshed([53; 32])?;
     let owed = owed([54; 32])?;
     let unheld = unheld([55; 32])?;
+    let reminted = reminted([56; 32])?;
+    let refusing = refusing([57; 32])?;
+    let (restart_ordered, restart_typed) = restarted([58; 32])?;
     let seeds = [
         (
             "invite act end to end",
             acted.minted * acted.shared * acted.filed * acted.completed,
+        ),
+        ("invite link shared at mint, before its answer", acted.early),
+        ("a join before its Invite is ordered waits", acted.waited),
+        ("an outrun Invite re-minted under the shared seed", reminted),
+        ("a refused Invite ends its call typed", refusing),
+        (
+            "shared, restarted before the append: Invite ordered under the shared seed",
+            restart_ordered,
+        ),
+        (
+            "restarted and refused: typed to the next call, nothing shared",
+            restart_typed,
         ),
         ("scoped link pin", acted.scoped),
         ("via escalation refused", refused * fits),
@@ -553,12 +852,18 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: rooms acts: minted {} shared {} filed {} completed {} scoped {}; via refused {} fits {}; escrow refreshed {}; unheld invite unescrowed {}; owed removal {}",
+        "sealer: rooms acts: minted {} shared at mint {} shared {} join waited {} filed {} completed {} scoped {}; re-minted {} refused {}; restart ordered {} typed {}; via refused {} fits {}; escrow refreshed {}; unheld invite unescrowed {}; owed removal {}",
         acted.minted,
+        acted.early,
         acted.shared,
+        acted.waited,
         acted.filed,
         acted.completed,
         acted.scoped,
+        reminted,
+        refusing,
+        restart_ordered,
+        restart_typed,
         refused,
         fits,
         refreshed,

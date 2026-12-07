@@ -279,7 +279,9 @@ impl Core {
             None => {}
         }
         let mut shares = sealer::Shares::default();
-        self.outbox.sealer.present(&mut shares);
+        if let Err(error) = self.outbox.sealer.present(&mut shares) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
         for (link, token) in shares.0 {
             self.outbox.effect(&CoreEffect::Share { link, token });
         }

@@ -161,7 +161,7 @@ export class Keyrings {
       return { token: v.string() };
     },
     get returns() {
-      return joinedValidator();
+      return v.union(joinedValidator(), v.null());
     },
     handler: async (ctx, read) =>
       ctx.runQuery(this.component.keyrings.escrow, {

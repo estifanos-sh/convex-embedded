@@ -429,9 +429,12 @@ Invited:
     `convex-embedded/seal/invite\0` and `recipient` the X25519 public half it expands under
     `convex-embedded/seal/invite-wrap\0` (Separated), with, in a keyed audience, one wrap of the
     newest generation to `recipient`, the escrow, and registers beside it the token, the hex of the
-    first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`. Once the log orders
-    and this device verifies the entry, the package presents the invite's share on every host, the
-    platform's share sheet carrying the link `<url>#<text>` (`UIActivityViewController` on Apple,
+    first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`. The token, the
+    keys and the link all derive from the seed, so the package presents the invite's share on every
+    host at mint, in the run of the call that drew the seed and before the `Invite` reaches the
+    deployment, within the user activation that made the call (a browser's `navigator.share`
+    requires one), and registers the `Invite` after it: the platform's share sheet carrying the
+    link `<url>#<text>` (`UIActivityViewController` on Apple,
     an `ACTION_SEND` chooser on Android, React Native's `Share`, `navigator.share` in a browser
     and its clipboard where that is refused or absent, refused `EMBEDDED_UNSUPPORTED` in the
     host's trace where neither is, the link never written there; on Node and Bun, which have no
@@ -443,7 +446,17 @@ Invited:
     `{ token }`, refused `EMBEDDED_PENDING` offline and `EMBEDDED_INVALID_ARGUMENT` on a device its
     verified logs do not make a member or for a `url` of another form, before anything is drawn or
     appended; no text reaches the application, so a link goes out of band, never from the
-    application's server. Every `Key` of
+    application's server. The call answers its token once the log orders and this device verifies
+    the `Invite`; until then every append of it signs the one seed it drew, so an `Invite` another
+    append outran is signed again on the new tip and the link already shared is the one the log
+    orders, and an `Invite` the deployment refuses on a tip that did not move ends the call refused
+    with the deployment's code, its link never ordered. A link shared stays the call's while it
+    waits, offline or not. The store keeps the seed, its audience row and `url` before the share
+    leaves the device, until the `Invite` is ordered or its refusal answered, so a restart registers
+    the link already shared under that seed with no call waiting, signing it again on a tip another
+    append moved to, and lets it go once ordered; one the deployment refused there is answered,
+    typed, to the next `keys.invite` on that audience, which shares nothing for it, and a later
+    call on that audience shares again a link still registering. Every `Key` of
     the audience wraps its generation to each live invite's `recipient` as to a member, but one
     whose signer its account's log no longer holds a device, which that `Key` voids (Anchored), so
     an escrow never falls behind and a removed device's invite is never escrowed. The log holds public halves alone and the token and every key derive from
@@ -475,7 +488,10 @@ Invited:
     only once its join is admitted (`escrow_gated`); before then it answers a caller naming the
     token, while the invite is open or holds that caller's join, the keyring's root, the `Invite`'s
     digest and the audience row alone, so the joiner reads and admits the log before it files, and
-    a spent or voided invite, or one holding another account's join, refused; a caller naming the
+    a spent or voided invite, or one holding another account's join, refused; a token no `Invite`
+    registers yet answers `null`, and the order of its `Invite`, which registers the token in the
+    same commit, answers that held read again, so a join of a link opened before its `Invite` is
+    ordered waits on that event; a caller naming the
     token in that state reads the audience's entries, its `Key`s' recipients and its members'
     account logs through it, which no other non-member reads, so a joiner no member yet verifies
     the log it files into. The joiner completes its own join: holding the
