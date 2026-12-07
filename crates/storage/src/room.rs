@@ -41,7 +41,9 @@ pub struct Rendered {
 /// a count, the sum the standing records add over the landed copy's value (`Summed`, 0 where none
 /// stands; Ranked). A held field's cell shows the room records other accounts' frames stand
 /// placed with there (`Held`), each filed in the field's held engine as a room record (Placed) and
-/// ranked by its frame's room rank, with the records the room decided since its last render.
+/// ranked by its frame's room rank, with the records a landing's marks decided or a switch held
+/// out since its last render (`taken`) and those a verdict, a `Remove`, a conviction or a cut took
+/// back (`dropped`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Landed,
@@ -57,18 +59,26 @@ pub enum Shown {
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
         placed: Vec<Placed>,
         taken: Vec<(sequence::Writer, i64)>,
+        dropped: Vec<(sequence::Writer, i64)>,
     },
 }
 
 /// docs/spec/sync/peers.yaml, Ranked: a room record of a held field as its frame carries it: its
-/// writer and counter, its frame's room rank, and its rows as its frame spells them.
+/// writer and counter, its frame's room rank, its rows as its frame spells them, and the index the
+/// field's dictionary gave its writer where its author's view held one (Indexed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub writer: sequence::Writer,
     pub counter: i64,
     pub rank: Rank,
     pub rows: Vec<u8>,
+    pub index: Option<u32>,
 }
+
+/// docs/spec/sync/peers.yaml, Ranked, Indexed: an own held record as a room frame carries it: the
+/// writer it pushes under, that writer's dictionary index where the field holds one, and its rows
+/// spelled for rooms.
+pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>);
 
 /// One write of a frame: the fold unit it is in (a row's plain fields, or one collaborative
 /// field), its cell, and its effect there; its op index is its place in the frame.

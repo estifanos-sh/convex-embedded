@@ -2353,7 +2353,9 @@ Unlanded:
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
     and one whose push stops at a waiting record asks in that turn for every field the records
-    queued behind it write. A record of a row a record earlier in the same call inserts, the
+    queued behind it write. A field a co-member's room record places into is seeded from the
+    row's value so too, and its chunks asked for from that placement on, though no record of this
+    device's waits on them (sync/peers.yaml, Ranked). A record of a row a record earlier in the same call inserts, the
     field holding no answer, waits for none: no transaction reads that row before the call commits
     (Born), so the field's first state is the seed of the value the insert stored, the one the
     device seeded from, and each such record goes keyed on it, carrying that value's digest as

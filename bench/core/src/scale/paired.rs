@@ -29,6 +29,9 @@
 //!   co-member's offline write held (docs/spec/sync/peers.yaml, Observed).
 //! - `moved`: Alice, still offline, moves the tree's second node first (`vaults:move`): the move of
 //!   the audience row crosses the link, and Bob shows the new order (Projected).
+//! - `unwiped`: as both return, every answer either device publishes of the vault row shows the
+//!   moved tree, `[2, 1]`: the move leaves a reader's held tree only with the chunks that hold it
+//!   (Ranked), never through a render holding neither.
 //! - `online`: both return. Each push carries its frame (`y`), named by the room's id, which the
 //!   component's signature check admits and renders; no record is rejected, both devices and the
 //!   deployment hold the same rows, and every answer's room units decode where they land.
@@ -37,6 +40,7 @@
 //! - `audience`: the deployment's own write of the vault row itself, the audience row, which is its
 //!   own room (Projected): its unit is rendered, and the answers carrying it land on both devices.
 //! - `restarted`: Bob's core ends and a fresh one opens his store offline: every row stands.
+//! - `reopened`: the vault row's tree Bob reopened shows `[2, 1]`, each node once.
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
 //!   (docs/spec/sync/peers.yaml, Carried).
@@ -765,7 +769,12 @@ fn row(vault: &Value, n: f64, owner: &str) -> Value {
 
 /// The `n` of each node of the vault row's tree as device `peer` shows it, in order.
 fn pages(peer: &Peer) -> Option<Vec<u64>> {
-    let vault = Value::decode(peer.driven.shown(AUDIENCE)?).ok()?;
+    tree(peer.driven.shown(AUDIENCE)?)
+}
+
+/// The `n` of each node of the tree of the vault row `bytes` encodes, in order.
+fn tree(bytes: &[u8]) -> Option<Vec<u64>> {
+    let vault = Value::decode(bytes).ok()?;
     let Some(Value::Array(nodes)) = vault.get("pages") else {
         return Some(Vec::new());
     };
@@ -1123,9 +1132,44 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         ),
     );
     let failed_before = world.socket.failed.len();
+    for peer in &mut world.peers {
+        peer.driven.published = Some(Vec::new());
+    }
     for at in 0..2 {
         world.network(at, true)?;
     }
+    let shown: Vec<Vec<Option<Vec<u64>>>> = world
+        .peers
+        .iter_mut()
+        .map(|peer| {
+            peer.driven
+                .published
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|publication| publication.watch == AUDIENCE)
+                .map(|publication| match publication.answer {
+                    Some(CoreAnswer::Returned { value }) => tree(&value),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    judged.check(
+        "unwiped",
+        world.peers.iter().all(|peer| pages(peer) == Some(vec![2, 1]))
+            && shown
+                .iter()
+                .flatten()
+                .all(|pages| pages.as_deref() == Some(&[2, 1][..])),
+        format!(
+            "as both returned, alice's tree published {:?} and bob's {:?}; alice shows {:?}, bob shows {:?}",
+            shown.first(),
+            shown.get(1),
+            world.peers.first().and_then(pages),
+            world.peers.get(1).and_then(pages),
+        ),
+    );
     let heard = world.socket.heard.take().unwrap_or_default();
     let (framed, rejected) = pushes(&heard, false);
     let records = world.socket.documents("roomRecords")?;
@@ -1243,6 +1287,14 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 "; {error}: {} dial(s) in all",
                 world.dials
             ))
+        ),
+    );
+    judged.check(
+        "reopened",
+        world.peers.get(1).and_then(pages) == Some(vec![2, 1]),
+        format!(
+            "bob's tree after his core reopened offline: {:?}",
+            world.peers.get(1).and_then(pages)
         ),
     );
     carried(&mut world, pack, dir, &vault, judged)?;

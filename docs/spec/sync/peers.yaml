@@ -1415,7 +1415,25 @@ Ranked:
     holds from a room frame placing nothing, so the record is held once, ranked by the room,
     whichever frame came first. No status or marker holds it out, and it leaves only when the
     room decides its write at the field's cell (a landing's marks, a verdict, a `Remove` or a cut)
-    or a switched row shows this end's own writes alone (Released). This end's own record of a room
+    or a switched row shows this end's own writes alone (Released). Each room record so filed
+    registers with the replication driver's held state as a session member's placed record does
+    (Placed), at its placement and again at the store's open, so the field is held whether or not
+    this end ever wrote it: its chunks are read online (fields/log.yaml, Unlanded), and the record
+    folds over them once they land, over the field's row as it stood only until then. Its frame
+    names, beside its writer, the index the field's dictionary gave that writer where its author's
+    view holds one, and an end holding that writer under no index takes it before the rows
+    unframe, renaming its view where it stands (Indexed), so the record's ids and keys name the
+    landed items as the deployment's chunks do, offline as online; online the held state reads the
+    status of each room writer the field holds under no index and takes the index it names, as it
+    does a session member's (Indexed), and reads no other fact of it: no status, marker or push
+    counter decides a room record. The room hands the held state each record it decided: one a
+    verdict, a `Remove`, a conviction or a cut took back leaves at once, for no chunks will hold
+    it; one the marks of a landing decided, or a switch held out, leaves in the transition whose
+    chunks, read at or past the commit that told it, land, or at once where the deployment refuses
+    the field's chunks, the held state asking the chunks again while one waits, so a held cell's
+    frames are judged by the marks of the snapshot its chunks landed with and the view moves from
+    the record over the older chunks to the chunks holding it in one commit, never through a render
+    holding neither (principles.Deterministic). This end's own record of a room
     row ranks so too from the commit that frames it, never by its session's stamp or chain, so
     one write takes one rank at every end and at the deployment. Offline a cell folds the frames this end places at it sorted by rank over the
     answer, the end keeping a row's shown cells in rank order, each placed by its rank

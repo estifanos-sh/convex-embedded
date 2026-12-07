@@ -21,6 +21,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
+use crate::store::session::{LeftHeld, PlacedHeld};
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
     OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
@@ -1589,26 +1590,39 @@ impl Txn<'_> {
     pub(super) fn held_roomed(
         &self,
         held: &[HeldRow],
-    ) -> Result<Vec<(sequence::Writer, Vec<u8>)>, StorageError> {
+    ) -> Result<Vec<crate::room::Framed>, StorageError> {
         let writer = own_writer(&self.replica_id()?);
-        Ok(self
-            .held_framed(held, crate::held::ROOMED)?
-            .into_iter()
-            .map(|rows| (writer, rows))
+        let framed = self.held_framed(held, crate::held::ROOMED)?;
+        let holds = self.holds()?;
+        Ok(held
+            .iter()
+            .zip(framed)
+            .map(|(row, rows)| {
+                let index = holds
+                    .fields
+                    .get(&row.field)
+                    .and_then(|field| field.dictionary_of(row.counter));
+                (writer, index, rows)
+            })
             .collect())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Placed: the room records other accounts' frames stand
     /// placed with at the held field `field` of the row `id` of `table`, each filed as a room
     /// record under the room's `principal` and folded over the field's view, a field this device
-    /// holds no state of seeded from its row as it stands; and each the room decided since
-    /// (`taken`) leaving. Answers whether a commit showed the view it moved.
+    /// holds no state of seeded from its row as it stands. Each record so held is handed to the
+    /// replication driver's held state, which reads the field's chunks and its writer's index
+    /// (Indexed) as it does a session member's. Each the room took back since (`dropped`: a
+    /// verdict, a `Remove`, a conviction or a cut) leaves at once; each a landing's marks decided
+    /// or a switched row held out (`taken`) is handed to the held state, which takes it out in the
+    /// transition its field's chunks read at or past that landing land (Released). Answers
+    /// whether a commit showed the view it moved.
     pub(super) fn held_room(
         &self,
         (table, id, field): (&str, &str, &str),
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
         placed: &[crate::room::Placed],
-        taken: &[(sequence::Writer, i64)],
+        (taken, dropped): (&[Left], &[Left]),
     ) -> Result<bool, StorageError> {
         let name = super::reference(table, id, field);
         {
@@ -1638,23 +1652,52 @@ impl Txn<'_> {
                 );
             }
         }
+        let mut handed = Vec::with_capacity(placed.len());
+        let mut left = Vec::with_capacity(taken.len() + dropped.len());
         let written = self.held_with(std::slice::from_ref(&name), &mut |holds| {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Ok(());
             };
+            for (writer, counter) in dropped {
+                if let Some(dot) = held.room_dot(*writer, *counter) {
+                    held.forget(dot)?;
+                    left.push(LeftHeld {
+                        field: name.clone(),
+                        dot,
+                        landed: false,
+                    });
+                }
+            }
             for (writer, counter) in taken {
-                held.unplace(*writer, *counter);
+                if let Some(dot) = held.room_dot(*writer, *counter) {
+                    left.push(LeftHeld {
+                        field: name.clone(),
+                        dot,
+                        landed: true,
+                    });
+                }
             }
             for record in placed {
                 held.place_room(
                     record.writer,
                     record.counter,
                     (principal, record.rank),
-                    &record.rows,
+                    (&record.rows, record.index),
                 )?;
+                if let Some(dot) = held.room_dot(record.writer, record.counter) {
+                    handed.push(PlacedHeld {
+                        field: name.clone(),
+                        author: crate::held::ROOMED,
+                        dot,
+                        writer: record.writer,
+                        record: 0,
+                        frame: 0,
+                    });
+                }
             }
             Ok(())
         })?;
+        self.fields_roomed(handed, left);
         Ok(!written.committed.is_empty())
     }
 
@@ -1884,6 +1927,9 @@ impl Txn<'_> {
 
 /// The rows a placement's views moved, and each record it placed as `(field, counter)`.
 type Placement = (Vec<CommitResult>, Vec<(String, crate::held::Dot)>);
+
+/// A room record that left its held field's cell: its writer and counter.
+type Left = (sequence::Writer, i64);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))

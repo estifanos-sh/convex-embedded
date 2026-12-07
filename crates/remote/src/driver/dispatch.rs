@@ -1020,6 +1020,11 @@ impl PushLane {
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
+        let left = session.store.read(|store| Ok(store.fields().left()?))?;
+        if !left.is_empty() {
+            let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
+            held.left(left, ts);
+        }
         let transitions = self.watch.transitions;
         let turned = self.watch.turn(session, held, paged, &mut tick);
         self.keyed |= self.watch.transitions != transitions && held.waited();

@@ -185,6 +185,7 @@ impl EmbeddedStore {
                 landed: Guarded::new(super::session::Landed::default()),
                 answered: Guarded::new(Vec::new()),
                 placed: Guarded::new(Vec::new()),
+                left: Guarded::new(Vec::new()),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),

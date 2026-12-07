@@ -175,7 +175,7 @@ pub use store::views::outbox::Replayed;
 pub use store::views::replica::Rotated;
 pub use store::walk;
 pub use store::{
-    Builds, Built, Decided, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds,
+    Builds, Built, Decided, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds, LeftHeld,
     MaintenanceStep, Moved, Placed, PlacedHeld, Rejected, SEALED, Target, Written, reference,
 };
 pub use types::push;

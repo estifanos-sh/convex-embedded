@@ -7,11 +7,5 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
-  },
-  {
-    "side": "paired",
-    "step": "moved",
-    "owner": "wroomaudience",
-    "cause": "the move now runs offline and crosses (1218 B), but bob renders it over a held-tree resident seeded from his document: a reader that never wrote a held field neither pulls its chunks nor learns the frame writer's dictionary index, so the move's rows (keyed under the room writer's slot) miss the landed nodes (keyed under index 0) and render []"
   }
 ]

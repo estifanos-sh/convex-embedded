@@ -348,25 +348,42 @@ impl Containers {
         Ok(self.enter(dot, record)?.then_some(dot))
     }
 
+    /// docs/spec/sync/peers.yaml, Indexed: the index the field's dictionary gave the writer own
+    /// record `counter` pushes under, none while no landing named it.
+    #[must_use]
+    pub fn dictionary_of(&self, counter: i64) -> Option<u32> {
+        self.owners
+            .of(counter)
+            .map_or(self.own, |retired| retired.index)
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Placed: a room record, `writer`'s record `counter` its
     /// frame ranks `room` under its room's principal, its `rows` as that frame spells them, its
     /// other writers by tie ([`session::ROOMED`]), folded over the view as it arrives
     /// ([`Containers::enter`]). Only the room decides it ([`Self::unplace`]): no status or marker
     /// holds it out, so it enters the view at once. One placed already places nothing; a session
     /// member's copy of it, its sibling's frame having come first, leaves for it, so the record is
-    /// held once, as the room ranks it, whichever frame came first. Answers the dot it placed.
+    /// held once, as the room ranks it, whichever frame came first. A frame naming its writer's
+    /// dictionary `index` names it for a field holding that writer under none, which takes it
+    /// before the rows unframe (Indexed). Answers the dot it placed.
     pub fn place_room(
         &mut self,
         writer: Writer,
         counter: i64,
         room: super::Roomed,
-        rows: &[u8],
+        (rows, index): (&[u8], Option<u32>),
     ) -> Result<Option<Dot>, StorageError> {
         let member = (session::ROOMED, writer.tie());
         let slot = self.slot_of(member)?;
         let dot = Dot::member(slot, counter);
         if self.foreign.contains_key(&dot) {
             return Ok(None);
+        }
+        if let Some(index) = index
+            && writer.tie() != self.tie
+            && !self.indexes.contains_key(&slot)
+        {
+            self.slotted(slot, index);
         }
         let sessioned: Vec<Dot> = self
             .members
@@ -403,7 +420,7 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Ranked: the dot `writer`'s record `counter` is held under as a
     /// room record, none where the field holds it so for no room.
-    fn roomed(&self, writer: Writer, counter: i64) -> Option<Dot> {
+    pub(crate) fn roomed(&self, writer: Writer, counter: i64) -> Option<Dot> {
         let slot = self.members.find((session::ROOMED, writer.tie()))?;
         let dot = Dot::member(slot, counter);
         self.foreign.contains_key(&dot).then_some(dot)

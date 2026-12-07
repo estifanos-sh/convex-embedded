@@ -389,19 +389,14 @@ impl Room {
 
     /// `end`'s record `record`, writing only the held records `held` names (each its writer and
     /// rows as a room frame spells them), framed and delivered as [`Self::committed`] does.
-    fn carried(
-        &mut self,
-        end: usize,
-        record: &Push,
-        held: &[(sequence::Writer, Vec<u8>)],
-    ) -> usize {
+    fn carried(&mut self, end: usize, record: &Push, held: &[storage::room::Framed]) -> usize {
         self.framing(end, (record, &Writes::default(), held))
     }
 
     fn framing(
         &mut self,
         end: usize,
-        (record, written, held): (&Push, &Writes, &[(sequence::Writer, Vec<u8>)]),
+        (record, written, held): (&Push, &Writes, &[storage::room::Framed]),
     ) -> usize {
         let mut framed = 0;
         let left = self.left.get(end).cloned().unwrap_or_default();
@@ -2098,7 +2093,7 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
     let send = |room: &mut Room, author: &mut Authored, value: &Value| -> Ran<(i64, Vec<u8>)> {
         let (counter, rows) = author.write(value)?;
         let record = held_push(&x, author.name, counter);
-        room.carried(1, &record, &[(author.writer, rows.clone())]);
+        room.carried(1, &record, &[(author.writer, None, rows.clone())]);
         room.show(&store, &again, &none)?;
         Ok((counter, rows))
     };
@@ -2232,7 +2227,11 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let mut tally = Authored::new("tally", 1)?;
     let (counter, rows) = tally.write(&Value::Float64(3.0))?;
-    room.carried(1, &held_push(&x, "tally", counter), &[(tally.writer, rows)]);
+    room.carried(
+        1,
+        &held_push(&x, "tally", counter),
+        &[(tally.writer, None, rows)],
+    );
     room.show(&store, &again, &BTreeSet::new())?;
     let read = tallied(held_read(&store, &x, "tally")?.as_ref());
     expect_true(
@@ -2265,7 +2264,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
             if room {
                 reading
                     .field
-                    .place_room(sibling.writer, counter, rank, &roomed)
+                    .place_room(sibling.writer, counter, rank, (&roomed, None))
                     .map_err(held)?;
             } else {
                 reading
@@ -2326,7 +2325,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
             sibling.writer,
             insert,
             (principal, ranked(1, 2, 1, 0)),
-            &inserted,
+            (&inserted, None),
         )
         .map_err(held)?;
     reading
@@ -2335,7 +2334,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
             writing.writer,
             move_one,
             (principal, ranked(1, 1, 2, 0)),
-            &move_rows,
+            (&move_rows, None),
         )
         .map_err(held)?;
     let read = parents(Some(&reading.read()?));
@@ -2382,7 +2381,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
             inserting.writer,
             insert,
             (principal, ranked(1, 1, 1, 0)),
-            &inserted,
+            (&inserted, None),
         )
         .map_err(held)?;
     let at = mover.read()?;
@@ -2393,7 +2392,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
             mover.writer,
             move_one,
             (principal, ranked(2, 1, 2, 0)),
-            &move_rows,
+            (&move_rows, None),
         )
         .map_err(held)?;
     let read = parents(Some(&inserting.read()?));
@@ -2423,16 +2422,16 @@ fn own_ranked(main: bool) -> Ran<(Option<Value>, Option<Value>)> {
     let put_rank = (principal, ranked(3, 1, 2, 0));
     reading
         .field
-        .place_room(other.writer, put, put_rank, &put_rows)
+        .place_room(other.writer, put, put_rank, (&put_rows, None))
         .map_err(held)?;
     let mut member = Authored::new("props", 3)?;
     member
         .field
-        .place_room(reading.writer, own, own_rank, &own_rows)
+        .place_room(reading.writer, own, own_rank, (&own_rows, None))
         .map_err(held)?;
     member
         .field
-        .place_room(other.writer, put, put_rank, &put_rows)
+        .place_room(other.writer, put, put_rank, (&put_rows, None))
         .map_err(held)?;
     let value = |read: Value| match read {
         Value::Object(fields) => fields.get("k").cloned(),
@@ -2466,7 +2465,7 @@ fn converged(
     let mut other = Authored::new("pages", 2)?;
     other
         .field
-        .place_room(first, insert, (principal, inserted), insert_rows)
+        .place_room(first, insert, (principal, inserted), (insert_rows, None))
         .map_err(held)?;
     let at = other.read()?;
     let (move_two, two_rows) = other.write(&moved(&at, 1, Some(2)))?;
@@ -2483,7 +2482,7 @@ fn converged(
             if let Some((writer, counter, rank, rows)) = records.get(at) {
                 reading
                     .field
-                    .place_room(*writer, *counter, (principal, *rank), rows)
+                    .place_room(*writer, *counter, (principal, *rank), (rows, None))
                     .map_err(held)?;
             }
         }
@@ -2573,7 +2572,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         let at = pages.read()?;
         let (counter, rows) = pages.write(&moved(&at, v, under))?;
         let record = held_push(&x, "pages", counter);
-        room.carried(1, &record, &[(pages.writer, rows)]);
+        room.carried(1, &record, &[(pages.writer, None, rows)]);
         let rendered = room
             .ends
             .first_mut()

@@ -37,12 +37,13 @@ impl Rooms<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: each of `held`'s records' writer, the one it pushes
-    /// under, and rows as a room frame spells them, its writer name 0 and every other writer by
-    /// its tie (`crate::held::ROOMED`); its rows empty for a record its field no longer holds.
+    /// under, that writer's dictionary index where the field holds one (Indexed), and rows as a
+    /// room frame spells them, its writer name 0 and every other writer by its tie
+    /// (`crate::held::ROOMED`); its rows empty for a record its field no longer holds.
     pub fn held(
         &self,
         held: &[crate::push::HeldRow],
-    ) -> Result<Vec<(sequence::Writer, Vec<u8>)>, StorageError> {
+    ) -> Result<Vec<crate::room::Framed>, StorageError> {
         if held.is_empty() {
             return Ok(Vec::new());
         }

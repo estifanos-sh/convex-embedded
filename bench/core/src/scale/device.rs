@@ -139,6 +139,7 @@ pub(super) struct Settlement {
 }
 
 pub(super) struct Publication {
+    pub(super) watch: u32,
     pub(super) subscribers: Vec<u32>,
     pub(super) answer: Option<CoreAnswer>,
     pub(super) bytes: Option<u64>,
@@ -514,6 +515,7 @@ impl Driven {
                         }
                         if let Some(published) = published.as_mut() {
                             published.push(Publication {
+                                watch,
                                 subscribers,
                                 answer,
                                 bytes,

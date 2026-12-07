@@ -516,6 +516,25 @@ struct Holding {
     /// to be named, whose status is read for its index until a dictionary names them or a status
     /// shows none will.
     naming: BTreeSet<Writer>,
+    /// docs/spec/sync/peers.yaml, Ranked: each room record the field holds, by its dot, its
+    /// writer and, once a landing's marks decided it or a switch held it out, the commit `ts` of
+    /// the transition that told it, which it leaves at once chunks read at or past it land. No
+    /// status, marker or push counter decides one.
+    rooms: BTreeMap<Dot, Roomed>,
+    /// docs/spec/sync/peers.yaml, Indexed: the room writers the field holds records of whose
+    /// status is read for the index the field's dictionary gives them, until one names it.
+    unnamed: BTreeSet<Writer>,
+    /// The greatest `ts` a chunk answer landed at, or the field's open chunk read was current at:
+    /// the commit the field's chunks hold every decided record through.
+    fresh: u64,
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: a room record the held state holds: its writer, and the
+/// `ts` its room's decision was told at.
+#[derive(Clone, Copy, Debug)]
+struct Roomed {
+    writer: Writer,
+    left: Option<u64>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
@@ -856,6 +875,9 @@ impl Held {
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
                 naming: BTreeSet::new(),
+                rooms: BTreeMap::new(),
+                unnamed: BTreeSet::new(),
+                fresh: 0,
             },
         );
     }
@@ -1109,6 +1131,7 @@ impl Held {
         names.extend(transition.status.iter().map(|(_, name, _, _)| name));
         names.extend(transition.pages.iter().map(|(name, _)| name));
         names.extend(transition.current.iter());
+        names.extend(transition.refused.iter());
         names.into_iter().cloned().collect()
     }
 
@@ -1116,9 +1139,10 @@ impl Held {
     /// chunk answer is still valid may release.
     #[must_use]
     pub fn placing(&self, name: &str) -> bool {
-        self.fields
-            .get(name)
-            .is_some_and(|holding| holding.pending.keys().any(|dot| dot.owned().is_none()))
+        self.fields.get(name).is_some_and(|holding| {
+            holding.pending.keys().any(|dot| dot.owned().is_none())
+                || holding.rooms.values().any(|room| room.left.is_some())
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released: the records placement filed, each pending until its
@@ -1128,6 +1152,25 @@ impl Held {
             self.hold(&placed.field);
             mark(&mut self.dirty, &placed.field);
             let moved = placed.frame.saturating_sub(placed.record.saturating_add(1));
+            if placed.author == storage::held::ROOMED {
+                if let Some(holding) = self.fields.get_mut(&placed.field) {
+                    let known = holding
+                        .rooms
+                        .values()
+                        .any(|room| room.writer == placed.writer);
+                    holding.rooms.insert(
+                        placed.dot,
+                        Roomed {
+                            writer: placed.writer,
+                            left: None,
+                        },
+                    );
+                    if !known {
+                        holding.unnamed.insert(placed.writer);
+                    }
+                }
+                continue;
+            }
             if let Some(holding) = self.fields.get_mut(&placed.field) {
                 holding.pending.entry(placed.dot).or_insert(Pending {
                     author: placed.author,
@@ -1139,6 +1182,28 @@ impl Held {
                     moved,
                     retracted: false,
                 });
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided since, told at the
+    /// commit `ts`: one a landing's marks decided, or a switch held out, leaves once the field's
+    /// chunks read at or past `ts` land; one taken back left its field already.
+    pub fn left(&mut self, left: Vec<storage::LeftHeld>, ts: u64) {
+        for left in left {
+            let Some(holding) = self.fields.get_mut(&left.field) else {
+                continue;
+            };
+            mark(&mut self.dirty, &left.field);
+            if left.landed {
+                if let Some(room) = holding.rooms.get_mut(&left.dot) {
+                    room.left.get_or_insert(ts);
+                }
+            } else if holding.rooms.remove(&left.dot).is_some() {
+                let rooms = &holding.rooms;
+                holding
+                    .unnamed
+                    .retain(|writer| rooms.values().any(|room| room.writer == *writer));
             }
         }
     }
@@ -2010,6 +2075,12 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            if holding.unnamed.contains(writer)
+                && let Some(index) = admission.index
+            {
+                field(fields, name)?.index(storage::held::ROOMED, *writer, index)?;
+                holding.unnamed.remove(writer);
+            }
             if holding.naming.contains(writer) {
                 let held = field(fields, name)?;
                 match admission.index {
@@ -2070,6 +2141,7 @@ impl Held {
                 && holding.chunked != at
             {
                 holding.chunked = at;
+                holding.fresh = holding.fresh.max(ts);
                 mark(&mut self.dirty, name);
             }
         }
@@ -2127,7 +2199,8 @@ impl Held {
         let waits = holding
             .pending
             .values()
-            .any(|pending| pending.folded.is_some() || pending.writer == self.writer);
+            .any(|pending| pending.folded.is_some() || pending.writer == self.writer)
+            || holding.rooms.values().any(|room| room.left.is_some());
         let chunks = (behind || first || waits || holding.ask || self.gated.contains(name))
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
@@ -2140,7 +2213,7 @@ impl Held {
                 *record = Some(record.map_or(pending.record, |at| at.min(pending.record)));
             }
         }
-        for writer in &holding.naming {
+        for writer in holding.naming.iter().chain(&holding.unnamed) {
             let record = status.entry(*writer).or_default();
             *record = Some(record.unwrap_or(0));
         }
@@ -2512,6 +2585,7 @@ fn landing(
     holding.ask = false;
     holding.refused = false;
     holding.chunked = at;
+    holding.fresh = holding.fresh.max(ts);
     if let Some((writer, status)) = read {
         holding.landed = Some((writer, ts, status));
         for (dot, pending) in &mut holding.pending {
@@ -2633,7 +2707,33 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
             });
         }
     }
+    forget_left(holding, held)?;
     Ok(settled)
+}
+
+/// docs/spec/sync/peers.yaml, Ranked, Released: each room record its room decided leaves once the
+/// field's chunks read at or past the decision landed, or at once where the deployment refused
+/// them, so the view never shows neither the record nor chunks holding it.
+fn forget_left(holding: &mut Holding, held: &mut Field) -> Out<()> {
+    let (fresh, refused) = (holding.fresh, holding.refused);
+    let left: Vec<Dot> = holding
+        .rooms
+        .iter()
+        .filter(|(_, room)| room.left.is_some_and(|ts| refused || ts <= fresh))
+        .map(|(dot, _)| *dot)
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    for dot in left {
+        holding.rooms.remove(&dot);
+        held.forget(dot)?;
+    }
+    let rooms = &holding.rooms;
+    holding
+        .unnamed
+        .retain(|writer| rooms.values().any(|room| room.writer == *writer));
+    Ok(())
 }
 
 /// A text's answer: one container, its chunks; one `foreign`, born from another value than the

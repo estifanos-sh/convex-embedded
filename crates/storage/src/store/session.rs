@@ -59,6 +59,17 @@ pub struct PlacedHeld {
     pub frame: u64,
 }
 
+/// docs/spec/sync/peers.yaml, Ranked: a room record its room decided at its held field's cell:
+/// its field's reference and its dot, and whether a landing's marks decided it, or a switched row
+/// held it out, so it leaves once the field's chunks read at or past that landing land, or a
+/// verdict, a `Remove`, a conviction or a cut took it back, so it left at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftHeld {
+    pub field: String,
+    pub dot: crate::held::Dot,
+    pub landed: bool,
+}
+
 /// What a frame's sender said its author's chain stood at before it, where the member may not
 /// hold the frame before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

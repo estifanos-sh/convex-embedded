@@ -184,6 +184,12 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_placed()))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided at their held
+    /// fields' cells since this was last asked.
+    pub fn left(&self) -> Result<Vec<crate::LeftHeld>, StorageError> {
+        self.store.read(|txn| Ok(txn.fields_left()))
+    }
+
     /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, turn)`, a held record
     /// of `held` stands on, one the deployment has not admitted; none where none is.
     pub fn held_resting(

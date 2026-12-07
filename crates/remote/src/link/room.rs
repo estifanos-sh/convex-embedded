@@ -1688,9 +1688,11 @@ impl Stream {
     /// records: the records every other device's writes standing placed there carry, this
     /// device's own account's other devices' among them, for a room row's writes place from room
     /// frames alone, each with its frame's room rank; and the records of the writes its last
-    /// render offered that left since, decided by a landing's marks, a verdict, a removal or a cut,
-    /// or held out of a row an answer `switched`, which folds only this device's own (Released).
-    /// None for any other cell.
+    /// render offered that left since: those a landing's marks decided or held out of a row an
+    /// answer `switched`, which folds only this device's own (Released), apart from those a
+    /// verdict, a removal or a cut took back, which no chunks will hold. A record carries its
+    /// writer's dictionary index where its author's view held one (Indexed). None for any other
+    /// cell.
     fn held_shown(&mut self, cell: u32, switched: bool) -> Option<storage::room::Shown> {
         let me = self.me;
         let now: BTreeSet<(Author, u32, u32)> = if switched {
@@ -1705,18 +1707,28 @@ impl Stream {
         let empty = BTreeSet::new();
         let before = self.logged.get(&cell).unwrap_or(&empty);
         let held = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {
-            Some(Value::Array(record)) => match record.as_slice() {
-                [
-                    Value::Bytes(writer),
-                    Value::Int64(counter),
-                    Value::Bytes(rows),
-                ] => Some((
+            Some(Value::Array(record)) => {
+                let (writer, counter, rows, index) = match record.as_slice() {
+                    [
+                        Value::Bytes(writer),
+                        Value::Int64(counter),
+                        Value::Bytes(rows),
+                    ] => (writer, counter, rows, None),
+                    [
+                        Value::Bytes(writer),
+                        Value::Int64(counter),
+                        Value::Bytes(rows),
+                        Value::Int64(index),
+                    ] => (writer, counter, rows, Some(u32::try_from(*index).ok()?)),
+                    _ => return None,
+                };
+                Some((
                     sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer.as_slice()).ok()?),
                     *counter,
                     rows,
-                )),
-                _ => None,
-            },
+                    index,
+                ))
+            }
             _ => None,
         };
         if !now.iter().chain(before).any(|key| held(key).is_some()) {
@@ -1725,19 +1737,26 @@ impl Stream {
         let placed = now
             .iter()
             .filter_map(|key| {
-                let (writer, counter, rows) = held(key)?;
+                let (writer, counter, rows, index) = held(key)?;
                 Some(storage::room::Placed {
                     writer,
                     counter,
                     rank: self.rank(key.0, key.1, 0)?,
                     rows: rows.clone(),
+                    index,
                 })
             })
             .collect();
-        let taken = before
-            .difference(now)
-            .filter_map(|key| held(key).map(|(writer, counter, _)| (writer, counter)))
-            .collect();
+        let (mut taken, mut dropped) = (Vec::new(), Vec::new());
+        for key in before.difference(now) {
+            if let Some((writer, counter, ..)) = held(key) {
+                if self.room.live(key.0, key.1) {
+                    taken.push((writer, counter));
+                } else {
+                    dropped.push((writer, counter));
+                }
+            }
+        }
         if now.is_empty() {
             self.logged.remove(&cell);
         } else {
@@ -1747,6 +1766,7 @@ impl Stream {
             principal: sequence::chunk::rank::Rank::roomed(&self.name),
             placed,
             taken,
+            dropped,
         })
     }
 
@@ -2446,7 +2466,7 @@ pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
 /// A record as its room frames project it: its push, what its run wrote, and each of its held
 /// records' writer and rows as a room frame spells them, by `push.held`'s order
 /// (docs/spec/sync/peers.yaml, Ranked).
-pub type Record<'a> = (&'a Push, &'a Writes, &'a [(sequence::Writer, Vec<u8>)]);
+pub type Record<'a> = (&'a Push, &'a Writes, &'a [storage::room::Framed]);
 
 /// What frames a room's writes at a place of [`frames`]' streams, answering the frame's digest.
 pub type Framer<'a> = dyn FnMut(usize, &mut Stream, &[Named]) -> [u8; 32] + 'a;
@@ -2700,7 +2720,7 @@ impl Cells {
     /// longer holds it.
     fn fielded<'a>(
         push: &'a Push,
-        held: &'a [(sequence::Writer, Vec<u8>)],
+        held: &'a [storage::room::Framed],
     ) -> impl Iterator<
         Item = (
             &'a String,
@@ -2715,22 +2735,24 @@ impl Cells {
             let value = sum.is_none().then(|| Value::Bytes(field.row.clone()));
             (&field.table, &field.row_id, &field.field, sum, value)
         });
-        let records = push
-            .held
-            .iter()
-            .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
-            .map(|(record, spelled)| {
-                let value = spelled
-                    .filter(|(_, rows)| !rows.is_empty())
-                    .map(|(writer, rows)| {
-                        Value::Array(vec![
-                            Value::Bytes(writer.0.to_vec()),
-                            Value::Int64(record.counter),
-                            Value::Bytes(rows.clone()),
-                        ])
-                    });
-                (&record.table, &record.row_id, &record.name, None, value)
-            });
+        let records =
+            push.held
+                .iter()
+                .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
+                .map(|(record, spelled)| {
+                    let value = spelled.filter(|(_, _, rows)| !rows.is_empty()).map(
+                        |(writer, index, rows)| {
+                            let mut parts = vec![
+                                Value::Bytes(writer.0.to_vec()),
+                                Value::Int64(record.counter),
+                                Value::Bytes(rows.clone()),
+                            ];
+                            parts.extend(index.map(|index| Value::Int64(i64::from(index))));
+                            Value::Array(parts)
+                        },
+                    );
+                    (&record.table, &record.row_id, &record.name, None, value)
+                });
         logged.chain(records)
     }
 

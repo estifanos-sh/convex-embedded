@@ -66,7 +66,7 @@ pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::REVISIONS;
-pub use session::{Decided, Given, Placed, PlacedHeld};
+pub use session::{Decided, Given, LeftHeld, Placed, PlacedHeld};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
@@ -130,6 +130,9 @@ pub struct EmbeddedStore {
     /// since the driver last asked. An open starts with none, the driver reading every placed
     /// record from the held fields as its held state resumes.
     placed: Guarded<Vec<session::PlacedHeld>>,
+    /// docs/spec/sync/peers.yaml, Ranked: the room records the rooms decided at their held
+    /// fields' cells since the driver last asked.
+    left: Guarded<Vec<session::LeftHeld>>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

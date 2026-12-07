@@ -70,9 +70,11 @@ impl Txn<'_> {
                 principal,
                 placed,
                 taken,
+                dropped,
             } = shown
             {
-                moved |= self.held_room((table, id, field), *principal, placed, taken)?;
+                moved |=
+                    self.held_room((table, id, field), *principal, placed, (taken, dropped))?;
             }
         }
         if logged.is_empty() {

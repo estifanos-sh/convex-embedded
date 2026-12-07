@@ -1097,12 +1097,32 @@ impl Field {
         writer: Writer,
         counter: i64,
         room: crate::held::Roomed,
-        rows: &[u8],
+        framed: (&[u8], Option<u32>),
     ) -> Result<Option<Dot>, StorageError> {
         let Self::Kinds(containers) = self else {
             return Ok(None);
         };
-        containers.place_room(writer, counter, room, rows)
+        containers.place_room(writer, counter, room, framed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the dot `writer`'s record `counter` is held under as a
+    /// room record, none where the field holds it so for no room.
+    #[must_use]
+    pub fn room_dot(&self, writer: Writer, counter: i64) -> Option<Dot> {
+        match self {
+            Self::Text(_) => None,
+            Self::Kinds(containers) => containers.roomed(writer, counter),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed: the dictionary index of the writer own record `counter`
+    /// pushes under ([`Containers::dictionary_of`]); none for a text's.
+    #[must_use]
+    pub fn dictionary_of(&self, counter: i64) -> Option<u32> {
+        match self {
+            Self::Text(_) => None,
+            Self::Kinds(containers) => containers.dictionary_of(counter),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: own records `counters` rank `room`

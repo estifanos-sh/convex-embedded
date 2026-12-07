@@ -15,7 +15,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::{Turn, Wait};
 use crate::push::Frame;
 use crate::store::Txn;
-use crate::store::session::{Placed, PlacedHeld};
+use crate::store::session::{LeftHeld, Placed, PlacedHeld};
 use crate::types::{CommitResult, RetainedRevision};
 
 /// What offering one frame's row to its field did.
@@ -482,6 +482,26 @@ impl Txn<'_> {
     /// The held records [`Txn::fields_handed`] kept since this was last asked.
     pub(in crate::store) fn fields_placed(&self) -> Vec<PlacedHeld> {
         std::mem::take(&mut *self.store().placed.lock())
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room records a render `placed` in their held fields
+    /// and those it saw `left`, kept for the driver's held state.
+    pub(in crate::store) fn fields_roomed(
+        &self,
+        mut placed: Vec<PlacedHeld>,
+        mut left: Vec<LeftHeld>,
+    ) {
+        if !placed.is_empty() {
+            self.store().placed.lock().append(&mut placed);
+        }
+        if !left.is_empty() {
+            self.store().left.lock().append(&mut left);
+        }
+    }
+
+    /// The room records [`Txn::fields_roomed`] saw leave since this was last asked.
+    pub(in crate::store) fn fields_left(&self) -> Vec<LeftHeld> {
+        std::mem::take(&mut *self.store().left.lock())
     }
 
     /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own
