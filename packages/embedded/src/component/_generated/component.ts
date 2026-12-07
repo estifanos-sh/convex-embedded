@@ -1357,6 +1357,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             writer: string;
           };
           chain?: ArrayBuffer;
+          claims?: Array<{
+            cells: Array<{ cell: string; rowId: string; table: string }>;
+            counter: number;
+            frame: {
+              header: ArrayBuffer;
+              room: string;
+              signature: ArrayBuffer;
+            };
+            writer: string;
+          }>;
           clock: number;
           envelope: {
             args: any;
