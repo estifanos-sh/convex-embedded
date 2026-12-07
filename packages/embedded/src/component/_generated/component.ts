@@ -2225,7 +2225,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           root: string;
           row?: string;
           table?: string;
-        },
+        } | null,
         Name
       >;
       find: FunctionReference<
