@@ -135,7 +135,10 @@ impl Txn<'_> {
     }
 
     /// A field's cell: another account's value written over what it held, kept as its base; or,
-    /// where none stands, the base back where the field still shows what the overlay wrote.
+    /// where none stands (`Base`, or its own account's write: `Kept`), the base back where the
+    /// field still shows what the overlay wrote. A field another write moved off what the overlay
+    /// showed holds that write, the base from then on, so an own write a foreign one outranks
+    /// shows again at its verdict (docs/spec/sync/peers.yaml, Superseded).
     fn room_field_cell(
         &self,
         row: &mut Row<'_>,
@@ -152,8 +155,8 @@ impl Txn<'_> {
             }
             let now = row.fields.get(field).cloned();
             let base = match &cell {
-                Some(cell) => cell.base.clone(),
-                None => now.clone(),
+                Some(cell) if now == cell.shown => cell.base.clone(),
+                Some(_) | None => now.clone(),
             };
             if now != *value {
                 put(&mut row.fields, field, value.clone());
@@ -174,7 +177,7 @@ impl Txn<'_> {
         };
         self.driver
             .keys(&mut |keys| keys.room_cell_delete(identity, table, id, field))?;
-        if matches!(shown, Shown::Base)
+        if matches!(shown, Shown::Base | Shown::Kept)
             && row.present
             && row.fields.get(field) == cell.shown.as_ref()
         {
@@ -196,6 +199,14 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.room_cell_delete(&identity, table, id, &field))?;
         }
         Ok(())
+    }
+
+    /// Whether the overlay wrote any cell of the row, which then differs from the deployment's
+    /// copy its hash names: a page carrying that copy is not held, but lands (Released).
+    pub(super) fn room_shown(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.room_row_shown(&identity, table, id))
     }
 
     /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.

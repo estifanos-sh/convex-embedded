@@ -670,21 +670,27 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `(table, row)`
-    /// landed, so it shows the answer, and no foreign cell, until the device is offline again.
+    /// landed, so it shows the answer, and no foreign cell, until the device is offline again. The
+    /// answer names the row by the id the store files it under, which a frame may not (its author's
+    /// minted id, or the hosted id of a row this device minted), so the overlay's cells of it are
+    /// what find it.
     pub(crate) fn landed(
         &mut self,
         store: &EmbeddedStore,
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
-        if !self.held.values().any(|room| room.stream.holds(table, row)) {
+        if self.held.is_empty() {
             return Ok(());
         }
         let Some(id) = filed(store, table, row) else {
             return Ok(());
         };
-        store.rooms().landed(table, &id)?;
-        self.switched.insert((table.to_owned(), id));
+        if store.rooms().landed(table, &id)?
+            || self.held.values().any(|room| room.stream.holds(table, row))
+        {
+            self.switched.insert((table.to_owned(), id));
+        }
         Ok(())
     }
 

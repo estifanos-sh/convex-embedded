@@ -184,4 +184,15 @@ impl Keys<'_> {
         )?;
         Ok(out)
     }
+
+    /// Whether the overlay holds any cell of one row.
+    pub(crate) fn room_row_shown(
+        &self,
+        identity: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<bool, StorageError> {
+        let prefix = self.rowed(Table::RoomCells, identity, table, row)?;
+        self.held(&prefix)
+    }
 }

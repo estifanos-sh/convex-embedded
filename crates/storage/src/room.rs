@@ -31,10 +31,11 @@ pub struct Rendered {
 
 /// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row the store holds,
 /// as the device's reads see it. A field's cell shows another account's standing reset (`Value`,
-/// none for an unset), its own account's (`Kept`: the store's row already holds it), or none
-/// (`Base`: the field the overlay wrote goes back to what it held before); the row's own cell (the
-/// field `""`) shows another account's delete (`Deleted`), a departure standing in the row's epoch
-/// (`Withheld`: fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`).
+/// none for an unset), its own account's (`Kept`: the store's row holds it), or none (`Base`);
+/// under either of the last two, a field the overlay wrote goes back to what it held before,
+/// which an own write under the foreign one is (docs/spec/sync/peers.yaml, Superseded). The row's
+/// own cell (the field `""`) shows another account's delete (`Deleted`), a departure standing in
+/// the row's epoch (`Withheld`: fields/disclosure.yaml, Withheld), or the row (`Base`, `Kept`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Base,

@@ -72,7 +72,8 @@ impl Txn<'_> {
     }
 
     /// Whether the store holds one delivered row as delivered: one projection read and, for a
-    /// live row whose held head's adopted hash still matches, one document probe.
+    /// live row whose held head's adopted hash still matches, one document probe and one of the
+    /// room overlay's cells (docs/spec/sync/peers.yaml, Released).
     pub(in super::super) fn remote_projection_held(
         &self,
         held: &HeldRow<'_>,
@@ -91,7 +92,10 @@ impl Txn<'_> {
         if !held.live {
             return Ok(true);
         }
-        self.doc_has(held.table, &document_id)
+        Ok(
+            self.doc_has(held.table, &document_id)?
+                && !self.room_shown(held.table, &document_id)?,
+        )
     }
 
     /// Whether this replica deleted the row `server_document_id` names, and whether the delete

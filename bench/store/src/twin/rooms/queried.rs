@@ -17,6 +17,16 @@
 //! - **deleted**: a co-member's delete hides the row, its rejection brings it back;
 //! - **withheld**: a co-member's move out of the room withholds the row: no read finds it and a
 //!   run naming it is refused `EMBEDDED_PENDING` offline;
+//! - **own under**: this end's own write, outranked by a later co-member frame, shows again at
+//!   that frame's rejection (Superseded), not the rejected value;
+//! - **own other field**: this end's own write of another field of a row showing a co-member's
+//!   value, framed from the record's real after-image, frames none of that value as its own, so
+//!   the co-member's rejection takes the row back to this end's;
+//! - **landed unchanged**: the deployment's copy landing unchanged (the hash the store holds) on a
+//!   row showing a co-member's value lands and shows that copy;
+//! - **crash rejected**: a crash between an answer's page and the core's landing of its row, the
+//!   row rendered again at the reopen, and the co-member's frame then rejected: the row shows that
+//!   answer, never what it held before it;
 //!
 //! and **cost**: the rows and cells one co-member's frame renders, at 2 and 20 members.
 //!
@@ -103,6 +113,16 @@ fn image(title: &str) -> Value {
 
 /// The rows `(id, title)` as one page of its own subscription lands them online.
 fn land(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
+    page(store, rows, clock)?;
+    for (id, _) in rows {
+        store.rooms().landed(NOTES, id).map_err(held)?;
+    }
+    Ok(())
+}
+
+/// The page [`land`] writes, without the core's landing of its rows after it: the store as a
+/// crash between the two leaves it.
+fn page(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
     let projections = rows
         .iter()
         .map(|(id, title)| {
@@ -148,9 +168,6 @@ fn land(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
             tails: Vec::new(),
         })
         .map_err(held)?;
-    for (id, _) in rows {
-        store.rooms().landed(NOTES, id).map_err(held)?;
-    }
     Ok(())
 }
 
@@ -364,7 +381,11 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
         EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
     store.migration().prepare(&schema()).map_err(held)?;
     let (x, y, z) = (row(0), row(1), row(2));
+    let (owned, unchanged, crashed) = (row(3), row(4), row(5));
     land(&store, &[(&x, "base"), (&y, "y0"), (&z, "z0")], 1)?;
+    land(&store, &[(&owned, "w0")], 5)?;
+    land(&store, &[(&unchanged, "v0")], 6)?;
+    land(&store, &[(&crashed, "u0")], 7)?;
     let mut room = Room::new(2);
     let mut failed = Vec::new();
     let none = BTreeSet::new();
@@ -407,12 +428,52 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
     read(&mut room, &none, "rejected all", &x, "srv")?;
     room.write(1, vec![edit(&x, "a3")]);
     read(&mut room, &none, "shown again", &x, "a3")?;
-    own(&store, &x, "b1")?;
+    own(&store, &x, (TITLE, "b1"), "own")?;
     room.write(0, vec![edit(&x, "b1")]);
     read(&mut room, &none, "own", &x, "b1")?;
     room.reject(1, 2);
     read(&mut room, &none, "own kept", &x, "b1")?;
     hidden(&store, &mut room, &mut failed, &y, &z)?;
+
+    let mut read = |room: &mut Room, reopened: bool, check: &str, id: &str, want: &str| {
+        let again = if reopened {
+            BTreeSet::from([(NOTES.to_owned(), id.to_owned())])
+        } else {
+            BTreeSet::new()
+        };
+        room.show(&store, &again, &room.switched.clone())?;
+        expect(
+            &mut failed,
+            check,
+            title(&store, id)?.as_deref(),
+            Some(want),
+        );
+        Ok::<(), String>(())
+    };
+    room.write(0, own(&store, &owned, (TITLE, "c1"), "own-c1")?);
+    room.write(1, vec![edit(&owned, "a5")]);
+    read(&mut room, false, "under shown", &owned, "a5")?;
+    room.reject(1, 6);
+    read(&mut room, false, "own under", &owned, "c1")?;
+    room.write(1, vec![edit(&owned, "a6")]);
+    read(&mut room, false, "other shown", &owned, "a6")?;
+    room.write(0, own(&store, &owned, ("tag", "t2"), "own-t2")?);
+    read(&mut room, false, "other kept", &owned, "a6")?;
+    room.reject(1, 7);
+    read(&mut room, false, "own other field", &owned, "c1")?;
+
+    room.write(1, vec![edit(&unchanged, "a7")]);
+    read(&mut room, false, "unchanged shown", &unchanged, "a7")?;
+    land(&store, &[(&unchanged, "v0")], 6)?;
+    room.switched.insert(unchanged.clone());
+    read(&mut room, false, "landed unchanged", &unchanged, "v0")?;
+
+    room.write(1, vec![edit(&crashed, "a8")]);
+    read(&mut room, false, "crash shown", &crashed, "a8")?;
+    page(&store, &[(&crashed, "u1")], 8)?;
+    read(&mut room, true, "reopened", &crashed, "a8")?;
+    room.reject(1, 9);
+    read(&mut room, false, "crash rejected", &crashed, "u1")?;
     Ok(failed)
 }
 
@@ -468,17 +529,23 @@ fn hidden(
     Ok(())
 }
 
-/// This end's own write of `title` to row `id`, as its run commits it.
-fn own(store: &EmbeddedStore, id: &str, title: &str) -> Ran<()> {
+/// This end's own record `mutation` patching `field` of row `id`, as its run commits it: the
+/// after-images its queued push holds, which the core frames.
+fn own(
+    store: &EmbeddedStore,
+    id: &str,
+    (field, title): (&str, &str),
+    mutation: &str,
+) -> Ran<Vec<Image>> {
     use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
     store
         .run()
         .start(RunStart {
             device: false,
-            args: None,
+            args: Some(Value::Object(Object::new())),
             call: None,
             push: Some(RunPush {
-                mutation_id: "own".to_owned(),
+                mutation_id: mutation.to_owned(),
                 function: "notes:edit".to_owned(),
                 id_paths: Vec::new(),
                 schema_hash: "0".repeat(64),
@@ -488,7 +555,7 @@ fn own(store: &EmbeddedStore, id: &str, title: &str) -> Ran<()> {
             }),
         })
         .map_err(held)?;
-    let patch = Object::from([(TITLE.to_owned(), Value::String(title.to_owned()))]);
+    let patch = Object::from([(field.to_owned(), Value::String(title.to_owned()))]);
     store
         .run()
         .write(
@@ -515,7 +582,14 @@ fn own(store: &EmbeddedStore, id: &str, title: &str) -> Ran<()> {
             changes: false,
         })
         .map_err(held)?;
-    Ok(())
+    store
+        .remote()
+        .envelope()
+        .push(mutation)
+        .map_err(held)?
+        .map(|push| push.after_images)
+        .filter(|images| !images.is_empty())
+        .ok_or_else(|| format!("{mutation} queued no after-image"))
 }
 
 /// The rows and cells one co-member's frame renders at the reading end, every member having

@@ -1780,13 +1780,43 @@ impl Stream {
     }
 
     /// A record's writes to rows `ours` answers are this room's, by name
-    /// (docs/spec/sync/peers.yaml, Projected).
+    /// (docs/spec/sync/peers.yaml, Projected). A plain field its image holds at the value another
+    /// account's write standing at the cell sets is that write's render in the store's row
+    /// (Released), not the record's: it is not framed, so no foreign value goes as this end's own.
     pub fn project(
         &self,
         push: &Push,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        self.stated(&self.cells.project(push, ours))
+        let mut named = self.stated(&self.cells.project(push, ours));
+        named.retain(|write| !self.overlaid(write));
+        named
+    }
+
+    fn overlaid(&self, write: &Named) -> bool {
+        if write.own || write.field.is_empty() || write.value.is_none() {
+            return false;
+        }
+        let name = (
+            write.table.clone(),
+            write.row.clone(),
+            write.field.clone(),
+            write.epoch,
+        );
+        let Some((_, cell)) = self.cells.numbers.get(&name) else {
+            return false;
+        };
+        self.room
+            .render(*cell)
+            .standing
+            .is_some_and(|(author, turn, op)| {
+                author.account != self.me.account
+                    && self
+                        .values
+                        .get(&(author, turn))
+                        .and_then(|values| values.get(usize::try_from(op).ok()?))
+                        .is_some_and(|value| *value == write.value)
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest

@@ -56,10 +56,14 @@ impl Rooms<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed, so the
-    /// overlay holds nothing of it.
-    pub fn landed(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.room_landed(table, id)))
+    /// overlay holds nothing of it; whether it held any.
+    pub fn landed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            if !txn.room_shown(table, id)? {
+                return Ok(false);
+            }
+            txn.atomic(|| txn.room_landed(table, id)).map(|()| true)
+        })
     }
 
     /// The device left `room`: its frames go.
