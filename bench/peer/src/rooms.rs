@@ -84,6 +84,13 @@
 //!   and both copies, which write no room frame after it (docs/spec/sync/peers.yaml, Forked).
 //!   `chained` beside it: the copy's next turn, relayed to a member holding the other branch over
 //!   a link opened before the fork, states a chain that is not the held one, which convicts.
+//! - `verdict`: a verdict account 2 holds of a frame its landed marks then let it prune answers
+//!   the `Undecided` of account 3, away while it went round, so account 3 never shows the
+//!   rejected write; it retires once every seated device holds it (docs/spec/sync/peers.yaml,
+//!   Released). `relinked` beside it: an end that takes a frame from a verdict-less end while
+//!   linked to the verdict's holder asks that link, and shows the write at no point after.
+//! - `cut`: a device convicted after 100 and 1,000 frames: the store keeps its proof and
+//!   last header, never a body past the cut (docs/spec/sync/peers.yaml, Forked).
 //! - `observed`: the `peers` report's room names the device its deepest unheld reference blames
 //!   and the device a fork proof convicts, each by user and key; a convicted device of this
 //!   device's own account is handed to its keys to remove (docs/spec/sync/peers.yaml, Observed;
@@ -571,6 +578,181 @@ fn observed(dir: &Path) -> Result<String, String> {
         ));
     }
     Ok("the report names account 2's device deepest and the sibling convicted, by user and key; the sibling is handed to the keys to remove".to_owned())
+}
+
+/// docs/spec/sync/peers.yaml, Released, Forked: account 1 writes `n1` (turn 0), every end takes
+/// it, then account 3 goes away. Account 1's deployment rejects turn 0 and its verdict reaches
+/// account 2; account 1 writes `n1` again (turn 1), applied, whose landed marks decide turns 0 and
+/// 1 at accounts 1 and 2, which prune them. Account 3 relinks to both, offline from the
+/// deployment: its `Undecided` is answered from the verdict the others keep past the frame, so it
+/// never shows the rejected write; once it holds the verdict, account 2 lets it go.
+fn verdict(dir: &Path) -> Result<String, String> {
+    let mut world = World::new(3);
+    let home = dir.join("rooms-verdict");
+    std::fs::remove_dir_all(&home).ok();
+    let stores: Vec<EmbeddedStore> = (0..2)
+        .map(|at| open(&home.join(format!("end{at}"))).map_err(|error| error.to_string()))
+        .collect::<Result<_, _>>()?;
+    world.link(0, 1);
+    world.link(0, 2);
+    world.link(1, 2);
+    world.pump();
+    let titled = |text: &str| Named {
+        value: Some(value::Value::String(text.to_owned())),
+        ..named("n1", "title")
+    };
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(
+            &[titled("rejected")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        );
+    }
+    world.pump();
+    let away_before = world.shows(2, "n1", "title");
+    world.cut(2, 0);
+    world.cut(2, 1);
+    let signer = seed(1).ok_or("no seed")?;
+    if let Some(end) = world.ends.get_mut(0) {
+        end.rejected(Principal::default(), &mut |statement| {
+            signer.said(statement)
+        });
+    }
+    world.pump();
+    let applied = Principal {
+        writer: [0; 17],
+        counter: 2,
+    };
+    if let Some(end) = world.ends.get_mut(0) {
+        end.frame(&[titled("applied")], applied, &mut sign(1), &All);
+    }
+    world.pump();
+    for (at, store) in stores.iter().enumerate() {
+        let mut marks = sequence::room::Marks::default();
+        marks.take(author(1), 1);
+        if let Some(end) = world.ends.get_mut(at) {
+            end.land("notes", "n1", "", &[("title".to_owned(), None)], marks);
+            end.answered(applied);
+            end.persist(store).map_err(|error| error.to_string())?;
+        }
+    }
+    let pruned = world
+        .ends
+        .get(1)
+        .is_some_and(|end| end.room().header(author(1), 0).is_none());
+    world.link(2, 0);
+    world.link(2, 1);
+    world.pump();
+    let shown = world
+        .ends
+        .get(2)
+        .and_then(|end| end.render("notes", "n1", "title"))
+        .and_then(|rendered| rendered.standing)
+        .map(|(by, turn, _)| (by.account, turn));
+    let kept = match (world.ends.get_mut(1), stores.get(1)) {
+        (Some(end), Some(store)) => {
+            end.persist(store).map_err(|error| error.to_string())?;
+            end.rejections()
+        }
+        _ => usize::MAX,
+    };
+    let said = format!(
+        "away end showed turn 0 before {away_before}; account 2 pruned turn 0 {pruned}; relinked, the away end shows {shown:?} (turn 0 is the rejected write); verdicts account 2 keeps once every device holds it: {kept}"
+    );
+    if !away_before || !pruned || shown == Some((1, 0)) || kept != 0 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Released: account 1's frame reaches accounts 2 and 4; account 1's
+/// deployment rejects it and its verdict reaches account 2 alone. Account 3 links to account 2
+/// (which holds the verdict and relays no rejected frame), then to account 4 (which holds the frame
+/// and no verdict): taking the frame, account 3 asks the link whose far end holds it, and shows
+/// the write at no point once the exchange is done; account 4, linked to account 3, learns it too.
+fn relinked() -> Result<String, String> {
+    let mut world = World::new(4);
+    world.link(0, 1);
+    world.link(0, 3);
+    world.pump();
+    world.writes(0, 1, "n0");
+    world.pump();
+    world.cut(0, 3);
+    world.pump();
+    let signer = seed(1).ok_or("no seed")?;
+    if let Some(end) = world.ends.get_mut(0) {
+        end.rejected(Principal::default(), &mut |statement| {
+            signer.said(statement)
+        });
+    }
+    world.pump();
+    let verdict = world.shows(1, "n0", "title");
+    world.link(2, 1);
+    world.pump();
+    world.link(2, 3);
+    world.pump();
+    let c = world.shows(2, "n0", "title");
+    let d = world.shows(3, "n0", "title");
+    let said = format!(
+        "account 2 (the verdict) shows {verdict}, account 3 (linked to 2, then 4) shows {c}, account 4 shows {d}, faults {:?}",
+        world.faults
+    );
+    if verdict || c || d || !world.faults.is_empty() {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// Account 2's store after account 1's device wrote `n` frames there and a copy of it forked turn
+/// 0, which convicts it from turn 0: the entries and bytes kept of the room.
+fn cut_at(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+    let home = dir.join(format!("rooms-cut-{n}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    for at in 0..n {
+        world.writes(0, 1, &format!("n{at}"));
+        world.pump();
+    }
+    let mut copy = copy(2);
+    let forked = copy
+        .frame(
+            &[named("n0'", "title")],
+            Principal::default(),
+            &mut sign(1),
+            &All,
+        )
+        .ok_or("the copy wrote no frame")?;
+    let end = world.ends.get_mut(1).ok_or("no end")?;
+    end.take(None, &forked, &All);
+    if !end.room().convicts(author(1)) {
+        return Err("the fork convicted nothing".to_owned());
+    }
+    end.persist(&store).map_err(|error| error.to_string())?;
+    let kept = store
+        .rooms()
+        .read(NAME)
+        .map_err(|error| error.to_string())?;
+    Ok((kept.len(), kept.iter().map(|(_, entry)| entry.len()).sum()))
+}
+
+/// docs/spec/sync/peers.yaml, Forked: a device convicted from turn 0 after writing 100 and 1,000
+/// frames: the store keeps its proof and its last header, every body at or past the cut dropped at
+/// the conviction, so the entries and bytes kept are within twice at 10x.
+fn cut(dir: &Path) -> Result<String, String> {
+    let small = cut_at(dir, 100)?;
+    let large = cut_at(dir, 1_000)?;
+    let said = format!(
+        "entries kept {} -> {}, bytes {} -> {} at 100 -> 1000 frames past the cut",
+        small.0, large.0, small.1, large.1
+    );
+    if large.0 > small.0.max(1) * 2 || large.1 > small.1.max(1) * 2 {
+        return Err(said);
+    }
+    Ok(said)
 }
 
 fn failed(said: &str) -> StorageError {
@@ -2332,6 +2514,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("observed") => vec![("observed", observed(&dir))],
         Some("lagged") => vec![("lagged", lagged(&dir))],
         Some("convicted") => vec![("convicted", convicted(&dir))],
+        Some("verdict") => vec![("verdict", verdict(&dir)), ("relinked", relinked())],
+        Some("cut") => vec![("cut", cut(&dir))],
         Some("all") => vec![
             ("exchange", exchange()),
             ("forged", forged()),
@@ -2360,10 +2544,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ("observed", observed(&dir)),
             ("lagged", lagged(&dir)),
             ("convicted", convicted(&dir)),
+            ("verdict", verdict(&dir)),
+            ("relinked", relinked()),
+            ("cut", cut(&dir)),
         ],
         _ => {
             eprintln!(
-                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | all [dir]"
+                "usage: bench-peer rooms exchange | forged | principal | restart [dir] | removed | deleted | dial [dir] | early [dir] | anchored [dir] | parked [dir] | restored | claimed [dir] | leases [dir] | scoped [dir] | replayed [dir] | voided [dir] | once [dir] | declared [dir] | senders | forked | observed [dir] | lagged [dir] | convicted [dir] | verdict [dir] | cut [dir] | all [dir]"
             );
             return ExitCode::FAILURE;
         }

@@ -1105,6 +1105,7 @@ impl Room {
         }
         for key in keys {
             self.unplace(key);
+            self.unsettled.insert(key);
             if let Some(held) = self.frames.get_mut(&key) {
                 held.writes = Vec::new();
             }
@@ -1271,6 +1272,7 @@ impl Room {
                 self.frames.get(namer).is_some_and(|held| {
                     held.bodied
                         && !self.removed.contains(&namer.0.account)
+                        && !self.rejected.contains(namer)
                         && !self.cut(namer.0, namer.1)
                         && !self.settled(*namer, held)
                 })
@@ -1280,10 +1282,10 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Forked: the frames whose decision moved since the last prune,
     /// each judged once. A removed account's frame goes whole. A frame with its body that every
-    /// unit it writes decided, and a signed header held without its body, keep their header while
-    /// it is its author's last or an undecided frame held names it, and are let go otherwise;
-    /// `judge` keeps a frame whole or owes it its record's answer. A convicted author's chain is
-    /// kept as its conviction left it. Answers each frame pruned and what it left, in order.
+    /// unit it writes decided, its author's `rejected` decided or a conviction cut, and a signed
+    /// header held without its body, keep their header while it is its author's last or an
+    /// undecided frame held names it, and are let go otherwise; `judge` keeps a frame whole or owes
+    /// it its record's answer. Answers each frame pruned and what it left, in order.
     ///
     /// docs/spec/sync/peers.yaml, Room: first, every frame waiting past a log this end holds whole
     /// is refused ([`Room::answer`]); it and each frame a split refused are answered gone.
@@ -1297,11 +1299,9 @@ impl Room {
             let Some(held) = self.frames.get(&key) else {
                 continue;
             };
-            if self.cuts.contains_key(&key.0) {
-                continue;
-            }
             let removed = self.removed.contains(&key.0.account);
-            if !removed && held.bodied && !self.settled(key, held) {
+            let decided = removed || self.rejected.contains(&key) || self.cut(key.0, key.1);
+            if !decided && held.bodied && !self.settled(key, held) {
                 continue;
             }
             match judge(&held.header) {

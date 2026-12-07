@@ -585,18 +585,30 @@ Released:
     its `rejected` as the author's own device would. A verdict goes round the tree once as it is heard and is then kept by no end in memory,
     only as what the end decided of the frame it holds: the frame's record marked rejected with its
     author's signature, or the hosted id its map holds of each row the run inserted, which only its
-    own deployment's answer filed. One heard before its frame is kept only beside that frame waiting
+    own deployment's answer filed. A `rejected` stays past its frame's prune (Forked), as the
+    frame's author, turn and signature alone, until every device the room's logs seat, the
+    frame's author and the end aside, holds it: one it sent the verdict to or heard it from on a
+    link whose far end held the frame, as that end's `hello` or a frame either sent showed, so a
+    member away while it went round learns it from any end at its next link, and what verdicts an
+    end holds grows with the frames it holds and the rejections some seated device may not yet
+    hold, never with every rejection the room saw; an end that takes a frame again of which it
+    holds a verdict is decided by it again. One heard before its frame is kept only beside that frame waiting
     at the end, one a frame, and goes round as the frame places; one whose frame the end neither
     holds nor has waiting is dropped, for whoever streams the frame sends its verdict after it, so
     what verdicts make an end hold is bounded by the frames it holds. A member's own record is
     decided by its own deployment's answer alone: a link's verdict on it is not taken, kept or sent
     on, so no link can take back, flag or settle what the member wrote. Every verdict an end sends
-    of a record it did not just hear is read from that one fact of its frame: after the frame on
-    each link it streams it on, and in answer to a link's `Undecided`, the records whose cells the
-    far end still shows, which each end sends as a link opens, naming only what the asking end's
-    `hello` vector shows it holds, in pages of Convex's 8,192-item array bound, the answering end
-    looking up at most one page's records of each. A member away while a verdict went round so
-    learns it at its next link, and the exchange costs what the members still show: nothing at rest.
+    of a record it did not just hear is read from that one fact: after the frame on each link it
+    streams it on; as a link's `hello` shows the far end holds the frame, once to its device; and
+    in answer to a link's `Undecided`, the records whose cells the far end still shows, which each
+    end sends as a link opens, in pages of Convex's 8,192-item array bound, and as it places a
+    foreign frame, to each other link whose far end holds it, so an end that takes a frame from an
+    end that never held its verdict, while linked to one that does, learns it then; the answering
+    end looks up at most one page's records of each. A member away while a verdict went round so
+    learns it at its next link, and the exchange costs what the members still show and the
+    verdicts not yet held everywhere: nothing at rest. A write the deployment decided while a
+    member was away reaches it offline as its frame's signed header alone (Forked), so the member
+    shows it once its own read lands it.
     A cell an answer does not carry stays over it and takes it as its base, and one on a row the
     member did not hold shows over that row's first answer; a row another member's delete stands on
     stays deleted while the deployment's answer carries it, mapped and with no document, as a
@@ -1639,10 +1651,11 @@ Forked:
     convicted device keeps and pushes what it wrote, which online the deployment's copy rules
     (Released); its account's other devices are untouched, and the field `convicted` of the `peers`
     report names it (Observed). An end keeps an undecided frame until its answer or a signed fact
-    decides it; a frame every unit it writes decided by the marks of its landing, and a signed
-    header held without its body, keep only that signed header, while it is its author's last
-    frame the end holds, which its `hello` vector names, or an undecided frame the end holds with its
-    body names it, and nothing after, its verdict going with it; a frame that moves a row stays
+    decides it; a frame every unit it writes decided by the marks of its landing, one its author's
+    `rejected` or a conviction decided, and a signed header held without its body, keep only that
+    signed header, while it is its author's last frame the end holds, which its `hello` vector
+    names, or an undecided frame the end holds with its body names it, and nothing after, its
+    verdict kept until every seated device holds it (Released); a frame that moves a row stays
     whole, its moves deciding the row's epochs (Departed), and a frame of the end's own record stays
     until the record's answer comes, a verdict owed on it (Released); of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
@@ -1947,8 +1960,9 @@ Superseded:
     own record overwriting a cell an earlier queued one claimed takes that claim over, dropping it
     from the earlier push, so the pushes queued hold each foreign cell once, linear in the own
     slots and the foreign cells, never their product, and an end keeps which own record claims a
-    foreign cell only while that foreign record stands placed at one of its cells, so what it
-    holds of claims is bounded by the undecided foreign records' cells; one signature check a claim; the key its
+    foreign cell only while that foreign record stands placed at one of its cells, reading it
+    again at an open from the claims its queued pushes carry, so a reopen adds no second claim of a
+    cell and what it holds of claims is bounded by the undecided foreign records' cells; one signature check a claim; the key its
     author's logs give, one entry of each log and the room's roots, read once a call; one indexed
     lookup a room record at admission; and the reads counted in claim runs alone.
   from:

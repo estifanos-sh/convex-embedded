@@ -70,7 +70,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use remote::link::room::{Author, Device, Lease, Member, Named, Out, Principal, Stream, frames};
+use remote::link::room::{
+    Author, Claim, Device, Lease, Member, Message, Named, Out, Principal, Stream, frames,
+};
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
@@ -1946,11 +1948,13 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
 }
 
 /// The growth rows of [`retained`] at 100 and 1,000 decided frames: each count must stay within
-/// twice its 1x value at 10x (flat), and no decided write stands after the reopen.
+/// twice its 1x value at 10x (flat), and no decided write stands after the reopen; then those of
+/// claims across a reopen and of rejected frames.
 fn grown(dir: &Path) -> Ran<Vec<String>> {
     let small = retained(dir, 100)?;
     let large = retained(dir, 1_000)?;
-    let mut failed = Vec::new();
+    let mut failed = reclaimed_rows(dir)?;
+    failed.extend(rejected_grown(dir)?);
     for (name, at, grew) in [
         ("retained entries", small.entries, large.entries),
         ("retained bytes", small.bytes, large.bytes),
@@ -2315,6 +2319,179 @@ pub(super) fn run() -> bool {
             false
         }
     }
+}
+
+/// docs/spec/sync/peers.yaml, Superseded: one row's claims across a reopen. `m` foreign
+/// undecided writes of a title, 10 own records over it, the reading end reopened from its store
+/// after the fifth and given back the claims its queued pushes carry, as the core's open reads
+/// them (`kernel::Rooms`): the queued pushes hold `m` claims, each foreign cell once.
+fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
+    let db = dir
+        .join(format!("reclaimed-{m}.db"))
+        .to_string_lossy()
+        .into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let id = row(0);
+    land(&store, &[(&id, "c0")], 1)?;
+    let mut room = Room::new(2);
+    for at in 0..m {
+        room.write(1, vec![edit(&id, &format!("b{at}"))]);
+    }
+    let mut queued: Vec<(String, Vec<Claim>)> = Vec::new();
+    let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
+    for at in 0..10_usize {
+        if at == 5 {
+            if let Some(reader) = room.ends.first_mut() {
+                reader.persist(&store).map_err(held)?;
+            }
+            room.reopen(&store)?;
+            if let Some(reader) = room.ends.first_mut() {
+                for (push, claims) in &queued {
+                    for claim in claims {
+                        reader.reclaim(push, &claim.header, &claim.cells);
+                    }
+                }
+            }
+        }
+        let record = push(vec![edit(&id, &format!("a{at}"))], 1_000 + at as u64);
+        let written = Writes {
+            images: record.after_images.clone(),
+            unset: Vec::new(),
+        };
+        let stream = room.ends.get_mut(0).ok_or("no end")?;
+        frames(
+            &mut [stream],
+            (&record, &written, &[]),
+            &|_, table, _, _| table == NOTES,
+            &mut |_, stream, named| {
+                let claims = stream.claims(named, &record.mutation_id);
+                for (earlier, principal, place) in &claims.moved {
+                    for (push, held) in &mut queued {
+                        if push != earlier {
+                            continue;
+                        }
+                        for claim in held.iter_mut() {
+                            if claim.principal == *principal {
+                                claim.cells.retain(|cell| cell != place);
+                            }
+                        }
+                        held.retain(|claim| !claim.cells.is_empty());
+                    }
+                }
+                queued.push((record.mutation_id.clone(), claims.made));
+                stream
+                    .frame(named, Principal::default(), &mut |d| signer.roomed(d), &All)
+                    .map(|frame| frame.header.digest)
+            },
+        );
+        room.pump();
+    }
+    Ok(queued.iter().map(|(_, held)| held.len()).sum())
+}
+
+fn reclaimed_rows(dir: &Path) -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    for m in [10, 100] {
+        let made = reclaimed(dir, m)?;
+        println!(
+            "queried claimed reopened: 10 own records over {m} foreign, reopened after the fifth: the queued pushes hold {made} claims, {m} wanted"
+        );
+        if made != m {
+            failed.push(format!("claimed reopened at {m}: {made} claims, want {m}"));
+        }
+    }
+    Ok(failed)
+}
+
+/// A co-member's `n` records on `n` distinct rows, each rejected by its author: the entries and
+/// bytes the reading end keeps of the room, and the bodied frames and bytes a joiner's `hello`
+/// streams.
+fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
+    let db = dir
+        .join(format!("rejected-{n}.db"))
+        .to_string_lossy()
+        .into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let ids: Vec<String> = (0..n).map(|at| row(100 + at)).collect();
+    let rows: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "c0")).collect();
+    land(&store, &rows, 1)?;
+    let mut room = Room::new(2);
+    for (turn, id) in ids.iter().enumerate() {
+        room.write(1, vec![edit(id, &format!("a{turn}"))]);
+        room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
+    }
+    let end = room.ends.first_mut().ok_or("no end")?;
+    end.persist(&store).map_err(held)?;
+    let kept = store.rooms().read(NAME).map_err(held)?;
+    let bytes = kept.iter().map(|(_, entry)| entry.len()).sum();
+    let joined = [author(1), author(2), author(3)];
+    end.seat(author(1), &members(&joined));
+    end.effects().for_each(drop);
+    end.linked(9, &key(author(3)));
+    let log = (end.room().successions(), end.room().length());
+    end.received(
+        9,
+        Message::Hello {
+            vector: Vec::new(),
+            log,
+        },
+        &All,
+    );
+    let (mut bodies, mut hello) = (0, 0);
+    let effects: Vec<Out> = end.effects().collect();
+    for effect in effects {
+        if let Out::Send { message, .. } = effect {
+            if matches!(
+                *message,
+                Message::Frame {
+                    writes: Some(_),
+                    ..
+                }
+            ) {
+                bodies += 1;
+            }
+            hello += end.encode(&message).len();
+        }
+    }
+    Ok([kept.len(), bytes, bodies, hello])
+}
+
+/// docs/spec/sync/peers.yaml, Forked, Released: a verdict decides its frame as a landing's marks
+/// do, so 100 and 1,000 rejected records leave the reading end's store and a joiner's `hello`
+/// within twice at 10x, the verdicts going once every seated device holds them.
+fn rejected_grown(dir: &Path) -> Ran<Vec<String>> {
+    let small = rejected_kept(dir, 100)?;
+    let large = rejected_kept(dir, 1_000)?;
+    let mut failed = Vec::new();
+    for (at, name) in [
+        "rejected entries",
+        "rejected bytes",
+        "rejected hello bodies",
+        "rejected hello bytes",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (one, ten) = (
+            small.get(at).copied().unwrap_or(0),
+            large.get(at).copied().unwrap_or(0),
+        );
+        let flat = ten <= one.max(1) * 2;
+        println!(
+            "queried {name} at 100 and 1000 rejected records: {one} and {ten}: {}",
+            if flat { "green" } else { "red" }
+        );
+        if !flat {
+            failed.push((*name).to_owned());
+        }
+    }
+    Ok(failed)
 }
 
 /// The held fields of [`held`]'s note: a tree of maps, a set, a map, a list of values and a count,

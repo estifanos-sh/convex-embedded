@@ -474,6 +474,16 @@ impl Rooms {
                             .iter()
                             .flat_map(|pushing| pushing.values().copied()),
                     );
+                    for push in self.pushing.iter().flat_map(BTreeMap::keys) {
+                        for frame in store.rooms().pushed(push)? {
+                            if frame.room != seat.audience.1 {
+                                continue;
+                            }
+                            for claim in &frame.claims {
+                                stream.reclaim(push, &claim.header, &claim.cells);
+                            }
+                        }
+                    }
                     stream.dial();
                     opened = true;
                     Room {
