@@ -1105,6 +1105,19 @@ impl Field {
         containers.place_room(writer, counter, room, rows)
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: own records `counters` rank `room`
+    /// ([`Containers::room_ranked`]); a text's fold reads no rank.
+    pub fn room_ranked(
+        &mut self,
+        counters: &[i64],
+        room: crate::held::Roomed,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Kinds(containers) => containers.room_ranked(counters, room),
+            Self::Text(_) => Ok(()),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked: a room record the room decided leaves
     /// ([`Containers::unplace`]).
     pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {

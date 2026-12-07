@@ -170,7 +170,7 @@ const act = internalMutation({
         return 1;
       case "folded":
         if (args.unit === undefined) return 0;
-        await room.folded({ ...args.unit, name: args.unit.unit }, args.taken ?? []);
+        await room.folded({ ...args.unit, name: args.unit.unit }, args.taken ?? [], ROOM);
         return 1;
       case "release":
         return await room.release(args.writer, args.hosted === true ? undefined : args.counter);

@@ -49,7 +49,9 @@ pub type Member = (u32, Tie);
 
 /// The place a room's writer is held under, which no session seats (docs/spec/sync/peers.yaml,
 /// Ranked): a room writer is its tie alone, the same at every member whatever room author or
-/// room names it, so each member's frames spell it, and read it back, alike.
+/// room names it, so each member's frames spell it, and read it back, alike. A room frame spells
+/// every writer past name 0 so, a session member's too, whose place no co-member's session seats,
+/// and a member reads its own writers back from that spelling by their ties.
 pub const ROOMED: u32 = u32::MAX;
 
 /// The highest slot: its index is the highest a retired writer of this device's own takes
@@ -65,6 +67,8 @@ pub(super) const TOP: u32 = super::owners::RETIRED - MEMBER;
 pub struct Members {
     slots: BTreeMap<u32, Member>,
     held: BTreeMap<Member, u32>,
+    /// Each slot by its writer's tie, then its place.
+    by_tie: BTreeMap<(Tie, u32), u32>,
 }
 
 impl Members {
@@ -90,6 +94,7 @@ impl Members {
         taken.hold(index(slot));
         self.slots.insert(slot, member);
         self.held.insert(member, slot);
+        self.by_tie.insert((member.1, member.0), slot);
         Ok(slot)
     }
 
@@ -97,6 +102,14 @@ impl Members {
     #[must_use]
     pub fn find(&self, member: Member) -> Option<u32> {
         self.held.get(&member).copied()
+    }
+
+    /// The slots session writers of tie `tie` are held under, a room's writer of it apart: one a
+    /// place of the session that wrote the field (docs/spec/sync/peers.yaml, Ranked).
+    pub(super) fn tied(&self, tie: Tie) -> impl Iterator<Item = u32> + '_ {
+        self.by_tie
+            .range((tie, 0)..(tie, ROOMED))
+            .map(|(_, slot)| *slot)
     }
 
     /// The writer slot `slot` holds.
@@ -134,6 +147,7 @@ impl Members {
             let (slot, member) = (reader.u32()?, (reader.u32()?, reader.u64()?));
             members.slots.insert(slot, member);
             members.held.insert(member, slot);
+            members.by_tie.insert((member.1, member.0), slot);
         }
         Ok(members)
     }
@@ -176,6 +190,7 @@ fn spelled(ops: &[Op], spelling: &Spelling<'_>) -> (Vec<Op>, u32, Vec<Member>) {
                         return Who::OWN;
                     }
                     let named = match slot(who).and_then(|at| members.of(at)) {
+                        Some((_, tie)) if *me == ROOMED => Some((ROOMED, tie)),
                         Some(member) => Some(member),
                         None => writers
                             .iter()

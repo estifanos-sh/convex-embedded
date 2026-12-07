@@ -49,6 +49,7 @@ import { Paged, pagedValidator } from "./paged";
 import type { Born, Holding, Slice, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay, Room, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
@@ -73,6 +74,8 @@ interface Holds {
 /** A field of {@link Holds} whose row stands, as the hold reads it. */
 interface Reading extends Omit<Holds, "seat"> {
   id: GenericId<string>;
+  /** {@link Ranked}: the room the row is in, by its audience row's id, none for a row of none. */
+  room?: string;
   value: Value;
   entries: Value | undefined;
   rest: number;
@@ -548,25 +551,20 @@ export class Folds {
    * ({@link Replay}). */
   static async hold(
     ctx: Mutation,
-    installation: Pick<Installation, "component" | "roomed">,
+    installation: Pick<Installation, "component" | "roomed" | "room">,
     fields: readonly Holds[],
     marks: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>["marks"],
     keep: { bytes: number; documents: number },
   ): Promise<{ held: ReadonlySet<string>; marked: boolean }> {
     const out = { held: new Set<string>(), marked: false };
-    const { holding, read, kept } = await Folds.#read(ctx, fields, keep);
+    const { holding, read, kept } = await Folds.#read(ctx, installation, fields, keep);
     if (holding.length === 0) return out;
     const framed = Folds.#frames(holding, read);
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
         keep: kept,
         marks,
-        fields: Paged.encode(
-          holding.map((each) => ({
-            ...Folds.#asked(each, framed),
-            ...(installation.roomed(each.place.table) ? { room: true as const } : {}),
-          })),
-        ),
+        fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
       })
       .catch((error: unknown) => {
         if (Folds.unread(error)) throw error;
@@ -631,6 +629,7 @@ export class Folds {
    * row, the rows it read, and `keep` with the log of each field whose row is gone. */
   static async #read(
     ctx: Mutation,
+    installation: Pick<Installation, "roomed" | "room">,
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
   ): Promise<{
@@ -649,10 +648,13 @@ export class Folds {
         continue;
       }
       if (seat?.row !== undefined) {
+        const row = installation.roomed(place.table) ? await ctx.db.get(place.table, id) : null;
+        const room = installation.room(place.table, place.rowId, row ?? undefined);
         holding.push({
           ...rest,
           place,
           id,
+          ...(typeof room === "string" ? { room } : {}),
           value: seat.base,
           entries: seat.row.entries,
           rest: seat.row.rest,
@@ -673,10 +675,12 @@ export class Folds {
       }
       const value = valueOf(row, place.name, rest.kind);
       const seated = seat !== undefined && digest(value) === seat.digest;
+      const room = installation.room(place.table, place.rowId, row);
       holding.push({
         ...rest,
         place,
         id,
+        ...(typeof room === "string" ? { room } : {}),
         value: seated ? seat.base : value,
         entries: row.embedded,
         rest: Folds.rest(row, place.name),
@@ -727,6 +731,7 @@ export class Folds {
       framed: framed(each),
       logged: each.logged,
       ...(cuts === undefined ? {} : { cuts }),
+      ...(each.room === undefined ? {} : { room: each.room }),
     };
   }
 
@@ -736,10 +741,14 @@ export class Folds {
    * those of the records it commits (`cuts`, the hold's `through`). */
   static async trial(
     ctx: Mutation,
+    installation: Pick<Installation, "roomed" | "room">,
     fields: readonly Holds[],
     writer: string,
   ): Promise<FunctionArgs<EmbeddedComponent["chunks"]["hold"]> | undefined> {
-    const { holding, read, kept } = await Folds.#read(ctx, fields, { bytes: 0, documents: 0 });
+    const { holding, read, kept } = await Folds.#read(ctx, installation, fields, {
+      bytes: 0,
+      documents: 0,
+    });
     if (holding.length === 0) return undefined;
     const framed = Folds.#frames(holding, read);
     return {

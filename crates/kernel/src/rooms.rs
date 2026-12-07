@@ -341,6 +341,9 @@ pub(crate) struct Rooms {
     /// the deployment's copy of since the last, and, once a room opened from its kept frames, every
     /// row a render stood on (docs/spec/sync/peers.yaml, Released).
     landing: BTreeSet<(String, String)>,
+    /// The rows an own record's room rank moved since the last render, which the watches reading
+    /// them run again over (docs/spec/sync/peers.yaml, Ranked).
+    ranked: Vec<(String, String)>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,
@@ -842,10 +845,23 @@ impl Rooms {
         };
         let held = store.rooms().held(&push.held)?;
         let record = (push, written, held.as_slice());
+        let mut ranked = Vec::new();
         frames(&mut streams, record, &ours, &mut |at, stream, named| {
             let Some(audience) = audiences.get(at) else {
                 return [0; 32];
             };
+            let roomed: Vec<storage::push::HeldRow> = push
+                .held
+                .iter()
+                .filter(|row| {
+                    named.iter().any(|write| {
+                        write.table == row.table
+                            && write.row == row.row_id
+                            && write.field == row.name
+                    })
+                })
+                .cloned()
+                .collect();
             let claims = stream
                 .claims(named)
                 .into_iter()
@@ -862,6 +878,9 @@ impl Rooms {
                 deployment,
             };
             let frame = stream.frame(named, principal, &mut |digest| seed.roomed(digest), &lease);
+            if !roomed.is_empty() {
+                ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
+            }
             let mut header = Writer::new();
             frame.header.encode(&mut header);
             pushed.push(storage::room::Pushed {
@@ -872,6 +891,9 @@ impl Rooms {
             });
             frame.header.digest
         });
+        for (held, room, rank) in &ranked {
+            self.ranked.extend(store.rooms().ranked(held, room, *rank)?);
+        }
         if pushed.is_empty() {
             return Ok(());
         }
@@ -990,7 +1012,7 @@ impl Rooms {
         };
         again.append(&mut self.landing);
         self.online = online;
-        let mut moved = Vec::new();
+        let mut moved = std::mem::take(&mut self.ranked);
         let switched = &self.switched;
         let mine = |table: &str, row: &str| {
             filed(store, table, row).is_some_and(|id| switched.contains(&(table.to_owned(), id)))

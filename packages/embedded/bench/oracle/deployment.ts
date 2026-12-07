@@ -61,11 +61,12 @@ const named = (reference: unknown): string => {
 
 export class Deployment {
   /** What `Heads` and `Folds` take of the installation: the component's functions they call, the
-   * held fields' kind, and the room tables, none here. */
+   * held fields' kind, and the room tables and a row's room, none here. */
   readonly installation: {
     readonly component: { readonly chunks: Record<string, unknown> };
     readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
     readonly roomed: (table: string) => boolean;
+    readonly room: (table: string, rowId: string, row: unknown) => unknown;
   };
   readonly #handlers = new Map<string, Registered>();
   #jobs = 0;
@@ -94,6 +95,7 @@ export class Deployment {
       component: { chunks },
       kinds: new Map([[table, new Map(names.map((name) => [name, kind] as const))]]),
       roomed: () => false,
+      room: () => undefined,
     };
     const folds: unknown = Reflect.construct(Folds, [this.installation]);
     for (const [reference, registration] of [

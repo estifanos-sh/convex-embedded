@@ -159,10 +159,15 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
   seq: row.seq,
 });
 
-/** {@link Ranked}: the ranks a room row's records fold their held ops at, by counter, for the records
- * of `writer` from `low` through `high` a room frame made. */
+/** {@link Ranked}: the ranks a row of `room`'s records fold their held ops at, by counter, for
+ * the records of `writer` from `low` through `high` a frame of `room` made. */
 export interface Roomed {
-  ranks(writer: string, low: number, high: number): Promise<ReadonlyMap<number, Rank>>;
+  ranks(
+    writer: string,
+    low: number,
+    high: number,
+    room: string,
+  ): Promise<ReadonlyMap<number, Rank>>;
 }
 
 export class Folding {
@@ -181,10 +186,11 @@ export class Folding {
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
 
-  /** `rooms` is the room order of a room row's field, none for any other row's. */
+  /** `rooms` is the room order of a room row's field, and `room` the room its row is in, none
+   * for any other row's. */
   constructor(
     private readonly store: Store,
-    private readonly rooms?: Roomed,
+    private readonly rooms?: { readonly order: Roomed; readonly room: string },
   ) {}
 
   /** Each record this fold took in, applied or refused, in its order: what its unit's marks and
@@ -592,7 +598,7 @@ export class Folding {
       low = Math.min(low, counter);
       high = Math.max(high, counter);
     }
-    return await this.rooms.ranks(writer, low, high);
+    return await this.rooms.order.ranks(writer, low, high, this.rooms.room);
   }
 
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;

@@ -1555,6 +1555,36 @@ impl Txn<'_> {
         Ok((written.committed, placed))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::ranked`].
+    pub(super) fn held_room_ranked(
+        &self,
+        held: &[HeldRow],
+        room: crate::held::Roomed,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let mut counters: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for row in held {
+            counters
+                .entry(row.field.clone())
+                .or_default()
+                .push(row.counter);
+        }
+        let names: Vec<String> = counters.keys().cloned().collect();
+        let written = self.held_with(&names, &mut |holds| {
+            for (name, counters) in &counters {
+                if let Some(field) = holds.fields.get_mut(name) {
+                    field.room_ranked(counters, room)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(written
+            .committed
+            .iter()
+            .flat_map(|commit| commit.rows.iter())
+            .map(|row| (row.table.clone(), row.document_id.clone()))
+            .collect())
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::held`].
     pub(super) fn held_roomed(
         &self,

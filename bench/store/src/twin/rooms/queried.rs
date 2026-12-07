@@ -1649,6 +1649,7 @@ pub(super) fn run() -> bool {
         waiting(&dir, &mut failed)?;
         failed.extend(view(&dir)?);
         failed.extend(held_rows(&dir)?);
+        failed.extend(owned_rows(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));
@@ -1939,14 +1940,10 @@ fn expect_true(failed: &mut Vec<String>, check: &str, holds: bool, read: &str) {
     }
 }
 
-/// `held`: a co-member's held records (docs/spec/sync/peers.yaml, Ranked, Placed, Released): each
-/// kind's write, framed with its writer and rows, shows at the reading end offline, its tree's
-/// insert and move, a set's add and remove, a map's put, a list's insert and a count's sum; its
-/// rejection departs it. Then two co-members' concurrent moves of one tree, one under the other's,
-/// placed in both orders at two reading fields: one view, no cycle (fields/merge.yaml, Last).
-#[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
-fn held_rows(dir: &Path) -> Ran<Vec<String>> {
-    let db = dir.join("held.db").to_string_lossy().into_owned();
+/// The reading end's store `file` in `dir`, holding the note whose held fields are [`HELD`],
+/// landed empty, and the note's id.
+fn held_store(dir: &Path, file: &str) -> Ran<(EmbeddedStore, String)> {
+    let db = dir.join(file).to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
     let store =
         EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
@@ -1989,6 +1986,16 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
         })
         .map_err(held)?;
     store.rooms().landed(NOTES, &x).map_err(held)?;
+    Ok((store, x))
+}
+
+/// `held`: a co-member's held records (docs/spec/sync/peers.yaml, Ranked, Placed, Released): each
+/// kind's write, framed with its writer and rows, shows at the reading end offline, its tree's
+/// insert and move, a set's add and remove, a map's put, a list's insert and a count's sum; its
+/// rejection departs it. Then two co-members' concurrent moves of one tree, one under the other's,
+/// placed in both orders at two reading fields: one view, no cycle (fields/merge.yaml, Last).
+fn held_rows(dir: &Path) -> Ran<Vec<String>> {
+    let (store, x) = held_store(dir, "held.db")?;
     let mut room = Room::new(3);
     let mut failed = Vec::new();
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
@@ -2087,6 +2094,256 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
         pages.writer,
     )?);
     Ok(failed)
+}
+
+/// A room rank of era 0: account `account`'s device `device`, at `depth` and `turn`.
+const fn ranked(account: u32, device: u32, depth: u64, turn: u32) -> sequence::room::Rank {
+    sequence::room::Rank {
+        era: sequence::room::Era {
+            successions: 0,
+            removals: 0,
+        },
+        depth,
+        author: Author { account, device },
+        turn,
+        op: 0,
+    }
+}
+
+/// A count's value read as a number.
+fn tallied(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::Float64(sum)) => Some(*sum),
+        Some(Value::Int64(sum)) => i32::try_from(*sum).ok().map(f64::from),
+        _ => None,
+    }
+}
+
+/// `owned`: a room row's every write places from room frames alone, ranked by its room order
+/// (docs/spec/sync/peers.yaml, Ranked, Placed). A sibling device of the reading end's own account
+/// writes a count, framed in the room: the reading end shows it. Its session frame and its room
+/// frame reach a reading field in either order: the field holds it once. A record's room frame
+/// names a session member's writer by its tie, and the reading end's own by its tie: a co-member
+/// resolves both, so a move of a node a sibling or the reading end inserted shows there.
+#[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
+fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    let (store, x) = held_store(dir, "owned.db")?;
+    let sibling = Author {
+        account: 1,
+        device: 2,
+    };
+    let mut room = Room::of(&[author(1), sibling, author(2)]);
+    let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
+    let mut tally = Authored::new("tally", 1)?;
+    let (counter, rows) = tally.write(&Value::Float64(3.0))?;
+    room.carried(1, &held_push(&x, "tally", counter), &[(tally.writer, rows)]);
+    room.show(&store, &again, &BTreeSet::new())?;
+    let read = tallied(held_read(&store, &x, "tally")?.as_ref());
+    expect_true(
+        &mut failed,
+        "held sibling",
+        read == Some(3.0),
+        &format!("read {read:?}, want 3 from the sibling device's room frame"),
+    );
+
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let session = [9; sequence::chunk::rank::PRINCIPAL];
+    let mut orders = Vec::new();
+    for room_first in [false, true] {
+        let mut sibling = Authored::new("tally", 1)?;
+        let (counter, roomed) = sibling.write(&Value::Float64(3.0))?;
+        let sessioned = sibling
+            .field
+            .framed(counter, 2)
+            .map_err(held)?
+            .ok_or("the sibling's record frames no rows")?;
+        let mut reading = Authored::new("tally", 0)?;
+        reading.field.name(Some(1)).map_err(held)?;
+        reading
+            .field
+            .decide(2, sibling.writer, None)
+            .map_err(held)?;
+        let push = u64::try_from(counter).unwrap_or(0);
+        let rank = (principal, ranked(1, 2, 1, 0));
+        for room in [room_first, !room_first] {
+            if room {
+                reading
+                    .field
+                    .place_room(sibling.writer, counter, rank, &roomed)
+                    .map_err(held)?;
+            } else {
+                reading
+                    .field
+                    .place(
+                        (2, sibling.writer),
+                        counter,
+                        (1, 1, push, [0; sequence::chunk::rank::CHAIN]),
+                        &sessioned,
+                        session,
+                    )
+                    .map_err(held)?;
+            }
+        }
+        orders.push(tallied(Some(&reading.read()?)));
+    }
+    expect_true(
+        &mut failed,
+        "held sibling once",
+        orders.iter().all(|read| *read == Some(3.0)),
+        &format!("read {orders:?} (session frame first, then room first), want 3 in both"),
+    );
+
+    let mut sibling = Authored::new("pages", 1)?;
+    let (insert, inserted) = sibling.write(&Value::Array(vec![node(1), node(2)]))?;
+    let sessioned = sibling
+        .field
+        .framed(insert, 2)
+        .map_err(held)?
+        .ok_or("the sibling's insert frames no rows")?;
+    let mut writing = Authored::new("pages", 0)?;
+    writing.field.name(Some(1)).map_err(held)?;
+    writing
+        .field
+        .decide(2, sibling.writer, None)
+        .map_err(held)?;
+    writing
+        .field
+        .place(
+            (2, sibling.writer),
+            insert,
+            (
+                1,
+                1,
+                u64::try_from(insert).unwrap_or(0),
+                [0; sequence::chunk::rank::CHAIN],
+            ),
+            &sessioned,
+            session,
+        )
+        .map_err(held)?;
+    let at = writing.read()?;
+    let (move_one, move_rows) = writing.write(&moved(&at, 2, Some(1)))?;
+    let mut reading = Authored::new("pages", 2)?;
+    reading
+        .field
+        .place_room(
+            sibling.writer,
+            insert,
+            (principal, ranked(1, 2, 1, 0)),
+            &inserted,
+        )
+        .map_err(held)?;
+    reading
+        .field
+        .place_room(
+            writing.writer,
+            move_one,
+            (principal, ranked(1, 1, 2, 0)),
+            &move_rows,
+        )
+        .map_err(held)?;
+    let read = parents(Some(&reading.read()?));
+    expect_true(
+        &mut failed,
+        "held session writer named",
+        read == vec![(1, None), (2, Some(1))],
+        &format!("read {read:?}, want 2 under 1: the move names the sibling's node by its tie"),
+    );
+
+    let control = own_ranked(true)?;
+    println!(
+        "queried main held own rank (own record by session): {}",
+        if control.0 == control.1 {
+            "agrees".to_owned()
+        } else {
+            format!(
+                "the reading end reads {:?}, a member {:?} (the red main held)",
+                control.0, control.1
+            )
+        }
+    );
+    let read = own_ranked(false)?;
+    expect_true(
+        &mut failed,
+        "held own room rank",
+        read.0 == read.1,
+        &format!(
+            "read {:?} at the reading end, {:?} at a member: the own put ranks by its room frame",
+            read.0, read.1
+        ),
+    );
+
+    let mut inserting = Authored::new("pages", 0)?;
+    let (insert, inserted) = inserting.write(&Value::Array(vec![node(1), node(2)]))?;
+    inserting
+        .field
+        .room_ranked(&[insert], (principal, ranked(1, 1, 1, 0)))
+        .map_err(held)?;
+    let mut mover = Authored::new("pages", 1)?;
+    mover
+        .field
+        .place_room(
+            inserting.writer,
+            insert,
+            (principal, ranked(1, 1, 1, 0)),
+            &inserted,
+        )
+        .map_err(held)?;
+    let at = mover.read()?;
+    let (move_one, move_rows) = mover.write(&moved(&at, 2, Some(1)))?;
+    inserting
+        .field
+        .place_room(
+            mover.writer,
+            move_one,
+            (principal, ranked(2, 1, 2, 0)),
+            &move_rows,
+        )
+        .map_err(held)?;
+    let read = parents(Some(&inserting.read()?));
+    expect_true(
+        &mut failed,
+        "held own writer named",
+        read == vec![(1, None), (2, Some(1))],
+        &format!("read {read:?}, want 2 under 1: the move names the reading end's node by its tie"),
+    );
+    Ok(failed)
+}
+
+/// The reading end's own put of a map key, its record ranked by its room frame (by its session's
+/// unsent rank in the `main` control, as main ranked it), beside a co-member's concurrent put of the
+/// key ranked above it: what the reading end reads, and what a member placing both reads.
+fn own_ranked(main: bool) -> Ran<(Option<Value>, Option<Value>)> {
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let key = |value: i64| Value::Object(Object::from([("k".to_owned(), Value::Int64(value))]));
+    let mut reading = Authored::new("props", 0)?;
+    let (own, own_rows) = reading.write(&key(1))?;
+    let own_rank = (principal, ranked(1, 1, 2, 0));
+    if !main {
+        reading.field.room_ranked(&[own], own_rank).map_err(held)?;
+    }
+    let mut other = Authored::new("props", 2)?;
+    let (put, put_rows) = other.write(&key(2))?;
+    let put_rank = (principal, ranked(3, 1, 2, 0));
+    reading
+        .field
+        .place_room(other.writer, put, put_rank, &put_rows)
+        .map_err(held)?;
+    let mut member = Authored::new("props", 3)?;
+    member
+        .field
+        .place_room(reading.writer, own, own_rank, &own_rows)
+        .map_err(held)?;
+    member
+        .field
+        .place_room(other.writer, put, put_rank, &put_rows)
+        .map_err(held)?;
+    let value = |read: Value| match read {
+        Value::Object(fields) => fields.get("k").cloned(),
+        _ => None,
+    };
+    Ok((value(reading.read()?), value(member.read()?)))
 }
 
 /// Two co-members' concurrent moves, end 1's of node 2 under node 1 and end 2's of node 1 under

@@ -1645,8 +1645,12 @@ impl Stream {
     /// there, folded together whatever their rank (fields/conflicts.yaml, Siblings), with the rows
     /// its last render offered that a verdict, a `Remove` or a conviction took back since; or,
     /// where none carries a row, the sum every standing write adds over the landed count
-    /// (Exact). A row of this end's own account is the store's already.
+    /// (Exact). A field-log row of this end's own account is the store's already; a held field's
+    /// cell is [`Self::held_shown`]'s.
     fn field_shown(&mut self, cell: u32, switched: bool) -> storage::room::Shown {
+        if let Some(shown) = self.held_shown(cell, switched) {
+            return shown;
+        }
         let me = self.me.account;
         let now: BTreeSet<(Author, u32, u32)> = if switched {
             BTreeSet::new()
@@ -1656,9 +1660,6 @@ impl Stream {
                 .filter(|(author, ..)| author.account != me)
                 .collect()
         };
-        if let Some(shown) = self.held_shown(cell, &now) {
-            return shown;
-        }
         if switched {
             let me = self.me;
             return storage::room::Shown::Summed(self.room.summed(cell, &|author| author == me));
@@ -1684,16 +1685,23 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, where its writes carry held
-    /// records: the records other accounts' writes standing placed there carry, each with its
-    /// frame's room rank, and the records of the writes its last render offered that left since,
-    /// decided by a landing's marks, a verdict, a removal or a cut, or held out of a row an answer
-    /// switched (`now` empty), which fold only this device's own (Released). None for any other
-    /// cell.
-    fn held_shown(
-        &mut self,
-        cell: u32,
-        now: &BTreeSet<(Author, u32, u32)>,
-    ) -> Option<storage::room::Shown> {
+    /// records: the records every other device's writes standing placed there carry, this
+    /// device's own account's other devices' among them, for a room row's writes place from room
+    /// frames alone, each with its frame's room rank; and the records of the writes its last
+    /// render offered that left since, decided by a landing's marks, a verdict, a removal or a cut,
+    /// or held out of a row an answer `switched`, which folds only this device's own (Released).
+    /// None for any other cell.
+    fn held_shown(&mut self, cell: u32, switched: bool) -> Option<storage::room::Shown> {
+        let me = self.me;
+        let now: BTreeSet<(Author, u32, u32)> = if switched {
+            BTreeSet::new()
+        } else {
+            self.room
+                .writes(cell)
+                .filter(|(author, ..)| *author != me)
+                .collect()
+        };
+        let now = &now;
         let empty = BTreeSet::new();
         let before = self.logged.get(&cell).unwrap_or(&empty);
         let held = |key: &(Author, u32, u32)| match self.payload(key.0, key.1, key.2) {

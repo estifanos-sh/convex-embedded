@@ -131,7 +131,7 @@ impl Containers {
             let Some(record) = self.records.get(&counter) else {
                 continue;
             };
-            if record.chain == chain {
+            if record.chain == chain || record.room.is_some() {
                 continue;
             }
             let (was, refolds) = (
@@ -160,7 +160,7 @@ impl Containers {
             let Some(record) = self.records.get(&counter) else {
                 continue;
             };
-            if record.stamp == stamp {
+            if record.stamp == stamp || record.room.is_some() {
                 continue;
             }
             let (was, framed, dot) = (self.rank(record), self.framing(record), record.dot());
@@ -180,6 +180,41 @@ impl Containers {
             if refolds {
                 moved.push((dot, framed));
             }
+        }
+        self.reranked(&moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: own records `counters` write a room row, and their room
+    /// frame, built in their commit, ranks them `room` under the room's principal: they rank so
+    /// from now on, as every member and the deployment rank them, never by a session's stamp or
+    /// chain, and fold again at it.
+    pub fn room_ranked(
+        &mut self,
+        counters: &[i64],
+        room: super::Roomed,
+    ) -> Result<(), StorageError> {
+        let mut moved = Vec::with_capacity(counters.len());
+        for &counter in counters {
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            if record.room == Some(room) {
+                continue;
+            }
+            let (was, framed, dot) = (self.rank(record), self.framing(record), record.dot());
+            if let Some(record) = self.records.get_mut(&counter) {
+                record.room = Some(room);
+            }
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            let rank = self.rank(record);
+            if self.ranks.remove(&was).is_some() {
+                self.ranks.insert(rank, dot);
+            }
+            self.refile(dot, rank);
+            self.unsaved_records.push(dot);
+            moved.push((dot, framed));
         }
         self.reranked(&moved)
     }
@@ -238,7 +273,9 @@ impl Containers {
     /// (docs/spec/sync/peers.yaml, Released). Another record at a counter of its writer this
     /// member holds, a restored copy's, stands there only above the one held, by stamp, which
     /// leaves pending as a released one does, so every member holds one record there whatever
-    /// order the two reach it in (docs/spec/sync/reclaim.yaml, Peered). Answers the dot it placed.
+    /// order the two reach it in (docs/spec/sync/reclaim.yaml, Peered). A record the field holds as
+    /// a room record already places nothing: a room row's writes place from room frames alone
+    /// (docs/spec/sync/peers.yaml, Ranked). Answers the dot it placed.
     pub fn place(
         &mut self,
         (author, writer): (u32, Writer),
@@ -256,6 +293,9 @@ impl Containers {
         #[cfg(feature = "counters")]
         drop(framed);
         self.frames.principal = Some(principal);
+        if self.roomed(writer, counter).is_some() {
+            return Ok(None);
+        }
         let slot = self.slot_of((author, writer.tie()))?;
         let dot = Dot::member(slot, counter);
         let decided = self
@@ -312,8 +352,9 @@ impl Containers {
     /// frame ranks `room` under its room's principal, its `rows` as that frame spells them, its
     /// other writers by tie ([`session::ROOMED`]), folded over the view as it arrives
     /// ([`Containers::enter`]). Only the room decides it ([`Self::unplace`]): no status or marker
-    /// holds it out, so it enters the view at once. One placed already places nothing. Answers the
-    /// dot it placed.
+    /// holds it out, so it enters the view at once. One placed already places nothing; a session
+    /// member's copy of it, its sibling's frame having come first, leaves for it, so the record is
+    /// held once, as the room ranks it, whichever frame came first. Answers the dot it placed.
     pub fn place_room(
         &mut self,
         writer: Writer,
@@ -326,6 +367,19 @@ impl Containers {
         let dot = Dot::member(slot, counter);
         if self.foreign.contains_key(&dot) {
             return Ok(None);
+        }
+        let sessioned: Vec<Dot> = self
+            .members
+            .tied(writer.tie())
+            .map(|slot| Dot::member(slot, counter))
+            .filter(|dot| {
+                self.foreign
+                    .get(dot)
+                    .is_some_and(|record| record.writer == Some(writer))
+            })
+            .collect();
+        for dot in sessioned {
+            self.depart(dot, false);
         }
         let mut edits = self
             .rows
@@ -345,6 +399,14 @@ impl Containers {
         record.writer = Some(writer);
         record.room = Some(room);
         Ok(self.enter(dot, record)?.then_some(dot))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the dot `writer`'s record `counter` is held under as a
+    /// room record, none where the field holds it so for no room.
+    fn roomed(&self, writer: Writer, counter: i64) -> Option<Dot> {
+        let slot = self.members.find((session::ROOMED, writer.tie()))?;
+        let dot = Dot::member(slot, counter);
+        self.foreign.contains_key(&dot).then_some(dot)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Released: the room decided `writer`'s record `counter`,

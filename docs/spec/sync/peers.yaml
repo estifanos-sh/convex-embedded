@@ -1397,19 +1397,27 @@ Ranked:
     read from the header the push carries, never from the pusher's word. Its fold of a field-log
     field and a row's plain fields is unchanged (fields/conflicts.yaml, Framed): online the commit
     order rules (Released), and admission gains only Superseded. A held field's fold ranks each
-    op of a record a room frame made by that frame's rank, the room's order standing where a
+    op of a record a room frame made by that frame's rank, its frame of the row's room for a
+    record framing two rooms, the room's order standing where a
     session's `(stamp, chain)` does, under the room's principal, the first 8 bytes of the digest
     under the domain `sync/room-rank` over the room's id, which no partition's is: every room write
     of the row compares as one principal's, so a keyed entry's floor is the room rank of the write
     it holds and a write ranked at or below it is no work, in any commit order
     (`lean/Embedded/RoomOrder.lean`, `step_resets_comm`, `held_agree`); a record no frame made folds
     at its session's rank, another principal's. Offline an end files each held record another
-    account's frame carries, its writer, its counter and its rows, its writers spelled by tie (a
-    room writer's place in the field is its tie alone), once, as a room record of the field's held
-    engine, ranked by its frame's rank under the room's principal, and folded over the landed
-    chunks as a session member's record is (Placed); no status or marker holds it out, and it
-    leaves only when the room decides its write at the field's cell (a landing's marks, a verdict,
-    a `Remove` or a cut) or a switched row shows this end's own writes alone (Released). Offline a cell folds the frames this end places at it sorted by rank over the
+    device's frame carries, its own account's other devices' among them, its writer, its counter
+    and its rows, its writers spelled by tie (a room writer's place in the field is its tie alone,
+    a session member's writer's too, whose place no co-member's session seats, and an end reads its
+    own writers back by their ties), once, as a room record of the field's held engine, ranked by
+    its frame's rank under the room's principal, and folded over the landed chunks as a session
+    member's record is (Placed): a sibling's session frame reaching the end first places it for
+    the session, and its room frame then takes it over, a session frame of a record the field
+    holds from a room frame placing nothing, so the record is held once, ranked by the room,
+    whichever frame came first. No status or marker holds it out, and it leaves only when the
+    room decides its write at the field's cell (a landing's marks, a verdict, a `Remove` or a cut)
+    or a switched row shows this end's own writes alone (Released). This end's own record of a room
+    row ranks so too from the commit that frames it, never by its session's stamp or chain, so
+    one write takes one rank at every end and at the deployment. Offline a cell folds the frames this end places at it sorted by rank over the
     answer, the end keeping a row's shown cells in rank order, each placed by its rank
     (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`); the fold's result is the
     cell's standing reset, the greatest placed reset above its floor that the record floor below

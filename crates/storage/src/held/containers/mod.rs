@@ -385,7 +385,8 @@ pub struct Draft {
     /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
     pub hidden: bool,
     /// A room record's room principal and its frame's room rank, which rank it in place of a
-    /// stamp and chain (docs/spec/sync/peers.yaml, Ranked); none for a session's or an own one.
+    /// stamp and chain (docs/spec/sync/peers.yaml, Ranked), an own one's from its room frame's
+    /// commit; none for a session's, or an own one writing no room row.
     pub room: Option<Roomed>,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
@@ -1221,9 +1222,10 @@ impl Containers {
 
     /// The index this member holds session writer `member` under: this device's own writers'
     /// where `member` is one of them, current, retired or spent, else its slot's dictionary
-    /// index or its slot's own.
+    /// index or its slot's own. A room frame names this device's own writers by their ties
+    /// ([`session::ROOMED`]).
     pub(super) fn member_index(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
-        if self.session == Some(member.0) {
+        if self.session == Some(member.0) || member.0 == session::ROOMED {
             if member.1 == self.tie {
                 return Ok(self.own_index());
             }
@@ -1712,7 +1714,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
-    /// [u32(slot) opt(writer) bool(hidden) u64(push) opt(raw(principal 8) u32 u32 u64 u32 u32 u32) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [u32(slot) opt(writer) bool(hidden) u64(push) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1727,16 +1729,16 @@ impl Draft {
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
             out.bool(self.hidden);
             out.u64(self.push);
-            out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
-                out.raw(principal);
-                out.u32(rank.era.successions);
-                out.u32(rank.era.removals);
-                out.u64(rank.depth);
-                out.u32(rank.author.account);
-                out.u32(rank.author.device);
-                out.u32(rank.turn);
-            });
         }
+        out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
+            out.raw(principal);
+            out.u32(rank.era.successions);
+            out.u32(rank.era.removals);
+            out.u64(rank.depth);
+            out.u32(rank.author.account);
+            out.u32(rank.author.device);
+            out.u32(rank.turn);
+        });
         out.u64(self.stamp);
         out.u64(self.frame);
         out.u64(self.sequence);
@@ -1781,27 +1783,27 @@ impl Draft {
                 reader.option(&mut |reader| reader.array().map(Writer))?,
                 reader.bool()?,
                 reader.u64()?,
-                reader.option(&mut |reader| {
-                    Ok((
-                        reader.array::<PRINCIPAL>()?,
-                        sequence::room::Rank {
-                            era: sequence::room::Era {
-                                successions: reader.u32()?,
-                                removals: reader.u32()?,
-                            },
-                            depth: reader.u64()?,
-                            author: sequence::room::Author {
-                                account: reader.u32()?,
-                                device: reader.u32()?,
-                            },
-                            turn: reader.u32()?,
-                            op: 0,
-                        },
-                    ))
-                })?,
             )),
             None => None,
         };
+        let room = reader.option(&mut |reader| {
+            Ok((
+                reader.array::<PRINCIPAL>()?,
+                sequence::room::Rank {
+                    era: sequence::room::Era {
+                        successions: reader.u32()?,
+                        removals: reader.u32()?,
+                    },
+                    depth: reader.u64()?,
+                    author: sequence::room::Author {
+                        account: reader.u32()?,
+                        device: reader.u32()?,
+                    },
+                    turn: reader.u32()?,
+                    op: 0,
+                },
+            ))
+        })?;
         let stamp = reader.u64()?;
         let frame = reader.u64()?;
         let sequence = reader.u64()?;
@@ -1817,12 +1819,12 @@ impl Draft {
         record.stamp = stamp;
         record.frame = frame;
         record.chain = chain;
-        if let Some((slot, writer, hidden, push, room)) = placed {
+        record.room = room;
+        if let Some((slot, writer, hidden, push)) = placed {
             record.slot = slot;
             record.writer = writer;
             record.hidden = hidden;
             record.push = push;
-            record.room = room;
         }
         if reader.bool()? {
             record.phase = Phase::Minted;

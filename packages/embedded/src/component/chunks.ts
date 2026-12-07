@@ -132,9 +132,10 @@ const askedValidator = () => ({
   rest: v.number(),
   entry: v.optional(versionValidator()),
   own: v.optional(v.array(ownedValidator())),
-  /** The row is a room table's: the fold's unit takes its marks and its cell's source
-   * (docs/spec/sync/peers.yaml, Ranked). */
-  room: v.optional(v.literal(true)),
+  /** The room the row is in, by its audience row's id: the fold's unit takes its marks and its
+   * cell's source, and each record ranks by its frame of that room (docs/spec/sync/peers.yaml,
+   * Ranked). */
+  room: v.optional(v.string()),
 });
 
 /** {@link Moved}: what a status read of `writer`'s placed record answers of its successor, on the
@@ -397,7 +398,11 @@ export const fold = mutation({
   handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
-    const folding = new Folding(new ConvexStore(ctx), room === true ? new Room(ctx) : undefined);
+    const rooms = new Room(ctx);
+    const folding = new Folding(
+      new ConvexStore(ctx),
+      room === undefined ? undefined : { order: rooms, room },
+    );
     const answer = await folding
       .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folding.flip(refused))
       .catch((error: unknown) => {
@@ -405,7 +410,7 @@ export const fold = mutation({
           throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
         throw error;
       });
-    if (room === true) await new Room(ctx).folded(args, folding.taken);
+    if (room !== undefined) await rooms.folded(args, folding.taken, room);
     await Reset.wake(ctx, reset.waits);
     return answer;
   },
@@ -566,9 +571,9 @@ const held = async (
     )
       throw new ConvexError({ embeddedUnread: true });
     const kind = ensureKind(asked.kind);
-    const folding = new Folding(store, room === true ? rooms : undefined);
+    const folding = new Folding(store, room === undefined ? undefined : { order: rooms, room });
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
-    if (room === true) await rooms.folded(asked, folding.taken);
+    if (room !== undefined) await rooms.folded(asked, folding.taken, room);
     const held = folding.held;
     const row = holds.get(asked.rowId) ?? { held: false, left: false };
     holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });

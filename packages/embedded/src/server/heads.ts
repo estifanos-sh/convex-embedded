@@ -1697,7 +1697,9 @@ export class Heads {
         cuts: kept.map((count) => holding.logged.length + count),
       });
     }
-    return fields.length === 0 ? undefined : await Folds.trial(this.ctx, fields, this.call.writer);
+    return fields.length === 0
+      ? undefined
+      : await Folds.trial(this.ctx, this.installation, fields, this.call.writer);
   }
 
   /** {@link Holding}: what the trial `args` found, every field held or not, and what it would

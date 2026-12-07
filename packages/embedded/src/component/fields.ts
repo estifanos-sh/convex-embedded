@@ -1594,9 +1594,9 @@ type Declared = Infer<ReturnType<typeof declaredValidator>>;
 const foldArgs = () => ({
   table: v.string(),
   rowId: v.string(),
-  /** The row is a room table's ({@link Ranked}): each unit its fold renders takes its marks and
-   * its cells' sources, a synthesized one for a record no frame made. */
-  room: v.optional(v.literal(true)),
+  /** The room the row is in, by its audience row's id ({@link Ranked}): each unit its fold renders
+   * takes its marks and its cells' sources, a synthesized one for a record no frame of it made. */
+  room: v.optional(v.string()),
   fields: v.array(declaredValidator()),
   /** The row's held fields, whose lines a push logs with no control. */
   holds: v.optional(v.array(holdValidator())),
@@ -1728,7 +1728,7 @@ const tried = (error: unknown, rows: number): unknown => {
  * `Meter.NARROWED` charges once a row) it reads once. */
 const holding = async (
   store: ConvexStore,
-  { table, rowId, room }: { table: string; rowId: string; room?: true | undefined },
+  { table, rowId, room }: { table: string; rowId: string; room?: string | undefined },
   field: string,
   { name, kind, value, rest, entry }: Handed,
   cut: Key,
@@ -1736,7 +1736,10 @@ const holding = async (
   refused?: string,
   rooms?: Rooms,
 ): Promise<Kept> => {
-  const folding = new Folding(store, room === true ? rooms : undefined);
+  const folding = new Folding(
+    store,
+    rooms === undefined || room === undefined ? undefined : { order: rooms, room },
+  );
   const folded = await folding.run(
     {
       field,
@@ -1753,8 +1756,8 @@ const holding = async (
     undefined,
     Folding.flip(refused),
   );
-  if (rooms !== undefined && room === true)
-    await rooms.folded({ table, rowId, name }, folding.taken);
+  if (rooms !== undefined && room !== undefined)
+    await rooms.folded({ table, rowId, name }, folding.taken, room);
   return folded.kind === "folded"
     ? {
         field,
@@ -1929,7 +1932,7 @@ const settled = async (
       key,
       ref: doc.field,
       logged,
-      ...(doc.room === undefined && args.room !== true
+      ...(doc.room === undefined && args.room === undefined
         ? {}
         : {
             rendered: {

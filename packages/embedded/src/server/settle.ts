@@ -63,6 +63,7 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Minted } from "../../../../docs/spec/sync/reset.md";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -348,7 +349,7 @@ export class Settle {
         const folded = await ctx.runMutation(component.fields.fold, {
           table,
           rowId,
-          ...(installation.roomed(table) ? { room: true as const } : {}),
+          ...Settle.#room(installation, table, rowId, row),
           fields: held.map(({ name, kind, value, seen }) => ({
             name,
             kind,
@@ -565,6 +566,19 @@ export class Settle {
       ? code === LIMIT || code === "EMBEDDED_INVALID_ARGUMENT"
       : judged && error instanceof Error;
     return refused ? new ConvexError({ code: LIMIT, embeddedFlip: true, rows }) : error;
+  }
+
+  /** {@link Ranked}: the room the row `rowId` of `table`, holding `row`, is in, which its fold
+   * ranks each record's held ops by its frame of; none for a row of no room. */
+  static #room(
+    this: void,
+    installation: Installation,
+    table: string,
+    rowId: string,
+    row: GenericDocument | null,
+  ): { room?: string } {
+    const room = installation.room(table, rowId, row ?? undefined);
+    return typeof room === "string" ? { room } : {};
   }
 
   /** {@link Slice}: the logs `table` declares a field of, the only ones its row's walk reads. */

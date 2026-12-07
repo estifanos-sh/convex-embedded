@@ -49,6 +49,24 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.atomic(|| txn.held_roomed(held)))
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: this device's own records `held` write rows of the room
+    /// `room`, whose frame built in their commit ranks them `rank`: they rank so from now on, under
+    /// the room's principal, as every member and the deployment rank them, never by the session's
+    /// stamp, each field's view folded again at it. Answers the rows whose views moved.
+    pub fn ranked(
+        &self,
+        held: &[crate::push::HeldRow],
+        room: &str,
+        rank: sequence::room::Rank,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        if held.is_empty() {
+            return Ok(Vec::new());
+        }
+        let roomed = (sequence::chunk::rank::Rank::roomed(room), rank);
+        self.store
+            .read(|txn| txn.atomic(|| txn.held_room_ranked(held, roomed)))
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
     /// `mutation_id` carries, none once it settled.
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {

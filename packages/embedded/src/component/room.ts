@@ -267,11 +267,15 @@ export class Room {
   }
 
   /**
-   * {@link Ranked}: the room references of `taken`, records a render took in in its order, each
-   * beside its writer and counter; one range a writer, a record no room frame made named by its
-   * writer and counter alone.
+   * {@link Ranked}: the room references of `taken`, records a render of a row of `room` took in in
+   * its order, each beside its writer and counter, a record framing two rooms by its frame of
+   * `room`; one range a writer, a record no frame of `room` made named by its writer and counter
+   * alone.
    */
-  async references(taken: readonly { writer: string; counter: number }[]): Promise<Rendered[]> {
+  async references(
+    taken: readonly { writer: string; counter: number }[],
+    room: string,
+  ): Promise<Rendered[]> {
     const spans = new Map<string, { low: number; high: number }>();
     for (const { writer, counter } of taken) {
       const span = spans.get(writer);
@@ -282,13 +286,14 @@ export class Room {
     }
     const held = new Map<string, Reference>();
     for (const [writer, { low, high }] of spans)
-      for (const { counter, reference } of await this.ctx.db
+      for (const { counter, reference, room: framed } of await this.ctx.db
         .query("roomRecords")
         .withIndex("by_record", (q) =>
           q.eq("writer", writer).gte("counter", low).lte("counter", high),
         )
         .collect())
-        held.set(`${writer}:${counter}`, Reference.decode(new Reader(new Uint8Array(reference))));
+        if (framed === room)
+          held.set(`${writer}:${counter}`, Reference.decode(new Reader(new Uint8Array(reference))));
     return taken.map(({ writer, counter }) => {
       const reference = held.get(`${writer}:${counter}`);
       return { writer, counter, ...(reference === undefined ? {} : { reference }) };
@@ -297,21 +302,23 @@ export class Room {
 
   /**
    * {@link Ranked}: the rank each record of `writer` from `low` through `high` folds its held ops
-   * at: its room frame's order under its room's principal; none for a record no frame made.
+   * at on a row of `room`: its frame of that room's order under the room's principal, a record
+   * framing two rooms ranking in each by its own frame there; none for a record no frame of
+   * `room` made.
    */
-  async ranks(writer: string, low: number, high: number): Promise<Map<number, Held>> {
+  async ranks(writer: string, low: number, high: number, room: string): Promise<Map<number, Held>> {
     const ranks = new Map<number, Held>();
-    for (const { counter, room, reference } of await this.ctx.db
+    for (const { counter, room: framed, reference } of await this.ctx.db
       .query("roomRecords")
       .withIndex("by_record", (q) =>
         q.eq("writer", writer).gte("counter", low).lte("counter", high),
       )
       .collect())
-      if (!ranks.has(counter))
+      if (framed === room)
         ranks.set(
           counter,
           Held.room(
-            Held.roomed(room),
+            Held.roomed(framed),
             Reference.decode(new Reader(new Uint8Array(reference))).rank(0),
           ),
         );
@@ -319,15 +326,16 @@ export class Room {
   }
 
   /**
-   * {@link Ranked}: a held or collaborative field's fold took in `taken`: its unit, the field,
-   * takes their marks and its cell its last record's source.
+   * {@link Ranked}: a held or collaborative field's fold of a row of `room` took in `taken`: its
+   * unit, the field, takes their marks and its cell its last record's source.
    */
   async folded(
     { table, rowId, name }: { table: string; rowId: string; name: string },
     taken: readonly { writer: string; counter: number }[],
+    room: string,
   ): Promise<void> {
     if (taken.length > 0)
-      await this.render({ table, rowId, unit: name }, await this.references(taken), [name]);
+      await this.render({ table, rowId, unit: name }, await this.references(taken, room), [name]);
   }
 
   /**
