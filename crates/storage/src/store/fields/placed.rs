@@ -2,7 +2,8 @@
 //! each is filed as a pending row of its writer once every row its frontier names is known, or
 //! waits on the one it lacks, and the arrival of that row wakes it alone.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::ops::Bound;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Frontier, Row};
@@ -51,6 +52,103 @@ pub(in crate::store) struct Woken {
     pub(in crate::store) held: Vec<PlacedHeld>,
     wakes: Vec<(FieldPlace, Vec<Writer>, bool)>,
     pub(in crate::store) parts: VecDeque<((u32, Turn), (String, String))>,
+}
+
+/// A row's place in its writer's log: its writer and counter.
+type Dot = (Writer, u64);
+
+/// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered one field that have not
+/// filed, each by its dot with whether its frame inserted the row: those offered while the
+/// application row did not show, and those waiting, by what each waits on, so what moves wakes
+/// the rows waiting on it alone. An index entry whose row left (a verdict took it back, or it woke
+/// by another) is passed over.
+#[derive(Default)]
+pub(in crate::store) struct Offers {
+    rows: FxHashMap<Dot, (Vec<u8>, bool)>,
+    unshown: BTreeSet<Dot>,
+    landing: BTreeSet<Dot>,
+    /// Each waiting row by the dot it lacks, then its own.
+    dots: BTreeSet<(Dot, Dot)>,
+}
+
+impl Offers {
+    fn keep(&mut self, dot: Dot, bytes: Vec<u8>, inserted: bool, wait: Option<Wait>) {
+        self.rows.insert(dot, (bytes, inserted));
+        match wait {
+            None => self.unshown.insert(dot),
+            Some(Wait::Landing) => self.landing.insert(dot),
+            Some(Wait::Dot(writer, counter)) => self.dots.insert(((writer, counter), dot)),
+        };
+    }
+
+    /// Whether a row is kept waiting on its field.
+    fn waits(&self) -> bool {
+        !self.landing.is_empty() || !self.dots.is_empty()
+    }
+
+    fn take(&mut self, dots: impl IntoIterator<Item = Dot>) -> Vec<(Vec<u8>, bool)> {
+        dots.into_iter()
+            .filter_map(|dot| self.rows.remove(&dot))
+            .collect()
+    }
+
+    /// The rows kept while the application row did not show, each inserting it where `inserted`.
+    fn shown(&mut self, inserted: bool) -> Vec<(Vec<u8>, bool)> {
+        let unshown = std::mem::take(&mut self.unshown);
+        self.take(unshown)
+            .into_iter()
+            .map(|(bytes, _)| (bytes, inserted))
+            .collect()
+    }
+
+    /// The rows waiting on a dot of `writer` through `counter`, which the field now knows.
+    fn woken(&mut self, (writer, counter): Dot) -> Vec<(Vec<u8>, bool)> {
+        let least = Writer([0; sequence::WRITER]);
+        let to = counter.saturating_add(1);
+        let mut woken = Vec::new();
+        while let Some(entry) = self
+            .dots
+            .range(((writer, 0), (least, 0))..((writer, to), (least, 0)))
+            .next()
+            .copied()
+        {
+            self.dots.remove(&entry);
+            woken.push(entry.1);
+        }
+        self.take(woken)
+    }
+
+    /// The rows waiting on what a field that knows `known` answers, and those waiting on its
+    /// landing where it `landed`.
+    fn answered(&mut self, known: Option<&Frontier>, landed: bool) -> Vec<(Vec<u8>, bool)> {
+        let mut answered = if landed {
+            let landing = std::mem::take(&mut self.landing);
+            self.take(landing)
+        } else {
+            Vec::new()
+        };
+        let Some(known) = known else {
+            return answered;
+        };
+        let mut from = None;
+        loop {
+            let next = match from {
+                None => self.dots.first(),
+                Some(after) => self
+                    .dots
+                    .range((Bound::Excluded(after), Bound::Unbounded))
+                    .next(),
+            };
+            let Some(&((writer, _), _)) = next else {
+                return answered;
+            };
+            answered.extend(self.woken((writer, known.get(&writer))));
+            from = Some((
+                (writer, u64::MAX),
+                (Writer([u8::MAX; sequence::WRITER]), u64::MAX),
+            ));
+        }
+    }
 }
 
 /// A collaborative field's rows a room offers ([`Txn::fields_logged`]): its field, the rows to
@@ -238,13 +336,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Placed, Released: the field-log rows other accounts' room frames
-    /// stand placed with at the collaborative fields of the row `(table, row)`, each `(field,
-    /// rows, taken)`, filed as a member's frame's rows are, as its writer's pending rows, once the
-    /// field knows every row its frontier names; a row that cannot file yet waits in its room and
-    /// is offered again when its cell next moves or a feed moves the field it waits on
-    /// ([`Txn::fields_risen`]), a row already held is known and skipped. A row
-    /// a verdict took back is asked of the deployment's log (fields/log.yaml, Spent). Answers
-    /// whether the row rendered.
+    /// placed at the collaborative fields of the row `(table, row)` since its last render, each
+    /// `(field, rows, taken)`, filed as a member's frame's rows are, as its writer's pending rows,
+    /// once the field knows every row its frontier names; a row that cannot file yet is kept by
+    /// what it waits on and offered again when that moves ([`Txn::fields_offered`]), a row already
+    /// held is known and skipped. A row a verdict took back leaves what is kept, and is asked of
+    /// the deployment's log (fields/log.yaml, Spent). Answers whether the row rendered.
     pub(in crate::store) fn fields_logged(
         &self,
         (table, row): (&str, &str),
@@ -255,12 +352,13 @@ impl Txn<'_> {
         let mut filed = false;
         for (field, rows, taken) in fields {
             let place = (table.to_owned(), row.to_owned(), (*field).to_owned());
-            let offered = rows.iter().map(|bytes| (bytes.clone(), inserted)).collect();
-            filed |= self.fields_offered(&place, offered)?;
             let at = at_place(&identity, &place);
             for bytes in *taken {
                 let decoded =
                     Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
+                if let Some(offers) = self.store().fields.lock().roomed.get_mut(&place) {
+                    offers.rows.remove(&(decoded.writer, decoded.counter));
+                }
                 self.driver.keys(&mut |keys| {
                     if keys
                         .field_own_read(at, &decoded.writer, decoded.counter)?
@@ -271,6 +369,8 @@ impl Txn<'_> {
                     Ok(())
                 })?;
             }
+            let offered = rows.iter().map(|bytes| (bytes.clone(), inserted)).collect();
+            filed |= self.fields_offered(&place, offered, Some(inserted))?;
         }
         if !filed {
             return Ok(false);
@@ -283,42 +383,91 @@ impl Txn<'_> {
         Ok(moved)
     }
 
+    /// docs/spec/sync/peers.yaml, Released: the field-log rows a room placed at the collaborative
+    /// fields of a row that does not show, each `(field, rows, taken)`, kept until a render of it
+    /// shows it ([`Txn::fields_logged`]), those a verdict took back leaving what is kept.
+    pub(in crate::store) fn fields_hidden(
+        &self,
+        (table, row): (&str, &str),
+        fields: &[Roomed<'_>],
+    ) -> Result<(), StorageError> {
+        for (field, rows, taken) in fields {
+            let place = (table.to_owned(), row.to_owned(), (*field).to_owned());
+            let mut residents = self.store().fields.lock();
+            let offers = residents.roomed.entry(place).or_default();
+            for bytes in *taken {
+                let decoded =
+                    Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
+                offers.rows.remove(&(decoded.writer, decoded.counter));
+            }
+            for bytes in *rows {
+                let decoded =
+                    Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
+                offers.keep(
+                    (decoded.writer, decoded.counter),
+                    bytes.clone(),
+                    false,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/peers.yaml, Released: a room's field-log rows of `place`, each with whether
-    /// its frame inserted the row, filed as its writers' pending rows where they may file; a pass
-    /// that files rows offers those still waiting once more, so a row standing on another writer's
-    /// row offered after it files with it. Those that still wait are kept until a feed moves the
-    /// field ([`Txn::fields_risen`]). Answers whether any filed.
+    /// its frame inserted the row, with the rows kept of it that what the field holds now answers
+    /// (and, where its row shows, those kept while it did not, their frames inserting it where
+    /// `shown` says), filed as their writers' pending rows where they may file; each row filed
+    /// wakes the rows kept waiting on it, so a row standing on another writer's row offered after
+    /// it files with it. Those that still wait are kept by what they wait on, so a render costs the
+    /// rows it offers and those its moves wake, never every row kept. Answers whether any filed.
     fn fields_offered(
         &self,
         place: &FieldPlace,
-        mut waiting: Vec<(Vec<u8>, bool)>,
+        offered: Vec<(Vec<u8>, bool)>,
+        shown: Option<bool>,
     ) -> Result<bool, StorageError> {
+        let mut offers = self
+            .store()
+            .fields
+            .lock()
+            .roomed
+            .remove(place)
+            .unwrap_or_default();
+        let mut work: VecDeque<(Vec<u8>, bool)> = offered.into();
+        if let Some(inserted) = shown {
+            work.extend(offers.shown(inserted));
+        }
+        if offers.waits() {
+            let identity = self.fields_identity();
+            let at = at_place(&identity, place);
+            let meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+            let landed = match &meta {
+                Some(meta) => meta.landed,
+                None => !offers.landing.is_empty() && self.fields_held_absent(place)?,
+            };
+            work.extend(offers.answered(meta.as_ref().map(|meta| &meta.known), landed));
+        }
         let mut filed = false;
-        loop {
-            let before = waiting.len();
-            let mut left = Vec::with_capacity(before);
-            for (bytes, inserted) in waiting {
-                let decoded =
-                    Row::decode(&bytes).map_err(|_| corrupt("a room frame's field row"))?;
-                match self.fields_judge(place, &decoded, inserted)? {
-                    Judged::Files(mut meta, _) => {
-                        self.fields_hold(place, &mut meta, decoded)?;
-                        filed = true;
-                    }
-                    Judged::Waits(_) => left.push((bytes, inserted)),
-                    Judged::Known => {}
+        while let Some((bytes, inserted)) = work.pop_front() {
+            let decoded = Row::decode(&bytes).map_err(|_| corrupt("a room frame's field row"))?;
+            let dot = (decoded.writer, decoded.counter);
+            match self.fields_judge(place, &decoded, inserted)? {
+                Judged::Files(mut meta, _) => {
+                    self.fields_hold(place, &mut meta, decoded)?;
+                    filed = true;
+                    work.extend(offers.woken(dot));
                 }
-            }
-            waiting = left;
-            if waiting.is_empty() || waiting.len() == before {
-                break;
+                Judged::Waits(wait) => offers.keep(dot, bytes, inserted, Some(wait)),
+                Judged::Known => {}
             }
         }
-        let mut residents = self.store().fields.lock();
-        if waiting.is_empty() {
-            residents.roomed.remove(place);
-        } else {
-            residents.roomed.insert(place.clone(), waiting);
+        if !offers.rows.is_empty() {
+            self.store()
+                .fields
+                .lock()
+                .roomed
+                .insert(place.clone(), offers);
         }
         Ok(filed)
     }
@@ -397,9 +546,9 @@ impl Txn<'_> {
     /// renders with the feed's answer. Answers whether any row of `place` filed, `meta` then
     /// written and read again by the caller.
     ///
-    /// The rows a room offered that wait on what the field lacked are offered again over what the
-    /// feed brought (docs/spec/sync/peers.yaml, Released), the field's meta first written as the
-    /// feed left it where no frame woke, so the rows that file stand over it.
+    /// The rows a room offered that wait on what the feed brought are offered again over it
+    /// (docs/spec/sync/peers.yaml, Released), the field's meta first written as the feed left it
+    /// where no frame woke, so the rows that file stand over it.
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,
@@ -409,9 +558,16 @@ impl Txn<'_> {
         committed: &mut Vec<CommitResult>,
     ) -> Result<bool, StorageError> {
         let woke = self.fields_woke(place, before, meta, landing, committed)?;
-        let Some(offered) = self.store().fields.lock().roomed.remove(place) else {
+        let waits = self
+            .store()
+            .fields
+            .lock()
+            .roomed
+            .get(place)
+            .is_some_and(Offers::waits);
+        if !waits {
             return Ok(woke);
-        };
+        }
         if !woke {
             let identity = self.fields_identity();
             let at = at_place(&identity, place);
@@ -422,7 +578,7 @@ impl Txn<'_> {
             self.driver
                 .keys(&mut |keys| keys.field_meta_write(at, &shown))?;
         }
-        Ok(self.fields_offered(place, offered)? || woke)
+        Ok(self.fields_offered(place, Vec::new(), None)? || woke)
     }
 
     /// docs/spec/sync/peers.yaml, Placed: the frames waiting on what the feed of `place` brought,

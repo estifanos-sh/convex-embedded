@@ -1637,6 +1637,92 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
 /// The store's reads, writes and scans the reading end's render of one co-member's
 /// one-character edit to a rich text of `length` characters costs, summed over every keyspace, and
 /// the keyspace that took the most: the text's first row rendered before, the edit's measured.
+/// docs/spec/sync/peers.yaml, Released (cost): a co-member types `keystrokes` characters into a
+/// rich text offline from the deployment, each its own record and frame, the reading end
+/// rendering after each: the field-log rows its renders offered the store and the store's reads,
+/// writes and scans over the session, and whether the text shows.
+fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3])> {
+    let mut notes = notes(dir, &format!("typed-{keystrokes}"), Shape::Rich)?;
+    let mut text = "x".repeat(100);
+    let mut room = Room::new(3);
+    let mut offered = 0;
+    let mut session = [0; 3];
+    for _ in 0..keystrokes {
+        text.push('y');
+        let note = notes
+            .get_mut(1)
+            .ok_or_else(|| "queried: no co-member".to_owned())?;
+        let row = note
+            .put(rich(&text))?
+            .row
+            .ok_or_else(|| "queried: an edit carried no row".to_owned())?;
+        room.counter += 1;
+        let record = fielded(note, &row, room.counter);
+        room.framed(1, &record);
+        let rendered = room
+            .ends
+            .first_mut()
+            .map_or_default(|end| end.shown(&BTreeSet::new(), &|_, _| false));
+        offered += rendered
+            .iter()
+            .flat_map(|(_, _, cells)| cells)
+            .map(|(_, shown)| match shown {
+                storage::room::Shown::Logged { rows, .. } => rows.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        let reader = notes
+            .first()
+            .ok_or_else(|| "queried: no reading end".to_owned())?;
+        let counted = storage::operated(&mut || {
+            for (table, id, shown) in &rendered {
+                reader.store.rooms().show(table, id, shown)?;
+            }
+            Ok(())
+        })
+        .map_err(held)?;
+        for (slot, count) in session.iter_mut().zip(total(&counted)) {
+            *slot += count;
+        }
+    }
+    let reader = notes
+        .first()
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    if texted(&reader.value()?) != text {
+        return Err(format!(
+            "queried typed: {keystrokes} keystrokes did not show"
+        ));
+    }
+    Ok((offered, session))
+}
+
+/// The quadratic gate of [`typing`]: ten times the keystrokes costs at most twice as much a
+/// keystroke, in rows offered and in store reads (docs/spec/sync/peers.yaml, Released).
+fn typed(dir: &Path) -> Ran<Vec<String>> {
+    let (small, large) = (20, 200);
+    let (offered, counted) = typing(dir, small)?;
+    let (offered_m, counted_m) = typing(dir, large)?;
+    #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
+    let per = |count: usize, by: usize| count as f64 / by as f64;
+    let rows = per(offered_m, large) / per(offered, small).max(f64::MIN_POSITIVE);
+    let reads = per(usize::try_from(counted_m[0]).unwrap_or(usize::MAX), large)
+        / per(usize::try_from(counted[0]).unwrap_or(usize::MAX), small).max(f64::MIN_POSITIVE);
+    let green = rows <= 2.0 && reads <= 2.0;
+    let [read, written, scanned] = counted;
+    let [read_m, written_m, scanned_m] = counted_m;
+    println!(
+        "queried typed: {}, {small} keystrokes offer {offered} rows, reads {read}, writes {written}, \
+         scans {scanned}; {large} offer {offered_m} rows, reads {read_m}, writes {written_m}, scans \
+         {scanned_m}; a keystroke's rows {rows:.2}x, reads {reads:.2}x",
+        if green { "green" } else { "red" }
+    );
+    Ok(if green {
+        Vec::new()
+    } else {
+        vec!["typed".to_owned()]
+    })
+}
+
 fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
     let mut notes = notes(dir, &format!("cost-{length}"), Shape::Rich)?;
     let mut text = "x".repeat(length);
@@ -1740,6 +1826,7 @@ pub(super) fn run() -> bool {
         failed.extend(held_rows(&dir)?);
         failed.extend(owned_rows(&dir)?);
         failed.extend(audience(&dir)?);
+        failed.extend(typed(&dir)?);
         Ok(failed)
     });
     let edits = [1_000, 10_000].map(|length| edited(&dir, length));

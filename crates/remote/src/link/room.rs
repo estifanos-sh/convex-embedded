@@ -1641,9 +1641,10 @@ impl Stream {
         shown
     }
 
-    /// A collaborative field's cell: the field-log rows of other accounts' writes standing placed
-    /// there, folded together whatever their rank (fields/conflicts.yaml, Siblings), with the rows
-    /// its last render offered that a verdict, a `Remove` or a conviction took back since; or,
+    /// A collaborative field's cell: the field-log rows of other accounts' writes placed there
+    /// since its last render, folded together whatever their rank (fields/conflicts.yaml,
+    /// Siblings), the store keeping those it offered before (Released); with the rows its last
+    /// render offered that a verdict, a `Remove` or a conviction took back since; or,
     /// where none carries a row, the sum every standing write adds over the landed count
     /// (Exact). A field-log row of this end's own account is the store's already; a held field's
     /// cell is [`Self::held_shown`]'s.
@@ -1669,15 +1670,19 @@ impl Stream {
             Some(Value::Bytes(row)) => Some(row.clone()),
             _ => None,
         };
-        let rows: Vec<Vec<u8>> = now.iter().filter_map(row).collect();
+        let logs = now
+            .iter()
+            .chain(&before)
+            .any(|key| matches!(self.payload(key.0, key.1, key.2), Some(Value::Bytes(_))));
+        if !logs {
+            return storage::room::Shown::Summed(self.room.summed(cell, &|_| true));
+        }
+        let rows: Vec<Vec<u8>> = now.difference(&before).filter_map(row).collect();
         let taken: Vec<Vec<u8>> = before
             .difference(&now)
             .filter(|(author, turn, _)| !self.room.live(*author, *turn))
             .filter_map(row)
             .collect();
-        if rows.is_empty() && taken.is_empty() {
-            return storage::room::Shown::Summed(self.room.summed(cell, &|_| true));
-        }
         if !now.is_empty() {
             self.logged.insert(cell, now);
         }

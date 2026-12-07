@@ -62,6 +62,7 @@ impl Txn<'_> {
             (self.doc_has(table, id)?, false, false)
         };
         if !present {
+            self.fields_hidden((table, id), &logged)?;
             return Ok(moved);
         }
         let mut moved = moved;

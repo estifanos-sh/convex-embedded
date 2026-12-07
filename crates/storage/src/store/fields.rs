@@ -38,10 +38,9 @@ pub(crate) struct Residents {
     written: FxHashSet<Vec<u8>>,
     answering: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
-    /// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered that wait on what
-    /// their field lacks, each with whether its frame inserted the row, by field: a feed that
-    /// moves the field offers them again.
-    roomed: FxHashMap<FieldPlace, Vec<(Vec<u8>, bool)>>,
+    /// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered that have not filed,
+    /// by field.
+    roomed: FxHashMap<FieldPlace, placed::Offers>,
     changed: FxHashSet<FieldPlace>,
     left: FxHashSet<FieldPlace>,
     /// docs/spec/fields/log.yaml, Unlisted: each named row at its latest naming, and in that order.
