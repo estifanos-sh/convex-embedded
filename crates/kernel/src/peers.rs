@@ -571,10 +571,8 @@ impl Peers {
         }
         self.seated = at;
         let Some((key, secret)) = held else {
-            self.rooms.parkable(BTreeSet::new());
             return self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]);
         };
-        self.rooms.parkable(outbox.sealer.audience_rows());
         self.rooms
             .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
         let sealer = &outbox.sealer;

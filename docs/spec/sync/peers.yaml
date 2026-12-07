@@ -1178,7 +1178,7 @@ Room:
     so it names a room only to a member, who holds its log, and no exchange to find shared rooms is
     needed. The link's dialer opens a stream for each room whose members name the far key and
     writes the room's id on it first; the acceptor takes a stream naming a room it holds, leaves
-    one naming a room its keys do not name unread, and one they name, one a link, kept with the bytes past its name, at most a message's bound (Bounded), until its logs seat that room with
+    one naming another unread, kept with the bytes past its name, a link's together at most a message's bound (Bounded), until its logs seat that room with
     the far key among its members, which takes it then, or the link ends, and refuses the link
     `limit` for a name past Convex's longest id; the rooms hold every link, so one to a key a room
     seats only later, a principal member's among them, carries that room's stream once it does; a

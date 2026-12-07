@@ -25,10 +25,9 @@
 //! - `restored`: the frame account 1's device wrote for a record is held by a device of account 2
 //!   that the logs then seat as account 1's own, and a carried push finds it by the record's
 //!   principal, as it does for a frame held after the seat (docs/spec/sync/peers.yaml, Carried).
-//! - `parked`: a far end's stream naming a room the keys do not name is left unread and holds no
-//!   byte; one naming a room they name parks, one a link, holding at most a message's bound and
-//!   its length, past which, or on a second stream naming the room, its link is refused `limit`
-//!   (docs/spec/sync/peers.yaml, Room).
+//! - `parked`: a far end's streams naming rooms not yet seated park, holding at most a message's
+//!   bound and its length a link, past which the link is refused `limit` (docs/spec/sync/peers.yaml,
+//!   Room).
 //! - `dial`: account 1's device holds a room with account 2's, a device of another principal its
 //!   own directory never lists. Its room asks the deployment for its co-member's home relay
 //!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
@@ -965,26 +964,23 @@ fn parked(dir: &Path) -> Result<String, String> {
     };
     device.linked(7, key(2), false);
     device.streamed(7, Some(4), false);
-    device.received(7, 4, &said("ghost", 1 << 16));
-    device.received(7, 4, &said("ghost", 1 << 16));
-    let unnamed = device.parked();
-    device.parkable(&["ghost"]);
+    device.received(7, 4, &said("ghost", 1 << 10));
     device.streamed(7, Some(5), false);
-    device.received(7, 5, &said("ghost", 1 << 10));
+    device.received(7, 5, &said("other", 1 << 10));
     let named = device.parked();
+    let quiet = refused(&turn(&mut device)?);
     device.streamed(7, Some(6), false);
-    device.received(7, 6, &said("ghost", 1));
-    let twice = refused(&turn(&mut device)?);
-    device.received(7, 5, &vec![9; remote::link::BOUND]);
+    device.received(7, 6, &said("ghost", 0));
+    device.received(7, 6, &vec![9; remote::link::BOUND]);
     let past = refused(&turn(&mut device)?);
     let after = device.parked();
-    if unnamed != 0 || named == 0 || twice != 1 || past != 1 || after != 0 {
+    if named < 2048 || quiet != 0 || past != 1 || after != 0 {
         return Err(format!(
-            "a room the keys do not name parked {unnamed} byte(s); one they name {named}; a second stream on the link was refused {twice} time(s); a stream past a message's bound {past}, holding {after} byte(s)"
+            "two streams naming rooms not yet seated parked {named} byte(s), {quiet} refusal(s); the link past a message's bound was refused {past} time(s), holding {after} byte(s)"
         ));
     }
     Ok(format!(
-        "a stream naming a room the keys do not name held 0 bytes; one they name parked {named}; a second on its link and one past a message's bound were refused `limit`, holding 0"
+        "two streams naming rooms not yet seated parked {named} bytes; the link's streams past a message's bound were refused `limit`, holding 0"
     ))
 }
 

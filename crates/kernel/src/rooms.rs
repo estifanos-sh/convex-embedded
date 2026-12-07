@@ -137,10 +137,11 @@ pub(crate) struct Rooms {
     naming: BTreeMap<(u32, u32), Naming>,
     /// Streams the far end named a room this end holds no seat in yet, by link and stream: the
     /// room's id and the bytes past it, left unread until the logs seat the room here, which
-    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room). Only a room the keys name
-    /// parks a stream, one a link, and what it holds is at most a message's bound and its length.
+    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room). What a link's parked streams
+    /// hold, names and bytes, is at most a message's bound and its length.
     parked: BTreeMap<(u32, u32), (String, Vec<u8>)>,
-    named: BTreeSet<String>,
+    /// What each link's parked streams hold, a byte for each stream and its name's and bytes'.
+    parking: BTreeMap<u32, usize>,
     effects: Vec<CoreEffect>,
     /// The leases each room's members presented, by room and account.
     leases: BTreeMap<Audience, BTreeMap<u32, Vec<Leased>>>,
@@ -312,7 +313,7 @@ impl Rooms {
             })
             .collect();
         for ((link, stream), audience, key) in seated {
-            if let Some((_, bytes)) = self.parked.remove(&(link, stream)) {
+            if let Some(bytes) = self.unparked(link, stream) {
                 self.carry(link, stream, audience, &key);
                 if !bytes.is_empty() {
                     self.received(link, stream, &bytes);
@@ -474,28 +475,34 @@ impl Rooms {
     /// reads message by message.
     const PARKED: usize = remote::link::BOUND + 5;
 
-    /// The rows of the audiences the keys name, whose streams may park.
-    pub(crate) fn parkable(&mut self, rows: BTreeSet<String>) {
-        self.parked.retain(|_, (name, _)| rows.contains(name));
-        self.named = rows;
+    fn park(&mut self, link: u32, stream: u32, name: String, rest: Vec<u8>) {
+        let size = 1 + name.len() + rest.len();
+        self.parked.insert((link, stream), (name, rest));
+        self.charge(link, stream, size);
     }
 
-    fn park(&mut self, link: u32, stream: u32, name: String, rest: Vec<u8>) {
-        if !self.named.contains(&name) {
-            return;
-        }
-        let twice = self
-            .parked
-            .iter()
-            .any(|((at, _), (held, _))| *at == link && *held == name);
-        if twice || rest.len() > Self::PARKED {
+    /// Charges `link` for `size` more parked bytes of `stream`, which ends the link `limit` past
+    /// what it may hold.
+    fn charge(&mut self, link: u32, stream: u32, size: usize) {
+        let held = self.parking.entry(link).or_default();
+        *held += size;
+        if *held > Self::PARKED {
+            self.parked.remove(&(link, stream));
+            self.parking.remove(&link);
+            self.parked.retain(|(at, _), _| *at != link);
             self.effects.push(CoreEffect::Unlink {
                 link,
                 refusal: Some("limit".to_owned()),
             });
-            return;
         }
-        self.parked.insert((link, stream), (name, rest));
+    }
+
+    fn unparked(&mut self, link: u32, stream: u32) -> Option<Vec<u8>> {
+        let (name, bytes) = self.parked.remove(&(link, stream))?;
+        if let Some(held) = self.parking.get_mut(&link) {
+            *held = held.saturating_sub(1 + name.len() + bytes.len());
+        }
+        Some(bytes)
     }
 
     /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
@@ -541,13 +548,7 @@ impl Rooms {
         }
         if let Some((_, parked)) = self.parked.get_mut(&(link, stream)) {
             parked.extend_from_slice(bytes);
-            if parked.len() > Self::PARKED {
-                self.parked.remove(&(link, stream));
-                self.effects.push(CoreEffect::Unlink {
-                    link,
-                    refusal: Some("limit".to_owned()),
-                });
-            }
+            self.charge(link, stream, bytes.len());
             return;
         }
         let Some(handle) = self.handles.get(&(link, stream)).copied() else {
@@ -597,6 +598,7 @@ impl Rooms {
         self.opening.remove(&link);
         self.naming.retain(|(at, _), _| *at != link);
         self.parked.retain(|(at, _), _| *at != link);
+        self.parking.remove(&link);
         let ended: Vec<(u32, Audience)> = self
             .carried
             .iter()
@@ -1134,12 +1136,6 @@ impl Bench {
                 .render(table, row, field)
                 .is_some_and(|rendered| rendered.standing.is_some())
         })
-    }
-
-    /// The rows of the audiences the keys name.
-    pub fn parkable(&mut self, rows: &[&str]) {
-        self.rooms
-            .parkable(rows.iter().map(|row| (*row).to_owned()).collect());
     }
 
     /// The bytes the parked streams hold.
