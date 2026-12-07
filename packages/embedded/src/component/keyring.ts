@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, removedRefused } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
 import { Named, type Seat } from "./named";
@@ -750,7 +750,7 @@ export class Keyrings {
     via: string | undefined,
     token?: string,
   ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
-    const head = await this.#reader(principal, root, via, token);
+    const head = await this.#reader(principal, root, via, token, { from, count });
     const named = new Named(this.ctx, head._id, false);
     const rows: Array<Infer<ReturnType<typeof entryValidator>>> = [];
     for await (const row of this.ctx.db
@@ -999,19 +999,28 @@ export class Keyrings {
    * A keyring the caller may read: one it is a member of, any account's log (a directory of
    * public keys), or a member's account log `via` an audience; and, naming an invite's `token`
    * while that invite is open or holds the caller's join, the audience that invite is of
-   * ({@link Invited}), so a joiner admits the log before it files.
+   * ({@link Invited}), so a joiner admits the log before it files. A read of an audience by a
+   * caller it names no member is refused as `#departed` answers it.
    */
   async #reader(
     principal: string,
     root: string,
     via: string | undefined,
     token: string | undefined,
+    page: { from: number; count: number },
   ): Promise<Head> {
     if (via === undefined) {
       const head = await this.#head(root);
-      return head?.user === undefined ? this.#readable(principal, root, token) : head;
+      if (head !== null && head.user !== undefined) return head;
+      if (head === null || token !== undefined) return this.#readable(principal, root, token);
+      if ((await this.#seat(principal, head)) === undefined)
+        throw await this.#departed(principal, head, page);
+      return head;
     }
-    const audience = await this.#readable(principal, via, token);
+    const audience =
+      token === undefined
+        ? await this.#through(principal, via)
+        : await this.#readable(principal, via, token);
     const head = await this.#head(root);
     const named =
       head === null
@@ -1025,6 +1034,70 @@ export class Keyrings {
     if (head === null || named === null)
       throw refused(`keyring ${via} never named account ${root}`);
     return head;
+  }
+
+  /**
+   * {@link Appended}: the audience `via`, whose members' account logs a caller reads through it
+   * while its log names the caller a member or ordered the `Remove` of one of its account roots,
+   * so a removed member's device reads the logs that verify its removal.
+   */
+  async #through(principal: string, via: string): Promise<Head> {
+    const head = await this.#head(via);
+    if (head === null) throw refused(`no keyring ${via}`);
+    const named = new Named(this.ctx, head._id, false);
+    if (
+      (await this.#seat(principal, head)) === undefined &&
+      (await this.#removal(principal, head, named)) === undefined
+    )
+      throw refused(`keyring ${head.root} does not name the caller a member`);
+    return head;
+  }
+
+  /**
+   * {@link Appended}: the place of the newest `Remove` the audience `head` ordered of one of the
+   * caller's account roots that its log names in no later entry, one read of the newest entries
+   * of each of those roots.
+   */
+  async #removal(principal: string, head: Head, named: Named): Promise<number | undefined> {
+    let removal: number | undefined;
+    for await (const account of this.ctx.db
+      .query("keyrings")
+      .withIndex("by_user", (q) => q.eq("user", principal)))
+      for await (const row of this.ctx.db
+        .query("entries")
+        .withIndex("by_keyring_and_member_and_at", (q) =>
+          q.eq("keyring", head._id).eq("member", account.root),
+        )
+        .order("desc"))
+        if (await named.logged(row)) {
+          if (row.removed === true) removal = Math.max(removal ?? row.at, row.at);
+          break;
+        }
+    return removal;
+  }
+
+  /**
+   * {@link Appended}: the refusal of a read of the audience `head` by a caller it names no
+   * member. Where it ordered the `Remove` of one of the caller's account roots (`#removal`), the
+   * refusal carries the log from `from` through that `Remove`, at most `count` entries, with the
+   * length one past it: entries ordered while the account was a member, so the caller's device
+   * verifies its removal as it verifies any read, and the refusal is the event it learns it by.
+   */
+  async #departed(principal: string, head: Head, { from, count }: { from: number; count: number }) {
+    const named = new Named(this.ctx, head._id, false);
+    const removal = await this.#removal(principal, head, named);
+    const message = `keyring ${head.root} does not name the caller a member`;
+    if (removal === undefined) return refused(message);
+    const entries: Array<Infer<ReturnType<typeof entryValidator>>> = [];
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) =>
+        q.eq("keyring", head._id).gte("at", from).lte("at", removal),
+      )) {
+      if (entries.length === count) break;
+      if (await named.logged(row)) entries.push({ at: row.at, bytes: row.bytes });
+    }
+    return removedRefused(message, { length: removal + 1, entries });
   }
 
   /**

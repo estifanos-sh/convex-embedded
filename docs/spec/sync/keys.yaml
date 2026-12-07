@@ -820,7 +820,15 @@ Appended:
     account it names (Attributed), read from the log's own `Add`, `Invited` and `Remove`
     entries as the deployment decodes them with the generated layout, or, for an account's log, by
     the user it names. A member reads its keyring's entries, its own wrap and the sender records of
-    every generation, and the account logs of the members of a keyring it is a member of. Any
+    every generation, and the account logs of the members of a keyring it is a member of. A read of
+    an audience's entries by a caller it names no member is refused `EMBEDDED_INVALID_ARGUMENT`, and
+    where the log's newest entry naming one of the caller's account roots is a `Remove`, the
+    refusal's `data.removed` is the log from the read's `from` through that `Remove`, at most its
+    `count` entries, with the length one past it, as a read answers: entries ordered while the
+    account was a member, which the caller's device verifies as it verifies any answer, so the
+    refusal is the event the device learns its removal by (sync/peers.yaml, Room); such a caller
+    still reads the members' account logs through that audience, which verify the `Remove`'s
+    anchor. Any
     signed-in user also finds a user's account roots by that user, newest first, a user who starts
     over (Unlock) holding a second, and reads that account's log, a directory that names where a
     user's log is and pins nothing (Trusted): a device adds a user

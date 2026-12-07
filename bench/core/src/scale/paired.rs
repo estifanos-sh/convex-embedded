@@ -25,8 +25,14 @@
 //! - `deployed`: the deployment's own write of the last row's audience field, a second source in
 //!   its unit (`paired.ts`): the answers carrying it land, the last cell naming that source.
 //! - `restarted`: Bob's core ends and a fresh one opens his store offline: every row stands.
-//! - `removed`: Alice removes Bob (`vaults:remove`) and writes offline: no byte crosses to Bob,
-//!   whose view lacks the row, and Bob, refused, does not dial Alice again until his logs move.
+//! - `carried`: a second device of Alice's, approved by its request, takes her first device's
+//!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
+//!   (docs/spec/sync/peers.yaml, Carried).
+//! - `removed`: Bob, offline, writes while still seated; Alice removes him (`vaults:remove`) and
+//!   writes offline: no byte crosses to Bob, whose view lacks the row.
+//! - `learns`: Bob returns; his log read is refused naming the `Remove`, which his keys verify
+//!   (docs/spec/sync/keys.yaml, Appended): his room leaves, he dials Alice no more, his write
+//!   stands or is kept `rejected`, and his list answers as the deployment's.
 //! - `traced`: no core traced a failure to its host in all.
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
@@ -97,6 +103,10 @@ struct Peer {
     /// Every failure the core traced to its host.
     traces: Vec<String>,
     frames: Option<binding::PeersFrames>,
+    /// The routes the device's rooms report: none once no room seats it.
+    rooms: usize,
+    /// The vault's newest log as the device verified it: its length and member accounts.
+    vault: Option<(u32, u32)>,
     inbox: Vec<CoreInput<'static>>,
 }
 
@@ -118,6 +128,8 @@ impl Peer {
             reach: String::new(),
             traces: Vec::new(),
             frames: None,
+            rooms: 0,
+            vault: None,
             inbox: Vec::new(),
         }
     }
@@ -196,6 +208,8 @@ struct World {
     links: BTreeMap<(usize, u32), (usize, u32)>,
     next: u32,
     dials: u64,
+    /// The dials each device asked.
+    dialed: BTreeMap<usize, u64>,
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
@@ -302,6 +316,11 @@ impl World {
                 }
                 CoreEffect::Keys { report } => {
                     peer.state = report.state;
+                    peer.vault = report
+                        .keyrings
+                        .iter()
+                        .find(|ring| ring.newest && ring.table.as_deref() == Some("vaults"))
+                        .map(|ring| (ring.length, ring.members));
                     peer.rings = report
                         .keyrings
                         .iter()
@@ -395,6 +414,7 @@ impl World {
                 }
                 CoreEffect::Dial { key, .. } => {
                     self.dials += 1;
+                    *self.dialed.entry(at).or_default() += 1;
                     let reached = <[u8; 32]>::try_from(key.as_slice()).ok().and_then(|key| {
                         keys.iter()
                             .position(|(held, open)| *open && *held == Some(key))
@@ -493,6 +513,11 @@ impl World {
                         report.down,
                         report.refused
                     );
+                    peer.rooms = report
+                        .routes
+                        .iter()
+                        .filter(|route| route.room.is_some())
+                        .count();
                     peer.frames = report.frames;
                 }
                 _ => {}
@@ -654,6 +679,62 @@ impl Judged {
     }
 }
 
+/// What the deployment heard of pushes: the room frames (`y`) their records carried, of carried
+/// batches alone where `carried`, and every record answer it rejected, its code and words.
+fn pushes(heard: &[String], carried: bool) -> (usize, Vec<String>) {
+    let parsed: Vec<serde_json::Value> = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .collect();
+    let framed = parsed
+        .iter()
+        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+        .filter(|frame| !carried || frame["args"][0]["request"]["carried"] == true)
+        .map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|record| record["y"].as_array().map_or(0, Vec::len))
+                .sum::<usize>()
+        })
+        .sum();
+    let rejected = parsed
+        .iter()
+        .filter(|frame| frame["type"] == "MutationResponse")
+        .flat_map(|frame| {
+            frame["result"]["answers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|answer| answer["outcome"] == "rejected")
+        .map(|answer| {
+            format!(
+                "{} {}",
+                answer["error"]["code"].as_str().unwrap_or("uncoded"),
+                answer["error"]["data"]["message"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    (framed, rejected)
+}
+
+/// The `vaults:write` arguments of row `n` of `vault`, its pay `owner`'s.
+fn row(vault: &Value, n: f64, owner: &str) -> Value {
+    object(&[
+        ("vault", vault.clone()),
+        ("n", Value::Float64(n)),
+        (
+            "pay",
+            object(&[
+                ("owner", Value::String(owner.to_owned())),
+                ("salary", Value::Float64(n)),
+            ]),
+        ),
+    ])
+}
+
 fn shows(peer: &Peer) -> String {
     peer.shown().map_or_else(
         || "loading".to_owned(),
@@ -677,6 +758,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         links: BTreeMap::new(),
         next: 1,
         dials: 0,
+        dialed: BTreeMap::new(),
         transmitted: 0,
         sent: BTreeMap::new(),
     };
@@ -860,38 +942,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         world.network(at, true)?;
     }
     let heard = world.socket.heard.take().unwrap_or_default();
-    let framed = heard
-        .iter()
-        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
-        .map(|frame| {
-            frame["args"][0]["request"]["records"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|record| record["y"].as_array().map_or(0, Vec::len))
-                .sum::<usize>()
-        })
-        .sum::<usize>();
-    let rejected: Vec<String> = heard
-        .iter()
-        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-        .filter(|frame| frame["type"] == "MutationResponse")
-        .flat_map(|frame| {
-            frame["result"]["answers"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter(|answer| answer["outcome"] == "rejected")
-        .map(|answer| {
-            format!(
-                "{} {}",
-                answer["error"]["code"].as_str().unwrap_or("uncoded"),
-                answer["error"]["data"]["message"].as_str().unwrap_or("")
-            )
-        })
-        .collect();
+    let (framed, rejected) = pushes(&heard, false);
     let records = world.socket.documents("roomRecords")?;
     let units = world.socket.documents("roomUnits")?;
     let failed: Vec<String> = world.socket.failed[failed_before..].to_vec();
@@ -970,38 +1021,31 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             ))
         ),
     );
+    carried(&mut world, pack, dir, &vault, judged)?;
+    let unsent = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(&vault, 4.0, "bob"),
+    );
     let removal = world
-        .network(1, true)
-        .and_then(|()| {
-            world.call(
-                0,
-                CallKind::Mutation,
-                "vaults:remove",
-                &object(&[
-                    ("vault", vault.clone()),
-                    ("user", Value::String("bob".to_owned())),
-                ]),
-            )
-        })
-        .and_then(|_| world.network(0, false))
-        .and_then(|()| world.network(1, false));
+        .call(
+            0,
+            CallKind::Mutation,
+            "vaults:remove",
+            &object(&[
+                ("vault", vault.clone()),
+                ("user", Value::String("bob".to_owned())),
+            ]),
+        )
+        .and_then(|_| world.network(0, false));
     let before = world.sent.get(&(0, 1)).copied().unwrap_or(0);
     let after_removal = removal.and_then(|()| {
         world.call(
             0,
             CallKind::Mutation,
             "vaults:write",
-            &object(&[
-                ("vault", vault.clone()),
-                ("n", Value::Float64(3.0)),
-                (
-                    "pay",
-                    object(&[
-                        ("owner", Value::String("alice".to_owned())),
-                        ("salary", Value::Float64(3.0)),
-                    ]),
-                ),
-            ]),
+            &row(&vault, 3.0, "alice"),
         )
     });
     let crossed = world.sent.get(&(0, 1)).copied().unwrap_or(0) - before;
@@ -1027,6 +1071,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 .join(", "),
         ),
     );
+    learns(&mut world, &vault, &unsent.map(drop), judged)?;
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -1042,6 +1087,129 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         format!("{} failure(s) traced in all: {traced:?}", traced.len()),
     );
     world.socket.close();
+    Ok(())
+}
+
+/// `carried`: a second device of Alice's signs in, shows its request, and her first device
+/// approves it (docs/spec/sync/keys.yaml, Approved), so the logs seat it in the room; her first
+/// device then writes offline, its lane down, and hands the record to the second by custody,
+/// whose carried push sends the record's room frame (`y`) as the rooms took it, which the
+/// component admits (docs/spec/sync/peers.yaml, Carried, Ranked).
+fn carried(
+    world: &mut World,
+    pack: &str,
+    dir: &Path,
+    vault: &Value,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
+    second.boot()?;
+    world.peers.push(second);
+    world.settle()?;
+    let request = world
+        .call(2, CallKind::Query, "_embedded/keys:state", &object(&[]))
+        .and_then(|state| {
+            state
+                .get("request")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "the second device shows no request".to_owned())
+        });
+    let approved = request.and_then(|text| {
+        world
+            .call(
+                0,
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", Value::String(text))]),
+            )
+            .map(drop)
+    });
+    let watched = approved.and_then(|()| world.watch(2, vault));
+    let linked = world.links.keys().any(|(near, _)| *near == 2);
+    let records = world.socket.documents("roomRecords")?;
+    let failed = world.socket.failed.len();
+    world.socket.heard = Some(Vec::new());
+    let wrote = watched.and_then(|()| {
+        world.network(0, false)?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:write",
+            &row(vault, 5.0, "alice"),
+        )
+    });
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (framed, rejected) = pushes(&heard, true);
+    let admitted = world.socket.documents("roomRecords")? - records;
+    let failed: Vec<String> = world.socket.failed[failed..].to_vec();
+    let deployed = world.deployed(vault)?;
+    judged.check(
+        "carried",
+        wrote.is_ok()
+            && linked
+            && framed > 0
+            && admitted > 0
+            && deployed.contains(&5)
+            && rejected.is_empty()
+            && failed.is_empty(),
+        format!(
+            "second device {} ({}), linked {linked}; alice wrote 5 offline: {}; {framed} frame(s) carried as y, {admitted} room record(s) admitted, rejected {rejected:?}, failed pushes {failed:?}; deployment {deployed:?}",
+            world.peers.get(2).map_or("", |peer| peer.state.as_str()),
+            world.peers.get(2).map_or_else(String::new, |peer| peer.reach.clone()),
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    world.network(0, true)
+}
+
+/// `learns`: Bob, removed while offline, returns; his read of the vault's log is refused naming
+/// the `Remove`, which his keys verify from the log they hold plus the entries the refusal carries
+/// (docs/spec/sync/keys.yaml, Appended), so his verified log no longer admits his account and his
+/// room leaves: no dial of his reaches Alice again, the write he made seated is pushed with its
+/// frame, never vanished, and his list answers as the deployment answers any client
+/// (docs/spec/sync/peers.yaml, Room; docs/spec/principles.yaml, `NoLoss`).
+fn learns(
+    world: &mut World,
+    vault: &Value,
+    unsent: &Result<(), String>,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let failed = world.socket.failed.len();
+    world.socket.heard = Some(Vec::new());
+    let returned = world.network(1, true);
+    let dialed = world.dialed.get(&1).copied().unwrap_or(0);
+    let settled = returned.and_then(|()| world.settle());
+    let redialed = world.dialed.get(&1).copied().unwrap_or(0) - dialed;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (framed, rejected) = pushes(&heard, false);
+    let failed: Vec<String> = world.socket.failed[failed..].to_vec();
+    let deployed = world.deployed(vault)?;
+    let alice = world.peers.first().and_then(|alice| alice.vault);
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let kept = deployed.contains(&4) || !rejected.is_empty();
+    let answered = bob
+        .shown()
+        .is_some_and(|rows| rows.keys().copied().eq(deployed.iter().copied()));
+    judged.check(
+        "learns",
+        unsent.is_ok()
+            && framed > 0
+            && settled.is_ok()
+            && bob.vault.is_some_and(|(_, members)| members == 1)
+            && redialed == 0
+            && kept
+            && answered
+            && failed.is_empty(),
+        format!(
+            "bob wrote 4 seated, its push carrying {framed} frame(s): {}; returned: {}; bob's vault log {:?} (alice's {alice:?}), {} room route(s), {redialed} dial(s) after; rejected {rejected:?}, failed pushes {failed:?}; deployment {deployed:?}, bob shows {}",
+            unsent.as_ref().map_or_else(Clone::clone, |()| "written".to_owned()),
+            settled.as_ref().map_or_else(Clone::clone, |()| "settled".to_owned()),
+            bob.vault,
+            bob.rooms,
+            shows(bob),
+        ),
+    );
     Ok(())
 }
 

@@ -135,6 +135,10 @@ pub(crate) struct Rooms {
     handles: BTreeMap<(u32, u32), u32>,
     next: u32,
     naming: BTreeMap<(u32, u32), Naming>,
+    /// Streams the far end named a room this end holds no seat in yet, by link and stream: the
+    /// room's id and the bytes past it, left unread until the logs seat the room here, which
+    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room).
+    parked: BTreeMap<(u32, u32), (String, Vec<u8>)>,
     effects: Vec<CoreEffect>,
     /// The leases each room's members presented, by room and account.
     leases: BTreeMap<Audience, BTreeMap<u32, Vec<Leased>>>,
@@ -276,6 +280,14 @@ impl Rooms {
                 self.handles.remove(&(carried.link, carried.stream));
             }
         }
+        self.unpark();
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: the streams the rooms seated now want on each link this
+    /// end dialed, asked; and each parked stream whose room the logs now seat, the far key among
+    /// its members, taken with the bytes it held.
+    fn unpark(&mut self) {
         let links: Vec<(u32, [u8; 32])> = self
             .links
             .iter()
@@ -285,7 +297,26 @@ impl Rooms {
         for (link, key) in links {
             self.open(link, &key);
         }
-        Ok(())
+        let seated: Vec<((u32, u32), Audience, [u8; 32])> = self
+            .parked
+            .iter()
+            .filter_map(|((link, stream), (name, _))| {
+                let (audience, room) = self.held.iter().find(|((_, row), _)| row == name)?;
+                let (key, _) = self.links.get(link)?;
+                room.members
+                    .iter()
+                    .any(|member| member.devices.iter().any(|device| device.key == *key))
+                    .then(|| ((*link, *stream), audience.clone(), *key))
+            })
+            .collect();
+        for ((link, stream), audience, key) in seated {
+            if let Some((_, bytes)) = self.parked.remove(&(link, stream)) {
+                self.carry(link, stream, audience, &key);
+                if !bytes.is_empty() {
+                    self.received(link, stream, &bytes);
+                }
+            }
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Homes: each held room's ask, which the driver subscribes to
@@ -468,6 +499,7 @@ impl Rooms {
             let audience = self.held.keys().find(|(_, row)| *row == name).cloned();
             let (Some(audience), Some((key, _))) = (audience, self.links.get(&link).copied())
             else {
+                self.parked.insert((link, stream), (name, rest));
                 return;
             };
             self.carry(link, stream, audience, &key);
@@ -475,6 +507,10 @@ impl Rooms {
                 return;
             }
             return self.received(link, stream, &rest);
+        }
+        if let Some((_, parked)) = self.parked.get_mut(&(link, stream)) {
+            parked.extend_from_slice(bytes);
+            return;
         }
         let Some(handle) = self.handles.get(&(link, stream)).copied() else {
             return;
@@ -522,6 +558,7 @@ impl Rooms {
         }
         self.opening.remove(&link);
         self.naming.retain(|(at, _), _| *at != link);
+        self.parked.retain(|(at, _), _| *at != link);
         let ended: Vec<(u32, Audience)> = self
             .carried
             .iter()
@@ -536,6 +573,26 @@ impl Rooms {
                 room.stream.unlinked(handle);
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried: the room frames of another device of this account's
+    /// record `counter` of the replica `replica`, each the signed header and signature its author
+    /// built in the record's commit, as this end's held rooms took them, for the record's carried
+    /// push to send (`y`). Its claims stay its author's own push's.
+    pub(crate) fn carried(&self, replica: &[u8; 16], counter: u64) -> Vec<storage::room::Pushed> {
+        let principal = Principal::replica(replica, counter);
+        self.held
+            .iter()
+            .filter_map(|((_, room), held)| {
+                let (header, signature) = held.stream.carried(principal)?;
+                Some(storage::room::Pushed {
+                    room: room.clone(),
+                    header,
+                    signature,
+                    claims: Vec::new(),
+                })
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `push`, written by

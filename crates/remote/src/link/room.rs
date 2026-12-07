@@ -1531,6 +1531,16 @@ impl Stream {
         &self.name
     }
 
+    /// docs/spec/sync/peers.yaml, Carried: the signed header's bytes and signature of the frame
+    /// projecting another device's record `principal` of this end's account, which a carried push
+    /// sends as its frame (`y`); none where this end holds none.
+    #[must_use]
+    pub fn carried(&self, principal: Principal) -> Option<(Vec<u8>, [u8; 64])> {
+        self.room
+            .principal(&principal.writer, principal.counter)
+            .map(|(header, signature)| (header_bytes(header), *signature))
+    }
+
     /// What the cell `(table, row, field)` renders over its landed content, none where this end
     /// never numbered it.
     #[must_use]

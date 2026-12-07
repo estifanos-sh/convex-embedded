@@ -5418,8 +5418,16 @@ impl Keys {
                     self.blind = Some(refused(refusal));
                     return true;
                 }
+                // docs/spec/sync/keys.yaml, Appended: a read refused for this account's `Remove`
+                // carries the log through it, verified as an answer is, so the room it seated
+                // leaves (docs/spec/sync/peers.yaml, Room).
+                let removed = kind == "entries"
+                    && refusal
+                        .removed
+                        .as_ref()
+                        .is_some_and(|removed| self.entries_answered(root, removed));
                 let Some(audience) = self.audience(&root) else {
-                    return false;
+                    return removed;
                 };
                 audience.failed = true;
                 audience.wrapped = true;

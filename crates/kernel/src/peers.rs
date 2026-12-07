@@ -157,12 +157,12 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         match &input {
+            // docs/spec/sync/peers.yaml, Room: the rooms hold every link, so one to a key a room
+            // seats only later, a principal member's among them, carries its streams once it does.
             CoreInput::Linked { link, key, dialed } => {
-                if let Ok(key) = <[u8; 32]>::try_from(key.as_slice())
-                    && self.rooms.seats(&key)
-                {
+                if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
                     self.rooms.linked(*link, key, *dialed);
-                    if !self.wanted.contains_key(&key) {
+                    if self.rooms.seats(&key) && !self.wanted.contains_key(&key) {
                         return Ok(());
                     }
                 }
@@ -335,7 +335,10 @@ impl Peers {
         if !answers.is_empty() {
             session.carried(store, answers, outbox)?;
         }
-        let carrying = session.carrying(outbox);
+        let mut carrying = session.carrying(outbox);
+        for carry in &mut carrying {
+            carry.frames = self.rooms.carried(&carry.replica.id, carry.push.counter);
+        }
         if !carrying.is_empty() {
             client.carry(now, carrying, outbox, watches);
         }

@@ -354,6 +354,7 @@ fn refusal(message: &str) -> remote::KeyringRefusal {
         code: "EMBEDDED_INVALID_ARGUMENT".to_owned(),
         refusal: None,
         message: message.to_owned(),
+        removed: None,
     }
 }
 

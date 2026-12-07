@@ -45,12 +45,15 @@ pub enum KeyringAnswer {
 /// A keyring read or append the deployment refused: the code and refusal its `ConvexError` data
 /// names, and its words, so the keys answer it typed (docs/spec/sync/keys.yaml, Unlocked); an
 /// error that names no Embedded code is the deployment's own, `EMBEDDED_REPLICATION`, as a hosted
-/// query's refusal with no code is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// query's refusal with no code is. A read of an audience whose log ordered a `Remove` of the
+/// caller's account carries that log through it, as a read answers it (`removed`), which the keys
+/// verify as the event of the removal (docs/spec/sync/keys.yaml, Appended).
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeyringRefusal {
     pub code: String,
     pub refusal: Option<String>,
     pub message: String,
+    pub removed: Option<Value>,
 }
 
 impl KeyringRefusal {
@@ -64,6 +67,7 @@ impl KeyringRefusal {
             code: "EMBEDDED_REPLICATION".to_owned(),
             refusal: None,
             message,
+            removed: None,
         }
     }
 
@@ -78,6 +82,7 @@ impl KeyringRefusal {
                 code,
                 refusal: text("refusal"),
                 message,
+                removed: data.get("removed").cloned(),
             },
             None => Self::plain(message),
         }

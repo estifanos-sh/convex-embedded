@@ -438,6 +438,20 @@ export function peerRefused(
 }
 
 /**
+ * The `ConvexError` deployment code throws for a keyring read by a caller one of whose account
+ * roots the audience's log ordered a `Remove` of (docs/spec/sync/keys.yaml, Appended): `removed`
+ * is that log through the `Remove`, as a read answers it, which the caller's device verifies.
+ *
+ * @internal
+ */
+export function removedRefused<Removed extends Value>(
+  message: string,
+  removed: Removed,
+): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; removed: Removed }> {
+  return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, removed });
+}
+
+/**
  * The `ConvexError` deployment code throws for a replica id that is not one.
  *
  * @internal

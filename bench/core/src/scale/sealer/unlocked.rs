@@ -439,6 +439,7 @@ fn refused(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
                 code: "EMBEDDED_INADMISSIBLE".to_owned(),
                 refusal: Some("limitExceeded".to_owned()),
                 message: "past a limit".to_owned(),
+                removed: None,
             },
             "EMBEDDED_INADMISSIBLE",
             Some("limitExceeded"),

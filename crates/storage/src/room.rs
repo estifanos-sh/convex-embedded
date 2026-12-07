@@ -243,6 +243,11 @@ pub struct Room {
     logs: Vec<Vec<([u8; 32], Era)>>,
     frames: BTreeMap<(Author, u32), Held>,
     digests: BTreeMap<[u8; 32], (Author, u32)>,
+    /// docs/spec/sync/peers.yaml, Carried: each held frame of this end's own account by the
+    /// principal record its header states, `(writer, counter)`, the first held: a record crosses
+    /// only to its author's principal, so a carried record's frame is one lookup and no other
+    /// account's header can stand for it.
+    principals: BTreeMap<([u8; 17], u64), (Author, u32)>,
     /// Who names each digest: a header that arrives later is checked against them.
     naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
     /// Frames anchored past the log held: by root and anchor, then author and turn.
@@ -275,6 +280,7 @@ impl Room {
             logs: vec![vec![([0; 32], Era::default())]],
             frames: BTreeMap::new(),
             digests: BTreeMap::new(),
+            principals: BTreeMap::new(),
             naming: BTreeMap::new(),
             waiting: BTreeSet::new(),
             cells: BTreeMap::new(),
@@ -590,6 +596,11 @@ impl Room {
             self.naming.entry(reference.digest).or_default().push(key);
         }
         self.digests.insert(header.digest, key);
+        if header.author.account == self.me.account {
+            self.principals
+                .entry((header.writer, header.counter))
+                .or_insert(key);
+        }
         // docs/spec/sync/peers.yaml, Forked: a convicted chain's bodies past its cut are not kept.
         let writes = if self.cut(header.author, header.turn) {
             Vec::new()
@@ -824,6 +835,16 @@ impl Room {
             .map(|held| (&held.header, &held.signature))
     }
 
+    /// docs/spec/sync/peers.yaml, Carried: the signed header this end holds of the frame that
+    /// projects the principal record `(writer, counter)`.
+    #[must_use]
+    pub fn principal(&self, writer: &[u8; 17], counter: u64) -> Option<(&Header, &[u8; 64])> {
+        self.principals
+            .get(&(*writer, counter))
+            .and_then(|(author, turn)| self.header(*author, *turn))
+            .filter(|(header, _)| header.author.account == self.me.account)
+    }
+
     /// docs/spec/sync/peers.yaml, Forked: the author's chain is cut from the least proof's turn
     /// on, its frames there leaving every cell once.
     fn convict(&mut self, author: Author, turn: u32) {
@@ -908,6 +929,10 @@ impl Room {
     fn forget(&mut self, key: (Author, u32)) {
         if let Some(held) = self.frames.remove(&key) {
             self.digests.remove(&held.header.digest);
+            let principal = (held.header.writer, held.header.counter);
+            if self.principals.get(&principal) == Some(&key) {
+                self.principals.remove(&principal);
+            }
         }
     }
 

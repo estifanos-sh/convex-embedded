@@ -920,7 +920,10 @@ Carried:
     push it and never places it, since a record crosses outside the stream: its frame reaches the
     end by the stream, in its causal place (Link). Its host pushes the records it releases as
     carried batches, one call on the wire at a time, each author's as one run in counter order, each
-    record named by its frame and its push stating its author's chain there (Chain); a record the
+    record named by its frame and its push stating its author's chain there (Chain) and carrying,
+    as `y`, the room frames its author signed in its commit as this end's rooms hold them, found by
+    the record its header states and only among its own account's frames, so no other account's
+    header stands for it (Ranked); a record the
     answer admits through its frame, its replica's `readyThrough` counted past the record's frame as
     its pushes count past the record's (Stamp), is admitted for every link, a refusal applied as the
     author's own verdict would be, and one the answer does not admit, or whose call failed or whose
@@ -1136,7 +1139,13 @@ Room:
     its account's `Remove` or an account its audience's `Remove` drops leaves the room
     (`removed_dropped`): the ordered `Remove` decides its undecided frames, which leave every end's
     offline view in the commit that takes it, its committed writes standing in the answer
-    (Released), where a principal session's member keeps its placed cells (Members); a device a
+    (Released), where a principal session's member keeps its placed cells (Members). A removed
+    member's own device learns it from its next read of the audience's log, which the deployment
+    refuses carrying the log through the `Remove` (sync/keys.yaml, Appended): its keys verify the
+    entry, its room leaves in the turn that takes it and dials the removed-from members no more,
+    its unsent writes stay in its outbox and are pushed with the frames their commits built,
+    applied or kept `rejected` (principles.NoLoss), and its reads answer online as the deployment
+    answers it, as a removed member's do in Convex. A device a
     proof convicts leaves the room at every end holding the proof (Checked, Forked), its own account
     then removing it (sync/keys.yaml, Leave). Every account a trusted audience adds was pinned by
     the device that added it under a pin that fits the audience, its own act or an introducer the
@@ -1165,7 +1174,10 @@ Room:
     so it names a room only to a member, who holds its log, and no exchange to find shared rooms is
     needed. The link's dialer opens a stream for each room whose members name the far key and
     writes the room's id on it first; the acceptor takes a stream naming a room it holds, leaves
-    one naming another unread, and refuses the link `limit` for a name past Convex's longest id; a
+    one naming another unread, kept with the bytes past its name until its logs seat that room with
+    the far key among its members, which takes it then, or the link ends, and refuses the link
+    `limit` for a name past Convex's longest id; the rooms hold every link, so one to a key a room
+    seats only later, a principal member's among them, carries that room's stream once it does; a
     link whose key a room's members name and no principal member holds is the rooms' alone, the
     principal session never taking it. A membership delete travels in its signed form: the removed
     account's root, the audience log's length when its remover's own run deleted the row, and the
@@ -1223,6 +1235,7 @@ Room:
       sync/keys.Trusted,
       principles.Authorization,
       principles.OnePath,
+      principles.NoLoss,
     ]
   checked: [sealedpeer]
   source:

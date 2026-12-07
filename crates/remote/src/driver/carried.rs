@@ -22,13 +22,15 @@ use crate::sync::{FunctionResult, SerializedArgs};
 use crate::{RemoteResult, protocol};
 
 /// A record the session released to push for its author, `author`'s record `push` framed as
-/// `frame`, as the replica `replica`.
+/// `frame`, as the replica `replica`, with the room frames its author signed in its commit as the
+/// rooms hold them (docs/spec/sync/peers.yaml, Carried).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
     pub author: u32,
     pub frame: Turn,
     pub replica: Replica,
     pub push: Push,
+    pub frames: Vec<storage::room::Pushed>,
 }
 
 impl Carry {
@@ -210,7 +212,7 @@ impl Carries {
                         push: record.push.clone(),
                         reads: Vec::new(),
                         unfolded: Vec::new(),
-                        frames: Vec::new(),
+                        frames: record.frames.clone(),
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;

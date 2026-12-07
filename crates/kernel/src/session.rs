@@ -637,6 +637,7 @@ impl Session {
                             frame: counter,
                             replica,
                             push: push.clone(),
+                            frames: Vec::new(),
                         });
                     }
                 }
