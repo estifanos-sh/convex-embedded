@@ -195,6 +195,11 @@ impl Origin {
                             .text(&frame.room)
                             .bytes(&frame.header)
                             .bytes(&frame.signature)
+                            .count(frame.arrivals.len());
+                        let record = frame
+                            .arrivals
+                            .iter()
+                            .fold(record, |record, (table, row)| record.text(table).text(row))
                             .count(frame.claims.len());
                         frame.claims.iter().fold(record, |record, claim| {
                             let record = record
@@ -347,6 +352,11 @@ impl Origin {
                     let header = values.bytes()?.to_vec();
                     let signature =
                         <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                    let arrived = values.count()?;
+                    let mut arrivals = Vec::with_capacity(arrived.min(values.remaining()));
+                    for _ in 0..arrived {
+                        arrivals.push((values.text()?, values.text()?));
+                    }
                     let claimed = values.count()?;
                     let mut claims = Vec::with_capacity(claimed.min(values.remaining()));
                     for _ in 0..claimed {
@@ -374,6 +384,7 @@ impl Origin {
                         header,
                         signature,
                         claims,
+                        arrivals,
                     });
                 }
                 Self::PushFrames(frames)

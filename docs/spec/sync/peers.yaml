@@ -1471,7 +1471,12 @@ Ranked:
     The row's plain unit keeps beside its marks the row's epoch at the deployment: the reference
     of the arrival record whose push last moved the row into its room, written by that push's
     render, none for a row no arrival moved there, so the answer states where the row stands in
-    the same snapshot as the marks that decided its moves (Departed).
+    the same snapshot as the marks that decided its moves (Departed). A render moves the row where
+    it names another room than the unit last rendered in, or is the unit's first; it states the
+    record's reference only where the push names the record's frame there as an arrival of the
+    row, and none otherwise (an insert, or an edit after a move no frame made). The row's epoch is
+    its plain unit's alone: an end reads it from the plain unit's landing and lands a
+    collaborative field's cells in it, whatever epoch an older landing of that field kept.
     The answer carries each unit's marks with its cells, a held field's with its chunks, so a cell's
     content and the marks that judge it are one snapshot by construction: a committed record no
     render has taken in is neither in the content nor below the mark and adds once offline, over

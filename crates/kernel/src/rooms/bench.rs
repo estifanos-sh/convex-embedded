@@ -163,6 +163,17 @@ impl Bench {
         )
     }
 
+    /// docs/spec/sync/peers.yaml, Released: the deployment decided the record `mutation_id`, whose
+    /// room frames project `principal`.
+    pub fn settled(
+        &mut self,
+        principal: remote::link::room::Principal,
+        mutation_id: &str,
+        rejected: bool,
+    ) {
+        self.rooms.settled(principal, mutation_id, rejected);
+    }
+
     /// docs/spec/sync/peers.yaml, Released, Projected: each room's renders that moved, written
     /// into the rows of `store` the room's rule answers are the room's; the rows that moved.
     ///

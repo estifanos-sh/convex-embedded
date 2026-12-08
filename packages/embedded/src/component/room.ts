@@ -25,11 +25,17 @@ import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * A room frame a record's push carries ({@link Ranked}): its room's id, the audience row's id,
- * which a successor root keeps, the header's order fields as `Header.encode` writes them, and its
- * author's device key's Ed25519 signature of the frame's digest (`Room.digest`).
+ * which a successor root keeps, the header's order fields as `Header.encode` writes them, its
+ * author's device key's Ed25519 signature of the frame's digest (`Room.digest`), and the rows it
+ * arrives ({@link Departed}), each by its table and the id the frame names it by.
  */
 export const roomFrameValidator = () =>
-  v.object({ room: v.string(), header: v.bytes(), signature: v.bytes() });
+  v.object({
+    room: v.string(),
+    header: v.bytes(),
+    signature: v.bytes(),
+    arrivals: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+  });
 export type RoomFrame = Infer<ReturnType<typeof roomFrameValidator>>;
 
 /** A cell by its row and its name in its fold unit: a plain field, or a collaborative field. */
@@ -94,12 +100,14 @@ interface Verified {
   readonly bytes: ArrayBuffer;
 }
 
-/** A record a render took in: its writer and counter where a device's record carries it, and its
- * room frame's reference where one made it. */
+/** A record a render took in: its writer and counter where a device's record carries it, its
+ * room frame's reference where one made it, and whether that frame arrives the unit's row
+ * ({@link Departed}). */
 export interface Rendered {
   readonly writer?: string;
   readonly counter?: number;
   readonly reference?: Reference;
+  readonly arrives?: boolean;
 }
 
 /** A fold unit as the answer carries it with its row's cells. */
@@ -450,9 +458,10 @@ export class Room {
    * moves one past its turn, and each of `cells` names as its source the last record's reference,
    * or, where no room frame made that record, its synthesized source. One document a unit, which
    * only the transaction that writes the unit's row writes. A plain unit's render naming the room
-   * its row is in keeps the row's epoch ({@link Departed}): a render moving the row from the room
-   * it last rendered in states the last record's reference, its arrival, or none where no room
-   * frame made it; one in the same room keeps the epoch it held.
+   * its row is in keeps the row's epoch ({@link Departed}): a render naming another room than the
+   * one the unit last rendered in, or the unit's first, states the last record's reference where
+   * its frame arrives the row, and none where it does not (an insert, an edit after a move no
+   * frame made); one in the same room keeps the epoch it held.
    */
   async render(
     { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
@@ -491,11 +500,12 @@ export class Room {
         return [{ cell, source: index }];
       })
       .sort((a, b) => compare(a.cell, b.cell));
-    const moved = unit === "" && room !== undefined && held !== null && held.room !== room;
+    const moved = unit === "" && room !== undefined && held?.room !== room;
+    const arrival = last.arrives === true ? last.reference : undefined;
     const epoch = moved
-      ? last.reference === undefined
+      ? arrival === undefined
         ? undefined
-        : Writer.encode((out) => last.reference?.encode(out), REFERENCE).slice().buffer
+        : Writer.encode((out) => arrival.encode(out), REFERENCE).slice().buffer
       : held?.epoch;
     const placed = room ?? held?.room;
     const row = {

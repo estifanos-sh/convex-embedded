@@ -295,11 +295,14 @@ impl Peers {
     pub(crate) fn settled(
         &mut self,
         store: &EmbeddedStore,
-        mutation_id: &str,
+        settlement: &remote::RemoteMutationSettlement,
         rejected: bool,
         inserts: &[(String, String, String)],
     ) -> Result<(), StorageError> {
-        self.rooms.settled(mutation_id, rejected);
+        let mutation_id = settlement.mutation_id.as_str();
+        if let Some(principal) = settlement.framed {
+            self.rooms.settled(principal, mutation_id, rejected);
+        }
         match &mut self.session {
             Some(session) => session.settled(store, mutation_id, rejected, inserts),
             None => Ok(()),

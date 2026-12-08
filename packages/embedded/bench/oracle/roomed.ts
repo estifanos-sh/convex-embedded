@@ -97,6 +97,8 @@ const act = internalMutation({
     claimed: v.optional(v.object({ writer: v.string(), counter: v.number() })),
     root: v.optional(v.string()),
     hosted: v.optional(v.literal(true)),
+    room: v.optional(v.string()),
+    arrives: v.optional(v.boolean()),
     taken: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
     seats: v.optional(
       v.array(
@@ -204,8 +206,15 @@ const act = internalMutation({
         const [frame] = await room.admit(args.writer, args.counter, args.frames);
         if (frame === undefined || args.unit === undefined) return 0;
         await room.render(
-          args.unit,
-          [{ writer: args.writer, counter: args.counter, reference: frame.reference }],
+          { ...args.unit, ...(args.room === undefined ? {} : { room: args.room }) },
+          [
+            {
+              writer: args.writer,
+              counter: args.counter,
+              reference: frame.reference,
+              ...(args.arrives === undefined ? {} : { arrives: args.arrives }),
+            },
+          ],
           args.cells.map(({ cell }) => cell),
         );
         return 1;
@@ -453,6 +462,22 @@ export class Roomed {
     return undefined;
   }
 
+  /** The turn of the arrival the row's plain unit states as its epoch, -1 for none. */
+  async #epoch(table: string, rowId: string): Promise<number> {
+    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    if (!Array.isArray(rows)) return -1;
+    for (const row of rows) {
+      const units: unknown = Reflect.get(Object(row), "units");
+      if (!Array.isArray(units)) continue;
+      for (const held of units) {
+        const epoch: unknown = Reflect.get(Object(held), "epoch");
+        if (Reflect.get(Object(held), "unit") === "" && epoch instanceof ArrayBuffer)
+          return Reference.decode(new Reader(new Uint8Array(epoch))).turn;
+      }
+    }
+    return -1;
+  }
+
   async #source(table: string, rowId: string, unit: string, cell: string): Promise<number> {
     const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
     if (!Array.isArray(rows)) return -1;
@@ -660,6 +685,53 @@ export class Roomed {
       "the plain unit's mark unmoved by the fold",
       (await this.#marks(row.table, row.rowId, ""))?.decides(a.author, 6),
       false,
+    );
+
+    const moved = { table: "notes", rowId: "n9" };
+    await this.#act({
+      op: "render",
+      writer: a.writer,
+      counter: 40,
+      frames: [await this.#frame(a, 40, 40)],
+      unit: { ...moved, unit: "" },
+      cells: [{ ...moved, cell: "title" }],
+      room: ROOM,
+      arrives: true,
+    });
+    this.#expect(
+      "a unit's first render, an arrival, states the arrival as the row's epoch",
+      await this.#epoch(moved.table, moved.rowId),
+      40,
+    );
+    await this.#act({
+      op: "render",
+      writer: a.writer,
+      counter: 41,
+      frames: [await this.#frame(a, 41, 41)],
+      unit: { ...moved, unit: "" },
+      cells: [{ ...moved, cell: "title" }],
+      room: CURRENT,
+    });
+    this.#expect(
+      "an edit in another room after a move no frame made states no epoch",
+      await this.#epoch(moved.table, moved.rowId),
+      -1,
+    );
+    const inserted = { table: "notes", rowId: "n8" };
+    await this.#act({
+      op: "render",
+      writer: a.writer,
+      counter: 42,
+      frames: [await this.#frame(a, 42, 42)],
+      unit: { ...inserted, unit: "" },
+      cells: [{ ...inserted, cell: "title" }],
+      room: ROOM,
+      arrives: false,
+    });
+    this.#expect(
+      "an insert's first render states no epoch",
+      await this.#epoch(inserted.table, inserted.rowId),
+      -1,
     );
 
     const forged = await this.#frame(a, 7, 3);

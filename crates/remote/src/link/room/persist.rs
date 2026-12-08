@@ -165,7 +165,8 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Departed: the epoch the latest landing of each row of `rows`
     /// states, read once an event names it, so the row stands where its landing left it; a point
-    /// read a row not read since the last evict. Answers how many it read.
+    /// read a row of a table the room's frames write not read since the last evict. Answers how
+    /// many it read.
     ///
     /// # Errors
     /// The store's, or a landing that does not decode.
@@ -177,10 +178,7 @@ impl Stream {
         let unread: Vec<(String, String, String)> = rows
             .iter()
             .filter(|(table, row)| {
-                !self
-                    .moved
-                    .landed
-                    .contains_key(&((*table).to_owned(), (*row).to_owned()))
+                self.tables.contains_key(*table) && !self.moved.landed.read(table, row)
             })
             .map(|(table, row)| ((*table).to_owned(), (*row).to_owned(), String::new()))
             .collect();
@@ -201,7 +199,7 @@ impl Stream {
                 }
                 None => None,
             };
-            self.moved.landed.insert((table, row), epoch);
+            self.moved.landed.insert(&table, &row, epoch);
         }
         Ok(read)
     }
@@ -233,6 +231,20 @@ impl Stream {
             })
             .collect();
         let keys: Vec<(String, String, String)> = keys.into_iter().collect();
+        // docs/spec/sync/peers.yaml, Departed: a collaborative field's cells land in the epoch
+        // the row's plain unit states, so a row recalled without its plain unit reads that first;
+        // the keys are sorted, a row's plain unit (the empty name) before its fields.
+        let mut rows: Vec<(&str, &str)> = Vec::new();
+        let mut plain: Option<(&str, &str)> = None;
+        for (table, row, field) in &keys {
+            let at = (table.as_str(), row.as_str());
+            if field.is_empty() {
+                plain = Some(at);
+            } else if plain != Some(at) && rows.last() != Some(&at) {
+                rows.push(at);
+            }
+        }
+        self.recall_rows(store, &rows)?;
         let entries = store.rooms().units(&self.name, &keys)?;
         let mut read = 0;
         for entry in entries.into_iter().flatten() {
@@ -414,7 +426,12 @@ impl Stream {
             .values()
             .map(|(table, row, ..)| (table.clone(), row.clone()))
             .chain(self.moved.rows.keys().cloned())
-            .chain(self.moved.landed.keys().cloned())
+            .chain(
+                self.moved
+                    .landed
+                    .rows()
+                    .map(|(table, row)| (table.clone(), row.clone())),
+            )
             .collect()
     }
 }

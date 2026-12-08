@@ -146,6 +146,9 @@ pub struct RemoteMutationSettlement {
     /// Each row this mutation inserted that the settlement mapped to its hosted id, by table, local
     /// id and hosted id: the event a reader waiting for that row's hosted id waits on.
     pub mapped: Vec<(String, String, String)>,
+    /// docs/spec/sync/peers.yaml, Released: the principal record its room frames project, as
+    /// their signed headers state it, none for a record its commit framed in no room.
+    pub framed: Option<crate::link::room::Principal>,
 }
 
 /// A replicated query refused on its own, or cleared of its refusal: reported on that query's

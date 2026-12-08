@@ -143,14 +143,10 @@ impl Stream {
                 let Some(rank) = self.rank(*author, *turn, *op) else {
                     continue;
                 };
-                let beaten = moves
-                    .departures
-                    .iter()
-                    .any(|((other, at), (epoch, by, unit))| {
-                        epoch == left
-                            && standing(*other, *at, *unit)
-                            && self.rank(*other, *at, *by).is_some_and(|held| held > rank)
-                    });
+                let beaten = moves.leaving(*left).any(|(other, at, by, unit)| {
+                    standing(other, at, unit)
+                        && self.rank(other, at, by).is_some_and(|held| held > rank)
+                });
                 let Some((header, _)) = self.room.header(*author, *turn) else {
                     continue;
                 };
@@ -206,9 +202,9 @@ impl Stream {
         epoch: Option<Epoch>,
     ) {
         let own = !unit.is_empty();
-        self.moved
-            .landed
-            .insert((table.to_owned(), row.to_owned()), epoch);
+        if !own {
+            self.moved.landed.insert(table, row, epoch);
+        }
         let number = self.cells.unit(table, row, own.then_some(unit));
         let mut numbered = Vec::with_capacity(cells.len());
         let cells: Vec<(String, Option<(Reference, u32)>)> = cells
@@ -265,7 +261,7 @@ impl Stream {
                     marks: landing.marks.clone(),
                     cells: Vec::new(),
                     minted: Vec::new(),
-                    epoch: None,
+                    epoch: if unit.is_empty() { epoch } else { None },
                 };
                 self.kept.landings.push(storage::room::Landed {
                     table: table.to_owned(),
@@ -292,10 +288,17 @@ impl Stream {
             epoch,
         } = landing;
         let own = !unit.is_empty();
-        let epoch = *epoch;
-        self.moved
-            .landed
-            .insert((table.clone(), row.clone()), epoch);
+        // docs/spec/sync/peers.yaml, Departed: the row's epoch is its plain unit's alone; a
+        // collaborative field's landing a later move left unrewritten (its marks unchanged) lands
+        // its cells in the epoch the row's own landing states.
+        let epoch = if own && self.moved.landed.read(table, row) {
+            self.moved.landed.epoch(table, row)
+        } else {
+            *epoch
+        };
+        if !own {
+            self.moved.landed.insert(table, row, epoch);
+        }
         let number = self.cells.unit(table, row, own.then_some(unit.as_str()));
         let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
             .iter()

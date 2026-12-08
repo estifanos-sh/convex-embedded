@@ -134,6 +134,7 @@ impl Settlement<'_> {
             hosted_ms: self.hosted_ms,
             rows: self.answer.rows(),
             mapped,
+            framed: framed(self.envelope),
         });
         Ok((tick, answered))
     }
@@ -706,6 +707,15 @@ fn schedules(
             })
         })
         .collect()
+}
+
+/// docs/spec/sync/peers.yaml, Released: the principal record the push's room frames project, as
+/// their signed headers state it.
+fn framed(envelope: &PushEnvelope) -> Option<crate::link::room::Principal> {
+    envelope
+        .frames
+        .iter()
+        .find_map(|frame| crate::link::room::Principal::framed(&frame.room, &frame.header))
 }
 
 fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer) -> RemoteResult<()> {

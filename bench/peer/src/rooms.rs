@@ -94,6 +94,26 @@
 //!   reopen's room work, the store keys it reads and the headers it holds again are within twice,
 //!   as are a co-member frame's work and store writes, a landing's, an own frame's and a link
 //!   open's costs (docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked).
+//! - `epoch`: account 2 kept a landing of row `m`'s plain fields and of its collaborative field
+//!   `body` before account 1 moved the row in, an undecided frame of account 1's writing `body`
+//!   holding that unit; the landing that decides the arrival states its epoch, `body`'s marks
+//!   unchanged, so its kept landing is not rewritten. Account 1 then edits
+//!   `m` in that epoch: before and after account 2's reopen, which lands `body` again, the row
+//!   stands in the arrival's epoch and the edit shows, for the row's epoch is its plain unit's
+//!   alone (docs/spec/sync/peers.yaml, Departed; review 1208-c's R-1).
+//! - `stands`: account 1 frames k arrivals of row `m`, each from a departure of its own, and k
+//!   departures of `m` from no epoch, all undecided at account 2: a presence of `m` visits the
+//!   departures of the epochs it asks of alone, so at k = 10 and 100 the departures it visits are
+//!   within twice (docs/spec/sync/peers.yaml, Departed; principles.Cost; review 1208-c's R-3).
+//! - `unframed`: account 1's device, seated in the room, commits a record writing only a row of
+//!   `logs`, a table no room's frames write: its framing reads no store key, for a room reads the
+//!   landings of its own tables' rows alone (principles.Cost; review 1208-c's `recall_rows`).
+//! - `typed`: account 1's device types 100, then 1,000, keystrokes into its room row `n1`, each
+//!   committed and framed, its turn rendering and sending it, its record settled applied, and
+//!   every ten decided by the row's landing: a keystroke's store reads, scans and writes, in its
+//!   commit's framing and in its turn, are within twice, so a keystroke on a room row costs what
+//!   it touches and never the row's history (docs/spec/sync/peers.yaml, Ranked, Released;
+//!   principles.Cost).
 //! - `resident`: account 2 holds 4 undecided frames of account 1 beside 100, then 1,000, frames
 //!   of history each on a row of its own, decided by their rows' landings: the live bytes the
 //!   history leaves at account 2 and the cell and unit names it holds are within twice
@@ -210,6 +230,7 @@ fn schema() -> binding::Schema {
     binding::Schema {
         hash: "0".repeat(64),
         tables: vec![
+            table("logs", None),
             table("teams", None),
             table(
                 "notes",
@@ -2697,6 +2718,260 @@ fn reopened(dir: &Path) -> Result<String, String> {
     Ok(format!("{said} at 100 -> 1,000 decided frames"))
 }
 
+/// An end of account `account` whose schema declares `notes.body` collaborative.
+fn bodied(account: u8) -> Stream {
+    let mut tables = tables();
+    tables.insert(
+        "notes".to_owned(),
+        std::collections::BTreeSet::from(["body".to_owned()]),
+    );
+    Stream::new(
+        NAME,
+        RING,
+        key(account),
+        author(account),
+        &[account; 32],
+        &members(2),
+        tables,
+    )
+}
+
+/// docs/spec/sync/peers.yaml, Departed: see the module's `epoch`.
+fn epoch(dir: &Path) -> Result<String, String> {
+    let home = dir.join("rooms-epoch");
+    std::fs::remove_dir_all(&home).ok();
+    let failed = |error: StorageError| error.to_string();
+    let store = open(&home).map_err(failed)?;
+    let (mut writer, mut taker) = (bodied(1), bodied(2));
+    writer.linked(1, &key(2));
+    taker.linked(2, &key(1));
+    carried(&mut writer, &mut taker);
+    let title = [("title".to_owned(), None)];
+    taker
+        .recall_rows(&store, &[("notes", "m")])
+        .map_err(failed)?;
+    let unmarked = sequence::room::Marks::default();
+    taker.land("notes", "m", "", &title, unmarked.clone(), None);
+    taker.land("notes", "m", "body", &[], unmarked.clone(), None);
+    taker.persist(&store).map_err(failed)?;
+    let body = Named {
+        own: true,
+        value: Some(value::Value::Bytes(vec![1])),
+        ..named("m", "body")
+    };
+    writer
+        .frame(
+            std::slice::from_ref(&body),
+            Principal::default(),
+            &mut sign(1),
+        )
+        .ok_or("the writer framed no body")?;
+    carried(&mut writer, &mut taker);
+    taker.recall(&store).map_err(failed)?;
+    let mut moved = vec![named("m", "title")];
+    Stream::arrival("notes", "m", [7; 32], &mut moved);
+    let arrival = writer
+        .frame(&moved, Principal::default(), &mut sign(1))
+        .ok_or("the writer framed no arrival")?;
+    let opened = remote::link::room::Epoch {
+        author: arrival.header.author,
+        turn: arrival.header.turn,
+        digest: arrival.header.digest,
+    };
+    carried(&mut writer, &mut taker);
+    taker.recall(&store).map_err(failed)?;
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(1), arrival.header.turn);
+    taker.land("notes", "m", "", &title, marks, Some(opened));
+    taker.land("notes", "m", "body", &[], unmarked, Some(opened));
+    taker.persist(&store).map_err(failed)?;
+    let edit = [named("m", "title"), body];
+    writer
+        .frame(&edit, Principal::default(), &mut sign(1))
+        .ok_or("the writer framed no edit")?;
+    carried(&mut writer, &mut taker);
+    taker.recall(&store).map_err(failed)?;
+    taker.persist(&store).map_err(failed)?;
+    taker
+        .recall_rows(&store, &[("notes", "m")])
+        .map_err(failed)?;
+    let here = remote::link::room::Presence::Here(Some(opened));
+    let before = (taker.presence("notes", "m"), world_shows(&taker, "m"));
+    drop(store);
+    let store = open(&home).map_err(failed)?;
+    let mut reopened = bodied(2);
+    reopened.restore(&store).map_err(failed)?;
+    reopened
+        .recall_rows(&store, &[("notes", "m")])
+        .map_err(failed)?;
+    let after = (reopened.presence("notes", "m"), world_shows(&reopened, "m"));
+    let said = format!(
+        "before the reopen the row stands {:?}, the edit shown {}; after it {:?}, shown {}",
+        before.0, before.1, after.0, after.1
+    );
+    if before != (here, true) || after != (here, true) {
+        return Err(format!("{said} (the arrival's epoch and shown expected)"));
+    }
+    Ok(said)
+}
+
+/// The departures one presence of `m` visits at account 2, with `k` undecided arrivals and `k`
+/// undecided departures of it.
+fn stands_at(k: u8) -> Result<u64, String> {
+    let (mut writer, mut taker) = (end(1, 2), end(2, 2));
+    writer.linked(1, &key(2));
+    taker.linked(2, &key(1));
+    carried(&mut writer, &mut taker);
+    for at in 0..k {
+        let mut moved = vec![named("m", "title")];
+        Stream::arrival("notes", "m", [at; 32], &mut moved);
+        writer
+            .frame(&moved, Principal::default(), &mut sign(1))
+            .ok_or("the writer framed no arrival")?;
+        let departure = Named {
+            field: String::new(),
+            motion: Motion::Depart,
+            ..named("m", "")
+        };
+        writer
+            .frame(&[departure], Principal::default(), &mut sign(1))
+            .ok_or("the writer framed no departure")?;
+        carried(&mut writer, &mut taker);
+    }
+    remote::link::room::STOOD.store(0, std::sync::atomic::Ordering::Relaxed);
+    let presence = taker.presence("notes", "m");
+    let visited = remote::link::room::STOOD.load(std::sync::atomic::Ordering::Relaxed);
+    if presence != remote::link::room::Presence::HeldOut {
+        return Err(format!(
+            "{k} arrivals of m stand {presence:?} (held out expected)"
+        ));
+    }
+    Ok(visited)
+}
+
+/// docs/spec/sync/peers.yaml, Departed: see the module's `stands`.
+fn stands() -> Result<String, String> {
+    let small = stands_at(10)?;
+    let large = stands_at(100)?;
+    let said = format!(
+        "departures a presence visits {small} -> {large} at 10 -> 100 undecided arrivals and departures of one row"
+    );
+    if large > small.max(1) * 2 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Departed: see the module's `unframed`.
+fn unframed(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "unframed")?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let (mut push, mut written) = record(1, "title", "a");
+    for image in push.after_images.iter_mut().chain(&mut written.images) {
+        if let storage::push::Image::Value { table, row_id, .. } = image {
+            "logs".clone_into(table);
+            "l1".clone_into(row_id);
+        }
+    }
+    let [points, scans, writes] = touched(&mut || {
+        device
+            .committed(&store, (&push, &written), [1; 16])
+            .map_err(|error| error.to_string())
+    })?;
+    let said = format!(
+        "a record writing a row of logs alone: {points} point reads, {scans} scans, {writes} writes in its framing"
+    );
+    if points + scans + writes > 0 {
+        return Err(format!("{said} (none expected)"));
+    }
+    Ok(said)
+}
+
+/// What one keystroke on the room row `n1` cost at account 1's device, averaged over `n`: the
+/// store keys its commit's framing read (point and scan) and wrote, and those its turn (the
+/// render, the keep and the drain to account 2's end) read and wrote, and the room work of both.
+fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
+    let (store, mut device, mut peer) = device(dir, &format!("typed-{n}"))?;
+    device
+        .write(&store, "notes", "n1", teamed())
+        .map_err(|error| error.to_string())?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut costs = [0; 5];
+    for counter in 1..=n {
+        let (push, written) = record(counter, "title", &format!("k{counter}"));
+        let before = work();
+        let [points, scans, writes] = touched(&mut || {
+            device
+                .committed(&store, (&push, &written), [1; 16])
+                .map_err(|error| error.to_string())
+        })?;
+        let [turn_points, turn_scans, turn_writes] =
+            touched(&mut || carry(&store, &mut device, &mut peer, &mut naming, &mut sent))?;
+        costs[0] += points + scans;
+        costs[1] += writes;
+        costs[2] += turn_points + turn_scans;
+        costs[3] += turn_writes;
+        costs[4] += work() - before;
+        device.settled(
+            Principal::replica(&[1; 16], counter),
+            &push.mutation_id,
+            false,
+        );
+        if counter % 10 == 0 {
+            let mut marks = sequence::room::Marks::default();
+            marks.take(author(1), u32::try_from(counter - 1).unwrap_or(u32::MAX));
+            let mut encoded = value::Writer::new();
+            marks.encode(&mut encoded);
+            let mut units = value::Writer::new();
+            units.count(1);
+            units.str("notes");
+            units.str("n1");
+            units.count(1);
+            units.str("");
+            units.bytes(&encoded.finish());
+            units.bytes(&[0]);
+            units.count(0);
+            units.bool(false);
+            device
+                .land(&store, &units.finish())
+                .map_err(|error| error.to_string())?;
+            carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        }
+    }
+    Ok(costs.map(|cost| cost / n.max(1)))
+}
+
+/// docs/spec/sync/peers.yaml, Ranked, Released: see the module's `typed`.
+fn typed(dir: &Path) -> Result<String, String> {
+    let small = typed_at(dir, 100)?;
+    let large = typed_at(dir, 1_000)?;
+    let names = [
+        "store keys the framing read",
+        "store writes the framing",
+        "store keys the turn read",
+        "store writes the turn",
+        "room work",
+    ];
+    let said = names
+        .iter()
+        .zip(small.iter().zip(&large))
+        .map(|(name, (small, large))| format!("{name} {small} -> {large}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let flat = small
+        .iter()
+        .zip(&large)
+        .all(|(small, large)| *large <= (*small).max(1) * 2);
+    if !flat {
+        return Err(format!("{said} a keystroke at 100 -> 1,000 keystrokes"));
+    }
+    Ok(format!("{said} a keystroke at 100 -> 1,000 keystrokes"))
+}
+
 /// Carries every message between account 1's end `writer` (link 1) and account 2's `taker`
 /// (link 2) until neither sends more, the taker's own calls alone measured: the live bytes they
 /// left.
@@ -3341,7 +3616,7 @@ fn cleared(dir: &Path) -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 33] = [
+const ROWS: [&str; 37] = [
     "exchange",
     "forged",
     "principal",
@@ -3369,6 +3644,10 @@ const ROWS: [&str; 33] = [
     "reported",
     "idle",
     "reopened",
+    "epoch",
+    "stands",
+    "unframed",
+    "typed",
     "resident",
     "moved",
     "evicted",
@@ -3406,6 +3685,10 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "reported" => vec![("reported", reported(dir))],
         "idle" => vec![("idle", idle(dir))],
         "reopened" => vec![("reopened", reopened(dir))],
+        "epoch" => vec![("epoch", epoch(dir))],
+        "stands" => vec![("stands", stands())],
+        "unframed" => vec![("unframed", unframed(dir))],
+        "typed" => vec![("typed", typed(dir))],
         "resident" => vec![("resident", resident(dir))],
         "moved" => vec![("moved", moved(dir))],
         "evicted" => vec![("evicted", evicted(dir))],

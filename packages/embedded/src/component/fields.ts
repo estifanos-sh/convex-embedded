@@ -121,7 +121,11 @@ import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/a
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Departed,
+  Ranked,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
@@ -726,10 +730,12 @@ const loggedAnswerValidator = () =>
 
 type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
-/** A record's verified room frames, and the reference each row it writes takes its marks under. */
+/** A record's verified room frames, the reference each row it writes takes its marks under, and
+ * whether that frame arrives the row ({@link Departed}). */
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
+  readonly arrives: (table: string, rowId: string) => boolean;
 }
 
 /**
@@ -740,7 +746,7 @@ interface Framed {
  */
 const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
   const pushed = record.room;
-  if (pushed === undefined) return { frames: [], at: () => undefined };
+  if (pushed === undefined) return { frames: [], at: () => undefined, arrives: () => false };
   await room.moved(pushed.sealed ?? []);
   const frames = await room.admit(
     new Writer(Bytes.of(record.writer)).hex,
@@ -750,15 +756,24 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
   const rooms = new Map<string, string>();
   for (const { table, rowId, room: named } of pushed.units ?? [])
     if (named !== undefined) rooms.set(`${table}\u0000${rowId}`, named);
-  const at = (table: string, rowId: string): ArrayBuffer | undefined => {
+  const arrived = new Set(
+    (pushed.frames ?? []).flatMap(({ room: framed, arrivals }) =>
+      (arrivals ?? []).map(({ table, rowId }) => `${framed}\u0000${table}\u0000${rowId}`),
+    ),
+  );
+  const framedAt = (table: string, rowId: string) => {
     const named = rooms.get(`${table}\u0000${rowId}`);
-    const frame =
-      named === undefined
-        ? frames.length === 1
-          ? frames[0]
-          : undefined
-        : frames.find((each) => each.room === named);
-    return frame?.bytes;
+    return named === undefined
+      ? frames.length === 1
+        ? frames[0]
+        : undefined
+      : frames.find((each) => each.room === named);
+  };
+  const at = (table: string, rowId: string): ArrayBuffer | undefined =>
+    framedAt(table, rowId)?.bytes;
+  const arrives = (table: string, rowId: string): boolean => {
+    const frame = framedAt(table, rowId);
+    return frame !== undefined && arrived.has(`${frame.room}\u0000${table}\u0000${rowId}`);
   };
   if (frames.length > 0)
     await room.supersede(
@@ -768,7 +783,7 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
       ),
       pushed.plain === true && record.fields.length === 0,
     );
-  return { frames, at };
+  return { frames, at, arrives };
 };
 
 /**
@@ -777,7 +792,7 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
  * it renders here; a deferred field's marks are its fold's. A unit no frame of the record covers
  * takes the record's synthesized source.
  */
-const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void> => {
+const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined) return;
   const writer = new Writer(Bytes.of(record.writer)).hex;
@@ -815,7 +830,10 @@ const roomed = async (room: Rooms, record: Pushed, { at }: Framed): Promise<void
           counter,
           ...(bytes === undefined
             ? {}
-            : { reference: Reference.decode(new Reader(new Uint8Array(bytes))) }),
+            : {
+                reference: Reference.decode(new Reader(new Uint8Array(bytes))),
+                arrives: arrives(unit.table, unit.rowId),
+              }),
         },
       ],
       unit.cells,

@@ -48,6 +48,8 @@ mod types;
 mod wired;
 
 pub use self::cells::{Cells, Framer, Ours, Record, Rendered, frames};
+#[cfg(feature = "counters")]
+pub use self::shown::STOOD;
 pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
@@ -105,6 +107,10 @@ pub enum Out {
         link: u32,
     },
 }
+
+/// docs/spec/sync/peers.yaml, Carried: a carried record's frame as its push sends it: the signed
+/// header's bytes, its signature, and the rows it arrives by table and id.
+pub type Carried = (Vec<u8>, [u8; 64], Vec<(String, String)>);
 
 /// A placed write by its author, turn and op index.
 type Op = (Author, u32, u32);
@@ -182,6 +188,82 @@ pub enum Presence {
     /// Two live arrivals of the row, neither decided: it renders in neither until a withdrawal or
     /// the deployment's answer.
     HeldOut,
+}
+
+/// docs/spec/sync/peers.yaml, Room: the read side of a room's order, what the reports and the
+/// rows ask of it; only the stream's inputs change it.
+#[derive(Clone, Copy)]
+pub struct OrderView<'a>(&'a Room);
+
+impl<'a> OrderView<'a> {
+    #[must_use]
+    pub fn header(self, author: Author, turn: u32) -> Option<(&'a Header, &'a [u8; 64])> {
+        self.0.header(author, turn)
+    }
+
+    #[must_use]
+    pub fn headers(self, author: Author, turn: u32) -> Vec<(Header, [u8; 64])> {
+        self.0.headers(author, turn)
+    }
+
+    #[must_use]
+    pub fn frame(self, author: Author, turn: u32) -> Option<Frame> {
+        self.0.frame(author, turn)
+    }
+
+    #[must_use]
+    pub fn chain(self, author: Author, from: u32) -> Vec<Frame> {
+        self.0.chain(author, from)
+    }
+
+    #[must_use]
+    pub fn render(self, cell: u32) -> storage::room::Rendered {
+        self.0.render(cell)
+    }
+
+    #[must_use]
+    pub fn resets(self, cell: u32) -> Vec<(sequence::room::Rank, bool)> {
+        self.0.resets(cell)
+    }
+
+    #[must_use]
+    pub fn successions(self) -> u32 {
+        self.0.successions()
+    }
+
+    #[must_use]
+    pub fn length(self) -> u32 {
+        self.0.length()
+    }
+
+    #[must_use]
+    pub fn waits(self) -> usize {
+        self.0.waits()
+    }
+
+    #[must_use]
+    pub fn vector(self) -> Vec<(Author, u32)> {
+        self.0.vector()
+    }
+
+    #[must_use]
+    pub fn convicts(self, author: Author) -> bool {
+        self.0.convicts(author)
+    }
+
+    pub fn convicted(self) -> impl Iterator<Item = Author> + 'a {
+        self.0.convicted()
+    }
+
+    #[must_use]
+    pub fn deepest(self) -> Option<Author> {
+        self.0.deepest()
+    }
+
+    #[must_use]
+    pub fn owes(self) -> bool {
+        self.0.owes()
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
@@ -368,8 +450,8 @@ impl Stream {
     }
 
     #[must_use]
-    pub const fn room(&self) -> &Room {
-        &self.room
+    pub const fn room(&self) -> OrderView<'_> {
+        OrderView(&self.room)
     }
 
     /// The device keys the room's logs seat under `account`.

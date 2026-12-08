@@ -325,23 +325,44 @@ impl PushEnvelope {
         );
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames its commit built (`y`), each
-    /// its room's id, signed header and signature, and the claims its record makes (`z`), each the
-    /// claimed writer and counter, the claimed frame and the cells it overwrote in plain.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded, Departed: the room frames its commit built
+    /// (`y`), each its room's id, signed header and signature and the rows it arrives, and the
+    /// claims its record makes (`z`), each the claimed writer and counter, the claimed frame and
+    /// the cells it overwrote in plain.
     fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
-        let framed = |room: &str, header: &[u8], signature: &[u8; 64]| {
-            Json::Object(vec![
-                ("header", Json::Owned(Value::Bytes(header.to_vec()))),
-                ("room", Json::Owned(Value::String(room.to_owned()))),
-                ("signature", Json::Owned(Value::Bytes(signature.to_vec()))),
-            ])
-        };
+        let framed =
+            |room: &str, header: &[u8], signature: &[u8; 64], arrivals: &[(String, String)]| {
+                let mut fields = Vec::with_capacity(4);
+                if !arrivals.is_empty() {
+                    let arrivals = arrivals
+                        .iter()
+                        .map(|(table, row)| {
+                            let mut arrival = value::Object::with_capacity(2);
+                            arrival.insert("rowId", Value::String(row.clone()));
+                            arrival.insert("table", Value::String(table.clone()));
+                            Value::Object(arrival)
+                        })
+                        .collect();
+                    fields.push(("arrivals", Json::Owned(Value::Array(arrivals))));
+                }
+                fields.push(("header", Json::Owned(Value::Bytes(header.to_vec()))));
+                fields.push(("room", Json::Owned(Value::String(room.to_owned()))));
+                fields.push(("signature", Json::Owned(Value::Bytes(signature.to_vec()))));
+                Json::Object(fields)
+            };
         listed(
             entry,
             "y",
             self.frames
                 .iter()
-                .map(|frame| framed(&frame.room, &frame.header, &frame.signature))
+                .map(|frame| {
+                    framed(
+                        &frame.room,
+                        &frame.header,
+                        &frame.signature,
+                        &frame.arrivals,
+                    )
+                })
                 .collect(),
         );
         listed(
@@ -371,7 +392,7 @@ impl PushEnvelope {
                             ("counter", Json::Owned(count(claim.counter))),
                             (
                                 "frame",
-                                framed(&frame.room, &claim.header, &claim.signature),
+                                framed(&frame.room, &claim.header, &claim.signature, &[]),
                             ),
                             (
                                 "writer",

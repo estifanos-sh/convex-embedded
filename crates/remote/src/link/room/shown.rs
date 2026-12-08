@@ -10,6 +10,10 @@ use storage::room::Change;
 /// then (a landing decided it), and the collaborative value it set.
 type Left = (Op, bool, Option<Value>);
 
+/// The departures every presence visited, which the bench reads (review 1208-c's R-3).
+#[cfg(feature = "counters")]
+pub static STOOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Stream {
     /// The rows whose render moved since this was last asked, and each row of `again`, by table
     /// and the id each frame names it by.
@@ -360,12 +364,23 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Carried: the signed header's bytes and signature of the frame
     /// projecting another device's record `principal` of this end's account, which a carried push
-    /// sends as its frame (`y`); none where this end holds none.
+    /// sends as its frame (`y`), and the rows it arrives (Departed); none where this end holds
+    /// none.
     #[must_use]
-    pub fn carried(&self, principal: Principal) -> Option<(Vec<u8>, [u8; 64])> {
-        self.room
-            .principal(&principal.writer, principal.counter)
-            .map(|(header, signature)| (header_bytes(header), *signature))
+    pub fn carried(&self, principal: Principal) -> Option<super::Carried> {
+        let (header, signature) = self.room.principal(&principal.writer, principal.counter)?;
+        let (author, turn) = (header.author, header.turn);
+        let arrivals = self
+            .moved
+            .motions
+            .range((author, turn, 0)..=(author, turn, u32::MAX))
+            .filter(|(_, motion)| matches!(motion, Motion::Arrive(_)))
+            .filter_map(|((.., cell), _)| {
+                let (table, row, ..) = self.cells.names.get(cell)?;
+                Some((table.clone(), row.clone()))
+            })
+            .collect();
+        Some((header_bytes(header), *signature, arrivals))
     }
 
     /// What the cell `(table, row, field)` renders over its landed content, none where this end
@@ -403,21 +418,19 @@ impl Stream {
     /// unless an undecided departure of it stands, which withholds the row. The landed epoch is
     /// the one the event that names the row read.
     pub(super) fn stands(&self, table: &str, row: &str) -> (Presence, Option<Epoch>) {
-        let key = (table.to_owned(), row.to_owned());
-        let landed = self.moved.landed.get(&key).copied().flatten();
-        let Some(moves) = self.moved.rows.get(&key) else {
+        let landed = self.moved.landed.epoch(table, row);
+        let Some(moves) = self.moved.rows.get(&(table.to_owned(), row.to_owned())) else {
             return (Presence::Here(landed), landed);
         };
         let undecided = |author: Author, turn: u32, unit: u32| {
             self.room.live(author, turn) && !self.room.decided(unit, author, turn)
         };
         let departed = |epoch: Option<Epoch>| {
-            moves
-                .departures
-                .iter()
-                .any(|((author, turn), (left, _, unit))| {
-                    *left == epoch && undecided(*author, *turn, *unit)
-                })
+            moves.leaving(epoch).any(|(author, turn, _, unit)| {
+                #[cfg(feature = "counters")]
+                STOOD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                undecided(author, turn, unit)
+            })
         };
         let withdrawn = |epoch: &Epoch| {
             moves.withdrawn.get(&epoch.digest).is_some_and(|by| {
@@ -457,7 +470,7 @@ impl Stream {
     pub fn holds(&self, table: &str, row: &str) -> bool {
         let key = (table.to_owned(), row.to_owned());
         self.moved.rows.contains_key(&key)
-            || self.moved.landed.get(&key).is_some_and(Option::is_some)
+            || self.moved.landed.epoch(table, row).is_some()
             || self.cells.row_units(table, row).next().is_some()
     }
 }

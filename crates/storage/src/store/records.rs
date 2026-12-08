@@ -351,6 +351,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                     signature: [6; 64],
                     cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
                 }],
+                arrivals: vec![("notes".to_owned(), "n2".to_owned())],
             }]),
         ],
         OriginKind::PushWritten => vec![

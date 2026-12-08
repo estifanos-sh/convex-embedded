@@ -200,10 +200,6 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Released: the principal record each queued push that carries a
-    /// room frame projects, by its mutation id, until the deployment decides it; none before the
-    /// first room stands, which reads the queue, then kept as each commit frames a record.
-    pushing: Option<BTreeMap<String, Principal>>,
 }
 
 impl Rooms {
@@ -235,11 +231,6 @@ impl Rooms {
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
         let mut queued = None;
-        if self.pushing.is_none() && !seated.is_empty() {
-            let pushes = store.rooms().pushes()?;
-            self.pushing = Some(Self::queue(&pushes));
-            queued = Some(pushes);
-        }
         let mut kept = BTreeMap::new();
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
@@ -346,12 +337,11 @@ impl Rooms {
                 }
             }
         }
-        stream.owing(
-            &mut self
-                .pushing
+        stream.owing(&mut queued.iter().flat_map(|(_, frames)| {
+            frames
                 .iter()
-                .flat_map(|pushing| pushing.values().copied()),
-        );
+                .filter_map(|frame| Principal::framed(&frame.room, &frame.header))
+        }));
         for (handle, carried) in &self.carried {
             if carried.audience == seat.audience
                 && let Some((far, _)) = self.links.get(&carried.link)
@@ -471,7 +461,6 @@ impl Rooms {
         self.parked.clear();
         self.parking.clear();
         self.held.clear();
-        self.pushing = None;
         self.unlanded.clear();
         self.landing.clear();
         self.ranked.clear();
@@ -507,33 +496,12 @@ impl Rooms {
             .retain(|wanted| self.held.values().any(|room| room.seats(wanted)));
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the principal record of each queued push that carries
-    /// a room frame, which its settle finds its frames by, as its frames' signed headers state it.
-    fn queue(pushes: &[(String, Vec<storage::room::Pushed>)]) -> BTreeMap<String, Principal> {
-        pushes
-            .iter()
-            .filter_map(|(push, frames)| {
-                let principal = frames
-                    .iter()
-                    .find_map(|frame| Principal::framed(&frame.room, &frame.header))?;
-                Some((push.clone(), principal))
-            })
-            .collect()
-    }
-
     /// docs/spec/sync/peers.yaml, Released: the deployment decided this device's record
     /// `mutation_id`; rejected, each room's frame of it leaves the room's order in this turn, its
     /// rows rendering back over the deployment's last answer, the verdict kept beside the frame
     /// and, signed by the device key, sent round the room.
-    pub(crate) fn settled(&mut self, mutation_id: &str, rejected: bool) {
+    pub(crate) fn settled(&mut self, principal: Principal, mutation_id: &str, rejected: bool) {
         self.reported = None;
-        let Some(principal) = self
-            .pushing
-            .as_mut()
-            .and_then(|pushing| pushing.remove(mutation_id))
-        else {
-            return;
-        };
         for room in self.held.values_mut() {
             room.stream.answered(principal);
             room.stream.settled(mutation_id, rejected);

@@ -421,7 +421,7 @@ impl Core {
         let mapped = &settlement.mapped;
         let decided = self
             .peers
-            .settled(&self.store, &settlement.mutation_id, rejected, mapped);
+            .settled(&self.store, settlement, rejected, mapped);
         if let Err(error) = decided {
             self.failure.get_or_insert_with(|| error.into());
         }

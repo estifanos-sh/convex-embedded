@@ -16,12 +16,13 @@ impl Rooms {
         self.held
             .iter()
             .filter_map(|((_, room), held)| {
-                let (header, signature) = held.stream.carried(principal)?;
+                let (header, signature, arrivals) = held.stream.carried(principal)?;
                 Some(storage::room::Pushed {
                     room: room.clone(),
                     header,
                     signature,
                     claims: Vec::new(),
+                    arrivals,
                 })
             })
             .collect()
@@ -102,6 +103,11 @@ impl Rooms {
                 header: header.finish(),
                 signature: frame.signature,
                 claims,
+                arrivals: named
+                    .iter()
+                    .filter(|write| matches!(write.motion, remote::link::room::Motion::Arrive(_)))
+                    .map(|write| (write.table.clone(), write.row.clone()))
+                    .collect(),
             });
             Some(frame.header.digest)
         });
@@ -109,9 +115,6 @@ impl Rooms {
             self.ranked.extend(store.rooms().ranked(held, room, *rank)?);
         }
         if !pushed.is_empty() {
-            if let Some(pushing) = &mut self.pushing {
-                pushing.insert(push.mutation_id.clone(), principal);
-            }
             store.rooms().framed(&push.mutation_id, pushed)?;
         }
         Ok(())
