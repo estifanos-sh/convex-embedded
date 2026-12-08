@@ -39,6 +39,7 @@ impl Rooms {
         replica: [u8; 16],
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
+        self.reported = None;
         let Some(seed) = &self.seed else {
             return Ok(());
         };
@@ -122,6 +123,7 @@ impl Rooms {
         image: Image<'_>,
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
+        self.reported = None;
         let rows = match units(bytes) {
             Ok(rows) => rows,
             Err(refusal) => {
@@ -154,6 +156,7 @@ impl Rooms {
         image: Image<'_>,
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
+        self.reported = None;
         let key = (table.to_owned(), row.to_owned());
         let Some(kept) = self.unlanded.get(&key) else {
             return Ok(());
@@ -186,6 +189,7 @@ impl Rooms {
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
+        self.reported = None;
         if self.held.is_empty() {
             return Ok(());
         }
@@ -297,6 +301,7 @@ impl Rooms {
 
     /// Rooms seated anew: every row's kept units are offered again.
     pub(crate) fn replace(&mut self, image: Image<'_>, ours: Ours<'_>) -> Result<(), StorageError> {
+        self.reported = None;
         let rows: Vec<(String, String)> = self.unlanded.keys().cloned().collect();
         for (table, row) in rows {
             self.place(&table, &row, image, ours)?;

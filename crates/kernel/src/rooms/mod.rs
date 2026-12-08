@@ -42,6 +42,8 @@ mod report;
 
 #[cfg(feature = "counters")]
 pub use self::bench::Bench;
+#[cfg(feature = "counters")]
+pub use self::report::REPORTS;
 
 /// An audience row: its table and hosted id.
 type Audience = (String, String);
@@ -82,6 +84,8 @@ struct Room {
     root: Digest,
     me: Author,
     members: Vec<Member>,
+    /// Each member device by its room author: its account's root and its key.
+    devices: BTreeMap<Author, (Digest, [u8; 32])>,
     /// The user each member account's verified log roots, by its root.
     users: BTreeMap<Digest, String>,
     stream: Stream,
@@ -91,16 +95,24 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Observed: the room author `author` as the report names a device,
     /// its user and its key, where the logs seat it.
     fn device(&self, author: Author) -> Option<PeersDevice> {
-        self.members.iter().find_map(|member| {
-            let device = member
-                .devices
-                .iter()
-                .find(|device| device.author == author)?;
-            Some(PeersDevice {
-                user: self.users.get(&member.root)?.clone(),
-                device: Hex::encode(&device.key),
-            })
+        let (root, key) = self.devices.get(&author)?;
+        Some(PeersDevice {
+            user: self.users.get(root)?.clone(),
+            device: Hex::encode(key),
         })
+    }
+
+    /// `members`' devices by their room authors.
+    fn devices(members: &[Member]) -> BTreeMap<Author, (Digest, [u8; 32])> {
+        members
+            .iter()
+            .flat_map(|member| {
+                member
+                    .devices
+                    .iter()
+                    .map(|device| (device.author, (member.root, device.key)))
+            })
+            .collect()
     }
 }
 
@@ -180,6 +192,9 @@ pub(crate) struct Rooms {
     /// fields and those they saw leave since the driver last took them.
     pending: Vec<storage::PlacedHeld>,
     left: Vec<storage::LeftHeld>,
+    /// docs/spec/sync/peers.yaml, Observed: the report as the rooms stood when it was last built,
+    /// none once an input moved them since.
+    reported: Option<report::Reported>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,
@@ -208,6 +223,7 @@ impl Rooms {
         key: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<(), StorageError> {
+        self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
         let mut queued = None;
@@ -222,6 +238,7 @@ impl Rooms {
                 Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.me != seat.me {
                         room.stream.seat(seat.me, &seat.members);
+                        room.devices = Room::devices(&seat.members);
                         room.members = seat.members;
                         room.me = seat.me;
                     }
@@ -268,6 +285,7 @@ impl Rooms {
                     Room {
                         root: seat.root,
                         me: seat.me,
+                        devices: Room::devices(&seat.members),
                         members: seat.members,
                         users: seat.users,
                         stream,
@@ -352,6 +370,7 @@ impl Rooms {
     /// rows rendering back over the deployment's last answer, the verdict kept beside the frame
     /// and, signed by the device key, sent round the room.
     pub(crate) fn settled(&mut self, mutation_id: &str, rejected: bool) {
+        self.reported = None;
         let Some(principal) = self
             .pushing
             .as_mut()
@@ -372,6 +391,7 @@ impl Rooms {
     /// `principal` rejected, this device's own or one of its account's it carried: each room's
     /// frame of it leaves the room's order in this turn, the device key signing the verdict.
     pub(crate) fn refused(&mut self, principal: Principal) {
+        self.reported = None;
         let Some(seed) = &self.seed else {
             return;
         };

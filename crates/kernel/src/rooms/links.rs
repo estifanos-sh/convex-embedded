@@ -86,6 +86,7 @@ impl Rooms {
 
     /// The endpoint's link to `key` opened: the dialer asks a stream for each room both ends hold.
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
+        self.reported = None;
         self.links.insert(link, (key, dialed));
         self.dialing.remove(&key);
         self.wanted.remove(&key);
@@ -98,6 +99,7 @@ impl Rooms {
     /// room first, or one the far end opened, which waits for its first bytes to name its room; a
     /// link that took no more stream ends the ask.
     pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
+        self.reported = None;
         if !opened {
             if let Some(stream) = stream {
                 self.naming.insert((link, stream), Naming::default());
@@ -177,6 +179,7 @@ impl Rooms {
     /// room's messages. A stream naming a room this end does not hold is left unread; one whose
     /// name runs past the longest id refuses its link `limit`.
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
+        self.reported = None;
         if let Some(naming) = self.naming.get_mut(&(link, stream)) {
             naming.bytes.extend_from_slice(bytes);
             let mut reader = Reader::new(&naming.bytes);
@@ -258,6 +261,7 @@ impl Rooms {
     /// The link ended, `ended` its endpoint's name for why: every room stream on it with it. A
     /// link the far end refused `identity` leaves its key undialed until the logs move.
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
+        self.reported = None;
         if let Some((key, _)) = self.links.remove(&link) {
             if ended == "identity" {
                 self.refused.insert(key);

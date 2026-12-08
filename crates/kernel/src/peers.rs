@@ -544,7 +544,9 @@ impl Peers {
             Endpoint::Closed => Reach::Closed,
         };
         self.rooms.drain(store, endpoint, &self.wanted, outbox)?;
-        outbox.sealer.convicted(self.rooms.convicted());
+        outbox
+            .sealer
+            .convicted(self.rooms.reported().convicted.clone());
         if let Some(session) = &mut self.session {
             session.queued(store, outbox)?;
             if let Endpoint::Open { relay } = &self.endpoint
@@ -603,7 +605,13 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each wanted member as
     /// the structures that hold them stand, with the book's addresses counted by family.
     #[inline(never)]
-    pub(crate) fn report(&self, store: &EmbeddedStore) -> Result<PeersReport, StorageError> {
+    pub(crate) fn report(&mut self, store: &EmbeddedStore) -> Result<PeersReport, StorageError> {
+        let rooms = self.rooms.reported();
+        let (routes, removals, held) = (
+            rooms.routes.clone(),
+            rooms.removals.clone(),
+            rooms.rooms.clone(),
+        );
         let key = self.listing.as_ref().map(|listing| listing.key);
         let mut links: BTreeMap<[u8; 32], PeersLink> = BTreeMap::new();
         let mut strangers = Vec::new();
@@ -664,11 +672,11 @@ impl Peers {
                 .as_ref()
                 .map_or_default(Session::routes)
                 .into_iter()
-                .chain(self.rooms.routes())
+                .chain(routes)
                 .collect(),
             frames: self.session.as_ref().map(Session::frames),
-            removals: self.rooms.removals(),
-            rooms: self.rooms.rooms(),
+            removals,
+            rooms: held,
         })
     }
 

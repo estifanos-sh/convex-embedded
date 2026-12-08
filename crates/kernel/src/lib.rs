@@ -70,6 +70,8 @@ use crate::reads::Tally;
 use crate::replication::Replication;
 #[cfg(feature = "counters")]
 pub use crate::rooms::Bench as Rooms;
+#[cfg(feature = "counters")]
+pub use crate::rooms::REPORTS;
 pub use crate::rooms::Reach;
 use crate::schedule::Schedule;
 use crate::scope::Scope;

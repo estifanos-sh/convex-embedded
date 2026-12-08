@@ -2443,6 +2443,48 @@ fn reported(dir: &Path) -> Result<String, String> {
     Ok(said)
 }
 
+/// docs/spec/sync/peers.yaml, Observed: the rooms' report is built again only once an input moved
+/// the rooms: after a frame and its report, 100 turns with no input build it no more, and the
+/// next frame builds it once.
+fn idle(dir: &Path) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    let (store, mut device, mut peer) = device(dir, "idle")?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let builds = || kernel::REPORTS.load(Ordering::Relaxed);
+    let open = kernel::Reach::Open(None);
+    let mut held = device.rooms().len();
+    let before = builds();
+    for _ in 0..100 {
+        device
+            .turn(&store, open)
+            .map_err(|error| error.to_string())?;
+        held += device.rooms().len();
+    }
+    let idle = builds() - before;
+    peer.frame(
+        &[named("n1", "title")],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let before = builds();
+    held += device.rooms().len();
+    held += device.rooms().len();
+    let moved = builds() - before;
+    let said = format!(
+        "report builds across 100 idle turns {idle}, after a frame {moved} across two reads, each naming the room ({held} of 103 reads)"
+    );
+    if idle != 0 || moved != 1 || held != 103 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
 /// The room work counters summed (`storage::room::WORK`): frames taken, lookups, writes placed
 /// and taken out, walks, fences, convictions, scans, floors, visits and reports.
 fn work() -> u64 {
@@ -2726,7 +2768,7 @@ fn resident() -> Result<String, String> {
     Ok(said)
 }
 
-const ROWS: [&str; 27] = [
+const ROWS: [&str; 28] = [
     "exchange",
     "forged",
     "principal",
@@ -2752,6 +2794,7 @@ const ROWS: [&str; 27] = [
     "ownflag",
     "lost",
     "reported",
+    "idle",
     "reopened",
     "resident",
 ];
@@ -2783,6 +2826,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "ownflag" => vec![("ownflag", ownflag())],
         "lost" => vec![("lost", lost(dir))],
         "reported" => vec![("reported", reported(dir))],
+        "idle" => vec![("idle", idle(dir))],
         "reopened" => vec![("reopened", reopened(dir))],
         "resident" => vec![("resident", resident())],
         _ => Vec::new(),

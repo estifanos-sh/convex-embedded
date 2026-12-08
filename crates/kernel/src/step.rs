@@ -352,7 +352,7 @@ impl Core {
             }
             if let Err(error) = self
                 .reports
-                .turn(&self.store, &self.peers, &mut self.outbox)
+                .turn(&self.store, &mut self.peers, &mut self.outbox)
             {
                 self.failure.get_or_insert_with(|| error.into());
             }

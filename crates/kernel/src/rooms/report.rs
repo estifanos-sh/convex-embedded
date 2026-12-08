@@ -1,14 +1,44 @@
-//! What the rooms report to the host: routes, rooms, convictions and removals.
+//! What the rooms report to the host: routes, rooms, convictions and removals, built again only
+//! once an input moved the rooms since the last build.
 
 use super::{
     Author, BTreeMap, BTreeSet, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser, Rooms,
     Route,
 };
 
+/// docs/spec/sync/peers.yaml, Observed: the rooms' part of the `peers` report and the devices of
+/// this account their proofs convict, as the last input that moved the rooms left them.
+#[derive(Default)]
+pub(crate) struct Reported {
+    pub(crate) routes: Vec<PeersRoute>,
+    pub(crate) rooms: Vec<PeersRoom>,
+    pub(crate) removals: Vec<PeersRemoval>,
+    pub(crate) convicted: BTreeSet<[u8; 32]>,
+}
+
+/// For the bench alone: how many times the rooms' report was built.
+#[cfg(feature = "counters")]
+pub static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Rooms {
+    /// The report as the rooms stand, built again where an input moved them since the last build.
+    pub(crate) fn reported(&mut self) -> &Reported {
+        if self.reported.is_none() {
+            #[cfg(feature = "counters")]
+            REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.reported = Some(Reported {
+                routes: self.routes(),
+                rooms: self.rooms(),
+                removals: self.removals(),
+                convicted: self.convicted(),
+            });
+        }
+        self.reported.get_or_insert_default()
+    }
+
     /// docs/spec/sync/peers.yaml, Observed: each room author's route, `held`, `heard` and `via`,
     /// with its room, the audience row's id, and its member, the account and device places.
-    pub(crate) fn routes(&self) -> Vec<PeersRoute> {
+    fn routes(&self) -> Vec<PeersRoute> {
         self.held
             .iter()
             .flat_map(|((_, row), room)| {
@@ -35,7 +65,7 @@ impl Rooms {
     /// log roots, this device alone left out: the turns held and heard of its devices, summed, and
     /// the user whose device this end takes them from, the member itself where a device of its own
     /// carries one, none while no link does.
-    pub(crate) fn rooms(&self) -> Vec<PeersRoom> {
+    fn rooms(&self) -> Vec<PeersRoom> {
         self.held
             .iter()
             .map(|((_, row), room)| {
@@ -103,7 +133,7 @@ impl Rooms {
 
     /// docs/spec/sync/keys.yaml, Leave: the devices of this device's own account, other than
     /// itself, that a proof one of its rooms holds convicts, by key.
-    pub(crate) fn convicted(&self) -> BTreeSet<[u8; 32]> {
+    fn convicted(&self) -> BTreeSet<[u8; 32]> {
         self.held
             .values()
             .flat_map(|room| {
@@ -111,20 +141,14 @@ impl Rooms {
                     .room()
                     .convicted()
                     .filter(|author| author.account == room.me.account && *author != room.me)
-                    .filter_map(|author| {
-                        room.members
-                            .iter()
-                            .flat_map(|member| member.devices.iter())
-                            .find(|device| device.author == author)
-                            .map(|device| device.key)
-                    })
+                    .filter_map(|author| room.devices.get(&author).map(|(_, key)| *key))
             })
             .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Observed: each membership removal pending at this device, with
     /// the count of the room's member devices whose frames show they hold it.
-    pub(crate) fn removals(&self) -> Vec<PeersRemoval> {
+    fn removals(&self) -> Vec<PeersRemoval> {
         self.held
             .iter()
             .flat_map(|((table, row), room)| {

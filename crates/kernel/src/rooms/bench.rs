@@ -250,6 +250,7 @@ impl Bench {
 
     /// The account rooted at `root` is the user `user`, as its keyring names it.
     pub fn user(&mut self, root: Digest, user: &str) {
+        self.rooms.reported = None;
         for room in self.rooms.held.values_mut() {
             room.users.insert(root, user.to_owned());
         }
@@ -257,15 +258,15 @@ impl Bench {
 
     /// docs/spec/sync/peers.yaml, Observed: the rooms as the `peers` report names them.
     #[must_use]
-    pub fn rooms(&self) -> Vec<PeersRoom> {
-        self.rooms.rooms()
+    pub fn rooms(&mut self) -> Vec<PeersRoom> {
+        self.rooms.reported().rooms.clone()
     }
 
     /// docs/spec/sync/keys.yaml, Leave: the devices of this device's account the rooms' proofs
     /// convict, which each turn hands the keys to remove.
     #[must_use]
-    pub fn convicted(&self) -> BTreeSet<[u8; 32]> {
-        self.rooms.convicted()
+    pub fn convicted(&mut self) -> BTreeSet<[u8; 32]> {
+        self.rooms.reported().convicted.clone()
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the foreign cells the rooms' own records claim.

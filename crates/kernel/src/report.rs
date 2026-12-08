@@ -66,7 +66,7 @@ impl Reports {
     pub(crate) fn turn(
         &mut self,
         store: &EmbeddedStore,
-        peers: &Peers,
+        peers: &mut Peers,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         if self.peers.on() {
