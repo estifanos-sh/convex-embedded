@@ -320,22 +320,6 @@ impl Envelope<'_> {
         self.store.read(|txn| txn.queued_push_sent(mutation_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: the queued push `mutation_id`, each image rebuilt
-    /// whole, and `written`, what its run wrote as its commit answered it, its ids named as the
-    /// push's are; none once it left the queue.
-    pub fn written(
-        &self,
-        mutation_id: &str,
-        written: crate::types::Writes,
-    ) -> Result<Option<(crate::push::Push, crate::types::Writes)>, StorageError> {
-        self.store.read(|txn| {
-            let Some(push) = txn.queued_push(mutation_id)? else {
-                return Ok(None);
-            };
-            Ok(Some((push, txn.queued_writes(written)?)))
-        })
-    }
-
     /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store

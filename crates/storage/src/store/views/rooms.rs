@@ -23,31 +23,29 @@ impl Rooms<'_> {
         self.store.rooms.lock().len()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released; docs/spec/storage/durability.md, Savepoint:
-    /// one event of the room `room`, whose order is seated under `handle`: `work` on the order and
-    /// the store's facts beside it, in one transaction, which commits what it wrote; a failed call
-    /// fails it, and the order is dropped with what it moved.
-    pub fn order<T>(
+    /// docs/spec/storage/durability.md, Savepoint: `work` given one event's store transaction of
+    /// its own ([`crate::room::Event`]), which commits what it wrote; the room orders it lends
+    /// are each a savepoint of it.
+    pub fn event<T>(
         &self,
-        (handle, room): (u64, &str),
-        work: impl FnOnce(&mut crate::room::Order<'_, '_>) -> T,
+        work: impl FnOnce(&crate::room::Event<'_, '_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut work = Some(work);
         let mut done = None;
-        self.order_run((handle, room), &mut |order| {
-            done = work.take().map(|work| work(order));
+        self.event_run(&mut |event| {
+            done = work.take().map(|work| work(event)).transpose()?;
+            Ok(())
         })?;
         done.ok_or_else(unrun)
     }
 
     #[inline(never)]
-    fn order_run(
+    fn event_run(
         &self,
-        at: (u64, &str),
-        work: &mut dyn FnMut(&mut crate::room::Order<'_, '_>),
+        work: &mut dyn FnMut(&crate::room::Event<'_, '_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.room_order(at, work)))
+            .read(|txn| txn.atomic(|| work(&crate::room::Event::new(txn))))
     }
 
     /// `read` on the order seated under `handle`, none where none is.
@@ -56,18 +54,6 @@ impl Rooms<'_> {
         self.store
             .read(|txn| txn.room_view(handle, &mut |room| read.take().map(|read| read(room))))
             .flatten()
-    }
-
-    /// Keeps the frame records `frames`, the facts `facts` and the unit landings `units` of the
-    /// room `room` (its audience row's id), each written or dropped in place, in one commit.
-    pub fn keep(&self, room: &str, keep: &crate::room::Keep) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver
-                    .keys(&mut |keys| keys.room_keep(&identity, room, keep))
-            })
-        })
     }
 
     /// Every frame record, fact and unit landing kept of `room`.
@@ -88,50 +74,6 @@ impl Rooms<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
-    /// built, which its push carries; its settle drops them.
-    pub fn framed(
-        &self,
-        mutation_id: &str,
-        frames: Vec<crate::room::Pushed>,
-    ) -> Result<(), StorageError> {
-        let origin = crate::types::Origin::PushFrames(frames);
-        self.store
-            .read(|txn| txn.atomic(|| txn.origin_record_put(mutation_id.as_bytes(), &origin)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: each of `held`'s records' writer, the one it pushes
-    /// under, that writer's dictionary index where the field holds one (Indexed), and rows as a
-    /// room frame spells them, its writer name 0 and every other writer by its tie
-    /// (`crate::held::ROOMED`); its rows empty for a record its field no longer holds.
-    pub fn held(
-        &self,
-        held: &[crate::push::HeldRow],
-    ) -> Result<Vec<crate::room::Framed>, StorageError> {
-        if held.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.store.read(|txn| txn.atomic(|| txn.held_roomed(held)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: this device's own records `held` write rows of the room
-    /// `room`, whose frame built in their commit ranks them `rank`: they rank so from now on, under
-    /// the room's principal, as every member and the deployment rank them, never by the session's
-    /// stamp, each field's view folded again at it. Answers the rows whose views moved.
-    pub fn ranked(
-        &self,
-        held: &[crate::push::HeldRow],
-        room: &str,
-        rank: sequence::room::Rank,
-    ) -> Result<Vec<(String, String)>, StorageError> {
-        if held.is_empty() {
-            return Ok(Vec::new());
-        }
-        let roomed = (sequence::chunk::rank::Rank::roomed(room), rank);
-        self.store
-            .read(|txn| txn.atomic(|| txn.held_room_ranked(held, roomed)))
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
     /// `mutation_id` carries, none once it settled.
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
@@ -148,25 +90,33 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_framed())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the records `keep` of the room `room` and what it
-    /// shows at the cells of each row of `rows`, written into the rows the device's reads see, in
-    /// one commit. Answers the rows that moved, and the room records their held fields took and let
-    /// go.
-    pub fn render(
+    /// docs/spec/sync/peers.yaml, Released: the record whose push carried `author`'s frame at
+    /// `turn` in `room` was answered: the frame's record owes its answer no more, as the settle of
+    /// that push writes it in its commit.
+    pub fn answered(
         &self,
         room: &str,
-        keep: &crate::room::Keep,
-        rows: &[crate::room::Render],
-    ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
+        author: sequence::room::Author,
+        turn: u32,
+    ) -> Result<(), StorageError> {
+        let author = (u64::from(author.account) << 32) | u64::from(author.device);
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver
-                    .keys(&mut |keys| keys.room_keep(&identity, room, keep))?;
-                drop(identity);
-                txn.room_render(rows)
+                    .keys(&mut |keys| keys.room_answered(&identity, room, (author, turn)))
             })
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: what a room shows at the cells of each row of `rows`,
+    /// written into the rows the device's reads see, in one commit. Answers the rows that moved,
+    /// and the room records their held fields took and let go.
+    pub fn render(
+        &self,
+        rows: &[crate::room::Render],
+    ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.room_render(rows)))
     }
 
     /// What the store holds of each row of `rows`, by table and whichever id names it: the id it

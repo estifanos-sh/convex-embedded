@@ -1255,6 +1255,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     &crate::room::Kept {
                         author: (1 << 32) | 2,
                         turn,
+                        owed: frame.is_some(),
                         frame,
                         verdict,
                     },

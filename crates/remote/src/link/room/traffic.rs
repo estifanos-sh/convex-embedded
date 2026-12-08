@@ -36,17 +36,9 @@ impl Stream {
         .flatten()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: of this device's own records, those queued whose answer
-    /// has not come, as a reopen finds its queue: the frames this room kept of any other are free
-    /// to go once decided.
-    pub fn owing(&mut self, queued: &mut dyn Iterator<Item = Principal>) {
-        self.order(|room, _| {
-            room.owing(&mut queued.map(|principal| (principal.writer, principal.counter)));
-        });
-    }
-
     /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
-    /// `principal`, applied or rejected: its frame no longer waits on a verdict.
+    /// `principal`, applied or rejected: its frame no longer waits on a verdict, as its record in
+    /// the store stopped waiting in the settle's commit.
     pub fn answered(&mut self, principal: Principal) {
         self.order(|room, _| room.answered(&principal.writer, principal.counter));
     }
@@ -207,7 +199,7 @@ impl Stream {
             Taken::Placed | Taken::Waits => self.keep(frame),
             Taken::Held | Taken::Headed => return taken,
             Taken::Convicted => {
-                self.keep(frame);
+                self.kept.frames.insert((header.author, header.turn));
                 self.counts.refused += 1;
                 return taken;
             }
@@ -275,8 +267,14 @@ impl Stream {
         self.counts.headers += 1;
         let taken = order.room.take_header(header, signature);
         self.verdicted(order, header.author, header.turn);
-        if matches!(taken, Taken::Headed | Taken::Convicted) {
-            self.kept.frames.insert((header.author, header.turn));
+        match taken {
+            Taken::Headed => {
+                self.taken.insert((header.author, header.turn));
+            }
+            Taken::Convicted => {
+                self.kept.frames.insert((header.author, header.turn));
+            }
+            Taken::Placed | Taken::Held | Taken::Waits | Taken::Split => {}
         }
         if taken != Taken::Headed {
             if matches!(taken, Taken::Convicted | Taken::Split) {

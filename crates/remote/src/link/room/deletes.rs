@@ -31,8 +31,14 @@ impl Stream {
     /// device key's, and its account one the logs seat that no delete held here removes yet; it
     /// withholds every frame from that account at once and streams on to every link. Answers
     /// whether it was held: a delete that fails a check is never held, so no member makes an end
-    /// withhold an account by its word alone.
+    /// withhold an account by its word alone. One event, which keeps the delete.
     pub fn delete(&mut self, deletion: &Deletion) -> bool {
+        self.lend(|stream, _| stream.deleting(deletion))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::delete`] in the event under way.
+    pub(super) fn deleting(&mut self, deletion: &Deletion) -> bool {
         let statement = match self.held(deletion) {
             Deleted::Refused => return false,
             Deleted::Held => return true,
@@ -103,19 +109,21 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
     pub fn removed(&mut self, account: u32) {
-        self.order(|room, _| room.remove(account));
+        self.lend(|stream, order| {
+            order.room.remove(account);
+            let ordered: Vec<[u8; 32]> = stream
+                .deletes
+                .iter()
+                .filter(|(_, (removed, _))| *removed == account)
+                .map(|(digest, _)| *digest)
+                .collect();
+            for digest in ordered {
+                stream.deletes.remove(&digest);
+                stream.carriers.remove(&digest);
+                stream.kept.deletes.insert(digest);
+            }
+        });
         self.withheld.insert(account);
-        let ordered: Vec<[u8; 32]> = self
-            .deletes
-            .iter()
-            .filter(|(_, (removed, _))| *removed == account)
-            .map(|(digest, _)| *digest)
-            .collect();
-        for digest in ordered {
-            self.deletes.remove(&digest);
-            self.carriers.remove(&digest);
-            self.kept.deletes.insert(digest);
-        }
         self.silence(account);
     }
 

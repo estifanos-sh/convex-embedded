@@ -517,8 +517,10 @@ Released:
     delete of it stands and no departure (Departed) hides it, so a row two deletes
     stand on stays gone while either does (`View.fold_delete_stays`); an own write equal to a
     foreign one stands as any other write once that one leaves (`View.fold_equal_kept`); no value
-    is compared to infer who wrote it. Each render's event is the commit that moved one of its
-    inputs: a taken batch's frame records and the renders of every row its frames moved are one
+    is compared to infer who wrote it. A taken frame's record is kept in the commit that takes it,
+    for an open places it again and renders its rows; the decisions since the last render (the
+    frames a landing, a verdict, a conviction or a cut let go, the verdicts taken or retired, the
+    proofs and deletes held) and the renders of every row they and the taken frames moved are one
     commit (storage/durability.md, Marker), so no crash cuts a render off and an open renders
     again only the rows its undecided frames write; this end's own write is not rendered again
     where it stands, for its commit wrote it; each collaborative field's cell files the field-log rows other
@@ -1304,11 +1306,11 @@ Room:
     device's after a restore does (Ranked); an end that has not read a log that far holds the frame
     unplaced until the entry that brings its log to the anchor lands, which places it in that
     commit, or until the end holds the log read through the length the deployment last answered,
-    every entry it holds verified, still short of the anchor, which refuses the frame at the
-    turn's end as Anchored refuses an entry, its author unconvicted, the frame forgotten and
+    every entry it holds verified, still short of the anchor, which refuses the frame at the end
+    of the event that finds it so as Anchored refuses an entry, its author unconvicted, the frame forgotten and
     dropped from the store, for the shorter length is the deployment's word (sync/keys.yaml,
     Anchored); a frame anchored past the log of a root its audience succeeded, which grows no more,
-    is refused so at the turn's end, and an end seated after a succession holds each root before
+    is refused so at the end of the event that takes it, and an end seated after a succession holds each root before
     its newest with the log its keys verified there (sync/keys.yaml, Succeeded), so a frame
     anchored on an earlier root places as it would have before the succession; a frame whose digest is not the
     log's at its anchor is a split (sync/keys.yaml, Split), raised, and the frame refused as a short
@@ -1669,8 +1671,8 @@ Forked:
     (storage/durability.md, Marker), so a store's cut never takes back a room frame another end
     holds and its author's turns continue across its writers; an end that lets go of a room's
     records, as its logs unseat it or a clear empties its partition, keeps its own last header,
-    and a room opening takes again as headers the own frames its queued pushes carry that the
-    store kept no record of, so its next own frame takes the turn past every frame it signed. A
+    and its own frame's record is written in the commit of the write it projects, beside the
+    frames its push carries, so its next own frame takes the turn past every frame it signed. A
     fork is two room frames, or signed
     headers, of one room author validly signed at one turn, or a frame and its author's next whose
     stated chain is not the chain through the first: it
@@ -1723,7 +1725,8 @@ Forked:
     any other once decided, what its moves leave of the row's epochs kept in the store as the row's
     one record, overwritten as its next move is decided and read only for a row an event names
     (Departed), and a frame of the end's own record stays until the record's answer comes, a
-    verdict owed on it (Released); of a
+    verdict owed on it (Released), its record flagged owed from the commit that frames it until
+    the commit that settles the record's push, which clears the flag; of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
     log removes the device; and of a removed device nothing, its entry leaving its `hello` vector

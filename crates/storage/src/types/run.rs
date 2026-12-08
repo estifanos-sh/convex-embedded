@@ -187,9 +187,6 @@ pub struct RunFinished {
     pub changes: Vec<RunChange>,
     pub changed_tables: Vec<String>,
     pub maintenance: u64,
-    /// docs/spec/sync/peers.yaml, Effects: what the run wrote, where its commit queued a push,
-    /// which the rooms frame the record by.
-    pub written: Option<crate::types::Writes>,
 }
 
 /// A row a run staged: its plain fields and each collaborative field it wrote, as its handler's

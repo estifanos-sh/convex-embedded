@@ -375,6 +375,7 @@ impl Core {
             standing: self.calls.partition(),
             sealer: &mut self.outbox.sealer,
             sealing: &mut self.sealing,
+            rooms: &mut self.peers.rooms,
         };
         handlers.call(
             &mut cx,
@@ -408,39 +409,6 @@ impl Core {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the record `mutation` committed, and each room it wrote
-    /// rows of frames it in this commit.
-    fn framed(&mut self, mutation: &str, written: storage::Writes) {
-        if !self.peers.rooms.framing() {
-            return;
-        }
-        match self.store.remote().envelope().written(mutation, written) {
-            Ok(Some((push, written))) => {
-                let (store, sealer) = (&self.store, &self.outbox.sealer);
-                let replica = match store.replica().writer_of(push.commit_seq) {
-                    Ok(replica) => replica,
-                    Err(error) => {
-                        self.failure.get_or_insert_with(|| error.into());
-                        return;
-                    }
-                };
-                let framed = self.peers.rooms.committed(
-                    store,
-                    (&push, &written),
-                    replica,
-                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
-                );
-                if let Err(error) = framed {
-                    self.failure.get_or_insert_with(|| error.into());
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
-            }
-        }
-    }
-
     fn landed(&mut self, commit: &mut Commit) -> u64 {
         self.outbox.sealer.committed(
             &self.store,
@@ -449,9 +417,6 @@ impl Core {
             &commit.removed,
             &commit.moved,
         );
-        if let Some(mutation) = commit.pushed.as_deref() {
-            self.framed(mutation, commit.written.take().unwrap_or_default());
-        }
         if commit.scheduled {
             self.schedule.stale();
         }
@@ -525,6 +490,7 @@ impl Core {
             standing: self.calls.partition(),
             sealer: &mut self.outbox.sealer,
             sealing: &mut self.sealing,
+            rooms: &mut self.peers.rooms,
         };
         let advanced = handlers.complete(&mut cx, run, effect, &answer);
         self.absorb(now, advanced);
@@ -542,6 +508,7 @@ impl Core {
             standing: self.calls.partition(),
             sealer: &mut self.outbox.sealer,
             sealing: &mut self.sealing,
+            rooms: &mut self.peers.rooms,
         };
         let advanced = handlers.wake_due(&mut cx);
         self.absorb(now, advanced);

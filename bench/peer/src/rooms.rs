@@ -779,7 +779,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
                 None,
             );
             end.answered(applied);
-            end.persist().map_err(|error| error.to_string())?;
+            end.close().map_err(|error| error.to_string())?;
         }
     }
     let pruned = world.ends.get(1).is_some_and(|end| {
@@ -801,7 +801,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
         .map(|(by, turn, _)| (by.account, turn));
     let kept = match world.ends.get_mut(1) {
         Some(end) => {
-            end.persist().map_err(|error| error.to_string())?;
+            end.close().map_err(|error| error.to_string())?;
             end.rejections()
         }
         None => usize::MAX,
@@ -879,7 +879,7 @@ fn cut_at(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     {
         return Err("the fork convicted nothing".to_owned());
     }
-    end.persist().map_err(|error| error.to_string())?;
+    end.close().map_err(|error| error.to_string())?;
     let kept = store
         .rooms()
         .read(NAME)
@@ -1028,7 +1028,7 @@ fn restart(dir: &Path) -> Result<String, String> {
         let Some(b) = world.ends.get_mut(1) else {
             return Err("account 2".to_owned());
         };
-        b.persist().map_err(|error| error.to_string())?;
+        b.close().map_err(|error| error.to_string())?;
         b.room(storage::room::Room::vector).unwrap_or_default()
     };
     drop(world);
@@ -1561,7 +1561,7 @@ fn lagged(_: &Path) -> Result<String, String> {
         end.room(storage::room::Room::waits).unwrap_or_default()
     });
     if let Some(device) = world.ends.get_mut(0) {
-        device.persist().map_err(|error| error.to_string())?;
+        device.close().map_err(|error| error.to_string())?;
     }
     let after_turn = world.ends.first().map_or(0, |end| {
         end.room(storage::room::Room::waits).unwrap_or_default()
@@ -1652,9 +1652,9 @@ fn convicted(dir: &Path) -> Result<String, String> {
         }];
     }
     let end = world.ends.get_mut(2).ok_or("no account 3")?;
-    end.persist().map_err(|error| error.to_string())?;
+    end.close().map_err(|error| error.to_string())?;
     end.seat(author(3), &seated);
-    end.persist().map_err(|error| error.to_string())?;
+    end.close().map_err(|error| error.to_string())?;
     let memory = (
         end.room(|room| room.convicts(author(1)))
             .unwrap_or_default(),
@@ -2046,8 +2046,10 @@ fn joined(
     Ok(())
 }
 
-/// Carries every message between the device and account 2's end until neither sends more,
-/// appending what the device transmits on its room stream past the room's name to `sent`.
+/// Carries every message between the device and account 2's end until neither sends more, each
+/// of the device's turns as the core's: its render, which keeps the decisions since the last,
+/// then its end; appending what the device transmits on its room stream past the room's name to
+/// `sent`.
 fn carry(
     store: &EmbeddedStore,
     device: &mut kernel::Rooms,
@@ -2056,6 +2058,9 @@ fn carry(
     sent: &mut Vec<u8>,
 ) -> Result<(), String> {
     loop {
+        device
+            .show(store, true)
+            .map_err(|error| error.to_string())?;
         let effects = device
             .turn(store, kernel::Reach::Open(None))
             .map_err(|error| error.to_string())?;
@@ -2471,7 +2476,7 @@ fn lost(_: &Path) -> Result<String, String> {
             None,
         );
         end.answered(applied);
-        end.persist().map_err(|error| error.to_string())?;
+        end.close().map_err(|error| error.to_string())?;
     }
     let kept = world.ends.first().map_or(usize::MAX, Stream::rejections);
     let pruned = world.ends.first().is_some_and(|end| {
@@ -2724,7 +2729,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
                 );
                 landed += work() - before;
             }
-            taker.persist().map_err(|error| error.to_string())
+            taker.close().map_err(|error| error.to_string())
         })?;
         *if at % 10 == 9 {
             &mut kept_landing
@@ -2858,7 +2863,7 @@ fn epoch(dir: &Path) -> Result<String, String> {
     let unmarked = sequence::room::Marks::default();
     taker.land("notes", "m", "", &title, unmarked.clone(), None);
     taker.land("notes", "m", "body", &[], unmarked.clone(), None);
-    taker.persist().map_err(failed)?;
+    taker.close().map_err(failed)?;
     let body = Named {
         own: true,
         value: Some(value::Value::Bytes(vec![1])),
@@ -2887,13 +2892,13 @@ fn epoch(dir: &Path) -> Result<String, String> {
     marks.take(author(1), arrival.header.turn);
     taker.land("notes", "m", "", &title, marks, Some(opened));
     taker.land("notes", "m", "body", &[], unmarked, Some(opened));
-    taker.persist().map_err(failed)?;
+    taker.close().map_err(failed)?;
     let edit = [named("m", "title"), body];
     writer
         .frame(&edit, Principal::default(), &mut sign(1))
         .ok_or("the writer framed no edit")?;
     carried(&mut writer, &mut taker);
-    taker.persist().map_err(failed)?;
+    taker.close().map_err(failed)?;
     let here = remote::link::room::Presence::Here(Some(opened));
     let before = (taker.presence("notes", "m"), world_shows(&mut taker, "m"));
     drop(taker);
@@ -3113,14 +3118,17 @@ fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
 }
 
 /// What the engine of `store` holds in memory: its memtables as made, its cached blocks, its
-/// segments' tables, the values its memtables hold and their sorted runs' share, which are the
-/// store's and not an end's.
+/// segments' tables, the values its memtables hold and their sorted runs' share, and the outbox's
+/// index of the batches no fold has made durable (48 bytes a commit until the next fold), which
+/// are the store's and not an end's.
 fn engine(store: &EmbeddedStore) -> Result<i64, StorageError> {
     let held = store.maintenance().memory()?;
     let sum = [1, 2, 4, 5, 6]
         .iter()
         .filter_map(|at| held.get(*at))
-        .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+        .fold(store.maintenance().batched(), |sum, bytes| {
+            sum.saturating_add(*bytes)
+        });
     Ok(i64::try_from(sum).unwrap_or(i64::MAX))
 }
 
@@ -3151,7 +3159,9 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
             Principal::default(),
             &mut sign(1),
         );
-        live += carried(&mut writer, &mut taker);
+        let held = engine(&store).map_err(|error| error.to_string())?;
+        live += carried(&mut writer, &mut taker)
+            - (engine(&store).map_err(|error| error.to_string())? - held);
         if at % 10 == 9 {
             let held = engine(&store).map_err(|error| error.to_string())?;
             let (usage, kept) = bench_trace::HEAP.measure(|| {
@@ -3168,7 +3178,7 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                     );
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                taker.persist()
+                taker.close()
             });
             kept.map_err(|error| error.to_string())?;
             let grown = engine(&store).map_err(|error| error.to_string())? - held;
@@ -3185,14 +3195,26 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
 }
 
 /// The live heap bytes account 2's end holds for `n` undecided one-field frames of account 1,
-/// each on a row of its own, past the 4 frames that first name the cells' table and field.
-fn undecided_at(n: usize) -> i64 {
-    let (mut writer, mut taker) = (end(1, 2), end(2, 2));
+/// each on a row of its own, past the 4 frames that first name the cells' table and field; and of
+/// them, the store engine's (its memtable: the frame records and names written) and each part of
+/// the room's order ([`storage::room::Room::footprint`], estimated), each grown over those `n`.
+fn undecided_at(n: usize) -> (i64, i64, Vec<(&'static str, i64)>) {
+    let store = memory();
+    let (mut writer, mut taker) = (end(1, 2), end_on(Arc::clone(&store), 2, 2));
     writer.linked(1, &key(2));
     taker.linked(2, &key(1));
     carried(&mut writer, &mut taker);
     let mut live = 0;
+    let mut before = (0, Vec::new());
     for at in 0..n.saturating_add(4) {
+        if at == 4 {
+            before = (
+                engine(&store).unwrap_or_default(),
+                taker
+                    .room(storage::room::Room::footprint)
+                    .unwrap_or_default(),
+            );
+        }
         writer.frame(
             &[named(&format!("u{at}"), "title")],
             Principal::default(),
@@ -3203,7 +3225,24 @@ fn undecided_at(n: usize) -> i64 {
             live += grown;
         }
     }
-    live
+    let engine = engine(&store).unwrap_or_default() - before.0;
+    let parts = taker
+        .room(storage::room::Room::footprint)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(part, bytes)| {
+            let held = before
+                .1
+                .iter()
+                .find(|(at, _)| *at == part)
+                .map_or(0, |(_, bytes)| *bytes);
+            (
+                part,
+                i64::try_from(bytes).unwrap_or(i64::MAX) - i64::try_from(held).unwrap_or(0),
+            )
+        })
+        .collect();
+    (live, engine, parts)
 }
 
 /// docs/spec/sync/peers.yaml, Ranked, Forked: what a room holds grows with its undecided frames,
@@ -3212,9 +3251,20 @@ fn undecided_at(n: usize) -> i64 {
 fn resident(dir: &Path) -> Result<String, String> {
     let (small, small_names) = resident_at(dir, 100)?;
     let (large, large_names) = resident_at(dir, 1_000)?;
-    let undecided = undecided_at(100) / 100;
+    let (undecided, engine, parts) = undecided_at(100);
+    let order: i64 = parts.iter().map(|(_, bytes)| bytes).sum();
+    let parts: Vec<String> = parts
+        .iter()
+        .filter(|(_, bytes)| *bytes != 0)
+        .map(|(part, bytes)| format!("{part} {}", bytes / 100))
+        .collect();
     let said = format!(
-        "live bytes the history left {small} -> {large}, cell and unit names held {small_names} -> {large_names}, at 100 -> 1,000 decided frames beside 4 undecided; {undecided} B resident an undecided one-field frame"
+        "live bytes the history left {small} -> {large}, cell and unit names held {small_names} -> {large_names}, at 100 -> 1,000 decided frames beside 4 undecided; {} B resident an undecided one-field frame: store engine {}, order {} (estimated: {}), the rest {}",
+        undecided / 100,
+        engine / 100,
+        order / 100,
+        parts.join(", "),
+        (undecided - engine - order) / 100
     );
     if large > small.max(4_096) * 2 || large_names > small_names.max(1) * 2 {
         return Err(said);
@@ -3236,9 +3286,9 @@ struct Moved {
 
 /// Account 1 moves 4 rows into the room left undecided, then `n` rows more, each an arrival of a
 /// row of its own (its row's id and its title), each decided by its row's landing ten at a time,
-/// and each batch's render and keep at account 2 letting go what it no longer holds; the store's
-/// own writes (its memtable) are counted apart from the end's live bytes, for the decided records
-/// are the store's.
+/// and each batch's render at account 2 letting go what it no longer holds; the store's own writes
+/// (its memtable), each take's frame record among them, are counted apart from the end's live
+/// bytes, for the records are the store's.
 fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
     let home = dir.join(format!("rooms-moved-{n}"));
     std::fs::remove_dir_all(&home).ok();
@@ -3275,7 +3325,9 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
             turn: framed.header.turn,
             digest: framed.header.digest,
         });
-        live += carried(&mut writer, &mut taker);
+        let held = engine(&store).map_err(|error| error.to_string())?;
+        live += carried(&mut writer, &mut taker)
+            - (engine(&store).map_err(|error| error.to_string())? - held);
         if at % 10 == 9 {
             let held = engine(&store).map_err(|error| error.to_string())?;
             let (usage, kept) = bench_trace::HEAP.measure(|| {
@@ -3294,7 +3346,7 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                     );
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                taker.persist()
+                taker.close()
             });
             kept.map_err(|error| error.to_string())?;
             let grown = engine(&store).map_err(|error| error.to_string())? - held;

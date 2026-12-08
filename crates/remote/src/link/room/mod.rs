@@ -27,7 +27,7 @@ use storage::Writes;
 use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Proof, UnitKey};
-use storage::room::{Effect, Frame, Order, Pruned, Sign, Taken, Write};
+use storage::room::{Effect, Event, Frame, Order, Pruned, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -64,11 +64,12 @@ pub use self::wired::{KEYS, Told, Unit, body, digest, units};
 /// the collaborative fields this device's schema declares on it: the audience's table and every
 /// table a field of which names that audience.
 pub type Tables = BTreeMap<String, BTreeSet<String>>;
-/// docs/spec/storage/durability.md, Marker: the records of the room this end changed since the
-/// store last took them, each by its key: the frames taken, written, decided or let go and the
-/// verdicts taken or retired, the membership deletes held or ordered, and the proofs taken; a
-/// persist writes each as the room holds it then, in place. A unit's landing is kept in the
-/// transaction of the event that lands it.
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released: the decisions
+/// the room took since its last render, each record by its key: the frames decided or let go and
+/// the verdicts taken or retired, the membership deletes held or ordered, and the proofs taken;
+/// the render's commit writes each as the room holds it then, in place, with the rows those
+/// decisions moved, so no crash keeps a decision whose render it cut off. A frame taken or written
+/// is kept in its own event's transaction instead, for its reopen places it again.
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
@@ -200,8 +201,8 @@ pub struct Stream {
     /// The store whose residents hold the room's order, and the handle it is seated under.
     store: Arc<EmbeddedStore>,
     order: u64,
-    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose transaction rolled
-    /// back, dropping the order, held until the next persist answers it; no event runs meanwhile.
+    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose savepoint rolled
+    /// back, dropping the order, held until [`Self::fault`] answers it; no event runs meanwhile.
     fault: Option<StorageError>,
     /// The room's id, its audience row's, which a successor root keeps.
     name: Arc<str>,
@@ -221,8 +222,10 @@ pub struct Stream {
     members: BTreeMap<Key, Author>,
     /// The device key the room's logs give each author.
     keys: BTreeMap<Author, Key>,
-    /// docs/spec/storage/durability.md, Marker: what the store keeps of the room.
+    /// docs/spec/storage/durability.md, Marker: the decisions since the last render, and the
+    /// frames the event under way took or wrote.
     kept: Kept,
+    taken: BTreeSet<(Author, u32)>,
     roots: BTreeMap<Key, u32>,
     /// The account the witness's step in flight dialed.
     stepping: Option<u32>,
@@ -315,6 +318,7 @@ impl Stream {
             members: BTreeMap::new(),
             keys: BTreeMap::new(),
             kept: Kept::default(),
+            taken: BTreeSet::new(),
             roots: BTreeMap::new(),
             stepping: None,
             overlay: Overlay::new(ring, &[]),
@@ -404,17 +408,44 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint: `work` as one
-    /// event of the room, on its order lent in a store transaction, which commits what it wrote;
-    /// none once an event failed, whose transaction dropped the order with what it moved.
+    /// event of the room in a store transaction of its own, which commits what it wrote
+    /// ([`Self::lend_in`]); none once an event failed.
     fn lend<T>(&mut self, work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T) -> Option<T> {
         if self.fault.is_some() {
             return None;
         }
         let store = Arc::clone(&self.store);
+        let done = store.rooms().event(|event| Ok(self.lend_in(event, work)));
+        match done {
+            Ok(done) => done,
+            Err(error) => {
+                self.fault.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Forked; docs/spec/storage/durability.md, Marker,
+    /// Savepoint: `work` as one event of the room on its order lent in `event`'s transaction: the
+    /// frames it decided let go of the order, their records kept by the next render's commit, and
+    /// the records of the frames it took or wrote kept in place in that transaction; none once an
+    /// event failed, whose savepoint dropped the order with what it moved.
+    pub fn lend_in<T>(
+        &mut self,
+        event: &Event<'_, '_>,
+        work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
+    ) -> Option<T> {
+        if self.fault.is_some() {
+            return None;
+        }
         let name = Arc::clone(&self.name);
         let mut read = 0;
-        let done = store.rooms().order((self.order, &name), |order| {
+        let done = event.order((self.order, &name), |order| {
             let done = work(self, order);
+            self.prune(order);
+            self.unclaim(order);
+            let keep = self.taken_in(order);
+            order.facts.keep(&keep);
             read = order.facts.reads();
             done
         });
@@ -422,10 +453,51 @@ impl Stream {
         match done {
             Ok(done) => Some(done),
             Err(error) => {
+                self.taken.clear();
                 self.fault = Some(error);
                 None
             }
         }
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the stream ends before its successor opens from
+    /// the store: the decisions since its last render kept, in one event.
+    ///
+    /// # Errors
+    /// The store's, or an earlier event's whose savepoint dropped the order.
+    pub fn close(&mut self) -> Result<(), StorageError> {
+        self.lend(|stream, order| {
+            let keep = stream.kept_in(order);
+            order.facts.keep(&keep);
+        });
+        self.fault()
+    }
+
+    /// Whether an event failed whose failure [`Self::fault`] has not answered.
+    #[must_use]
+    pub const fn faulted(&self) -> bool {
+        self.fault.is_some()
+    }
+
+    /// The store whose residents hold the room's order.
+    #[must_use]
+    pub fn store(&self) -> Arc<EmbeddedStore> {
+        Arc::clone(&self.store)
+    }
+
+    /// This device's room author.
+    #[must_use]
+    pub const fn me(&self) -> Author {
+        self.me
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose savepoint rolled
+    /// back, dropping the room's order, answered once; its host opens the room again.
+    ///
+    /// # Errors
+    /// That failure.
+    pub fn fault(&mut self) -> Result<(), StorageError> {
+        self.fault.take().map_or(Ok(()), Err)
     }
 
     /// `read` as one event that only reads the room's order and the store beside it; none where it
@@ -436,7 +508,7 @@ impl Stream {
         }
         self.store
             .rooms()
-            .order((self.order, &self.name), |order| read(self, order))
+            .event(|event| event.order((self.order, &self.name), |order| read(self, order)))
             .ok()
     }
 

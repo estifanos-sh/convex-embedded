@@ -4,8 +4,9 @@
 //! (docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience
 //! row's:
 //!
-//! - frames: `[RoomFrames][identity][room][author][turn]` → whether the record holds a frame, then the
-//!   frame's wire form (its signed header's bytes, its signature, and its writes by name where it
+//! - frames: `[RoomFrames][identity][room][author][turn]` → its flags (whether the record holds a
+//!   frame, and whether it is this device's own frame whose record's answer has not come, which
+//!   the settle of that record's push clears in its commit), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
 //!   holds its body) and its author's signature of the `rejected` verdict that names it, each
 //!   where held. A frame decided is rewritten as its header or dropped in place, and a verdict
 //!   outlives its frame until it retires, so the key goes once it holds neither. An author's last
@@ -37,6 +38,9 @@ use crate::room::{Fact, Keep, Kept, Landed, Stored};
 
 /// The record holds a frame.
 const FRAMED: i64 = 1;
+/// docs/spec/sync/peers.yaml, Released: the frame is this device's own, its record owed its
+/// answer.
+const OWED: i64 = 2;
 
 #[cold]
 #[optimize(size)]
@@ -98,10 +102,43 @@ impl Keys<'_> {
             return Ok(());
         }
         let frame = kept.frame.as_deref().unwrap_or_default();
+        let flags =
+            if kept.frame.is_some() { FRAMED } else { 0 } | if kept.owed { OWED } else { 0 };
         let record = Record::with_capacity(frame.len() + 80)
-            .int(if kept.frame.is_some() { FRAMED } else { 0 })
+            .int(flags)
             .bytes(frame)
             .opt_bytes(kept.verdict.as_ref().map(<[u8; 64]>::as_slice));
+        self.write(key, record.into_bytes());
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the answer of the record whose push carried
+    /// `author`'s frame at `turn` in `room` came, in its settle's commit: the frame's record owes
+    /// it no more.
+    pub(crate) fn room_answered(
+        &mut self,
+        identity: &str,
+        room: &str,
+        (author, turn): (u64, u32),
+    ) -> Result<(), StorageError> {
+        let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
+            return Ok(());
+        };
+        let key = prefix.ordinal(author).ordinal(u64::from(turn));
+        let Some(bytes) = self.read(key.clone())? else {
+            return Ok(());
+        };
+        let mut values = Values::new(&bytes);
+        let flags = values.int()?;
+        if flags & OWED == 0 {
+            return Ok(());
+        }
+        let frame = values.bytes()?;
+        let verdict = values.opt_bytes()?;
+        let record = Record::with_capacity(frame.len() + 80)
+            .int(flags & !OWED)
+            .bytes(frame)
+            .opt_bytes(verdict);
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -196,7 +233,8 @@ impl Keys<'_> {
                 let author = fields.ordinal()?;
                 let turn = u32::try_from(fields.ordinal()?).map_err(|_| corrupt())?;
                 let mut values = Values::new(bytes);
-                let holds = values.int()? == FRAMED;
+                let flags = values.int()?;
+                let holds = flags & FRAMED != 0;
                 let frame = values.bytes()?;
                 let verdict = match values.opt_bytes()? {
                     Some(signature) => {
@@ -209,6 +247,7 @@ impl Keys<'_> {
                     turn,
                     frame: holds.then(|| frame.to_vec()),
                     verdict,
+                    owed: flags & OWED != 0,
                 });
                 Ok(true)
             },

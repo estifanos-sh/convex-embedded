@@ -79,6 +79,7 @@ impl World {
     /// `rooms`, each its name and its member accounts.
     fn new(rooms: &[(&'static str, &[u8])]) -> Self {
         let mut ends: BTreeMap<u8, BTreeMap<&'static str, Stream>> = BTreeMap::new();
+        let mut stores: BTreeMap<u8, std::sync::Arc<storage::EmbeddedStore>> = BTreeMap::new();
         for (name, accounts) in rooms {
             let members: Vec<Member> = accounts
                 .iter()
@@ -92,8 +93,9 @@ impl World {
                 })
                 .collect();
             for account in *accounts {
+                let store = stores.entry(*account).or_insert_with(super::memory);
                 let mut stream = Stream::new(
-                    (super::memory(), name),
+                    (std::sync::Arc::clone(store), name),
                     [7; 32],
                     key(*account),
                     author(*account),
@@ -302,20 +304,23 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
         images: push.after_images.clone(),
         unset: push.unset.clone(),
     };
-    frames(
-        &mut streams,
-        (push, &written, &[]),
-        &ours,
-        &mut |at, stream, named| {
-            let frame = stream.frame(named, Principal::default(), &mut |digest| {
-                signer.roomed(digest)
-            })?;
-            stream.effects().for_each(drop);
-            let digest = frame.header.digest;
-            framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
-            Some(digest)
-        },
-    );
+    super::framed_all(&mut streams, |event, streams| {
+        frames(
+            event,
+            streams,
+            (push, &written, &[]),
+            &ours,
+            &mut |at, stream, order, named| {
+                let frame = stream.framing(order, named, Principal::default(), &mut |digest| {
+                    signer.roomed(digest)
+                })?;
+                stream.effects().for_each(drop);
+                let digest = frame.header.digest;
+                framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
+                Some(digest)
+            },
+        );
+    });
     Ok(framed)
 }
 
@@ -688,10 +693,8 @@ fn late() -> Result<String, String> {
             }),
         );
         let pruned = stream
-            .order(|room, _| room.prune(&mut |_, _| {}))
-            .unwrap_or_default()
-            .iter()
-            .any(|(by, turn, _)| *by == author(2) && *turn == written.header.turn);
+            .room(|room| !room.bodied(author(2), written.header.turn))
+            .unwrap_or_default();
         decided.push(pruned);
     }
     let shown = [

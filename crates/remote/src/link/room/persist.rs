@@ -1,5 +1,5 @@
-//! What the store keeps of a room: keeping, pruning, persisting and restoring, and the landings an
-//! event reads.
+//! What the store keeps of a room: keeping, pruning and restoring, each in the transaction of the
+//! event that moved it, and the landings an event reads.
 
 use storage::room::{CellKey, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
 
@@ -89,12 +89,20 @@ impl Snapshots for Read<'_, '_, '_> {
 }
 
 impl Stream {
-    /// docs/spec/storage/durability.md, Marker: a frame this end now holds, its record kept at
-    /// the next persist.
+    /// docs/spec/storage/durability.md, Marker: a frame this end now holds, its record kept in the
+    /// event's transaction.
     pub(super) fn keep(&mut self, frame: &Frame) {
-        self.kept
-            .frames
-            .insert((frame.header.author, frame.header.turn));
+        self.taken.insert((frame.header.author, frame.header.turn));
+    }
+
+    /// The records of the frames the event took or wrote, as the store keeps them, written in its
+    /// transaction.
+    pub(super) fn taken_in(&mut self, order: &Order<'_, '_>) -> Keep {
+        let taken = std::mem::take(&mut self.taken);
+        Keep {
+            frames: taken.iter().map(|key| self.stored(order, *key)).collect(),
+            facts: Vec::new(),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Forked: the frames decided since the last prune let go, each
@@ -201,31 +209,13 @@ impl Stream {
             turn: key.1,
             frame,
             verdict: self.rejections.get(&key).map(|(signature, _)| *signature),
+            owed: order.room.owed(key.0, key.1),
         }
     }
 
-    /// docs/spec/storage/durability.md, Marker: the frames decided since the last prune let go,
-    /// and the frame records and facts this end changed since the last keep, each kept in the
-    /// store in place under the room's id, in one commit, so a reopen takes the room again before
-    /// any of its frames is sent; the landings the turn read let go with it.
-    ///
-    /// # Errors
-    /// The store's, or the failure of an earlier event, whose transaction dropped the order.
-    pub fn persist(&mut self) -> Result<(), StorageError> {
-        self.lend(|stream, order| {
-            let keep = stream.kept_in(order);
-            order.facts.keep(&keep);
-            order.facts.forget();
-        });
-        self.fault.take().map_or(Ok(()), Err)
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the frames decided since the last prune let go, and
-    /// what the room changed since the store last took it, which the commit of a render keeps.
-    pub fn kept(&mut self) -> Keep {
-        self.lend(Self::kept_in).unwrap_or_default()
-    }
-
+    /// docs/spec/sync/peers.yaml, Forked, Released; docs/spec/storage/durability.md, Marker: the
+    /// frames decided since the last render let go, and the records those decisions changed, as
+    /// the store keeps them, which the render's commit writes with the rows they moved.
     pub(super) fn kept_in(&mut self, order: &mut Order<'_, '_>) -> Keep {
         self.prune(order);
         self.unclaim(order);
@@ -359,6 +349,9 @@ impl Stream {
                     }
                 }
             }
+            if kept.owed {
+                order.room.owe(key.0, key.1);
+            }
             if let Some(signature) = kept.verdict {
                 self.rejections.insert(key, (signature, BTreeSet::new()));
             }
@@ -374,22 +367,6 @@ impl Stream {
         // its author.
         order.room.proved();
         Ok(())
-    }
-
-    /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked: a frame of
-    /// this end's own a queued push carries, `header` its signed header's bytes, as the room opens:
-    /// held as its header where the store kept no record of it, so the own turn resumes past every
-    /// frame a push carries, never at one already signed.
-    pub fn resume(&mut self, header: &[u8], signature: [u8; 64]) {
-        let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
-            return;
-        };
-        let me = self.me;
-        self.order(|room, _| {
-            if header.author == me && room.header(header.author, header.turn).is_none() {
-                room.take_header(&header, signature);
-            }
-        });
     }
 
     /// docs/spec/sync/peers.yaml, Forked: this end's own last frame as its signed header alone,
@@ -414,6 +391,7 @@ impl Stream {
                         .encode(),
                     ),
                     verdict: None,
+                    owed: false,
                 }],
                 ..Keep::default()
             })

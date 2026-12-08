@@ -16,7 +16,13 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 
-pub use crate::store::order::{Facts, Order};
+pub use crate::store::order::{Event, Facts, Order};
+
+/// docs/spec/sync/peers.yaml, Effects, Ranked: what frames a run's record in each room it wrote
+/// rows of, inside the transaction of its commit, given that transaction, the record's mutation
+/// id and what its run wrote; a failure fails the commit.
+pub type Projector<'a> = dyn FnMut(&Event<'_, '_>, &str, crate::types::Writes) -> Result<(), crate::error::StorageError>
+    + 'a;
 
 /// docs/spec/sync/peers.yaml, Ranked: a placed write's effect on its cell, a reset or a sum of an
 /// amount.
@@ -297,6 +303,9 @@ struct Held {
     /// docs/spec/sync/peers.yaml, Forked: how many of its writes a landing's marks decided, as its
     /// placement skipped them or a landing took them out: all of them settle it.
     settled: u32,
+    /// docs/spec/sync/peers.yaml, Released: how many of its writes stand placed at their cells:
+    /// one or more, and this end shows the record.
+    placed: u32,
     /// docs/spec/sync/peers.yaml, Released: this device's own record it frames is owed its
     /// answer, which a verdict may yet go round for: decided, it stays until [`Room::answered`].
     owed: bool,
@@ -334,7 +343,8 @@ impl Held {
 
 /// A cell's fold unit, its landed floor and its placed writes: its resets in rank order, those
 /// whose record the record floor does not absorb apart, so a render reads the standing reset with
-/// no walk; its sums in rank order with their total; and each write by its author's turn.
+/// no walk; and its sums in rank order with their total. A write is found by its rank, which its
+/// frame gives from its author, turn and op index, so the cell keeps no second index of them.
 #[derive(Default)]
 struct Cell {
     floor: Option<Rank>,
@@ -343,12 +353,24 @@ struct Cell {
     live: BTreeSet<Rank>,
     sums: BTreeMap<Rank, i64>,
     total: i128,
-    authored: BTreeMap<(Author, u32, u32), (Rank, Effect)>,
 }
 
 impl Cell {
     fn below(&self, rank: Rank) -> bool {
         self.floor.is_some_and(|floor| rank < floor)
+    }
+
+    /// Every write placed here, by its author, turn and op index, in that order.
+    fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
+        self.resets
+            .iter()
+            .chain(self.sums.keys())
+            .map(|rank| (rank.author, rank.turn, rank.op))
+            .collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.resets.is_empty() && self.sums.is_empty()
     }
 }
 
@@ -507,12 +529,15 @@ pub struct Claimed {
 /// docs/spec/storage/durability.md, Marker: one frame record a room keeps, by its author (packed
 /// account and device) and turn: the frame's wire form where it holds the frame, and its author's
 /// signature of the `rejected` verdict that names it where it holds one; neither drops the record.
+/// `owed`: the frame is this device's own, its record owed its answer (docs/spec/sync/peers.yaml,
+/// Released), which the settle of the record's push clears in its commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub author: u64,
     pub turn: u32,
     pub frame: Option<Vec<u8>>,
     pub verdict: Option<[u8; 64]>,
+    pub owed: bool,
 }
 
 /// docs/spec/storage/durability.md, Marker: one signed fact a room keeps, by its kind and key,
@@ -535,7 +560,7 @@ pub struct Landed {
 }
 
 /// docs/spec/storage/durability.md, Marker: what a room changed since the store last took it, its
-/// frame records and facts, each kept in place in the commit of its persist or render. A unit's
+/// frame records and facts, each kept in place in the commit of its event or render. A unit's
 /// landing is kept in the transaction of the event that lands it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keep {
@@ -673,9 +698,6 @@ pub struct Room {
     /// The landed marks of each fold unit a cell of which is held, read from the store as its
     /// first cell opens and gone with its last (docs/spec/sync/peers.yaml, Ranked).
     units: BTreeMap<UnitKey, Marks>,
-    /// docs/spec/sync/peers.yaml, Released: each record with a write placed at a cell, and how
-    /// many: the records whose cells this end shows, which a link's `Undecided` names.
-    shown: BTreeMap<(Author, u32), u32>,
     /// The records whose last placed write left their cells since [`Room::left`] last took them:
     /// decided everywhere this end shows them.
     left: Vec<(Author, u32)>,
@@ -726,7 +748,6 @@ impl Room {
             cells: BTreeMap::new(),
             index: BTreeSet::new(),
             units: BTreeMap::new(),
-            shown: BTreeMap::new(),
             left: Vec::new(),
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
@@ -867,9 +888,9 @@ impl Room {
         let mut placed: Vec<(Author, u32)> = self
             .cells
             .get(cell)
+            .map_or_default(Cell::placed)
             .into_iter()
-            .flat_map(|held| held.authored.keys())
-            .map(|(author, turn, _)| (*author, *turn))
+            .map(|(author, turn, _)| (author, turn))
             .collect();
         count(VISITED, placed.len());
         placed.dedup();
@@ -882,8 +903,8 @@ impl Room {
     pub fn writes(&self, cell: &CellKey) -> impl Iterator<Item = (Author, u32, u32)> + '_ {
         self.cells
             .get(cell)
+            .map_or_default(Cell::placed)
             .into_iter()
-            .flat_map(|held| held.authored.keys().copied())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: what the sums of the authors `counted` answers add at
@@ -1214,6 +1235,7 @@ impl Room {
                 rejected: false,
                 under: 0,
                 settled: 0,
+                placed: 0,
                 owed: false,
             },
         );
@@ -1272,24 +1294,28 @@ impl Room {
             return;
         };
         let key = (rank.author, rank.turn, rank.op);
-        let placed = cell.authored.insert(key, (rank, write.effect)).is_none();
-        if placed {
-            let count = self.shown.entry(record).or_default();
-            *count = count.saturating_add(1);
-        }
-        match write.effect {
+        let placed = match write.effect {
             Effect::Sum(amount) => {
-                cell.sums.insert(rank, amount);
-                cell.total += i128::from(amount);
+                let placed = cell.sums.insert(rank, amount).is_none();
+                if placed {
+                    cell.total += i128::from(amount);
+                }
+                placed
             }
-            Effect::Reset => {
-                cell.resets.insert(rank);
-                if !absorbed {
-                    cell.live.insert(rank);
-                }
-                if cell.below(rank) {
-                    self.shift(record, true);
-                }
+            Effect::Reset => cell.resets.insert(rank),
+        };
+        if !placed {
+            return;
+        }
+        if let Some(frame) = self.frames.get_mut(&record) {
+            frame.placed = frame.placed.saturating_add(1);
+        }
+        if write.effect == Effect::Reset {
+            if !absorbed {
+                cell.live.insert(rank);
+            }
+            if cell.below(rank) {
+                self.shift(record, true);
             }
         }
         if placed {
@@ -1352,31 +1378,37 @@ impl Room {
             .value(key.0, key.1, key.2)
             .filter(|value| matches!(value, value::Value::Bytes(_) | value::Value::Array(_)))
             .cloned();
-        let Some(held) = self.cells.get_mut(cell) else {
+        let Some((rank, effect)) = self.frames.get(&(key.0, key.1)).and_then(|frame| {
+            let op = usize::try_from(key.2).ok()?;
+            Some((frame.rank(op), frame.writes.get(op)?.effect))
+        }) else {
             return false;
         };
-        let Some((rank, effect)) = held.authored.remove(&key) else {
+        let Some(held) = self.cells.get_mut(cell) else {
             return false;
         };
         let below = held.below(rank);
         match effect {
             Effect::Sum(amount) => {
+                if held.sums.remove(&rank).is_none() {
+                    return false;
+                }
                 held.total -= i128::from(amount);
-                held.sums.remove(&rank);
             }
             Effect::Reset => {
-                held.resets.remove(&rank);
+                if !held.resets.remove(&rank) {
+                    return false;
+                }
                 held.live.remove(&rank);
             }
         }
-        let empty = held.authored.is_empty();
+        let empty = held.is_empty();
         self.index.remove(&(cell.unit.clone(), key.0, key.1, key.2));
         note(&mut self.changes, cell, key, Change::Left { live, value });
         self.unsettled.insert((key.0, key.1));
-        if let Some(count) = self.shown.get_mut(&(key.0, key.1)) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.shown.remove(&(key.0, key.1));
+        if let Some(frame) = self.frames.get_mut(&(key.0, key.1)) {
+            frame.placed = frame.placed.saturating_sub(1);
+            if frame.placed == 0 {
                 self.left.push((key.0, key.1));
             }
         }
@@ -1437,10 +1469,7 @@ impl Room {
             let Some(cell) = self.cells.get_mut(&write.cell) else {
                 continue;
             };
-            if !cell
-                .authored
-                .contains_key(&(rank.author, rank.turn, rank.op))
-            {
+            if !cell.resets.contains(&rank) {
                 continue;
             }
             moved += 1;
@@ -1829,7 +1858,7 @@ impl Room {
 
     /// Lets `key`'s frame go: its writes out of every cell, its indexes and every fact kept of it.
     fn forget(&mut self, key: (Author, u32)) {
-        if self.shown.contains_key(&key) {
+        if self.frames.get(&key).is_some_and(|held| held.placed > 0) {
             self.unplace(key);
         }
         let Some(held) = self.frames.remove(&key) else {
@@ -1959,19 +1988,20 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: of this device's own records, those queued whose
-    /// answer has not come, as a reopen finds its queue: each frame held of one is owed it, and
-    /// every other is free to go once decided.
-    pub fn owing(&mut self, queued: &mut dyn Iterator<Item = ([u8; 17], u64)>) {
-        for held in self.frames.values_mut() {
-            held.owed = false;
-        }
-        for principal in queued {
-            if let Some(key) = self.principals.get(&principal)
-                && let Some(held) = self.frames.get_mut(key)
-            {
-                held.owed = true;
-            }
+    /// docs/spec/sync/peers.yaml, Released: whether `author`'s frame at `turn` is this device's
+    /// own, its record owed its answer.
+    #[must_use]
+    pub fn owed(&self, author: Author, turn: u32) -> bool {
+        self.frames
+            .get(&(author, turn))
+            .is_some_and(|held| held.owed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: `author`'s frame at `turn`, taken again as the room
+    /// opens, is owed its record's answer, as its stored record states.
+    pub fn owe(&mut self, author: Author, turn: u32) {
+        if let Some(held) = self.frames.get_mut(&(author, turn)) {
+            held.owed = true;
         }
     }
 
@@ -2061,7 +2091,10 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Released: the records with a write placed at a cell, in order:
     /// those whose cells this end shows.
     pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
-        self.shown.keys().copied()
+        self.frames
+            .iter()
+            .filter(|(_, held)| held.placed > 0)
+            .map(|(key, _)| *key)
     }
 
     /// docs/spec/sync/peers.yaml, Room: the ordered `Remove` of `account`, which decides its
@@ -2335,5 +2368,102 @@ impl Room {
                 .next()
                 .is_some()
         })
+    }
+}
+
+/// The bytes a B-tree of `n` entries of `K` and `V` holds, its leaves filled as a run of inserts in
+/// key order leaves them (two thirds), one leaf at least where it holds any: an estimate the
+/// bench reads to say where a room's resident bytes go, never a bound.
+#[cfg(feature = "counters")]
+const fn tree<K, V>(n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let leaf = 11 * (size_of::<K>() + size_of::<V>()) + 16;
+    let leaves = if n.div_ceil(8) > 1 { n.div_ceil(8) } else { 1 };
+    leaves * leaf + (leaves / 8) * (leaf + 12 * size_of::<usize>())
+}
+
+#[cfg(feature = "counters")]
+impl Room {
+    /// The bytes each part of the order holds resident, by name, estimated from its entries
+    /// ([`tree`]) and the vectors' capacities; a frame's values are counted by their encoded
+    /// size.
+    #[must_use]
+    pub fn footprint(&self) -> Vec<(&'static str, usize)> {
+        let held: usize = self
+            .frames
+            .values()
+            .map(|held| {
+                held.header.references.capacity() * size_of::<Reference>()
+                    + held.header.deletes.capacity() * 32
+                    + held.writes.capacity() * size_of::<Write>()
+                    + held.values.capacity() * size_of::<Option<value::Value>>()
+                    + held
+                        .values
+                        .iter()
+                        .flatten()
+                        .map(|value| value.encode().len())
+                        .sum::<usize>()
+            })
+            .sum();
+        let cells: usize = self
+            .cells
+            .values()
+            .map(|cell| {
+                tree::<Rank, ()>(cell.resets.len())
+                    + tree::<Rank, ()>(cell.live.len())
+                    + tree::<Rank, i64>(cell.sums.len())
+            })
+            .sum();
+        let changes: usize = self
+            .changes
+            .values()
+            .map(|changes| tree::<(Author, u32, u32), Change>(changes.len()))
+            .sum();
+        vec![
+            ("frames", tree::<(Author, u32), Held>(self.frames.len())),
+            ("frame bodies", held),
+            (
+                "digests",
+                tree::<[u8; 32], (Author, u32)>(self.digests.len()),
+            ),
+            (
+                "naming",
+                tree::<[u8; 32], Vec<(Author, u32)>>(self.naming.len())
+                    + self
+                        .naming
+                        .values()
+                        .map(|namers| namers.capacity() * size_of::<(Author, u32)>())
+                        .sum::<usize>(),
+            ),
+            (
+                "principals",
+                tree::<([u8; 17], u64), (Author, u32)>(self.principals.len()),
+            ),
+            ("cells", tree::<CellKey, Cell>(self.cells.len())),
+            ("cell sets", cells),
+            (
+                "index",
+                tree::<(UnitKey, Author, u32, u32), ()>(self.index.len()),
+            ),
+            (
+                "units",
+                tree::<UnitKey, Marks>(self.units.len())
+                    + self.units.len() * 4 * size_of::<(Author, u32)>(),
+            ),
+            ("unsettled", tree::<(Author, u32), ()>(self.unsettled.len())),
+            ("tops", tree::<Era, Tops>(self.tops.len())),
+            ("sources", tree::<[u8; 32], u32>(self.sources.len())),
+            ("moved", tree::<CellKey, ()>(self.moved.len())),
+            (
+                "changes",
+                tree::<CellKey, BTreeMap<(Author, u32, u32), Change>>(self.changes.len()) + changes,
+            ),
+            (
+                "unheld",
+                tree::<(u64, [u8; 32], Author, Author, u32), ()>(self.unheld.len()),
+            ),
+        ]
     }
 }

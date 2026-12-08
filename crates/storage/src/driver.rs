@@ -506,6 +506,12 @@ impl Driver {
         self.engine.resident()
     }
 
+    /// The bytes the outbox's index of unfolded batches holds, as made.
+    #[cfg(feature = "counters")]
+    pub(crate) fn batched(&self) -> u64 {
+        self.outbox.lock().batched()
+    }
+
     /// What reads cost the engine so far.
     pub(crate) fn counters(&self) -> lsm::Counters {
         self.engine.counters()

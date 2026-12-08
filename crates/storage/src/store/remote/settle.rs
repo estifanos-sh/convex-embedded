@@ -532,10 +532,34 @@ impl Txn<'_> {
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
-        self.origin_delete_held(OriginKind::PushFrames, op_id.as_bytes())?;
+        self.push_frames_settle(op_id)?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSwaps, op_id.as_bytes())?;
         self.queued_drain()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the room frames the push `op_id` carried go with it,
+    /// and each frame's record owes its answer no more, in this commit; one read, as the held
+    /// check of a push that carried none reads.
+    fn push_frames_settle(&self, op_id: &str) -> Result<(), StorageError> {
+        let frames = self.queued_frames(op_id)?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for pushed in &frames {
+                let Ok(header) = sequence::room::Header::decode(&pushed.header, [0; 32]) else {
+                    continue;
+                };
+                let author =
+                    (u64::from(header.author.account) << 32) | u64::from(header.author.device);
+                keys.room_answered(&identity, &pushed.room, (author, header.turn))?;
+            }
+            Ok(())
+        })?;
+        drop(identity);
+        self.origin_delete(OriginKind::PushFrames, op_id.as_bytes())
     }
 
     /// docs/spec/sync/pages.yaml, Rejected

@@ -21,7 +21,13 @@ impl Stream {
             .unwrap_or_default()
     }
 
-    fn claiming(&mut self, order: &mut Order<'_, '_>, named: &[Named], push: &str) -> Vec<Claim> {
+    /// [`Self::claims`] in the event under way, on its order.
+    pub fn claiming(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        named: &[Named],
+        push: &str,
+    ) -> Vec<Claim> {
         self.unclaim(order);
         let mut claimed: BTreeMap<(Author, u32), Vec<(CellKey, &Named)>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named

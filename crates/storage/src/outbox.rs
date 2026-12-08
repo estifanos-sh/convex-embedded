@@ -2985,6 +2985,14 @@ struct Rejoin {
 }
 
 impl Outbox {
+    /// The bytes its index of the batches no fold has made durable holds, as made: a place for
+    /// each commit since the engine's last fold, which that fold's retire lets go of
+    /// (docs/spec/storage/outbox.md, Batch, Recycled), for the bench's resident count.
+    #[cfg(feature = "counters")]
+    pub(crate) fn batched(&self) -> u64 {
+        (self.index.batches.capacity() * size_of::<Batch>()) as u64
+    }
+
     /// Reads the outbox `files` hold under `cipher`: the current file's live calls, bindings and
     /// kept index. A current file of an earlier format is read as it lies until
     /// [`Self::upgrade`] writes it again in this one (docs/spec/storage/outbox.md, Key).

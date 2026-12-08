@@ -2020,3 +2020,30 @@ pub(super) fn seeded(from: u32, count: u32) -> bool {
     Product::close();
     rooms && hostile && session && moves && queried
 }
+
+/// `work` given one event of the store `stream` keeps its room in, as a commit frames its
+/// record inside its own transaction (docs/spec/sync/peers.yaml, Effects).
+pub(super) fn framed(
+    stream: &mut remote::link::room::Stream,
+    work: impl FnOnce(&storage::room::Event<'_, '_>, &mut remote::link::room::Stream),
+) {
+    let store = stream.store();
+    drop(store.rooms().event(|event| {
+        work(event, stream);
+        Ok(())
+    }));
+}
+
+/// [`framed`] over `streams`, the rooms of one end's store.
+pub(super) fn framed_all(
+    streams: &mut [&mut remote::link::room::Stream],
+    work: impl FnOnce(&storage::room::Event<'_, '_>, &mut [&mut remote::link::room::Stream]),
+) {
+    let Some(store) = streams.first().map(|stream| stream.store()) else {
+        return;
+    };
+    drop(store.rooms().event(|event| {
+        work(event, streams);
+        Ok(())
+    }));
+}

@@ -2,7 +2,7 @@
 
 use super::{
     Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member, Outbox,
-    PeersRoom, Push, Reach, Reader, Rooms, Seated, StorageError, Value,
+    PeersRoom, Reach, Reader, Rooms, Seated, StorageError, Value,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
@@ -150,18 +150,20 @@ impl Bench {
     pub fn committed(
         &mut self,
         store: &EmbeddedStore,
-        (push, written): (&Push, &storage::Writes),
+        (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
-        let sealer = &self.outbox.sealer;
-        self.rooms.committed(
-            store,
-            (push, written),
-            replica,
-            &|audience, table, row, value| {
-                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-            },
-        )
+        let (sealer, rooms) = (&self.outbox.sealer, &mut self.rooms);
+        store.rooms().event(|event| {
+            rooms.projected(
+                event,
+                (push, written),
+                replica,
+                &|audience, table, row, value| {
+                    sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+                },
+            )
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment decided the record `mutation_id`, whose

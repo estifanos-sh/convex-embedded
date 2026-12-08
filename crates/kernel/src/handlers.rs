@@ -146,6 +146,8 @@ pub(crate) struct Context<'a> {
     /// and the sealing stream.
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
     pub(crate) sealing: &'a mut seal::Entropy,
+    /// docs/spec/sync/peers.yaml, Effects: the rooms a run's commit frames its record in.
+    pub(crate) rooms: &'a mut crate::rooms::Rooms,
 }
 
 /// What a run read, which a watch matches commits against.
@@ -253,8 +255,6 @@ pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
     pub(crate) pushed: Option<String>,
-    /// docs/spec/sync/peers.yaml, Effects: what the run wrote, where it queued a push.
-    pub(crate) written: Option<storage::Writes>,
     /// [`crate::handlers::state::State::removed`].
     pub(crate) removed: Vec<(String, Value)>,
     /// [`crate::handlers::state::State::moved`].
@@ -1514,12 +1514,22 @@ impl Handlers {
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
-        let finished = cx.store.run().finish(RunFinish::Returned {
-            result: recorded.then(|| value.clone()),
-            commit_ts,
-            effects,
-            changes: true,
-        });
+        let (store, rooms, sealer) = (cx.store, &mut *cx.rooms, &*cx.sealer);
+        let finished = store.run().projected(
+            RunFinish::Returned {
+                result: recorded.then(|| value.clone()),
+                commit_ts,
+                effects,
+                changes: true,
+            },
+            &mut |event, mutation, written| {
+                rooms.committed(
+                    event,
+                    (mutation, written),
+                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
+                )
+            },
+        );
         let finished = match finished {
             Ok(finished) => finished,
             Err(error) => return Ran::failed(typed(error)),
@@ -1546,7 +1556,6 @@ impl Handlers {
                 change,
                 scheduled,
                 pushed,
-                written: finished.written,
                 removed: std::mem::take(&mut state.removed),
                 moved: std::mem::take(&mut state.moved),
             }),
@@ -2157,7 +2166,6 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
-            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });
@@ -2185,7 +2193,6 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
-            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });
@@ -2250,7 +2257,6 @@ impl Handlers {
             },
             scheduled: false,
             pushed: None,
-            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });

@@ -130,6 +130,14 @@ impl Maintenance<'_> {
         self.store.driver.memory().map_err(crate::keyspace::engine)
     }
 
+    /// The bytes the outbox's index of the batches no fold has made durable holds, as made: 48
+    /// bytes a commit since the engine's last fold, whose retire lets them go, the index's places
+    /// kept for the commits after it (docs/spec/storage/outbox.md, Batch).
+    #[cfg(feature = "counters")]
+    pub fn batched(&self) -> u64 {
+        self.store.driver.batched()
+    }
+
     /// The keys and versions the engine's memtables hold, and the bytes its logs hold: the
     /// records the writes not yet folded made, and the bytes they wrote.
     #[cfg(feature = "counters")]

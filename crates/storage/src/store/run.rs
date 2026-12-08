@@ -1285,7 +1285,11 @@ impl Txn<'_> {
 
     /// Ends the open run: a handler that returned commits what it staged, with its push and its
     /// receipt; one that threw commits nothing. Either way the run's hold on the gate ends.
-    pub(super) fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, StorageError> {
+    pub(super) fn run_finish(
+        &self,
+        finish: RunFinish,
+        project: &mut crate::room::Projector<'_>,
+    ) -> Result<RunFinished, StorageError> {
         let run = self.store().run_take()?;
         let finished = match finish {
             RunFinish::Threw => Ok(RunFinished::default()),
@@ -1295,8 +1299,15 @@ impl Txn<'_> {
                 effects,
                 changes,
             } => self.run_stage(&effects.files).and_then(|stages| {
-                let committed = self
-                    .atomic(|| self.run_commit(run, result, commit_ts, effects, changes, &stages));
+                let committed = self.atomic(|| {
+                    self.run_commit(
+                        run,
+                        (result, commit_ts),
+                        effects,
+                        (changes, project),
+                        &stages,
+                    )
+                });
                 for stage in stages {
                     if committed.is_ok() {
                         self.stage_forget(stage);
@@ -1339,10 +1350,9 @@ impl Txn<'_> {
     fn run_commit(
         &self,
         mut run: Run,
-        result: Option<Value>,
-        result_commit_ts: bool,
+        (result, result_commit_ts): (Option<Value>, bool),
         mut effects: RunEffects,
-        changes: bool,
+        (changes, project): (bool, &mut crate::room::Projector<'_>),
         stages: &[u64],
     ) -> Result<RunFinished, StorageError> {
         let Built {
@@ -1364,7 +1374,7 @@ impl Txn<'_> {
             if self.rooms_rowed()? {
                 push.written = written.clone();
             }
-            queued = Some(written);
+            queued = Some((push.mutation_id.clone(), written));
         }
         if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
             framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;
@@ -1408,6 +1418,9 @@ impl Txn<'_> {
                 }
             }
         }
+        if let Some((mutation, written)) = queued {
+            project(&crate::room::Event::new(self), &mutation, written)?;
+        }
         Ok(RunFinished {
             #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
@@ -1415,7 +1428,6 @@ impl Txn<'_> {
             changes: changed,
             changed_tables,
             maintenance: 0,
-            written: queued,
         })
     }
 

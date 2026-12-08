@@ -59,7 +59,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Released, Departed; docs/spec/storage/durability.md, Marker: the
     /// rows whose render moved since the last render and each row of `again` this room holds,
-    /// rendered in one event with the frame records and facts it changed: every row the store files
+    /// rendered in one event with the decisions taken since the last render: every row the store files
     /// whose render `ours` answers is this room's ([`projected`]), given its table, the id the
     /// store files it under and its value, written into the rows the device's reads see, each told
     /// to `seen`. A row shows this device's own writes alone where `switched` answers so, given its

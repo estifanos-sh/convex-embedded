@@ -29,7 +29,7 @@ impl Stream {
             } => self.heard(order, link, (author, turn), signature),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
             Message::Delete { deletion } => {
-                if !self.delete(&deletion) {
+                if !self.deleting(&deletion) {
                     self.counts.refused += 1;
                 }
             }

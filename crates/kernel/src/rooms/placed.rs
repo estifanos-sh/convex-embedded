@@ -2,7 +2,7 @@
 
 use super::{
     Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Outbox,
-    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    Principal, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -27,16 +27,35 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `push`, written by
-    /// the replica `replica`, wrote `written`; each room it wrote rows of frames its projection,
-    /// signed by the device key in this commit, and claims the foreign records placed undecided
-    /// at the cells it overwrote; the store keeps each frame and its claims for the record's push
-    /// to carry (`y`, `z`) until its settle. `ours` answers whether a row, given its value where
-    /// the record holds it, is the room's.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `mutation`, whose
+    /// run wrote `written`, inside that commit's transaction, `event`: each room it wrote rows of
+    /// frames its projection, signed by the device key, and claims the foreign records placed
+    /// undecided at the cells it overwrote; the frame's record, the records its own held writes
+    /// rank by, and the frames and claims its push carries (`y`, `z`) until its settle, are all
+    /// written in that commit. `ours` answers whether a row, given its value where the record
+    /// holds it, is the room's. A room whose order failed in it fails the commit.
     pub(crate) fn committed(
         &mut self,
-        store: &EmbeddedStore,
-        (push, written): (&Push, &storage::Writes),
+        event: &storage::room::Event<'_, '_>,
+        (mutation, written): (&str, storage::Writes),
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
+        if !self.framing() {
+            return Ok(());
+        }
+        let Some((push, written)) = event.push(mutation, written)? else {
+            return Ok(());
+        };
+        let replica = event.writer(push.commit_seq)?;
+        self.projected(event, (&push, &written), replica, ours)
+    }
+
+    /// [`Self::committed`], given the record `push`, what its run wrote, `written`, and the
+    /// replica that wrote it.
+    pub(super) fn projected(
+        &mut self,
+        event: &storage::room::Event<'_, '_>,
+        (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
@@ -52,65 +71,79 @@ impl Rooms {
             .values_mut()
             .map(|room| &mut room.stream)
             .collect();
+        let faulted: Vec<bool> = streams.iter().map(|stream| stream.faulted()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             audiences
                 .get(at)
                 .is_some_and(|audience| ours(audience, table, row, value))
         };
-        let held = store.rooms().held(&push.held)?;
+        let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
-        frames(&mut streams, record, &ours, &mut |at, stream, named| {
-            let audience = audiences.get(at).filter(|_| !stream.silenced())?;
-            let roomed: Vec<storage::push::HeldRow> = push
-                .held
-                .iter()
-                .filter(|row| {
-                    named.iter().any(|write| {
-                        write.table == row.table
-                            && write.row == row.row_id
-                            && write.field == row.name
-                    })
-                })
-                .cloned()
-                .collect();
-            let claims = stream
-                .claims(named, &push.mutation_id)
-                .into_iter()
-                .map(|claim| storage::room::Claimed {
-                    writer: claim.principal.writer,
-                    counter: claim.principal.counter,
-                    header: claim.header,
-                    signature: claim.signature,
-                    cells: claim.cells,
-                })
-                .collect();
-            let frame = stream.frame(named, principal, &mut |digest| seed.roomed(digest))?;
-            if !roomed.is_empty() {
-                ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
-            }
-            let mut header = Writer::new();
-            frame.header.encode(&mut header);
-            pushed.push(storage::room::Pushed {
-                room: audience.1.clone(),
-                header: header.finish(),
-                signature: frame.signature,
-                claims,
-                arrivals: named
+        frames(
+            event,
+            &mut streams,
+            record,
+            &ours,
+            &mut |at, stream, order, named| {
+                let audience = audiences
+                    .get(at)
+                    .filter(|_| !order.room.convicts(stream.me()))?;
+                let roomed: Vec<storage::push::HeldRow> = push
+                    .held
                     .iter()
-                    .filter(|write| matches!(write.motion, remote::link::room::Motion::Arrive(_)))
-                    .map(|write| (write.table.clone(), write.row.clone()))
-                    .collect(),
-            });
-            Some(frame.header.digest)
-        });
+                    .filter(|row| {
+                        named.iter().any(|write| {
+                            write.table == row.table
+                                && write.row == row.row_id
+                                && write.field == row.name
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                let claims = stream
+                    .claiming(order, named, &push.mutation_id)
+                    .into_iter()
+                    .map(|claim| storage::room::Claimed {
+                        writer: claim.principal.writer,
+                        counter: claim.principal.counter,
+                        header: claim.header,
+                        signature: claim.signature,
+                        cells: claim.cells,
+                    })
+                    .collect();
+                let frame =
+                    stream.framing(order, named, principal, &mut |digest| seed.roomed(digest))?;
+                if !roomed.is_empty() {
+                    ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
+                }
+                let mut header = Writer::new();
+                frame.header.encode(&mut header);
+                pushed.push(storage::room::Pushed {
+                    room: audience.1.clone(),
+                    header: header.finish(),
+                    signature: frame.signature,
+                    claims,
+                    arrivals: named
+                        .iter()
+                        .filter(|write| {
+                            matches!(write.motion, remote::link::room::Motion::Arrive(_))
+                        })
+                        .map(|write| (write.table.clone(), write.row.clone()))
+                        .collect(),
+                });
+                Some(frame.header.digest)
+            },
+        );
+        for (stream, before) in streams.iter_mut().zip(faulted) {
+            if !before {
+                stream.fault()?;
+            }
+        }
         for (held, room, rank) in &ranked {
-            self.ranked.extend(store.rooms().ranked(held, room, *rank)?);
+            self.ranked.extend(event.ranked(held, room, *rank)?);
         }
-        if !pushed.is_empty() {
-            store.rooms().framed(&push.mutation_id, pushed)?;
-        }
-        Ok(())
+        event.framed(&push.mutation_id, pushed)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the room units an answer carried, each row's kept by
@@ -290,8 +323,8 @@ impl Rooms {
         Ok(())
     }
 
-    /// At a turn's end: every frame the rooms took or wrote kept in the store, the store synced
-    /// where a stream fenced a burst carrying its own before the bytes queued after the fence
+    /// At a turn's end: each room's failed event answered, the store synced where a stream fenced
+    /// a burst carrying its own before the bytes queued after the fence
     /// (docs/spec/storage/durability.md, Marker), and each message on its room's stream.
     ///
     /// `endpoint` is the endpoint's relay while it is open; `principal` the session's members,

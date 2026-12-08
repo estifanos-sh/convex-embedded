@@ -213,15 +213,17 @@ fn tops() -> Result<(), String> {
     }
 }
 
-/// One author's `size` chained frames taken, then one equivocation at each turn from the first:
-/// the frames the convictions visited, and the proofs.
+/// One author's `size` chained frames taken, each with an undecided write, so the room holds
+/// them (a frame every write of which is decided goes in the event that decides it), then one
+/// equivocation at each turn from the first: the frames the convictions visited, and the proofs.
 fn repeated(size: u32) -> Result<(u64, u64), String> {
     let by = author(1, 1);
     let mut source = Room::new(by);
+    let write = source.write(0, 0, Effect::Reset);
     let mut next = 0u32;
     let frames: Vec<Frame> = (0..size)
         .filter_map(|_| {
-            source.compose(&mut |_| (Vec::new(), Vec::new()), &mut |_| {
+            source.compose(&mut |_| (vec![write.clone()], vec![None]), &mut |_| {
                 next += 1;
                 let mut digest = [0; 32];
                 digest[..4].copy_from_slice(&next.to_le_bytes());
@@ -230,6 +232,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
         })
         .collect();
     let mut room = Room::new(author(9, 1));
+    room.write(0, 0, Effect::Reset);
     for frame in &frames {
         room.take(frame);
     }
@@ -250,8 +253,10 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
     Ok((work(CONVICTED) - before, u64::from(size)))
 }
 
-/// `size` frames anchored past the first root's end once the audience succeeded, then `extends`
-/// log entries: the waiting frames the growth visited, and the frames still waiting.
+/// `size` frames anchored past the first root's end once the audience succeeded, refused in the
+/// event that takes each (docs/spec/sync/peers.yaml, Room: the prune that refuses them runs in it),
+/// then `extends` log entries: the waiting frames the growth visited, and the frames still
+/// waiting.
 fn stuck(size: u32) -> Result<(u64, usize), String> {
     let mut room = Room::new(author(9, 1));
     room.0
@@ -313,9 +318,9 @@ fn waiting() -> Result<(), String> {
     let (small, large) = (50, 500);
     let ((a, held), (b, held_large)) = (stuck(small)?, stuck(large)?);
     println!("rooms hostile stuck frames: {a} visit(s) at {small} waiting, {b} at {large}");
-    if held != small as usize || held_large != large as usize {
+    if held != 0 || held_large != 0 {
         return Err(format!(
-            "{held} and {held_large} frames wait, not {small} and {large}"
+            "{held} and {held_large} frames wait at {small} and {large}, not 0: a frame past a succeeded root is refused in the event that takes it"
         ));
     }
     if b > 2 * a + 8 {

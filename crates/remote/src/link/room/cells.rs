@@ -1,5 +1,7 @@
 //! The projection of one commit into each room it writes, by its cells' names.
 
+use storage::room::{Event, Order};
+
 use super::types::{Motion, Named};
 use super::{BTreeMap, BTreeSet, Effect, Image, Push, Stream, Value, Writes};
 
@@ -11,22 +13,25 @@ pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
 /// (docs/spec/sync/peers.yaml, Ranked).
 pub type Record<'a> = (&'a Push, &'a Writes, &'a [storage::room::Framed]);
 
-/// What frames a room's writes at a place of [`frames`]' streams, answering the frame's digest,
-/// none where that stream writes no frame (docs/spec/sync/peers.yaml, Forked).
-pub type Framer<'a> = dyn FnMut(usize, &mut Stream, &[Named]) -> Option<[u8; 32]> + 'a;
+/// What frames a room's writes at a place of [`frames`]' streams, given its stream and its order
+/// lent in the commit's transaction, answering the frame's digest, none where that stream writes
+/// no frame (docs/spec/sync/peers.yaml, Forked).
+pub type Framer<'a> =
+    dyn FnMut(usize, &mut Stream, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
 
 /// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id its frames name
 /// it by, and what each of its plain cells shows, by field.
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 
 /// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
-/// projected into the room of each of `streams`, `ours` answering whether a row, given its whole
-/// image, is the room's at that place,
-/// framed by `frame` (given the room's place, its stream and its writes, it answers the frame's
-/// digest). A room the record moves a row out of frames first, its departures and the rest of its
-/// projection in its one frame, so the arrival of that row elsewhere names that frame's digest; a
-/// room the record writes nothing of frames nothing.
+/// projected into the room of each of `streams` inside that commit's transaction, `event`, each
+/// room's order lent to it once a pass: `ours` answering whether a row, given its whole image, is
+/// the room's at that place, framed by `frame` (given the room's place, its stream, its order and
+/// its writes, it answers the frame's digest). A room the record moves a row out of frames first,
+/// its departures and the rest of its projection in its one frame, so the arrival of that row
+/// elsewhere names that frame's digest; a room the record writes nothing of frames nothing.
 pub fn frames(
+    event: &Event<'_, '_>,
     streams: &mut [&mut Stream],
     (push, written, held): Record<'_>,
     ours: &Ours<'_>,
@@ -40,25 +45,30 @@ pub fn frames(
                 continue;
             }
             let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
-            let mut named = stream.departures(push, &ours);
-            if leaving == named.is_empty() {
-                continue;
-            }
-            framed.insert(at);
-            let left: Vec<(String, String)> = named
-                .iter()
-                .map(|departure| (departure.table.clone(), departure.row.clone()))
-                .collect();
-            named.extend(stream.project((push, written, held), &ours));
-            if named.is_empty() {
-                continue;
-            }
-            stream.arrivals(&departed, &mut named);
-            let Some(digest) = frame(at, stream, &named) else {
+            let moved = stream.lend_in(event, |stream, order| {
+                let mut named = stream.departing_rows(order, push, &ours);
+                if leaving == named.is_empty() {
+                    return None;
+                }
+                let left: Vec<(String, String)> = named
+                    .iter()
+                    .map(|departure| (departure.table.clone(), departure.row.clone()))
+                    .collect();
+                named.extend(stream.projected(order, (push, written, held), &ours));
+                if named.is_empty() {
+                    return Some(None);
+                }
+                stream.arriving(order, &departed, &mut named);
+                Some(frame(at, stream, order, &named).map(|digest| (left, digest)))
+            });
+            let Some(Some(moved)) = moved else {
                 continue;
             };
-            for row in left {
-                departed.insert(row, digest);
+            framed.insert(at);
+            if let Some((left, digest)) = moved {
+                for row in left {
+                    departed.insert(row, digest);
+                }
             }
         }
     }

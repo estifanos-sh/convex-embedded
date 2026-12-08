@@ -1,10 +1,12 @@
 //! Each seated room's order, held among the store's residents and lent to one event's transaction
 //! at a time (docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md,
 //! Savepoint): a room's takes, landings and renders run inside the store transaction of the event
-//! that causes them, number their cells by `Names` ordinals minted in it, and read the landings
-//! they need from it. An event that fails, and a transaction that rolls back after an event lent
-//! its order, drop the order, as a rolled-back transaction drops the folds it touched: the order
-//! is never ahead of a store that refused what moved it.
+//! that causes them ([`Event`]: its own, or the commit of the write a frame projects), number
+//! their cells by `Names` ordinals minted in it, read the landings they need from it and keep the
+//! records they changed in it. An event that fails is a savepoint of its transaction rolled back,
+//! and drops the order, as does a transaction that rolls back after an event lent it, as a
+//! rolled-back transaction drops the folds it touched: the order is never ahead of a store that
+//! refused what moved it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -15,16 +17,15 @@ use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
 use crate::room::{CellKey, Epoch, Keep, Landed, Render, Room, RowKey, RowState, UnitKey};
 
-/// The landings a room's events read since its last persist, by row and unit, each the entry
-/// the store keeps or none: what one turn's events read of a row is read once.
+/// The landings one event read, by row and unit, each the entry the store keeps or none: what one
+/// event reads of a row is read once.
 type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 
-/// The orders the store holds, by the handle each was seated under, each with the landings its
-/// events read since its last persist, and the handles lent since the transaction under way began,
-/// which its rollback drops.
+/// The orders the store holds, by the handle each was seated under, and the handles lent since the
+/// transaction under way began, which its rollback drops.
 #[derive(Default)]
 pub(crate) struct Orders {
-    held: BTreeMap<u64, (Room, Read)>,
+    held: BTreeMap<u64, Room>,
     next: u64,
     lent: Vec<u64>,
 }
@@ -33,7 +34,7 @@ impl Orders {
     pub(super) fn seat(&mut self, room: Room) -> u64 {
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
-        self.held.insert(handle, (room, Read::new()));
+        self.held.insert(handle, room);
         handle
     }
 
@@ -70,13 +71,13 @@ pub struct Order<'o, 't> {
 }
 
 /// What an event reads and writes of the store beside the room's order, in its transaction: cell
-/// keys by `Names` ordinals, the landings the room keeps, the records a persist keeps and the rows
-/// a render writes. A failure is held, the call answering nothing, and fails the event, so the
-/// code the order runs stays one path.
+/// keys by `Names` ordinals, the landings the room keeps, the records the event changed and the
+/// rows a render writes. A failure is held, the call answering nothing, and fails the event, so
+/// the code the order runs stays one path.
 pub struct Facts<'o, 't> {
     txn: &'o Txn<'t>,
     room: &'o str,
-    landings: RefCell<&'o mut Read>,
+    landings: RefCell<Read>,
     failed: RefCell<Option<StorageError>>,
     reads: Cell<u64>,
 }
@@ -211,8 +212,7 @@ impl Facts<'_, '_> {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the last landing the room keeps of the fold unit `unit`
-    /// (empty for the plain fields) of the row `(table, row)`, read once until the room's next
-    /// persist ([`Self::forget`]).
+    /// (empty for the plain fields) of the row `(table, row)`, read once in the event.
     #[must_use]
     pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
         let key = (table.to_owned(), row.to_owned(), unit.to_owned());
@@ -247,13 +247,8 @@ impl Facts<'_, '_> {
             .insert((landed.table, landed.row, landed.unit), Some(landed.entry));
     }
 
-    /// The landings read since the last persist let go: the next event reads what it needs again.
-    pub fn forget(&self) {
-        self.landings.borrow_mut().clear();
-    }
-
-    /// docs/spec/storage/durability.md, Marker: the frame records and facts the room changed,
-    /// kept in this transaction.
+    /// docs/spec/storage/durability.md, Marker: the frame records and facts the event changed,
+    /// kept in its transaction.
     pub fn keep(&self, keep: &Keep) {
         if keep.is_empty() {
             return;
@@ -295,16 +290,148 @@ impl Facts<'_, '_> {
     }
 }
 
+/// docs/spec/storage/durability.md, Savepoint: one event's store transaction, its own or the
+/// commit of the write whose frames it builds, which the room orders it touches are lent to, each
+/// as a savepoint of it.
+pub struct Event<'e, 't> {
+    txn: &'e Txn<'t>,
+}
+
+impl<'e, 't> Event<'e, 't> {
+    pub(super) const fn new(txn: &'e Txn<'t>) -> Self {
+        Self { txn }
+    }
+
+    /// `work` on the order seated under `handle`, the room `room`'s, as one savepoint of the
+    /// event's transaction: a call of it that failed rolls the savepoint back and drops the order
+    /// with what it moved.
+    ///
+    /// # Errors
+    /// The failure of the work, or the store's.
+    pub fn order<T>(
+        &self,
+        at: (u64, &str),
+        work: impl FnOnce(&mut Order<'_, '_>) -> T,
+    ) -> Result<T, StorageError> {
+        let mut work = Some(work);
+        let mut done = None;
+        self.order_run(at, &mut |order| {
+            done = work.take().map(|work| work(order));
+        })?;
+        done.ok_or_else(unrun)
+    }
+
+    #[inline(never)]
+    fn order_run(
+        &self,
+        at: (u64, &str),
+        work: &mut dyn FnMut(&mut Order<'_, '_>),
+    ) -> Result<(), StorageError> {
+        let mut failed = None;
+        self.txn.unit(|| match self.txn.room_order(at, work) {
+            Ok(()) => Ok(Some(())),
+            Err(error) => {
+                failed = Some(error);
+                Ok(None)
+            }
+        })?;
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// docs/spec/sync/peers.yaml, Effects: the queued push `mutation_id` as its commit wrote it,
+    /// each image rebuilt whole, and `written`, what its run wrote, its ids named as the push's
+    /// are; none for a push the queue does not hold.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn push(
+        &self,
+        mutation_id: &str,
+        written: crate::types::Writes,
+    ) -> Result<Option<(crate::push::Push, crate::types::Writes)>, StorageError> {
+        let Some(push) = self.txn.queued_push(mutation_id)? else {
+            return Ok(None);
+        };
+        Ok(Some((push, self.txn.queued_writes(written)?)))
+    }
+
+    /// The replica whose writer committed the commit sequence `commit_seq`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn writer(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {
+        Ok(self.txn.replica_record()?.writer_of(commit_seq))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: each of `held`'s records as a room frame spells it
+    /// ([`crate::store::views::rooms::Rooms::held`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn held(
+        &self,
+        held: &[crate::push::HeldRow],
+    ) -> Result<Vec<crate::room::Framed>, StorageError> {
+        if held.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.txn.held_roomed(held)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: this device's own records `held` rank by the frame the
+    /// room `room` built of them in this commit, `rank`, each field's view folded again at it;
+    /// answers the rows whose views moved.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn ranked(
+        &self,
+        held: &[crate::push::HeldRow],
+        room: &str,
+        rank: sequence::room::Rank,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        if held.is_empty() {
+            return Ok(Vec::new());
+        }
+        let roomed = (sequence::chunk::rank::Rank::roomed(room), rank);
+        self.txn.held_room_ranked(held, roomed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
+    /// built, which its push carries; its settle drops them.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn framed(
+        &self,
+        mutation_id: &str,
+        frames: Vec<crate::room::Pushed>,
+    ) -> Result<(), StorageError> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let origin = crate::types::Origin::PushFrames(frames);
+        self.txn.origin_record_put(mutation_id.as_bytes(), &origin)
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrun() -> StorageError {
+    StorageError::Invariant("a room's event ran no work".to_owned())
+}
+
 impl Txn<'_> {
     /// Runs `work` on the order seated under `handle`, the room `room`'s, lent out of the store's
     /// residents for the call and returned to them only where it and every store call it made
     /// held (docs/spec/storage/durability.md, Savepoint).
-    pub(super) fn room_order(
+    fn room_order(
         &self,
         (handle, room): (u64, &str),
         work: &mut dyn FnMut(&mut Order<'_, '_>),
     ) -> Result<(), StorageError> {
-        let (mut lent, mut read) = self
+        let mut lent = self
             .store()
             .rooms
             .lock()
@@ -314,7 +441,7 @@ impl Txn<'_> {
         let facts = Facts {
             txn: self,
             room,
-            landings: RefCell::new(&mut read),
+            landings: RefCell::new(Read::new()),
             failed: RefCell::new(None),
             reads: Cell::new(0),
         };
@@ -327,18 +454,13 @@ impl Txn<'_> {
             return Err(error);
         }
         let mut orders = self.store().rooms.lock();
-        orders.held.insert(handle, (lent, read));
+        orders.held.insert(handle, lent);
         orders.lent.push(handle);
         Ok(())
     }
 
     /// Runs `read` on the order seated under `handle`, none where none is.
     pub(super) fn room_view<T>(&self, handle: u64, read: &mut dyn FnMut(&Room) -> T) -> Option<T> {
-        self.store()
-            .rooms
-            .lock()
-            .held
-            .get(&handle)
-            .map(|(room, _)| read(room))
+        self.store().rooms.lock().held.get(&handle).map(read)
     }
 }

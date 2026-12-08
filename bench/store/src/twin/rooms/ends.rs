@@ -287,7 +287,7 @@ impl Product {
         if self.fault.is_some() {
             return;
         }
-        if let Err(error) = self.room.persist() {
+        if let Err(error) = self.room.close() {
             self.fault = Some(format!("the store refused: {error}"));
         }
     }
@@ -632,6 +632,19 @@ impl End for Product {
     fn verdict(&mut self, record: usize, refused: bool) -> Option<[u8; 64]> {
         self.owed.remove(&record);
         let principal = Self::principal(record);
+        let framed = self
+            .room
+            .room(|room| {
+                room.principal(&principal.writer, principal.counter)
+                    .map(|(header, _)| (header.author, header.turn))
+            })
+            .flatten();
+        if let Some((author, turn)) = framed
+            && let Err(error) = self.store.rooms().answered(NAME, author, turn)
+        {
+            self.fault
+                .get_or_insert_with(|| format!("the store refused: {error}"));
+        }
         self.room.answered(principal);
         let mut said = None;
         if refused && let Some(seed) = &self.seed {
@@ -705,7 +718,6 @@ impl End for Product {
         for principal in &self.removed {
             room.order(|room, _| room.remove(*principal));
         }
-        room.owing(&mut self.owed.iter().map(|record| Self::principal(*record)));
         self.room = room;
         self.kept();
     }

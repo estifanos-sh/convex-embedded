@@ -455,17 +455,20 @@ impl Room {
         if let Some(stream) = self.ends.get_mut(end)
             && let Some(signer) = signer
         {
-            frames(
-                &mut [stream],
-                (record, written, held),
-                &|_, table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
-                &mut |_, stream, named| {
-                    framed += named.len();
-                    stream
-                        .frame(named, principal, &mut |digest| signer.roomed(digest))
-                        .map(|frame| frame.header.digest)
-                },
-            );
+            super::framed(stream, |event, stream| {
+                frames(
+                    event,
+                    &mut [stream],
+                    (record, written, held),
+                    &|_, table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
+                    &mut |_, stream, order, named| {
+                        framed += named.len();
+                        stream
+                            .framing(order, named, principal, &mut |digest| signer.roomed(digest))
+                            .map(|frame| frame.header.digest)
+                    },
+                );
+            });
         }
         self.pump();
         framed
@@ -596,10 +599,7 @@ fn rendered_into(
             cells: cells.clone(),
         })
         .collect();
-    store
-        .rooms()
-        .render(NAME, &storage::room::Keep::default(), &renders)
-        .map(drop)
+    store.rooms().render(&renders).map(drop)
 }
 
 /// The title the reading end's query reads of row `id`, none where it holds no row.
@@ -1229,21 +1229,23 @@ fn queued_in(
             &Value::Object(patch).encode(),
         )
         .map_err(held)?;
-    let finished = store
-        .run()
-        .finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })
-        .map_err(held)?;
+    let mut queued = None;
     store
-        .remote()
-        .envelope()
-        .written(mutation, finished.written.unwrap_or_default())
-        .map_err(held)?
-        .ok_or_else(|| format!("{mutation} queued no push"))
+        .run()
+        .projected(
+            RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            },
+            &mut |event, mutation, written| {
+                queued = event.push(mutation, written)?;
+                Ok(())
+            },
+        )
+        .map_err(held)?;
+    queued.ok_or_else(|| format!("{mutation} queued no push"))
 }
 
 /// A co-member's write of `field` alone of row `id`.
@@ -1481,7 +1483,7 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         Some("p0"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1689,7 +1691,7 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
     room.show(&none, &BTreeSet::new())?;
     room.write(1, vec![edit(&id, "c2")]);
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1753,7 +1755,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         Some("m2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1804,7 +1806,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         Some("a2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1848,7 +1850,7 @@ fn restarted(dir: &Path) -> Ran<Vec<String>> {
     room.pump();
     let held_before = room.ends.first().map_or(0, |end| end.removals().len());
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     room.reopen()?;
     room.write(0, vec![edit(&id, "w1")]);
@@ -1945,7 +1947,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         marks,
         None,
     );
-    end.persist().map_err(held)?;
+    end.close().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
@@ -1982,7 +1984,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     }
     room.reopen()?;
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist().map_err(held)?;
+        reader.close().map_err(held)?;
     }
     let reopened = store.rooms().read(NAME).map_err(held)?.bytes();
     let standing = room
@@ -2421,7 +2423,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
     for at in 0..10_usize {
         if at == 5 {
             if let Some(reader) = room.ends.first_mut() {
-                reader.persist().map_err(held)?;
+                reader.close().map_err(held)?;
             }
             room.reopen()?;
             if let Some(reader) = room.ends.first_mut() {
@@ -2438,18 +2440,23 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
             unset: Vec::new(),
         };
         let stream = room.ends.get_mut(0).ok_or("no end")?;
-        frames(
-            &mut [stream],
-            (&record, &written, &[]),
-            &|_, table, _, _| table == NOTES,
-            &mut |_, stream, named| {
-                let claims = stream.claims(named, &record.mutation_id);
-                queued.push((record.mutation_id.clone(), claims));
-                stream
-                    .frame(named, Principal::default(), &mut |d| signer.roomed(d))
-                    .map(|frame| frame.header.digest)
-            },
-        );
+        super::framed(stream, |event, stream| {
+            frames(
+                event,
+                &mut [stream],
+                (&record, &written, &[]),
+                &|_, table, _, _| table == NOTES,
+                &mut |_, stream, order, named| {
+                    let claims = stream.claiming(order, named, &record.mutation_id);
+                    queued.push((record.mutation_id.clone(), claims));
+                    stream
+                        .framing(order, named, Principal::default(), &mut |d| {
+                            signer.roomed(d)
+                        })
+                        .map(|frame| frame.header.digest)
+                },
+            );
+        });
         room.pump();
     }
     Ok(queued.iter().map(|(_, held)| held.len()).sum())
@@ -2515,21 +2522,24 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
                 .ok_or("queried: an edit carried no row")?;
             let record = fielded(note, &row, 5_000 + u64::try_from(at).unwrap_or(0));
             let stream = room.ends.get_mut(0).ok_or("queried: no reading end")?;
-            frames(
-                &mut [stream],
-                (&record, &Writes::default(), &[]),
-                &|_, _, _, _| true,
-                &mut |_, stream, named| {
-                    let claims = stream.claims(named, &record.mutation_id);
-                    made += claims.len();
-                    cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
-                    stream
-                        .frame(named, Principal::default(), &mut |digest| {
-                            signer.roomed(digest)
-                        })
-                        .map(|frame| frame.header.digest)
-                },
-            );
+            super::framed(stream, |event, stream| {
+                frames(
+                    event,
+                    &mut [stream],
+                    (&record, &Writes::default(), &[]),
+                    &|_, _, _, _| true,
+                    &mut |_, stream, order, named| {
+                        let claims = stream.claiming(order, named, &record.mutation_id);
+                        made += claims.len();
+                        cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
+                        stream
+                            .framing(order, named, Principal::default(), &mut |digest| {
+                                signer.roomed(digest)
+                            })
+                            .map(|frame| frame.header.digest)
+                    },
+                );
+            });
             room.pump();
         }
         counted.push((keystrokes, made, cells));
@@ -2575,21 +2585,24 @@ fn claimed_commits() -> Vec<String> {
                 unset: Vec::new(),
             };
             if let (Some(stream), Some(signer)) = (room.ends.get_mut(0), signer.as_ref()) {
-                frames(
-                    &mut [stream],
-                    (&record, &written, &[]),
-                    &|_, table, _, _| table == NOTES,
-                    &mut |_, stream, named| {
-                        let claims = stream.claims(named, &record.mutation_id);
-                        made += claims.len();
-                        cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
-                        stream
-                            .frame(named, Principal::default(), &mut |digest| {
-                                signer.roomed(digest)
-                            })
-                            .map(|frame| frame.header.digest)
-                    },
-                );
+                super::framed(stream, |event, stream| {
+                    frames(
+                        event,
+                        &mut [stream],
+                        (&record, &written, &[]),
+                        &|_, table, _, _| table == NOTES,
+                        &mut |_, stream, order, named| {
+                            let claims = stream.claiming(order, named, &record.mutation_id);
+                            made += claims.len();
+                            cells += claims.iter().map(|claim| claim.cells.len()).sum::<usize>();
+                            stream
+                                .framing(order, named, Principal::default(), &mut |digest| {
+                                    signer.roomed(digest)
+                                })
+                                .map(|frame| frame.header.digest)
+                        },
+                    );
+                });
             }
             room.pump();
         }
@@ -2671,7 +2684,7 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
         room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
     }
     let end = room.ends.first_mut().ok_or("no end")?;
-    end.persist().map_err(held)?;
+    end.close().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
@@ -3552,19 +3565,22 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
     };
     let mut made = 0;
     let stream = room.ends.get_mut(0).ok_or("no end")?;
-    frames(
-        &mut [stream],
-        (&record, &written, &[]),
-        &|_, table, _, _| table == NOTES,
-        &mut |_, stream, named| {
-            made += stream.claims(named, &record.mutation_id).len();
-            stream
-                .frame(named, Principal::default(), &mut |digest| {
-                    signer.roomed(digest)
-                })
-                .map(|frame| frame.header.digest)
-        },
-    );
+    super::framed(stream, |event, stream| {
+        frames(
+            event,
+            &mut [stream],
+            (&record, &written, &[]),
+            &|_, table, _, _| table == NOTES,
+            &mut |_, stream, order, named| {
+                made += stream.claiming(order, named, &record.mutation_id).len();
+                stream
+                    .framing(order, named, Principal::default(), &mut |digest| {
+                        signer.roomed(digest)
+                    })
+                    .map(|frame| frame.header.digest)
+            },
+        );
+    });
     room.pump();
     Ok((record.mutation_id, made))
 }

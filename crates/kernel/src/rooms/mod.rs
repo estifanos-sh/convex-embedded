@@ -5,8 +5,9 @@
 //! the record wrote rows of, carrying nothing of another table or room; a frame crosses whole to
 //! every member, for the room is the boundary of what crosses between them, and never to an account
 //! a membership delete this device holds removed. Every frame a room holds is kept in the store
-//! before the turn ends and taken again as the room opens (docs/spec/storage/durability.md,
-//! Marker), and an ordered `Remove` the logs hold decides the removed account's frames.
+//! in the transaction of the event that takes or writes it, an own frame in the commit of its
+//! write, and taken again as the room opens (docs/spec/storage/durability.md, Marker), and an
+//! ordered `Remove` the logs hold decides the removed account's frames.
 //!
 //! Each room is a stream of its own on the endpoint's one link between two keys (Room): the
 //! link's dialer opens one for each room whose members name the far key and writes the room's id
@@ -29,7 +30,6 @@ use remote::link::fingers::Route;
 use remote::link::room::{
     Author, Era, Member, Out, Principal, Room as Order, Stream, Unit, frames, units,
 };
-use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
 use value::{Digest, Hex, Reader, RowId, Value, Writer};
@@ -262,6 +262,7 @@ impl Rooms {
                     // event dropped opens again from the store, as a reopen opens it; what it
                     // held unkept its links bring again at their `hello`.
                     if let Some(mut old) = replaced.filter(|old| !old.stream.dropped()) {
+                        old.stream.close()?;
                         Self::release(
                             store,
                             &mut old.stream,
@@ -344,17 +345,11 @@ impl Rooms {
         stream.restore()?;
         for (push, frames) in queued {
             for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
-                stream.resume(&frame.header, frame.signature);
                 for claim in &frame.claims {
                     stream.reclaim(push, &claim.header, &claim.cells);
                 }
             }
         }
-        stream.owing(&mut queued.iter().flat_map(|(_, frames)| {
-            frames
-                .iter()
-                .filter_map(|frame| Principal::framed(&frame.room, &frame.header))
-        }));
         for (handle, carried) in &self.carried {
             if carried.audience == seat.audience
                 && let Some((far, _)) = self.links.get(&carried.link)
@@ -398,9 +393,9 @@ impl Rooms {
             .clear(room.stream.name(), &room.stream.anchor())
     }
 
-    /// docs/spec/storage/durability.md, Marker: what `stream` took or wrote since the store last
-    /// took it kept, the store synced where it fenced a burst carrying its own before the bytes
-    /// queued after the fence, and each message it asked put on its room's stream on its link
+    /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
+    /// answered, the store synced where it fenced a burst carrying its own before the bytes queued
+    /// after the fence, and each message it asked put on its room's stream on its link
     /// (`carried`); answers the dials it asked.
     fn release(
         store: &EmbeddedStore,
@@ -409,7 +404,7 @@ impl Rooms {
         effects: &mut Vec<CoreEffect>,
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
-        stream.persist()?;
+        stream.fault()?;
         let mut dials = Vec::new();
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {

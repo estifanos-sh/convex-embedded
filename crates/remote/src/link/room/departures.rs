@@ -38,55 +38,48 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Projected, Departed: the departures of the rows `push` moved out
     /// of this room: each row this end met here and holds here whose image `ours` no longer
     /// answers is this room's, its id alone.
-    pub fn departures(
-        &mut self,
+    pub(super) fn departing_rows(
+        &self,
+        order: &Order<'_, '_>,
         push: &Push,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        self.lend(|stream, order| {
-            push.after_images
-                .iter()
-                .filter_map(|image| match image {
-                    Image::Value {
-                        table,
-                        row_id,
-                        value,
-                        ..
-                    } if !ours(table, row_id, Some(value))
-                        && stream.holding(order, table, row_id) =>
-                    {
-                        stream.departing(order, table, row_id)
-                    }
-                    Image::Value { .. } | Image::Deleted { .. } => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+        push.after_images
+            .iter()
+            .filter_map(|image| match image {
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } if !ours(table, row_id, Some(value)) && self.holding(order, table, row_id) => {
+                    self.departing(order, table, row_id)
+                }
+                Image::Value { .. } | Image::Deleted { .. } => None,
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Departed: `named`, a record's projection into this room, made
     /// the arrival of each row it writes that the record's departures, by row and digest, moved
     /// out of another room and that this end does not hold here.
-    pub fn arrivals(
-        &mut self,
+    pub(super) fn arriving(
+        &self,
+        order: &Order<'_, '_>,
         departed: &BTreeMap<(String, String), [u8; 32]>,
         named: &mut Vec<Named>,
     ) {
-        let arrived: Vec<(String, String, [u8; 32])> = self
-            .lend(|stream, order| {
-                departed
+        let arrived: Vec<(String, String, [u8; 32])> = departed
+            .iter()
+            .filter(|((table, row), _)| {
+                named
                     .iter()
-                    .filter(|((table, row), _)| {
-                        named
-                            .iter()
-                            .any(|write| write.table == *table && write.row == *row)
-                            && (!stream.holding(order, table, row)
-                                || stream.stands(order, table, row).0 == Presence::Departed)
-                    })
-                    .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
-                    .collect()
+                    .any(|write| write.table == *table && write.row == *row)
+                    && (!self.holding(order, table, row)
+                        || self.stands(order, table, row).0 == Presence::Departed)
             })
-            .unwrap_or_default();
+            .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
+            .collect();
         for (table, row, departure) in arrived {
             Self::arrival(&table, &row, departure, named);
         }
@@ -436,12 +429,22 @@ impl Stream {
     /// store's row never goes as this end's own.
     pub fn project(
         &mut self,
+        record: Record<'_>,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        self.lend(|stream, order| stream.projected(order, record, ours))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::project`] in the event under way, on its order.
+    pub(super) fn projected(
+        &self,
+        order: &Order<'_, '_>,
         (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
         let named = Projection::project((push, written, held), ours);
-        self.lend(|stream, order| stream.stated(order, &named))
-            .unwrap_or_default()
+        self.stated(order, &named)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
@@ -458,7 +461,8 @@ impl Stream {
             .flatten()
     }
 
-    fn framing(
+    /// [`Self::frame`] in the event under way, on its order.
+    pub fn framing(
         &mut self,
         order: &mut Order<'_, '_>,
         named: &[Named],
