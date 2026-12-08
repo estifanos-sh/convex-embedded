@@ -1,8 +1,10 @@
 //! The stream's byte edge: whole messages out, and a link's bytes read into messages in.
 
+use storage::room::Order;
+
 use super::types::{Message, Named};
 use super::wired::{Wired, body};
-use super::{BOUND, Frame, Next, Out, Stream};
+use super::{BOUND, Next, Out, Stream};
 
 impl Stream {
     /// `message` as the wire carries it: its length, then its body, a frame's writes named.
@@ -16,7 +18,7 @@ impl Stream {
             } => Wired::Frame {
                 header: header.clone(),
                 signature: *signature,
-                writes: writes.as_deref().map(|writes| self.spoken(header, writes)),
+                writes: writes.clone(),
             }
             .encode(),
             other => Wired::Message(other.clone()).encode(),
@@ -59,9 +61,34 @@ impl Stream {
             }
         }
         far.inbound.settle(&mut self.counts.copied);
+        if !messages.is_empty() {
+            fault = self
+                .lend(|stream, order| stream.wired(order, link, messages, fault))
+                .unwrap_or(fault);
+        }
+        if fault {
+            self.out.push(Out::Fault { link });
+            self.unlinked(link);
+        }
+    }
+
+    /// `link`'s whole messages, taken in one event: each frame checked at the wire first.
+    /// Answers whether the link faulted, `fault` where its bytes did already.
+    fn wired(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        messages: Vec<Wired>,
+        mut fault: bool,
+    ) -> bool {
         for wired in messages {
             match wired {
-                Wired::Message(message) => self.received(link, message),
+                Wired::Message(message) => {
+                    if self.links.contains_key(&link) {
+                        self.message(order, link, message);
+                        self.proving(order);
+                    }
+                }
                 Wired::Frame {
                     header,
                     signature,
@@ -83,27 +110,15 @@ impl Stream {
                     if !self.links.contains_key(&link) {
                         continue;
                     }
-                    let Some(named) = writes else {
-                        self.headed(&header, signature);
-                        self.proving();
-                        continue;
-                    };
-                    let values = named.iter().map(|write| write.value.clone()).collect();
-                    let writes = self.moved.admit(&mut self.cells, self.me, &header, &named);
-                    let frame = Frame {
-                        header,
-                        signature,
-                        writes,
-                        values,
-                    };
-                    self.take(Some(link), &frame);
+                    match writes {
+                        Some(named) => self.named(order, link, header, signature, &named),
+                        None => self.headed(order, &header, signature),
+                    }
+                    self.proving(order);
                 }
             }
         }
-        if fault {
-            self.out.push(Out::Fault { link });
-            self.unlinked(link);
-        }
+        fault
     }
 
     /// docs/spec/sync/peers.yaml, Checked, Projected: whether every write names a table whose rows

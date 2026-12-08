@@ -1,12 +1,13 @@
-//! What the store keeps of a room: keeping, pruning, persisting and restoring.
+//! What the store keeps of a room: keeping, pruning, persisting and restoring, and the landings an
+//! event reads.
 
-use storage::room::{Fact, Keep, Kept as Record};
+use storage::room::{CellKey, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
 
 use super::types::{Deletion, Message, Place};
-use super::wired::{LANDED, Landing, Wired, digest, undecoded};
+use super::wired::{LANDED, Snapshot, Wired, digest, undecoded};
 use super::{
-    Author, BTreeSet, Deleted, EmbeddedStore, Frame, Header, Pruned, Reader, StorageError, Stream,
-    packed, unpacked,
+    Author, BTreeSet, Deleted, Epoch, Frame, Header, Marks, Pruned, Reader, Reference,
+    StorageError, Stream, packed, unpacked,
 };
 
 /// The kinds of fact a room keeps: a membership delete by its statement's digest, and an author's
@@ -24,6 +25,69 @@ fn unframed(bytes: &[u8]) -> Result<&[u8], StorageError> {
         .ok_or_else(undecoded)
 }
 
+/// docs/spec/sync/peers.yaml, Ranked, Departed: the landings the store keeps of a room, as an
+/// event reads them in its transaction.
+pub(super) struct Read<'a, 'o, 't>(pub(super) &'a Facts<'o, 't>);
+
+impl Read<'_, '_, '_> {
+    /// The last landing of the unit `unit` (empty for the plain fields) of the row
+    /// `(table, row)`; none where none landed. One that does not decode fails the event.
+    pub(super) fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Snapshot> {
+        let entry = self.0.landing(table, row, unit)?;
+        let decoded = unframed(&entry).and_then(|body| {
+            let mut tagged = Reader::new(body);
+            if !matches!(tagged.u64(), Ok(LANDED)) {
+                return Err(undecoded());
+            }
+            Snapshot::decode(&mut tagged).map_err(|_| undecoded())
+        });
+        match decoded {
+            Ok(landing) => Some(landing),
+            Err(error) => {
+                self.0.fail(error);
+                None
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: the epoch the row's latest landing states, none where
+    /// it states none or the row never landed.
+    pub(super) fn epoch(&self, table: &str, row: &str) -> Option<Epoch> {
+        self.landing(table, row, "")?.epoch
+    }
+}
+
+impl Snapshots for Read<'_, '_, '_> {
+    fn marks(&mut self, unit: &UnitKey) -> Option<Marks> {
+        let (table, row, field) = self.0.spell(unit)?;
+        Some(
+            self.landing(&table, &row, field.as_deref().unwrap_or_default())?
+                .marks,
+        )
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: a collaborative field's cells land in the epoch the
+    /// row's plain unit states, the plain unit's in the epoch its landing states.
+    fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)> {
+        let (table, row, field) = self.0.spell(&cell.unit)?;
+        let landing = self.landing(&table, &row, field.as_deref().unwrap_or_default())?;
+        let epoch = if field.is_some() {
+            self.epoch(&table, &row)
+        } else {
+            landing.epoch
+        };
+        if epoch != cell.epoch() {
+            return None;
+        }
+        let name = self.0.field(cell)?;
+        landing
+            .cells
+            .iter()
+            .find(|(at, _)| *at == name)
+            .and_then(|(_, source)| *source)
+    }
+}
+
 impl Stream {
     /// docs/spec/storage/durability.md, Marker: a frame this end now holds, its record kept at
     /// the next persist.
@@ -37,12 +101,12 @@ impl Stream {
     /// rewritten in the store as its signed header or dropped with its verdict; one of this
     /// device's own records stays until its answer. A frame that moved rows leaves the undecided
     /// moves and nothing else (Departed).
-    pub(super) fn prune(&mut self) {
-        for (author, turn, left) in self.room.prune(&mut |_, _| {}) {
+    pub(super) fn prune(&mut self, order: &mut Order<'_, '_>) {
+        for (author, turn, left) in order.room.prune(&mut |_, _| {}) {
             self.kept.frames.insert((author, turn));
-            self.moved.decide(&self.cells, (author, turn));
+            self.moved.decide((author, turn));
             if left == Pruned::Gone {
-                self.retire((author, turn));
+                self.retire(order, (author, turn));
             }
         }
     }
@@ -50,12 +114,14 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Superseded: the claims of records decided wherever this end
     /// showed them go, for no later own record claims them, so the claims held number at most
     /// the cells the undecided foreign records write.
-    pub(super) fn unclaim(&mut self) {
-        for (author, turn) in self.room.left() {
-            let claimed: Vec<(Author, u32, u32)> = self
+    pub(super) fn unclaim(&mut self, order: &mut Order<'_, '_>) {
+        for (author, turn) in order.room.left() {
+            let claimed: Vec<(Author, u32, CellKey)> = self
                 .claimants
-                .range((author, turn, 0)..=(author, turn, u32::MAX))
-                .map(|(key, _)| *key)
+                .range((author, turn, CellKey::low())..)
+                .map(|(key, _)| key)
+                .take_while(|(by, at, _)| (*by, *at) == (author, turn))
+                .cloned()
                 .collect();
             for key in claimed {
                 self.claimants.remove(&key);
@@ -67,28 +133,33 @@ impl Stream {
     /// record's signed header `header` over `cells`, as a reopen finds it: each cell claimed by
     /// that push again, so a later own record over it claims it no second time.
     pub fn reclaim(&mut self, push: &str, header: &[u8], cells: &[Place]) {
+        self.lend(|stream, order| stream.reclaiming(order, push, header, cells));
+    }
+
+    fn reclaiming(&mut self, order: &Order<'_, '_>, push: &str, header: &[u8], cells: &[Place]) {
         let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
             return;
         };
         let (author, turn) = (header.author, header.turn);
-        let Some((_, _, Some(writes))) = self.room.held(author, turn) else {
+        let Some((_, _, Some(writes))) = order.room.held(author, turn) else {
             return;
         };
-        let numbers: Vec<u32> = writes
+        let named: Vec<CellKey> = cells
+            .iter()
+            .filter_map(|(table, row, field)| {
+                order.facts.cell((table, row, field), false, None, false)
+            })
+            .collect();
+        let claimed: Vec<CellKey> = writes
             .iter()
             .filter(|write| {
-                self.cells
-                    .names
-                    .get(&write.cell)
-                    .is_some_and(|(table, row, field, _, _)| {
-                        cells
-                            .iter()
-                            .any(|cell| cell.0 == *table && cell.1 == *row && cell.2 == *field)
-                    })
+                named
+                    .iter()
+                    .any(|cell| write.cell.unit == cell.unit && write.cell.field == cell.field)
             })
-            .map(|write| write.cell)
+            .map(|write| write.cell.clone())
             .collect();
-        if numbers.is_empty() {
+        if claimed.is_empty() {
             return;
         }
         let next = self.claiming;
@@ -99,8 +170,8 @@ impl Stream {
         if *number == next {
             self.claiming = self.claiming.wrapping_add(1);
         }
-        for cell in numbers {
-            self.claimants.insert((author, turn, cell), *number);
+        for cell in claimed {
+            self.claimants.insert((author, turn, cell.clone()), *number);
             held.push((author, turn, cell));
         }
     }
@@ -113,15 +184,15 @@ impl Stream {
 
     /// The record `key`'s frame keeps now: the frame as this end holds it (its signed header
     /// alone once it holds no body), and the verdict it holds of it.
-    fn stored(&self, key: (Author, u32)) -> Record {
-        let frame = self
+    fn stored(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Record {
+        let frame = order
             .room
             .held(key.0, key.1)
             .map(|(header, signature, writes)| {
                 Wired::Frame {
                     header: header.clone(),
                     signature: *signature,
-                    writes: writes.map(|writes| self.spoken(header, writes)),
+                    writes: writes.map(|writes| self.spoken(order, header, writes)),
                 }
                 .encode()
             });
@@ -134,135 +205,47 @@ impl Stream {
     }
 
     /// docs/spec/storage/durability.md, Marker: the frames decided since the last prune let go,
-    /// and the frame records and facts this end changed since the last keep, each kept in `store`
-    /// in place under the room's id, in one commit, so a reopen takes the room again before any
-    /// of its frames is sent; then what the room holds nothing at any more let go.
-    pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let keep = self.kept();
-        if !keep.is_empty() {
-            store.rooms().keep(&self.name, &keep)?;
-        }
-        self.evict();
-        Ok(())
+    /// and the frame records and facts this end changed since the last keep, each kept in the
+    /// store in place under the room's id, in one commit, so a reopen takes the room again before
+    /// any of its frames is sent; the landings the turn read let go with it.
+    ///
+    /// # Errors
+    /// The store's, or the failure of an earlier event, whose transaction dropped the order.
+    pub fn persist(&mut self) -> Result<(), StorageError> {
+        self.lend(|stream, order| {
+            let keep = stream.kept_in(order);
+            order.facts.keep(&keep);
+            order.facts.forget();
+        });
+        self.fault.take().map_or(Ok(()), Err)
     }
 
     /// docs/spec/sync/peers.yaml, Released: the frames decided since the last prune let go, and
-    /// what the room changed since the store last took it, which the commit of a render keeps
-    /// ([`Self::evict`] once it did).
+    /// what the room changed since the store last took it, which the commit of a render keeps.
     pub fn kept(&mut self) -> Keep {
-        self.prune();
-        self.unclaim();
-        self.records()
+        self.lend(Self::kept_in).unwrap_or_default()
     }
 
-    /// The cells and units the room holds nothing at any more let go, with their names: called
-    /// once the store keeps what the room changed, so a landing it lets go is the store's.
-    pub fn evict(&mut self) {
-        self.moved.evict();
-        let evicted = self.room.evict();
-        self.cells.forget(evicted);
+    pub(super) fn kept_in(&mut self, order: &mut Order<'_, '_>) -> Keep {
+        self.prune(order);
+        self.unclaim(order);
+        self.records(order)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: the epoch the latest landing of each row of `rows`
-    /// states, read once an event names it, so the row stands where its landing left it; a point
-    /// read a row of a table the room's frames write not read since the last evict. Answers how
-    /// many it read.
-    ///
-    /// # Errors
-    /// The store's, or a landing that does not decode.
-    pub fn recall_rows(
-        &mut self,
-        store: &EmbeddedStore,
-        rows: &[(&str, &str)],
-    ) -> Result<u64, StorageError> {
-        let unread: Vec<(String, String, String)> = rows
-            .iter()
-            .filter(|(table, row)| {
-                self.tables.contains_key(*table) && !self.moved.landed.read(table, row)
-            })
-            .map(|(table, row)| ((*table).to_owned(), (*row).to_owned(), String::new()))
-            .collect();
-        if unread.is_empty() {
-            return Ok(0);
-        }
-        let entries = store.rooms().units(&self.name, &unread)?;
-        let mut read = 0;
-        for ((table, row, _), entry) in unread.into_iter().zip(entries) {
-            let epoch = match entry {
-                Some(entry) => {
-                    read += 1;
-                    let mut tagged = Reader::new(unframed(&entry)?);
-                    if !matches!(tagged.u64(), Ok(LANDED)) {
-                        return Err(undecoded());
-                    }
-                    Landing::decode(&mut tagged).map_err(|_| undecoded())?.epoch
-                }
-                None => None,
-            };
-            self.moved.landed.insert(&table, &row, epoch);
-        }
-        Ok(read)
-    }
-
-    /// How many undecided moves and landed epochs the room holds resident.
+    /// How many undecided moves the room holds resident.
     #[must_use]
     pub fn moves(&self) -> usize {
         self.moved.resident()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the last landing the store keeps of each fold unit a
-    /// frame newly writes, whose marks and floors the room let go, landed again over it before
-    /// it renders, so a frame its unit's marks decided before never shows; one point read a
-    /// unit. Answers how many it read.
-    pub fn recall(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
-        let units = self.room.unrecalled();
-        if units.is_empty() {
-            return Ok(0);
-        }
-        let keys: BTreeSet<(String, String, String)> = units
-            .iter()
-            .filter_map(|unit| {
-                let (table, row, field) = self.cells.unit_names.get(unit)?;
-                Some((
-                    table.clone(),
-                    row.clone(),
-                    field.clone().unwrap_or_default(),
-                ))
-            })
-            .collect();
-        let keys: Vec<(String, String, String)> = keys.into_iter().collect();
-        // docs/spec/sync/peers.yaml, Departed: a collaborative field's cells land in the epoch
-        // the row's plain unit states, so a row recalled without its plain unit reads that first;
-        // the keys are sorted, a row's plain unit (the empty name) before its fields.
-        let mut rows: Vec<(&str, &str)> = Vec::new();
-        let mut plain: Option<(&str, &str)> = None;
-        for (table, row, field) in &keys {
-            let at = (table.as_str(), row.as_str());
-            if field.is_empty() {
-                plain = Some(at);
-            } else if plain != Some(at) && rows.last() != Some(&at) {
-                rows.push(at);
-            }
-        }
-        self.recall_rows(store, &rows)?;
-        let entries = store.rooms().units(&self.name, &keys)?;
-        let mut read = 0;
-        for entry in entries.into_iter().flatten() {
-            read += 1;
-            let mut tagged = Reader::new(unframed(&entry)?);
-            if !matches!(tagged.u64(), Ok(LANDED)) {
-                return Err(undecoded());
-            }
-            let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
-            self.landed(&landing);
-        }
-        Ok(read)
-    }
-
     /// What the room changed since the store last took it, as the store keeps it.
-    fn records(&mut self) -> Keep {
+    fn records(&mut self, order: &Order<'_, '_>) -> Keep {
         let kept = std::mem::take(&mut self.kept);
-        let frames: Vec<Record> = kept.frames.iter().map(|key| self.stored(*key)).collect();
+        let frames: Vec<Record> = kept
+            .frames
+            .iter()
+            .map(|key| self.stored(order, *key))
+            .collect();
         let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
         for statement in kept.deletes {
             let entry = self.deletes.get(&statement).map(|(_, deletion)| {
@@ -278,7 +261,7 @@ impl Stream {
             });
         }
         for author in kept.proofs {
-            let entry = self.room.proof(author).map(|proof| {
+            let entry = order.room.proof(author).map(|proof| {
                 Wired::Message(Message::Proof {
                     proof: Box::new(proof.clone()),
                 })
@@ -290,22 +273,36 @@ impl Stream {
                 entry,
             });
         }
-        Keep {
-            frames,
-            facts,
-            units: kept.landings,
-        }
+        Keep { frames, facts }
     }
 
-    /// What `store` kept of this room, taken again: its membership deletes held, withholding
+    /// What the store kept of this room, taken again: its membership deletes held, withholding
     /// their accounts again, and its proofs, convicting again; then its frames in author and turn
-    /// order, each decided again by the verdict kept beside it; then the last landing of each unit
-    /// those frames write, landed again over the frames it decides in the epoch it landed in
-    /// ([`Self::recall`]): the room order, its conviction index, its decided frames, its verdicts,
-    /// its deletes and this end's own turns stand as they stood, and no landing of a unit no held
-    /// frame writes is read. Answers how many records it read.
-    pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
-        let stored = store.rooms().frames(&self.name)?;
+    /// order, each decided again by the verdict kept beside it and placed over the landings the
+    /// store keeps of the units it writes: the room order, its conviction index, its decided
+    /// frames, its verdicts, its deletes and this end's own turns stand as they stood. Answers how
+    /// many records it read.
+    ///
+    /// # Errors
+    /// The store's, or a record that does not decode.
+    pub fn restore(&mut self) -> Result<u64, StorageError> {
+        let stored = self.store.rooms().frames(&self.name)?;
+        self.lend(|stream, order| {
+            if let Err(error) = stream.restoring(order, &stored) {
+                order.facts.fail(error);
+            }
+        });
+        self.fault.take().map_or_else(
+            || Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX)),
+            Err,
+        )
+    }
+
+    fn restoring(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        stored: &storage::room::Stored,
+    ) -> Result<(), StorageError> {
         for (kind, entry) in &stored.facts {
             let body = unframed(entry)?;
             match (*kind, Wired::decode(body, &self.name)) {
@@ -321,7 +318,7 @@ impl Stream {
                 }
                 (PROVED, Ok(Wired::Message(Message::Proof { proof }))) => {
                     let author = proof.first.0.author;
-                    if !self.room.prove(*proof) {
+                    if !order.room.prove(*proof) {
                         self.kept.proofs.insert(author);
                     }
                 }
@@ -342,37 +339,41 @@ impl Stream {
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();
-                        let writes = self.moved.admit(&mut self.cells, self.me, &header, &writes);
-                        self.room.take(&Frame {
-                            header,
-                            signature,
-                            writes,
-                            values,
-                        });
+                        let Some(writes) =
+                            self.moved.admit(&order.facts, self.me, &header, &writes)
+                        else {
+                            return Ok(());
+                        };
+                        order.room.take(
+                            &Frame {
+                                header,
+                                signature,
+                                writes,
+                                values,
+                            },
+                            &mut Read(&order.facts),
+                        );
                     }
                     None => {
-                        self.room.take_header(&header, signature);
+                        order.room.take_header(&header, signature);
                     }
                 }
             }
             if let Some(signature) = kept.verdict {
                 self.rejections.insert(key, (signature, BTreeSet::new()));
             }
-            self.verdicted(key.0, key.1);
+            self.verdicted(order, key.0, key.1);
         }
-        let recalled = self.recall(store)?;
         // docs/spec/sync/peers.yaml, Released: a verdict kept for a device the logs no longer
         // seat retires as the room opens, as one does when the logs move.
         let verdicts: Vec<(Author, u32)> = self.rejections.keys().copied().collect();
         for key in verdicts {
-            self.retire(key);
+            self.retire(order, key);
         }
         // The proofs taken again are kept already, and each goes to a link whose `hello` names
         // its author.
-        self.room.proved();
-        Ok(u64::try_from(stored.records())
-            .unwrap_or(u64::MAX)
-            .saturating_add(recalled))
+        order.room.proved();
+        Ok(())
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked: a frame of
@@ -383,9 +384,12 @@ impl Stream {
         let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
             return;
         };
-        if header.author == self.me && self.room.header(header.author, header.turn).is_none() {
-            self.room.take_header(&header, signature);
-        }
+        let me = self.me;
+        self.order(|room, _| {
+            if header.author == me && room.header(header.author, header.turn).is_none() {
+                room.take_header(&header, signature);
+            }
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Forked: this end's own last frame as its signed header alone,
@@ -393,45 +397,43 @@ impl Stream {
     /// this end's first own frame.
     #[must_use]
     pub fn anchor(&self) -> Keep {
-        let Some(turn) = self.room.turn().checked_sub(1) else {
-            return Keep::default();
-        };
-        let Some((header, signature)) = self.room.header(self.me, turn) else {
-            return Keep::default();
-        };
-        Keep {
-            frames: vec![Record {
-                author: packed(self.me),
-                turn,
-                frame: Some(
-                    Wired::Frame {
-                        header: header.clone(),
-                        signature: *signature,
-                        writes: None,
-                    }
-                    .encode(),
-                ),
-                verdict: None,
-            }],
-            ..Keep::default()
-        }
+        let me = self.me;
+        self.room(|room| {
+            let turn = room.turn().checked_sub(1)?;
+            let (header, signature) = room.header(me, turn)?;
+            Some(Keep {
+                frames: vec![Record {
+                    author: packed(me),
+                    turn,
+                    frame: Some(
+                        Wired::Frame {
+                            header: header.clone(),
+                            signature: *signature,
+                            writes: None,
+                        }
+                        .encode(),
+                    ),
+                    verdict: None,
+                }],
+                ..Keep::default()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// docs/spec/sync/peers.yaml, Released: every row this room holds a cell or a move of, by
     /// table and the id its frames name it by.
-    #[must_use]
-    pub fn met(&self) -> BTreeSet<(String, String)> {
-        self.cells
-            .names
-            .values()
-            .map(|(table, row, ..)| (table.clone(), row.clone()))
-            .chain(self.moved.rows.keys().cloned())
-            .chain(
-                self.moved
-                    .landed
-                    .rows()
-                    .map(|(table, row)| (table.clone(), row.clone())),
-            )
-            .collect()
+    pub fn met(&mut self) -> BTreeSet<(String, String)> {
+        self.lend(|stream, order| {
+            let units: BTreeSet<&UnitKey> = order.room.occupied().map(|cell| &cell.unit).collect();
+            units
+                .into_iter()
+                .filter_map(|unit| order.facts.spell(unit))
+                .map(|(table, row, _)| (table, row))
+                .chain(stream.moved.rows.keys().cloned())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 }

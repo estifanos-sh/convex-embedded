@@ -1,5 +1,8 @@
 //! What crosses the links: this end's own writes, the frames it takes, and where each goes.
 
+use storage::room::Order;
+
+use super::persist::Read;
 use super::types::{Message, Motion, Named, Principal};
 use super::{BTreeSet, Frame, Head, Header, Out, Sign, Stream, Taken, Write, packed};
 
@@ -14,66 +17,86 @@ impl Stream {
         principal: Principal,
         sign: &mut Sign<'_>,
     ) -> Option<Frame> {
-        if self.silenced() {
-            return None;
-        }
-        let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
-        let mut writes = Some(writes);
-        let frame = self.room.compose(
-            &mut |_| (writes.take().unwrap_or_default(), Vec::new()),
-            body,
-            (principal.writer, principal.counter),
-            deletes,
-            sign,
-        );
-        self.sent(&frame);
-        Some(frame)
+        self.lend(|stream, order| {
+            if order.room.convicts(stream.me) {
+                return None;
+            }
+            let deletes: Vec<[u8; 32]> = stream.deletes.keys().copied().collect();
+            let mut writes = Some(writes);
+            let frame = order.room.compose(
+                &mut |_| (writes.take().unwrap_or_default(), Vec::new()),
+                body,
+                (principal.writer, principal.counter),
+                deletes,
+                (sign, &mut Read(&order.facts)),
+            );
+            stream.sent(order, &frame);
+            Some(frame)
+        })
+        .flatten()
     }
 
     /// docs/spec/sync/peers.yaml, Released: of this device's own records, those queued whose answer
     /// has not come, as a reopen finds its queue: the frames this room kept of any other are free
     /// to go once decided.
     pub fn owing(&mut self, queued: &mut dyn Iterator<Item = Principal>) {
-        self.room
-            .owing(&mut queued.map(|principal| (principal.writer, principal.counter)));
+        self.order(|room, _| {
+            room.owing(&mut queued.map(|principal| (principal.writer, principal.counter)));
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
     /// `principal`, applied or rejected: its frame no longer waits on a verdict.
     pub fn answered(&mut self, principal: Principal) {
-        self.room.answered(&principal.writer, principal.counter);
+        self.order(|room, _| room.answered(&principal.writer, principal.counter));
     }
 
     /// This end's own frame, written: kept, and crossed to every link.
-    pub(super) fn sent(&mut self, frame: &Frame) {
+    pub(super) fn sent(&mut self, order: &mut Order<'_, '_>, frame: &Frame) {
         self.keep(frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
-            self.cross(link, frame);
+            self.cross(order, link, frame);
         }
     }
 
     /// `writes` of the frame `header` heads by their cells' names, as its author signed them: each
     /// with the motion it made, and an arrival's writes of its row stating no epoch.
-    pub(super) fn spoken(&self, header: &Header, writes: &[Write]) -> Vec<Named> {
+    pub(super) fn spoken(
+        &self,
+        order: &Order<'_, '_>,
+        header: &Header,
+        writes: &[Write],
+    ) -> Vec<Named> {
         let mut named: Vec<Named> = Vec::with_capacity(writes.len());
         for (op, write) in writes.iter().enumerate() {
-            let Some(mut name) = self.cells.name(write) else {
+            let Some((table, row, unit)) = order.facts.spell(write.unit()) else {
                 continue;
             };
-            name.value = u32::try_from(op)
-                .ok()
-                .and_then(|op| self.room.value(header.author, header.turn, op))
-                .cloned();
-            if let Some(motion) = self
-                .moved
-                .motions
-                .get(&(header.author, header.turn, write.cell))
-            {
-                name.motion = *motion;
-            }
-            named.push(name);
+            let field = if let Some(field) = unit {
+                field
+            } else {
+                let Some(field) = order.facts.field(&write.cell) else {
+                    continue;
+                };
+                field
+            };
+            let op = u32::try_from(op).unwrap_or(u32::MAX);
+            named.push(Named {
+                table,
+                row,
+                field,
+                own: write.unit().field.is_some(),
+                effect: write.effect,
+                epoch: write.cell.epoch(),
+                motion: self
+                    .moved
+                    .motions
+                    .get(&(header.author, header.turn, op))
+                    .map_or(Motion::Stay, |(motion, _)| *motion),
+                value: order.room.value(header.author, header.turn, op).cloned(),
+            });
         }
         let arrived: BTreeSet<(String, String)> = named
             .iter()
@@ -88,6 +111,12 @@ impl Stream {
             }
         }
         named
+    }
+
+    /// `frame`'s writes by their cells' names, as the wire carries them.
+    pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
+        self.lend(|stream, order| stream.spoken(order, &frame.header, &frame.writes))
+            .unwrap_or_default()
     }
 
     pub(super) fn carry(&mut self, header: &Header) {
@@ -106,7 +135,7 @@ impl Stream {
     /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else
     /// whole, its header alone where this end holds no body of it (Projected); an own frame first
     /// behind the fence of its burst.
-    pub(super) fn cross(&mut self, link: u32, frame: &Frame) {
+    pub(super) fn cross(&mut self, order: &mut Order<'_, '_>, link: u32, frame: &Frame) {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
@@ -126,12 +155,12 @@ impl Stream {
             return;
         }
         self.held_by(link, frame.header.author, frame.header.turn);
-        if self.room.send(frame.header.author, frame.header.turn) {
+        if order.room.send(frame.header.author, frame.header.turn) {
             self.out.push(Out::Fence);
         }
-        let writes = if self.room.bodied(frame.header.author, frame.header.turn) {
+        let writes = if order.room.bodied(frame.header.author, frame.header.turn) {
             self.counts.bodies += 1;
-            Some(frame.writes.clone())
+            Some(self.spoken(order, &frame.header, &frame.writes))
         } else {
             self.counts.headers += 1;
             None
@@ -150,20 +179,28 @@ impl Stream {
     /// then streamed to the links that take its author and headed to the others; a fork it proves
     /// sent round (docs/spec/sync/peers.yaml, Forked).
     pub fn take(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
-        let taken = self.taking(link, frame);
-        self.proving();
-        taken
+        self.lend(|stream, order| {
+            let taken = stream.taking(order, link, frame);
+            stream.proving(order);
+            taken
+        })
+        .unwrap_or(Taken::Held)
     }
 
-    pub(super) fn taking(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
+    pub(super) fn taking(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: Option<u32>,
+        frame: &Frame,
+    ) -> Taken {
         self.counts.taken += 1;
-        let taken = self.room.take(frame);
+        let taken = order.room.take(frame, &mut Read(&order.facts));
         let header = &frame.header;
         if let Some(link) = link {
             self.held_by(link, header.author, header.turn);
         }
-        self.verdicted(header.author, header.turn);
-        if taken == Taken::Placed && self.room.live(header.author, header.turn) {
+        self.verdicted(order, header.author, header.turn);
+        if taken == Taken::Placed && order.room.live(header.author, header.turn) {
             self.ask(link, header.author, header.turn);
         }
         match taken {
@@ -180,7 +217,7 @@ impl Stream {
             }
         }
         self.carry(header);
-        if !self.room.relays(header) {
+        if !order.room.relays(header) {
             return taken;
         }
         let author = packed(header.author);
@@ -208,7 +245,7 @@ impl Stream {
                 continue;
             }
             if far.takes.contains(&header.author) {
-                self.cross(other, frame);
+                self.cross(order, other, frame);
             } else if let Some(heads) = self.heads.durable(
                 other,
                 Head {
@@ -229,10 +266,15 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Projected, Forked: a frame whose body the sending end no longer
     /// held, its signed header alone: kept for the body that a later take brings, placing nothing
     /// and waited on by nothing, and streamed on as a header to the links that take its author.
-    pub(super) fn headed(&mut self, header: &Header, signature: [u8; 64]) {
+    pub(super) fn headed(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        header: &Header,
+        signature: [u8; 64],
+    ) {
         self.counts.headers += 1;
-        let taken = self.room.take_header(header, signature);
-        self.verdicted(header.author, header.turn);
+        let taken = order.room.take_header(header, signature);
+        self.verdicted(order, header.author, header.turn);
         if matches!(taken, Taken::Headed | Taken::Convicted) {
             self.kept.frames.insert((header.author, header.turn));
         }
@@ -243,7 +285,7 @@ impl Stream {
             return;
         }
         self.carry(header);
-        if !self.room.relays(header) {
+        if !order.room.relays(header) {
             return;
         }
         let frame = Frame {
@@ -259,7 +301,7 @@ impl Stream {
             .map(|(link, _)| *link)
             .collect();
         for link in takers {
-            self.cross(link, &frame);
+            self.cross(order, link, &frame);
         }
     }
 }

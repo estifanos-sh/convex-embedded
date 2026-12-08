@@ -2,33 +2,24 @@
 
 use super::wired::{ROOM_REJECTED, author_decode, author_encode};
 use super::{
-    Author, Digest, Domain, Effect, Hasher, Head, Header, Key, Proof, Reader, Records, Refusal,
-    Tip, Value, Write, Writer,
+    Author, Digest, Domain, Effect, Epoch, Hasher, Head, Header, Key, Proof, Reader, Records,
+    Refusal, Tip, Value, Writer,
 };
 
-/// docs/spec/sync/peers.yaml, Departed: a row's epoch in a room, named by the arrival frame that
-/// opened it, `(room author, room turn, digest)`; a row that never arrived is in none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Epoch {
-    pub author: Author,
-    pub turn: u32,
-    pub digest: [u8; 32],
+/// docs/spec/sync/peers.yaml, Departed: a row's epoch as the wire carries it: the arrival frame's
+/// room author, turn and digest.
+pub(super) fn epoch_encode(out: &mut Writer, epoch: &Epoch) {
+    author_encode(out, epoch.author);
+    out.u32(epoch.turn);
+    out.raw(&epoch.digest);
 }
 
-impl Epoch {
-    pub(super) fn encode(&self, out: &mut Writer) {
-        author_encode(out, self.author);
-        out.u32(self.turn);
-        out.raw(&self.digest);
-    }
-
-    pub(super) fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            author: author_decode(input)?,
-            turn: input.u32()?,
-            digest: input.array()?,
-        })
-    }
+pub(super) fn epoch_decode(input: &mut Reader<'_>) -> Result<Epoch, Refusal> {
+    Ok(Epoch {
+        author: author_decode(input)?,
+        turn: input.u32()?,
+        digest: input.array()?,
+    })
 }
 
 /// docs/spec/sync/peers.yaml, Departed: what a write of a row's own cell does to the row's room.
@@ -77,7 +68,9 @@ impl Named {
                 out.i64(amount);
             }
         }
-        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
+        out.option(self.epoch.as_ref(), &mut |out, epoch| {
+            epoch_encode(out, epoch);
+        });
         match self.motion {
             Motion::Stay => out.byte(0),
             Motion::Depart => out.byte(1),
@@ -102,7 +95,7 @@ impl Named {
             1 => Effect::Sum(input.i64()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
         };
-        let epoch = input.option(&mut Epoch::decode)?;
+        let epoch = input.option(&mut epoch_decode)?;
         let motion = match input.byte()? {
             0 => Motion::Stay,
             1 => Motion::Depart,
@@ -236,7 +229,7 @@ impl Deletion {
 }
 
 /// What a room stream carries, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     target_pointer_width = "64",
     expect(
@@ -256,12 +249,12 @@ pub enum Message {
     },
     /// A membership delete this end holds, in its signed form.
     Delete { deletion: Deletion },
-    /// A frame's signed header and its signature, with its writes where the sending end holds
-    /// them (docs/spec/sync/peers.yaml, Projected, Forked).
+    /// A frame's signed header and its signature, with its writes by their cells' names where the
+    /// sending end holds them (docs/spec/sync/peers.yaml, Projected, Forked).
     Frame {
         header: Header,
         signature: [u8; 64],
-        writes: Option<Vec<Write>>,
+        writes: Option<Vec<Named>>,
     },
     /// Turns of authors the far end does not take from this end.
     Heads { heads: Vec<Head> },

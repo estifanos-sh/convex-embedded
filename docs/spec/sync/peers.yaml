@@ -541,19 +541,21 @@ Released:
     since their last render and the kept rows those wake, never every undecided row again, and
     walks in memory the writes placed at or taken out of a collaborative cell since its last
     render, which the room keeps the changes of until that render, never every write standing
-    there. What a room holds in memory is its undecided frames and the cells, fold units, marks,
-    floors and names they write: a unit no held body writes goes, its landing kept in the store
-    (a row a landing's source inserted under its minted id keeps the marks under that id too),
-    unless a cell of it stays, as one whose landed source a held frame or this end's next `top`
-    names does, or one whose render an input moved since the last render, a landing or an ordered
-    `Remove` after a turn's render among them, which stays until the render it owes, run in the
-    turn that input's turn owes, makes it, for a unit and its cells go together; and a frame that
-    later writes there, a late
-    relay among them, has that landing read and landed over it before it renders, one read a unit,
-    whichever epoch of the row the landing was kept in, its marks deciding the unit in every
-    epoch as a live landing's do (Departed), so a frame its marks decided never shows; the
-    queries reading a row it
-    moved run again in that turn. A row that shows another principal's room cell
+    there. The room's order is the store's, lent to each event's transaction, which takes, lands
+    or renders in it and keys its cells by the names the store numbers; an event the store refuses
+    drops the order with what it moved, that turn answers the refusal, and the next seat opens
+    the room again from the store as a reopen does, its links bringing again at their `hello` what
+    it held unkept: what the order holds in
+    memory is its undecided frames and the cells a write stands placed at, each with its landed
+    floor and source and its unit's marks, read from the store's landing in the event that opens
+    the cell and gone with the last write placed there; a landing is kept in the store in the
+    transaction that lands it (a row a landing's source inserted under its minted id keeps the
+    marks under that id too), and a frame that later writes there, a late relay among them, reads
+    it in the event that places it, one read a unit, whichever epoch of the row the landing was
+    kept in, its marks deciding the unit in every epoch as a live landing's do (Departed), so a
+    frame its marks decided never shows; a cell whose render an input moved since the last render
+    keeps the change until that render, whether or not a write stands there; the queries reading
+    a row it moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
     deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
     again, at or past the reconnect, the application's queries it holds, so the read shows what

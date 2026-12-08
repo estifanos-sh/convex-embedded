@@ -114,13 +114,14 @@ impl Rooms {
                     members,
                     deepest: room
                         .stream
-                        .room()
-                        .deepest()
+                        .room(super::Order::deepest)
+                        .flatten()
                         .and_then(|author| room.device(author)),
                     convicted: room
                         .stream
-                        .room()
-                        .convicted()
+                        .room(|order| order.convicted().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                        .into_iter()
                         .filter_map(|author| room.device(author))
                         .collect(),
                 }
@@ -135,8 +136,9 @@ impl Rooms {
             .values()
             .flat_map(|room| {
                 room.stream
-                    .room()
-                    .convicted()
+                    .room(|order| order.convicted().collect::<Vec<_>>())
+                    .unwrap_or_default()
+                    .into_iter()
                     .filter(|author| author.account == room.me.account && *author != room.me)
                     .filter_map(|author| room.devices.get(&author).map(|(_, key)| *key))
             })

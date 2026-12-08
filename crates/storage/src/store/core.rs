@@ -200,6 +200,7 @@ impl EmbeddedStore {
                 replica_id: Guarded::new(None),
                 acks: Guarded::new(Vec::new()),
                 fields: Guarded::new(super::fields::Residents::default()),
+                rooms: Guarded::new(super::order::Orders::default()),
                 held: Guarded::new(super::held::Holds::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
@@ -782,6 +783,7 @@ impl Txn<'_> {
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
         self.store().held.lock().undo(None);
+        self.store().rooms.lock().undo(0);
     }
 
     pub(super) fn reset_candidate_projection(
@@ -975,6 +977,7 @@ impl Txn<'_> {
         }
         self.driver.commit()?;
         self.store().held.lock().committed();
+        self.store().rooms.lock().committed();
         if let Some(reading) = unmarked {
             self.store().clock.lock().mark(reading);
         }

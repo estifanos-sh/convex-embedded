@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, PeersLink, PeersMember, PeersReport};
 use remote::Card;
@@ -339,7 +340,6 @@ impl Peers {
         for units in client.rooms() {
             let sealer = &outbox.sealer;
             self.rooms.land(
-                store,
                 &units,
                 &|table, row| crate::rooms::stored(store, table, row),
                 &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
@@ -525,7 +525,7 @@ impl Peers {
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
@@ -589,7 +589,7 @@ impl Peers {
     /// again only when the key or a keyring moved.
     fn seat(
         &mut self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         slot: &Slot,
         outbox: &Outbox,
     ) -> Result<(), StorageError> {
@@ -598,7 +598,7 @@ impl Peers {
             .map(|(_, key, _)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
         let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
-        if self.seated == at {
+        if self.seated == at && !self.rooms.dropped() {
             return Ok(());
         }
         self.seated = at;
@@ -609,7 +609,6 @@ impl Peers {
             .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
         let sealer = &outbox.sealer;
         self.rooms.replace(
-            store,
             &|table, row| crate::rooms::stored(store, table, row),
             &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
         )

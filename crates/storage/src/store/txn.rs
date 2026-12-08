@@ -100,10 +100,15 @@ impl<'a> Txn<'a> {
             self.driver.savepoint()?,
             self.unnamed.borrow().len(),
             self.store().held.lock().mark(),
+            self.store().rooms.lock().mark(),
         ))
     }
 
-    fn unit_end(&self, (savepoint, unnamed, held): &Unit, kept: bool) -> Result<(), StorageError> {
+    fn unit_end(
+        &self,
+        (savepoint, unnamed, held, rooms): &Unit,
+        kept: bool,
+    ) -> Result<(), StorageError> {
         if kept {
             return self.driver.release(savepoint);
         }
@@ -113,13 +118,15 @@ impl<'a> Txn<'a> {
         if let Some(held) = held {
             self.store().held.lock().undo(Some(*held));
         }
+        self.store().rooms.lock().undo(*rooms);
         Ok(())
     }
 }
 
-/// A unit's savepoint, how many ids the transaction unnamed before it, and where the held fields'
-/// journal stood (docs/spec/storage/durability.md, Cached).
-type Unit = (Savepoint, usize, Option<super::held::Mark>);
+/// A unit's savepoint, how many ids the transaction unnamed before it, where the held fields'
+/// journal stood (docs/spec/storage/durability.md, Cached), and how many room orders the
+/// transaction had lent.
+type Unit = (Savepoint, usize, Option<super::held::Mark>, usize);
 
 #[cold]
 #[optimize(size)]

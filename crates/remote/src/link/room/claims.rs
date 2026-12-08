@@ -1,5 +1,7 @@
 //! The claims on a room's cells until their push settles, and the routes of its authors.
 
+use storage::room::{CellKey, Order};
+
 use super::types::{Claim, Motion, Named, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeMap, BTreeSet, Route, Stream, packed};
@@ -15,8 +17,13 @@ impl Stream {
     /// The deployment makes a claim stand only for a record that overwrote its cell blind, passing
     /// one that stands for none on to the writer's next such record.
     pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
-        self.unclaim();
-        let mut claimed: BTreeMap<(Author, u32), Vec<(u32, &Named)>> = BTreeMap::new();
+        self.lend(|stream, order| stream.claiming(order, named, push))
+            .unwrap_or_default()
+    }
+
+    fn claiming(&mut self, order: &mut Order<'_, '_>, named: &[Named], push: &str) -> Vec<Claim> {
+        self.unclaim(order);
+        let mut claimed: BTreeMap<(Author, u32), Vec<(CellKey, &Named)>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
             .filter(|write| matches!(write.motion, Motion::Arrive(_)))
@@ -29,20 +36,22 @@ impl Stream {
             {
                 continue;
             }
-            let Some(cell) = self
-                .cells
-                .number(&write.table, &write.row, &write.field, write.epoch)
-            else {
+            let Some(cell) = order.facts.cell(
+                (&write.table, &write.row, &write.field),
+                false,
+                write.epoch,
+                false,
+            ) else {
                 continue;
             };
-            for (author, turn) in self.room.placed(cell) {
+            for (author, turn) in order.room.placed(&cell) {
                 if author.account != self.me.account
-                    && !self.claimants.contains_key(&(author, turn, cell))
+                    && !self.claimants.contains_key(&(author, turn, cell.clone()))
                 {
                     claimed
                         .entry((author, turn))
                         .or_default()
-                        .push((cell, write));
+                        .push((cell.clone(), write));
                 }
             }
         }
@@ -59,12 +68,12 @@ impl Stream {
         }
         let mut made = Vec::with_capacity(claimed.len());
         for ((author, turn), cells) in claimed {
-            let Some((header, signature)) = self.room.header(author, turn) else {
+            let Some((header, signature)) = order.room.header(author, turn) else {
                 continue;
             };
             for (cell, _) in &cells {
-                self.claimants.insert((author, turn, *cell), *number);
-                held.push((author, turn, *cell));
+                self.claimants.insert((author, turn, cell.clone()), *number);
+                held.push((author, turn, cell.clone()));
             }
             made.push(Claim {
                 principal: Principal::of(header),

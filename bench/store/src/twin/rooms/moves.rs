@@ -93,7 +93,7 @@ impl World {
                 .collect();
             for account in *accounts {
                 let mut stream = Stream::new(
-                    name,
+                    (super::memory(), name),
                     [7; 32],
                     key(*account),
                     author(*account),
@@ -121,11 +121,8 @@ impl World {
             .ok_or_else(|| format!("account {account} holds no stream of {room}"))
     }
 
-    fn held(&self, account: u8, room: &str) -> Result<&Stream, String> {
-        self.ends
-            .get(&account)
-            .and_then(|rooms| rooms.get(room))
-            .ok_or_else(|| format!("account {account} holds no stream of {room}"))
+    fn held(&mut self, account: u8, room: &str) -> Result<&mut Stream, String> {
+        self.stream(account, room)
     }
 
     /// `account`'s own frame of `named` in `room`, signed by its device key.
@@ -163,10 +160,11 @@ impl World {
 
     /// `frame`, as `from`'s stream of `room` holds it, carried to `to` over the wire.
     fn carry(&mut self, from: u8, to: u8, room: &str, frame: &Frame) -> Result<(), String> {
+        let writes = self.stream(from, room)?.spell(frame);
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
-            writes: Some(frame.writes.clone()),
+            writes: Some(writes),
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
@@ -214,16 +212,22 @@ impl World {
 
     /// `frame`'s bytes on the wire as `account`'s stream of `room` sends it, its body whole.
     fn bytes(&mut self, account: u8, room: &str, frame: &Frame) -> Result<usize, String> {
+        let writes = self.stream(account, room)?.spell(frame);
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
-            writes: Some(frame.writes.clone()),
+            writes: Some(writes),
         };
         Ok(self.stream(account, room)?.encode(&message).len())
     }
 
     /// The standing reset of the row's `field` at `account`'s end of `room`, as `(account, turn)`.
-    fn standing(&self, account: u8, room: &str, field: &str) -> Result<Option<(u32, u32)>, String> {
+    fn standing(
+        &mut self,
+        account: u8,
+        room: &str,
+        field: &str,
+    ) -> Result<Option<(u32, u32)>, String> {
         Ok(self
             .held(account, room)?
             .render(TABLE, ROW, field)
@@ -231,7 +235,7 @@ impl World {
             .map(|(author, turn, _)| (author.account, turn)))
     }
 
-    fn presence(&self, account: u8, room: &str) -> Result<Presence, String> {
+    fn presence(&mut self, account: u8, room: &str) -> Result<Presence, String> {
         Ok(self.held(account, room)?.presence(TABLE, ROW))
     }
 }
@@ -684,8 +688,8 @@ fn late() -> Result<String, String> {
             }),
         );
         let pruned = stream
-            .order()
-            .prune(&mut |_, _| {})
+            .order(|room, _| room.prune(&mut |_, _| {}))
+            .unwrap_or_default()
             .iter()
             .any(|(by, turn, _)| *by == author(2) && *turn == written.header.turn);
         decided.push(pruned);
@@ -719,8 +723,10 @@ fn withheld() -> Result<String, String> {
     }
     let live = |world: &mut World, frame: &Frame| -> Result<bool, String> {
         let stream = world.stream(3, "sA")?;
-        stream.order().prune(&mut |_, _| {});
-        Ok(stream.order().live(frame.header.author, frame.header.turn))
+        stream.order(|room, _| room.prune(&mut |_, _| {}));
+        Ok(stream
+            .order(|room, _| room.live(frame.header.author, frame.header.turn))
+            .unwrap_or_default())
     };
     let held = [live(&mut world, &edit)?, live(&mut world, &departure)?];
     if held != [true, true] {
@@ -787,10 +793,11 @@ fn sealed() -> Result<String, String> {
     };
     let (departure, arrival) = (framed("sA")?, framed("sB")?);
     let wire = |world: &mut World, room: &str, frame: &Frame| -> Result<Vec<u8>, String> {
+        let writes = world.stream(1, room)?.spell(frame);
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
-            writes: Some(frame.writes.clone()),
+            writes: Some(writes),
         };
         Ok(world.stream(1, room)?.encode(&message))
     };

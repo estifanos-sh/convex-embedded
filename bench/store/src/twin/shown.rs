@@ -10,6 +10,10 @@
 //! what its write showed; the note then lands the head and must read as the deployment's. A
 //! second case a seed (`over`) refuses a record while two later ones typed over it are pending,
 //! each then run at head, the refused row's page fed before or after its answer.
+#![expect(
+    clippy::arc_with_non_send_sync,
+    reason = "a harness end reaches its store on one thread; the store's held fields share their runs by `Rc`"
+)]
 
 use std::path::Path;
 use std::sync::Arc;
@@ -356,7 +360,7 @@ pub(super) struct Answered<'a> {
 }
 
 pub(super) struct Note {
-    pub(super) store: EmbeddedStore,
+    pub(super) store: std::sync::Arc<EmbeddedStore>,
     shape: Shape,
     db: String,
     opens: u8,
@@ -368,12 +372,12 @@ pub(super) struct Note {
 }
 
 impl Note {
-    fn opened(db: &str, opens: u8) -> Out<EmbeddedStore> {
+    fn opened(db: &str, opens: u8) -> Out<std::sync::Arc<EmbeddedStore>> {
         let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
         let store = EmbeddedStore::open(db, "", "identity", [opens; 32], bench_trace::KEY, now)
             .map_err(held)?;
         store.migration().prepare(&schema()).map_err(held)?;
-        Ok(store)
+        Ok(std::sync::Arc::new(store))
     }
 
     pub(super) fn new(dir: &Path, seed: u32, shape: Shape) -> Out<Self> {

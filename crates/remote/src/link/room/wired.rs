@@ -1,8 +1,8 @@
 //! A message's bytes: the tags, `Wired`'s encoding and decoding, the stored landing, and the room rows an answer carried.
 
-use super::types::{Deletion, Epoch, Message, Named};
+use super::types::{Deletion, Message, Named, epoch_decode, epoch_encode};
 use super::{
-    Author, Digest, Domain, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
+    Author, Digest, Domain, Epoch, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
     StorageError, Tip, Writer, wire,
 };
 
@@ -286,7 +286,7 @@ impl Wired {
 /// source and the op index of the write that stands there, and the rows its sources inserted under
 /// their authors' minted ids (Released), and the row's epoch it landed in (Departed), so a reopen
 /// lands it again as it first landed.
-pub(super) struct Landing {
+pub(super) struct Snapshot {
     pub(super) table: String,
     pub(super) row: String,
     pub(super) unit: String,
@@ -296,7 +296,7 @@ pub(super) struct Landing {
     pub(super) epoch: Option<Epoch>,
 }
 
-impl Landing {
+impl Snapshot {
     /// Its stored form: its length, then [`LANDED`] and its fields.
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut body = Writer::new();
@@ -314,7 +314,9 @@ impl Landing {
             });
         }
         body.list(&self.minted, &mut |out, minted| out.str(minted));
-        body.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
+        body.option(self.epoch.as_ref(), &mut |out, epoch| {
+            epoch_encode(out, epoch);
+        });
         let body = body.finish();
         let mut out = Writer::with_capacity(body.len() + 10);
         out.count(body.len());
@@ -333,7 +335,7 @@ impl Landing {
             ))
         })?;
         let minted = input.list(&mut |input| input.str())?;
-        let epoch = input.option(&mut Epoch::decode)?;
+        let epoch = input.option(&mut epoch_decode)?;
         input.finish()?;
         Ok(Self {
             table,

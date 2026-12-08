@@ -70,9 +70,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use remote::link::room::{
-    Author, Claim, Device, Member, Message, Out, Principal, Stream, frames, projected,
-};
+use remote::link::room::{Author, Claim, Device, Member, Message, Out, Principal, Stream, frames};
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
@@ -320,6 +318,8 @@ fn edit_of(table: &str, id: &str, title: &str) -> Image {
 /// The ends' streams, end 0 the reading device, their authors, and the rows each moved out of
 /// the room. End `at` reaches the others on link `at + 1`.
 struct Room {
+    /// The store the reading end's order and rows are in.
+    reader: Arc<EmbeddedStore>,
     ends: Vec<Stream>,
     authors: Vec<Author>,
     left: Vec<BTreeSet<String>>,
@@ -335,16 +335,24 @@ struct Room {
 
 impl Room {
     /// Accounts 1 to `accounts`, a device each.
-    fn new(accounts: u8) -> Self {
+    fn new(reader: &Arc<EmbeddedStore>, accounts: u8) -> Self {
         let authors: Vec<Author> = (1..=accounts).map(author).collect();
-        Self::of(&authors)
+        Self::of(reader, &authors)
     }
 
-    fn of(authors: &[Author]) -> Self {
+    fn of(reader: &Arc<EmbeddedStore>, authors: &[Author]) -> Self {
         let members = members(authors);
         let mut ends: Vec<Stream> = authors
             .iter()
-            .map(|author| Self::stream(*author, &members))
+            .enumerate()
+            .map(|(at, author)| {
+                let store = if at == 0 {
+                    Arc::clone(reader)
+                } else {
+                    super::memory()
+                };
+                Self::stream(store, *author, &members)
+            })
             .collect();
         for (at, end) in ends.iter_mut().enumerate() {
             for (other, far) in authors.iter().enumerate() {
@@ -355,6 +363,7 @@ impl Room {
         }
         let count = ends.len();
         Self {
+            reader: Arc::clone(reader),
             ends,
             authors: authors.to_vec(),
             left: vec![BTreeSet::new(); count],
@@ -365,20 +374,28 @@ impl Room {
         }
     }
 
-    fn stream(author: Author, members: &[Member]) -> Stream {
+    fn stream(store: Arc<EmbeddedStore>, author: Author, members: &[Member]) -> Stream {
         let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
-        Stream::new(NAME, ROOM, key(author), author, &secret, members, tables())
+        Stream::new(
+            (store, NAME),
+            ROOM,
+            key(author),
+            author,
+            &secret,
+            members,
+            tables(),
+        )
     }
 
     /// The reading end as an open after a crash finds it: its stream new, the frames the store
     /// kept of it taken again, linked to every other end.
-    fn reopen(&mut self, store: &EmbeddedStore) -> Ran<()> {
+    fn reopen(&mut self) -> Ran<()> {
         let members = members(&self.authors);
         let Some(reader) = self.authors.first().copied() else {
             return Ok(());
         };
-        let mut stream = Self::stream(reader, &members);
-        stream.restore(store).map_err(held)?;
+        let mut stream = Self::stream(Arc::clone(&self.reader), reader, &members);
+        stream.restore().map_err(held)?;
         for (other, far) in self.authors.iter().enumerate().skip(1) {
             stream.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far));
         }
@@ -478,58 +495,38 @@ impl Room {
         }
     }
 
-    /// The reading end's renders written into `store`'s rows, `again` rendered whole and
+    /// The reading end's renders written into its store's rows, `again` rendered whole and
     /// `switched` showing the reading end's own writes alone, as the core writes them each turn:
     /// the rows and cells rendered.
     fn show(
         &mut self,
-        store: &EmbeddedStore,
         again: &BTreeSet<(String, String)>,
         switched: &BTreeSet<String>,
     ) -> Ran<(usize, usize)> {
+        let left = self.left.first().cloned().unwrap_or_default();
         let Some(end) = self.ends.first_mut() else {
             return Ok((0, 0));
         };
-        end.recall(store).map_err(held)?;
-        let (mut rows, mut cells) = (0, 0);
-        let mut renders = Vec::new();
-        let shown = end.shown(again, &|_, id| switched.contains(id));
-        let named: Vec<(String, String)> = shown
-            .iter()
-            .map(|(table, id, _)| (table.clone(), id.clone()))
-            .collect();
-        let states = if named.is_empty() {
-            Vec::new()
-        } else {
-            store.rooms().states(&named).map_err(held)?
-        };
-        let left = self.left.first().cloned().unwrap_or_default();
-        for ((table, id, shown), state) in shown.into_iter().zip(states) {
-            let stored = state.as_ref().and_then(|state| state.image.as_ref());
-            if !projected(&shown, stored, &|_| {
-                (table == NOTES && !left.contains(&id)) || table == SPACES
-            }) {
-                end.unshown(&table, &id);
-                continue;
-            }
-            rows += 1;
-            cells += shown.len();
-            self.offered += shown
-                .iter()
-                .map(|(_, cell)| match cell {
-                    storage::room::Shown::Held { placed, .. } => placed.len(),
-                    _ => 0,
-                })
-                .sum::<usize>();
-            renders.push(storage::room::Render {
-                table,
-                id,
-                cells: shown,
-            });
-        }
-        let keep = end.kept();
-        store.rooms().render(NAME, &keep, &renders).map_err(held)?;
-        end.evict();
+        let (mut rows, mut cells, mut offered) = (0, 0, 0);
+        end.render_rows(
+            again,
+            &|_, id, _| switched.contains(id),
+            &|table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
+            &mut |render| {
+                rows += 1;
+                cells += render.cells.len();
+                offered += render
+                    .cells
+                    .iter()
+                    .map(|(_, cell)| match cell {
+                        storage::room::Shown::Held { placed, .. } => placed.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+            },
+        )
+        .map_err(held)?;
+        self.offered += offered;
         Ok((rows, cells))
     }
 
@@ -548,7 +545,12 @@ impl Room {
         let signer = seal::Seed::take(seed(author));
         if let Some(stream) = self.ends.get_mut(end)
             && let Some(signer) = signer
-            && let Some((header, _)) = stream.room().header(author, turn)
+            && let Some((header, _)) = stream
+                .room(|room| {
+                    room.header(author, turn)
+                        .map(|(header, signature)| (header.clone(), *signature))
+                })
+                .flatten()
         {
             let principal = Principal {
                 writer: header.writer,
@@ -631,8 +633,9 @@ fn expect(failed: &mut Vec<String>, check: &str, got: Option<&str>, want: Option
 fn history(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("queried.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let (x, y, z) = (row(0), row(1), row(2));
     let (owned, unchanged, crashed) = (row(3), row(4), row(5));
@@ -640,12 +643,12 @@ fn history(dir: &Path) -> Ran<Vec<String>> {
     land(&store, &[(&owned, "w0")], 5)?;
     land(&store, &[(&unchanged, "v0")], 6)?;
     land(&store, &[(&crashed, "u0")], 7)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     let none = BTreeSet::new();
     let mut read =
         |room: &mut Room, again: &BTreeSet<(String, String)>, check: &str, id: &str, want: &str| {
-            room.show(&store, again, &room.switched.clone())?;
+            room.show(again, &room.switched.clone())?;
             expect(
                 &mut failed,
                 check,
@@ -686,7 +689,7 @@ fn history(dir: &Path) -> Ran<Vec<String>> {
         } else {
             BTreeSet::new()
         };
-        room.show(&store, &again, &room.switched.clone())?;
+        room.show(&again, &room.switched.clone())?;
         expect(
             &mut failed,
             check,
@@ -747,17 +750,18 @@ fn spaced(store: &EmbeddedStore, field: &str) -> Ran<Option<String>> {
 fn audience(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("audience.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        &EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = &Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(store, 2);
     let failed = &mut Vec::new();
     let (none, switched) = (BTreeSet::new(), BTreeSet::new());
     let space = bench_trace::fixture::minted(SPACES, 0);
     page_of(store, SPACES, &[(&space, "s0")], 1)?;
     store.rooms().landed(SPACES, &space, false).map_err(held)?;
     room.write(1, vec![edit_of(SPACES, &space, "s1")]);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "audience shown",
@@ -766,7 +770,7 @@ fn audience(dir: &Path) -> Ran<Vec<String>> {
     );
     let (record, written) = queued_in(store, (SPACES, &space), ("tag", "a1"), "own-audience")?;
     room.committed(0, (&record, &written));
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "audience own",
@@ -793,10 +797,10 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
         local_id: w.clone(),
     });
     room.framed(1, &record);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(failed, "inserted", title(store, &w)?.as_deref(), Some("n1"));
     room.write(1, vec![edit(&w, "n2")]);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "inserted edited",
@@ -809,16 +813,18 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
         .ends
         .first_mut()
         .and_then(|end| {
-            end.order()
-                .vector()
+            end.room(storage::room::Room::vector)
+                .unwrap_or_default()
                 .into_iter()
                 .find(|(held, _)| *held == author)
         })
         .map_or(0, |(_, next)| next);
     let reference = room.ends.first_mut().and_then(|end| {
-        end.order()
-            .header(author, next.saturating_sub(2))
-            .map(|(header, _)| header.reference())
+        end.room(|room| {
+            room.header(author, next.saturating_sub(2))
+                .map(|(header, _)| header.reference())
+        })
+        .flatten()
     });
     land(store, &[(&hosted, "n2")], 9)?;
     let mut marks = Marks::default();
@@ -833,7 +839,7 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
             None,
         );
     }
-    room.show(store, &none, &BTreeSet::from([hosted.clone()]))?;
+    room.show(&none, &BTreeSet::from([hosted.clone()]))?;
     expect(
         failed,
         "inserted landed",
@@ -853,7 +859,7 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
             row_id: w.clone(),
         }],
     );
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "inserted deleted",
@@ -901,11 +907,11 @@ fn summed(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>, id: 
         expected: None,
     });
     room.framed(1, &record);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     let want = format!("{:?}", Value::Float64(2.0));
     expect(failed, "summed", count(store, id)?.as_deref(), Some(&want));
     room.reject(1, 13);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "summed rejected",
@@ -951,7 +957,8 @@ fn fielded(note: &Note, row: &sequence::fold::Row, counter: u64) -> Push {
 /// The reading end of `notes` holding the rows `rows`, account 2's at index 0 and account 3's at
 /// 1, framed in `order`: its room.
 fn render(notes: &[Note], rows: &[sequence::fold::Row], order: [usize; 2]) -> Ran<Room> {
-    let mut room = Room::new(3);
+    let reader = notes.first().ok_or("queried: no reading end")?;
+    let mut room = Room::new(&reader.store, 3);
     for end in order {
         let (Some(note), Some(row)) = (notes.get(end + 1), rows.get(end)) else {
             continue;
@@ -960,9 +967,7 @@ fn render(notes: &[Note], rows: &[sequence::fold::Row], order: [usize; 2]) -> Ra
         let record = fielded(note, row, room.counter);
         room.framed(end + 1, &record);
     }
-    if let Some(reader) = notes.first() {
-        room.show(&reader.store, &BTreeSet::new(), &BTreeSet::new())?;
-    }
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     Ok(room)
 }
 
@@ -998,7 +1003,7 @@ fn logged(dir: &Path, shape: Shape, edits: [Value; 2]) -> Ran<Logged> {
         .ok_or_else(|| "queried: no reading end".to_owned())?;
     let read = one.value()?;
     room.reject(1, 0);
-    room.show(&one.store, &BTreeSet::new(), &BTreeSet::new())?;
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let asked = one.store.fields().asking(16).map_err(held)?.len();
     render(&second, &rows, [1, 0])?;
     let two = second
@@ -1031,7 +1036,8 @@ fn waiting(dir: &Path, failed: &mut Vec<String>) -> Ran<()> {
         .first_mut()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
     reader.paged_with(&field, shape.empty())?;
-    let mut room = Room::new(2);
+    let reading = Arc::clone(&reader.store);
+    let mut room = Room::new(&reading, 2);
     room.counter += 1;
     let record = fielded(
         notes
@@ -1044,7 +1050,7 @@ fn waiting(dir: &Path, failed: &mut Vec<String>) -> Ran<()> {
     let reader = notes
         .first_mut()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
-    room.show(&reader.store, &BTreeSet::new(), &BTreeSet::new())?;
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let before = texted(&reader.value()?);
     let fields = reader.store.fields();
     fields.changed().map_err(held)?;
@@ -1134,10 +1140,10 @@ fn hidden(
             row_id: y.to_owned(),
         }],
     );
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(failed, "deleted", title(store, y)?.as_deref(), None);
     room.reject(1, 3);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "deleted rejected",
@@ -1146,7 +1152,7 @@ fn hidden(
     );
 
     room.write(1, vec![edit(z, "z1")]);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         failed,
         "moved before",
@@ -1157,7 +1163,7 @@ fn hidden(
         left.insert(z.to_owned());
     }
     room.write(1, vec![edit(z, "z2")]);
-    room.show(store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(failed, "withheld", title(store, z)?.as_deref(), None);
     let unstored = store.remote().doc().unstored(NOTES, z).map_err(held)?;
     expect(
@@ -1313,8 +1319,9 @@ fn settle(store: &EmbeddedStore, push: &Push, outcome: RemoteSettlementOutcome) 
 fn written(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("written.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let (settled, patched, equal) = (row(8), row(9), row(10));
     land(
@@ -1322,19 +1329,19 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
         &[(&settled, "s0"), (&patched, "p0"), (&equal, "q0")],
         1,
     )?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     let (none, switched) = (BTreeSet::new(), BTreeSet::new());
 
     let (first, wrote) = queued(&store, &settled, ("tag", "t6"), "first")?;
     room.committed(0, (&first, &wrote));
     room.write(1, vec![set(&settled, TITLE, "f5")]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     let (applied, wrote) = queued(&store, &settled, ("tag", "t7"), "applied")?;
     room.committed(0, (&applied, &wrote));
     let (later, wrote) = queued(&store, &settled, ("tag", "t8"), "later")?;
     room.committed(0, (&later, &wrote));
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     for push in [&first, &applied] {
         settle(
             &store,
@@ -1350,7 +1357,7 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
         )?;
     }
     room.reject(1, 0);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     settle(
         &store,
         &later,
@@ -1365,7 +1372,7 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
             projections: Vec::new(),
         },
     )?;
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "settled foreign",
@@ -1377,7 +1384,7 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     let (patch, wrote) = queued(&store, &patched, (TITLE, "pa"), "patch")?;
     let framed = room.committed(0, (&patch, &wrote));
     println!("queried patch framed {framed} write(s) of the row's 2 plain fields");
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "patch claims",
@@ -1392,12 +1399,12 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     );
 
     room.write(1, vec![set(&equal, TITLE, "e5")]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     let (same, wrote) = queued(&store, &equal, (TITLE, "e5"), "equal")?;
     room.committed(0, (&same, &wrote));
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     room.reject(1, 2);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "own equal",
@@ -1418,21 +1425,22 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
 fn refused(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("refused.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let (own, foreign) = (row(21), row(22));
     land(&store, &[(&own, "q0"), (&foreign, "p0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     let none = BTreeSet::new();
     let (push, wrote) = queued(&store, &own, (TITLE, "q1"), "refused-own")?;
     room.committed(0, (&push, &wrote));
-    room.show(&store, &none, &room.switched.clone())?;
+    room.show(&none, &room.switched.clone())?;
     refuse(&store, &push, &own, true)?;
     room.reject(0, 0);
     let again = BTreeSet::from([(NOTES.to_owned(), own.clone())]);
-    room.show(&store, &again, &room.switched.clone())?;
+    room.show(&again, &room.switched.clone())?;
     expect(
         &mut failed,
         "refused own offline",
@@ -1441,7 +1449,7 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
     );
     land(&store, &[(&own, "q0")], 3)?;
     room.switched.insert(own.clone());
-    room.show(&store, &again, &room.switched.clone())?;
+    room.show(&again, &room.switched.clone())?;
     expect(
         &mut failed,
         "refused own online",
@@ -1449,12 +1457,12 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         Some("q0"),
     );
     room.write(1, vec![edit(&foreign, "f1")]);
-    room.show(&store, &none, &room.switched.clone())?;
+    room.show(&none, &room.switched.clone())?;
     room.reject(1, 0);
     land(&store, &[(&foreign, "p0")], 4)?;
     room.switched.insert(foreign.clone());
     let again = BTreeSet::from([(NOTES.to_owned(), foreign.clone())]);
-    room.show(&store, &again, &room.switched.clone())?;
+    room.show(&again, &room.switched.clone())?;
     expect(
         &mut failed,
         "refused foreign online",
@@ -1465,7 +1473,7 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         .into_iter()
         .map(|id| (NOTES.to_owned(), id))
         .collect();
-    room.show(&store, &offline, &room.switched.clone())?;
+    room.show(&offline, &room.switched.clone())?;
     expect(
         &mut failed,
         "refused foreign offline again",
@@ -1473,11 +1481,11 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         Some("p0"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
-    room.show(&store, &rows, &BTreeSet::new())?;
+    room.show(&rows, &BTreeSet::new())?;
     expect(
         &mut failed,
         "refused foreign reopened",
@@ -1575,8 +1583,9 @@ fn archived(store: &EmbeddedStore, mutation: &str, id: &str, field: &str) -> Ran
 fn view(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("view.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let (order, kept, gone) = (row(11), row(12), row(13));
     land(&store, &[(&order, "s0"), (&kept, "r0"), (&gone, "d0")], 1)?;
@@ -1584,23 +1593,23 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
         account: 1,
         device: 2,
     };
-    let mut room = Room::of(&[author(1), author(2), sibling]);
+    let mut room = Room::of(&store, &[author(1), author(2), sibling]);
     let mut failed = Vec::new();
     let (none, switched) = (BTreeSet::new(), BTreeSet::new());
 
     room.write(1, vec![set(&order, TITLE, "f5")]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     let (first, wrote) = queued(&store, &order, ("tag", "t1"), "order-first")?;
     room.committed(0, (&first, &wrote));
     let (later, wrote) = queued(&store, &order, ("tag", "t2"), "order-later")?;
     room.committed(0, (&later, &wrote));
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     apply(&store, &first)?;
     room.reject(1, 0);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     refuse(&store, &later, &order, false)?;
     let again = BTreeSet::from([(NOTES.to_owned(), order.clone())]);
-    room.show(&store, &again, &switched)?;
+    room.show(&again, &switched)?;
     expect(
         &mut failed,
         "settled foreign other order",
@@ -1609,15 +1618,15 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
     );
 
     room.write(1, vec![set(&kept, "tag", "rb")]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     let (own, wrote) = queued(&store, &kept, (TITLE, "r7"), "archive")?;
     room.committed(0, (&own, &wrote));
     room.write(1, vec![set(&kept, TITLE, "r5")]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     refuse(&store, &own, &kept, true)?;
     room.reject(0, 2);
     let again = BTreeSet::from([(NOTES.to_owned(), kept.clone())]);
-    room.show(&store, &again, &switched)?;
+    room.show(&again, &switched)?;
     expect(
         &mut failed,
         "archive foreign",
@@ -1642,9 +1651,9 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
         row_id: gone.clone(),
     };
     room.write(1, vec![deleted()]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     room.write(2, vec![deleted()]);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "delete over delete",
@@ -1652,7 +1661,7 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
         None,
     );
     room.reject(1, 3);
-    room.show(&store, &none, &switched)?;
+    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "delete over delete rejected",
@@ -1667,23 +1676,24 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
 fn crashed(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("crashed.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let id = row(14);
     land(&store, &[(&id, "c0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     let none = BTreeSet::new();
     room.write(1, vec![edit(&id, "c1")]);
-    room.show(&store, &none, &BTreeSet::new())?;
+    room.show(&none, &BTreeSet::new())?;
     room.write(1, vec![edit(&id, "c2")]);
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
-    room.show(&store, &rows, &BTreeSet::new())?;
+    room.show(&rows, &BTreeSet::new())?;
     expect(
         &mut failed,
         "crash render",
@@ -1699,16 +1709,17 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
 fn remarked(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("remarked.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let id = row(15);
     land(&store, &[(&id, "m0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     let none = BTreeSet::new();
     room.write(1, vec![edit(&id, "m1")]);
-    room.show(&store, &none, &BTreeSet::new())?;
+    room.show(&none, &BTreeSet::new())?;
     expect(
         &mut failed,
         "remarked placed",
@@ -1717,9 +1728,8 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     );
     let author = room.author(1);
     let reference = room.ends.first_mut().and_then(|end| {
-        end.order()
-            .header(author, 0)
-            .map(|(header, _)| header.reference())
+        end.room(|room| room.header(author, 0).map(|(header, _)| header.reference()))
+            .flatten()
     });
     land(&store, &[(&id, "m2")], 2)?;
     let mut marks = Marks::default();
@@ -1735,7 +1745,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         );
     }
     let again = BTreeSet::from([(NOTES.to_owned(), id.clone())]);
-    room.show(&store, &again, &BTreeSet::new())?;
+    room.show(&again, &BTreeSet::new())?;
     expect(
         &mut failed,
         "remarked decided",
@@ -1743,15 +1753,11 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         Some("m2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
-    room.show(
-        &store,
-        &rows.into_iter().chain(again).collect(),
-        &BTreeSet::new(),
-    )?;
+    room.show(&rows.into_iter().chain(again).collect(), &BTreeSet::new())?;
     expect(
         &mut failed,
         "remarked reopened",
@@ -1768,20 +1774,20 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
 fn partial(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("partial.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let (a, b) = (row(41), row(42));
     land(&store, &[(&a, "a0"), (&b, "b0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     room.write(1, vec![edit(&a, "a1"), edit(&b, "b1")]);
-    room.show(&store, &BTreeSet::new(), &BTreeSet::new())?;
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let author = room.author(1);
     let reference = room.ends.first_mut().and_then(|end| {
-        end.order()
-            .header(author, 0)
-            .map(|(header, _)| header.reference())
+        end.room(|room| room.header(author, 0).map(|(header, _)| header.reference()))
+            .flatten()
     });
     land(&store, &[(&a, "a2")], 2)?;
     let mut marks = Marks::default();
@@ -1790,7 +1796,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         end.land(NOTES, &a, "", &[(TITLE.to_owned(), reference)], marks, None);
     }
     let again = BTreeSet::from([(NOTES.to_owned(), a.clone())]);
-    room.show(&store, &again, &BTreeSet::new())?;
+    room.show(&again, &BTreeSet::new())?;
     expect(
         &mut failed,
         "partial decided",
@@ -1798,15 +1804,11 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         Some("a2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
-    room.show(
-        &store,
-        &rows.into_iter().chain(again).collect(),
-        &BTreeSet::new(),
-    )?;
+    room.show(&rows.into_iter().chain(again).collect(), &BTreeSet::new())?;
     expect(
         &mut failed,
         "partial reopened a",
@@ -1829,11 +1831,12 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
 fn restarted(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("restarted.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let id = row(16);
-    let mut room = Room::new(3);
+    let mut room = Room::new(&store, 3);
     let mut failed = Vec::new();
     let carol = members(&room.authors)
         .get(2)
@@ -1845,27 +1848,36 @@ fn restarted(dir: &Path) -> Ran<Vec<String>> {
     room.pump();
     let held_before = room.ends.first().map_or(0, |end| end.removals().len());
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     room.write(0, vec![edit(&id, "w1")]);
     let reader = room.author(0);
     let header = room.ends.first().and_then(|end| {
         let turn = end
-            .room()
-            .vector()
+            .room(storage::room::Room::vector)
+            .unwrap_or_default()
             .into_iter()
             .find(|(author, _)| *author == reader)
             .map_or(0, |(_, past)| past.saturating_sub(1));
-        end.room()
-            .header(reader, turn)
-            .map(|(header, _)| (turn, header.deletes.len()))
+        end.room(|room| {
+            room.header(reader, turn)
+                .map(|(header, signature)| (header.clone(), *signature))
+        })
+        .flatten()
+        .map(|(header, _)| (turn, header.deletes.len()))
     });
     let carried = header.map_or(0, |(_, deletes)| deletes);
     let crossed = header.is_some_and(|(turn, _)| {
-        room.ends
-            .get(2)
-            .is_some_and(|carol| carol.room().header(reader, turn).is_some())
+        room.ends.get(2).is_some_and(|carol| {
+            carol
+                .room(|room| {
+                    room.header(reader, turn)
+                        .map(|(header, signature)| (header.clone(), *signature))
+                })
+                .flatten()
+                .is_some()
+        })
     });
     let held_after = room.ends.first().map_or(0, |end| end.removals().len());
     expect(
@@ -1908,12 +1920,13 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let id = row(17);
     land(&store, &[(&id, "c0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     for at in 0..n {
         room.write(1, vec![edit(&id, &format!("a{at}"))]);
     }
@@ -1932,7 +1945,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         marks,
         None,
     );
-    end.persist(&store).map_err(held)?;
+    end.persist().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
@@ -1943,7 +1956,11 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         9,
         remote::link::room::Message::Hello {
             vector: Vec::new(),
-            log: (end.room().successions(), end.room().length()),
+            log: (
+                end.room(storage::room::Room::successions)
+                    .unwrap_or_default(),
+                end.room(storage::room::Room::length).unwrap_or_default(),
+            ),
             first: 0,
         },
     );
@@ -1963,9 +1980,9 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
             hello += end.encode(&message).len();
         }
     }
-    room.reopen(&store)?;
+    room.reopen()?;
     if let Some(reader) = room.ends.first_mut() {
-        reader.persist(&store).map_err(held)?;
+        reader.persist().map_err(held)?;
     }
     let reopened = store.rooms().read(NAME).map_err(held)?.bytes();
     let standing = room
@@ -2052,13 +2069,14 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let ids: Vec<String> = (0..=usize::from(members)).map(row).collect();
     let rows: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "base")).collect();
     land(&store, &rows, 1)?;
-    let mut room = Room::new(members);
+    let mut room = Room::new(&store, members);
     let none = BTreeSet::new();
     for end in 1..usize::from(members) {
         let (own, shared) = (ids.get(end + 1).cloned(), ids.first().cloned());
@@ -2069,7 +2087,7 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
             .collect();
         room.write(end, images);
     }
-    room.show(&store, &none, &BTreeSet::new())?;
+    room.show(&none, &BTreeSet::new())?;
     let shared = ids.first().cloned().unwrap_or_default();
     room.write(1, vec![edit(&shared, "last")]);
     let rendered = room
@@ -2131,16 +2149,17 @@ fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let ids: Vec<String> = (0..rows).map(row).collect();
     let landed: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "base")).collect();
     land(&store, &landed, 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     room.write(1, ids.iter().map(|id| edit(id, "w")).collect());
     let before = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed);
-    room.show(&store, &BTreeSet::new(), &BTreeSet::new())?;
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let commits = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed) - before;
     let mut moved = 0;
     for id in &ids {
@@ -2166,7 +2185,7 @@ fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
 fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
     let mut notes = notes(dir, &format!("typed-{keystrokes}"), Shape::Rich)?;
     let mut text = "x".repeat(100);
-    let mut room = Room::new(3);
+    let mut room = Room::new(&super::memory(), 3);
     let mut offered = 0;
     let mut session = [0; 3];
     for _ in 0..keystrokes {
@@ -2248,7 +2267,7 @@ fn typed(dir: &Path) -> Ran<Vec<String>> {
 fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
     let mut notes = notes(dir, &format!("cost-{length}"), Shape::Rich)?;
     let mut text = "x".repeat(length);
-    let mut room = Room::new(3);
+    let mut room = Room::new(&super::memory(), 3);
     let mut rendered = Vec::new();
     for edit in 0..2 {
         if edit == 1 {
@@ -2387,12 +2406,13 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let id = row(0);
     land(&store, &[(&id, "c0")], 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     for at in 0..m {
         room.write(1, vec![edit(&id, &format!("b{at}"))]);
     }
@@ -2401,9 +2421,9 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
     for at in 0..10_usize {
         if at == 5 {
             if let Some(reader) = room.ends.first_mut() {
-                reader.persist(&store).map_err(held)?;
+                reader.persist().map_err(held)?;
             }
-            room.reopen(&store)?;
+            room.reopen()?;
             if let Some(reader) = room.ends.first_mut() {
                 for (push, claims) in &queued {
                     for claim in claims {
@@ -2471,7 +2491,7 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
     for keystrokes in [20_usize, 200] {
         let mut notes = notes(dir, &format!("claimed-rich-{keystrokes}"), Shape::Rich)?;
         let mut text = "x".repeat(100);
-        let mut room = Room::new(3);
+        let mut room = Room::new(&super::memory(), 3);
         for _ in 0..keystrokes {
             text.push('y');
             let note = notes.get_mut(1).ok_or("queried: no co-member")?;
@@ -2538,7 +2558,7 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
 fn claimed_commits() -> Vec<String> {
     let mut counted = Vec::new();
     for (k, m) in [(10_usize, 10_usize), (100, 100)] {
-        let mut room = Room::new(2);
+        let mut room = Room::new(&super::memory(), 2);
         let id = row(0);
         for at in 0..m {
             room.write(1, vec![edit(&id, &format!("b{at}"))]);
@@ -2638,26 +2658,31 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&schema()).map_err(held)?;
     let ids: Vec<String> = (0..n).map(|at| row(100 + at)).collect();
     let rows: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "c0")).collect();
     land(&store, &rows, 1)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     for (turn, id) in ids.iter().enumerate() {
         room.write(1, vec![edit(id, &format!("a{turn}"))]);
         room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
     }
     let end = room.ends.first_mut().ok_or("no end")?;
-    end.persist(&store).map_err(held)?;
+    end.persist().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
     end.seat(author(1), &members(&joined));
     end.effects().for_each(drop);
     end.linked(9, &key(author(3)));
-    let log = (end.room().successions(), end.room().length());
+    let log = (
+        end.room(storage::room::Room::successions)
+            .unwrap_or_default(),
+        end.room(storage::room::Room::length).unwrap_or_default(),
+    );
     end.received(
         9,
         Message::Hello {
@@ -2955,11 +2980,12 @@ fn expect_true(failed: &mut Vec<String>, check: &str, holds: bool, read: &str) {
 
 /// The reading end's store `file` in `dir`, holding the note whose held fields are [`HELD`],
 /// landed empty, and the note's id.
-fn held_store(dir: &Path, file: &str) -> Ran<(EmbeddedStore, String)> {
+fn held_store(dir: &Path, file: &str) -> Ran<(Arc<EmbeddedStore>, String)> {
     let db = dir.join(file).to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&held_schema()).map_err(held)?;
     let x = row(0);
     let mut fields = Object::new();
@@ -3010,7 +3036,7 @@ fn held_store(dir: &Path, file: &str) -> Ran<(EmbeddedStore, String)> {
 #[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
 fn held_rows(dir: &Path) -> Ran<Vec<String>> {
     let (store, x) = held_store(dir, "held.db")?;
-    let mut room = Room::new(3);
+    let mut room = Room::new(&store, 3);
     let mut failed = Vec::new();
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let none = BTreeSet::new();
@@ -3018,7 +3044,7 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
         let (counter, rows) = author.write(value)?;
         let record = held_push(&x, author.name, counter);
         room.carried(1, &record, &[(author.writer, None, rows.clone())]);
-        room.show(&store, &again, &none)?;
+        room.show(&again, &none)?;
         Ok((counter, rows))
     };
 
@@ -3102,7 +3128,7 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
     );
 
     room.reject(1, 6);
-    room.show(&store, &again, &none)?;
+    room.show(&again, &none)?;
     let summed = held_read(&store, &x, "tally")?;
     expect_true(
         &mut failed,
@@ -3157,7 +3183,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
         account: 1,
         device: 2,
     };
-    let mut room = Room::of(&[author(1), sibling, author(2)]);
+    let mut room = Room::of(&store, &[author(1), sibling, author(2)]);
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let mut tally = Authored::new("tally", 1)?;
     let (counter, rows) = tally.write(&Value::Float64(3.0))?;
@@ -3166,7 +3192,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
         &held_push(&x, "tally", counter),
         &[(tally.writer, None, rows)],
     );
-    room.show(&store, &again, &BTreeSet::new())?;
+    room.show(&again, &BTreeSet::new())?;
     let read = tallied(held_read(&store, &x, "tally")?.as_ref());
     expect_true(
         &mut failed,
@@ -3437,8 +3463,9 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         .to_string_lossy()
         .into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store =
-        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
     store.migration().prepare(&held_schema()).map_err(held)?;
     let x = row(0);
     let tree = Value::Array(
@@ -3483,7 +3510,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         })
         .map_err(held)?;
     store.rooms().landed(NOTES, &x, false).map_err(held)?;
-    let mut room = Room::new(2);
+    let mut room = Room::new(&store, 2);
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let reference = storage::reference(NOTES, &x, "pages");
     let mut pages = Authored::seeded("pages", 1, &tree, &reference)?;
@@ -3550,7 +3577,7 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
 fn firstclaim() -> Ran<Vec<String>> {
     let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
     let id = row(0);
-    let mut room = Room::new(2);
+    let mut room = Room::new(&super::memory(), 2);
     room.write(1, vec![edit(&id, "A")]);
     let (first, one) = claim_one(&mut room, 1, &id, &signer)?;
     let (_, two) = claim_one(&mut room, 2, &id, &signer)?;

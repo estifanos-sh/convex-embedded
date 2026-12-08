@@ -1,7 +1,7 @@
-//! A room's cells and the projection of one commit into each room it writes.
+//! The projection of one commit into each room it writes, by its cells' names.
 
-use super::types::{Epoch, Motion, Named};
-use super::{BTreeMap, BTreeSet, Effect, Image, Push, Stream, Value, Write, Writes};
+use super::types::{Motion, Named};
+use super::{BTreeMap, BTreeSet, Effect, Image, Push, Stream, Value, Writes};
 
 /// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
 pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
@@ -18,14 +18,6 @@ pub type Framer<'a> = dyn FnMut(usize, &mut Stream, &[Named]) -> Option<[u8; 32]
 /// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id its frames name
 /// it by, and what each of its plain cells shows, by field.
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
-
-/// A cell by its name: its table, row and field, and the row's epoch it is a cell of.
-pub(super) type Name = (String, String, String, Option<Epoch>);
-
-/// A fold unit by its name: its table and row, and the collaborative field it is the cell of (none
-/// for the row's plain fields). It names no epoch, so a landing's marks decide a frame's writes in
-/// every epoch of the row (docs/spec/sync/peers.yaml, Departed).
-pub(super) type UnitName = (String, String, Option<String>);
 
 /// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
 /// projected into the room of each of `streams`, `ours` answering whether a row, given its whole
@@ -72,180 +64,11 @@ pub fn frames(
     }
 }
 
-/// docs/spec/sync/peers.yaml, Projected: the cells of one room's rows, each a fold unit's: a row's
-/// plain fields one unit, each collaborative field its own. Each end numbers them in the order it
-/// meets them, so the wire names them and each end maps the names to its own numbers. A number
-/// and its name go once the room holds nothing at them ([`storage::room::Room::evict`]), so the
-/// names held are those of the cells undecided frames write, never the room's history. Names
-/// stay strings, not `Names` ordinals: a take numbers its cells holding no store, and an ordinal is
-/// a store write.
-#[derive(Default)]
-pub struct Cells {
-    pub(super) units: BTreeMap<UnitName, u32>,
-    pub(super) unit_names: BTreeMap<u32, UnitName>,
-    pub(super) numbers: BTreeMap<Name, (u32, u32)>,
-    /// Each cell's name by its number, whether its unit is a collaborative field's own, and the
-    /// row's epoch it is a cell of (docs/spec/sync/peers.yaml, Departed).
-    pub(super) names: BTreeMap<u32, (String, String, String, bool, Option<Epoch>)>,
-    next_unit: u32,
-    next_cell: u32,
-}
+/// docs/spec/sync/peers.yaml, Projected: a record's writes by their cells' names, each end
+/// numbering the cells its own way.
+pub(super) struct Projection;
 
-impl Cells {
-    pub(super) fn unit(&mut self, table: &str, row: &str, field: Option<&str>) -> u32 {
-        let name = (table.to_owned(), row.to_owned(), field.map(str::to_owned));
-        if let Some(unit) = self.units.get(&name) {
-            return *unit;
-        }
-        let unit = self.next_unit;
-        self.next_unit = self.next_unit.saturating_add(1);
-        self.unit_names.insert(unit, name.clone());
-        self.units.insert(name, unit);
-        unit
-    }
-
-    /// The cells and units `evicted` named let go.
-    pub(super) fn forget(&mut self, (cells, units): (Vec<u32>, Vec<u32>)) {
-        for cell in cells {
-            if let Some((table, row, field, _, epoch)) = self.names.remove(&cell) {
-                self.numbers.remove(&(table, row, field, epoch));
-            }
-        }
-        for unit in units {
-            if let Some(name) = self.unit_names.remove(&unit) {
-                self.units.remove(&name);
-            }
-        }
-    }
-
-    /// The fold units of the row `(table, row)` it numbers, each by its collaborative field (none
-    /// for the row's plain fields).
-    pub(super) fn row_units<'a>(
-        &'a self,
-        table: &'a str,
-        row: &'a str,
-    ) -> impl Iterator<Item = (&'a Option<String>, u32)> + 'a {
-        self.units
-            .range((table.to_owned(), row.to_owned(), None)..)
-            .take_while(move |((at, id, _), _)| at == table && id == row)
-            .map(|((.., field), unit)| (field, *unit))
-    }
-
-    /// The cells of the row `(table, row)` it numbers, each by its field, epoch and number, and
-    /// whether its unit is a collaborative field's own.
-    pub(super) fn row_cells<'a>(
-        &'a self,
-        table: &'a str,
-        row: &'a str,
-    ) -> impl Iterator<Item = (&'a String, Option<Epoch>, u32, bool)> + 'a {
-        self.numbers
-            .range((table.to_owned(), row.to_owned(), String::new(), None)..)
-            .take_while(move |((at, id, ..), _)| at == table && id == row)
-            .filter_map(|((.., field, epoch), (_, cell))| {
-                Some((field, *epoch, *cell, self.names.get(cell)?.3))
-            })
-    }
-
-    /// How many cells and units it names.
-    #[must_use]
-    pub fn resident(&self) -> usize {
-        self.names.len() + self.unit_names.len()
-    }
-
-    pub(super) fn cell(
-        &mut self,
-        table: &str,
-        row: &str,
-        field: &str,
-        own: bool,
-        epoch: Option<Epoch>,
-    ) -> (u32, u32) {
-        let key = (table.to_owned(), row.to_owned(), field.to_owned(), epoch);
-        let held = self.numbers.get(&key).copied();
-        if let Some((unit, cell)) = held
-            && self.unit_names.contains_key(&unit)
-        {
-            return (unit, cell);
-        }
-        let unit = self.unit(table, row, own.then_some(field));
-        // A name the room held nothing at kept its number while its unit went: it takes the
-        // unit's number now, which a landing's marks are indexed under.
-        if let Some((_, cell)) = held {
-            self.numbers.insert(key, (unit, cell));
-            return (unit, cell);
-        }
-        let cell = self.next_cell;
-        self.next_cell = self.next_cell.saturating_add(1);
-        self.numbers.insert(key, (unit, cell));
-        self.names.insert(
-            cell,
-            (
-                table.to_owned(),
-                row.to_owned(),
-                field.to_owned(),
-                own,
-                epoch,
-            ),
-        );
-        (unit, cell)
-    }
-
-    /// The number of the cell `(table, row, field)` in `epoch`, where this end numbered it.
-    pub(super) fn number(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-        epoch: Option<Epoch>,
-    ) -> Option<u32> {
-        self.numbers
-            .get(&(table.to_owned(), row.to_owned(), field.to_owned(), epoch))
-            .map(|(_, cell)| *cell)
-    }
-
-    /// One write by its cell's name, the epoch it is in stated; none for a cell this end never
-    /// numbered.
-    pub(super) fn name(&self, write: &Write) -> Option<Named> {
-        let (table, row, field, own, epoch) = self.names.get(&write.cell)?;
-        Some(Named {
-            table: table.clone(),
-            row: row.clone(),
-            field: field.clone(),
-            own: *own,
-            effect: write.effect,
-            epoch: *epoch,
-            motion: Motion::Stay,
-            value: None,
-        })
-    }
-
-    /// `writes` by their cells' names; a write of a cell this end never numbered names nothing.
-    #[must_use]
-    pub fn named(&self, writes: &[Write]) -> Vec<Named> {
-        writes.iter().filter_map(|write| self.name(write)).collect()
-    }
-
-    /// `named` by this end's numbers, each in the epoch it states, numbering a cell it meets first.
-    pub fn numbered(&mut self, named: &[Named]) -> Vec<Write> {
-        named
-            .iter()
-            .map(|write| {
-                let (unit, cell) = self.cell(
-                    &write.table,
-                    &write.row,
-                    &write.field,
-                    write.own,
-                    write.epoch,
-                );
-                Write {
-                    unit,
-                    cell,
-                    effect: write.effect,
-                }
-            })
-            .collect()
-    }
-
+impl Projection {
     /// A record's room frame writes: what its run wrote, `written`, of rows `ours` answers are
     /// this room's, given the row's whole image in `push` where the record holds it, and nothing of
     /// another table or room (docs/spec/sync/peers.yaml, Effects). Each plain field it set resets
@@ -253,9 +76,7 @@ impl Cells {
     /// image, a deleted row its row cell, and a collaborative field's rows its field's cell, each
     /// carrying its field-log row; a held field's record carries its writer, its counter and its
     /// rows as `held` spells them, by `push.held`'s order (Ranked).
-    #[must_use]
-    pub fn project(
-        &self,
+    pub(super) fn project(
         (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {

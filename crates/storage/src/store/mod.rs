@@ -42,6 +42,7 @@ mod id;
 mod lease;
 mod ledger;
 mod mutation;
+pub(crate) mod order;
 mod origin;
 mod overlay;
 mod plan;
@@ -150,6 +151,9 @@ pub struct EmbeddedStore {
     fields: Guarded<fields::Residents>,
     /// The held fields (`held::Holds`), which a pushed write of a held kind records into.
     held: Guarded<held::Holds>,
+    /// docs/spec/sync/peers.yaml, Room: each seated room's order (`order::Orders`), which a room's
+    /// events borrow in their transactions.
+    rooms: Guarded<order::Orders>,
     gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,

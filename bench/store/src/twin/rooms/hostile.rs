@@ -6,8 +6,9 @@
 
 use std::sync::atomic::Ordering;
 
+use remote::link::room::{Motion, Named, Stream};
 use sequence::room::{Author, Era, Header, Marks, Reference};
-use storage::room::{Effect, Frame, Room, Taken, WORK, Write};
+use storage::room::{CellKey, Composed, Effect, Frame, Taken, WORK, Write};
 use value::{Hex, Writer};
 
 const WALKED: usize = 4;
@@ -33,6 +34,70 @@ fn header(by: Author, turn: u32, references: Vec<Reference>, digest: u8) -> Head
         deletes: Vec::new(),
         references,
         digest: [digest; 32],
+    }
+}
+
+/// One device's room order, held in a store of its own and driven through its stream's events.
+struct Room(Stream);
+
+impl Room {
+    fn new(me: Author) -> Self {
+        Self(Stream::new(
+            (super::memory(), "s1"),
+            [0; 32],
+            [0; 32],
+            me,
+            &[0; 32],
+            &[],
+            std::collections::BTreeMap::new(),
+        ))
+    }
+
+    /// The key of the world's cell `cell` of the fold unit `unit`: the field `c<cell>` of the row
+    /// `u<unit>`.
+    fn key(&mut self, unit: u32, cell: u32) -> CellKey {
+        let named = Named {
+            table: "t".to_owned(),
+            row: format!("u{unit}"),
+            field: format!("c{cell}"),
+            own: false,
+            effect: Effect::Reset,
+            epoch: None,
+            motion: Motion::Stay,
+            value: None,
+        };
+        self.0
+            .number(&[named])
+            .into_iter()
+            .next()
+            .map_or_else(CellKey::low, |write| write.cell)
+    }
+
+    fn write(&mut self, unit: u32, cell: u32, effect: Effect) -> Write {
+        Write {
+            cell: self.key(unit, cell),
+            effect,
+        }
+    }
+
+    fn take(&mut self, frame: &Frame) -> Taken {
+        self.0
+            .order(|room, landings| room.take(frame, landings))
+            .unwrap_or(Taken::Held)
+    }
+
+    fn compose(
+        &mut self,
+        writes: &mut dyn FnMut(&Header) -> Composed,
+        sign: &mut storage::room::Sign<'_>,
+    ) -> Option<Frame> {
+        self.0.order(|room, landings| {
+            room.compose(writes, [0; 32], ([0; 17], 0), Vec::new(), (sign, landings))
+        })
+    }
+
+    fn render(&self, cell: &CellKey) -> storage::room::Rendered {
+        self.0.room(|room| room.render(cell)).unwrap_or_default()
     }
 }
 
@@ -64,7 +129,7 @@ fn depth() -> Result<(), String> {
 }
 
 fn sums() -> Result<(), String> {
-    let frame = |account: u32, amount: i64| Frame {
+    let frame = |account: u32, amount: i64, cell: &CellKey| Frame {
         values: Vec::new(),
         header: header(
             author(account, 1),
@@ -74,21 +139,25 @@ fn sums() -> Result<(), String> {
         ),
         signature: [0; 64],
         writes: vec![Write {
-            unit: 0,
-            cell: 0,
+            cell: cell.clone(),
             effect: Effect::Sum(amount),
         }],
     };
-    let frames = [frame(1, i64::MAX), frame(2, 1), frame(3, -1)];
     let mut shown = Vec::new();
     for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
         let mut room = Room::new(author(9, 1));
+        let cell = room.key(0, 0);
+        let frames = [
+            frame(1, i64::MAX, &cell),
+            frame(2, 1, &cell),
+            frame(3, -1, &cell),
+        ];
         for at in order {
             if let Some(frame) = frames.get(at) {
                 room.take(frame);
             }
         }
-        shown.push(room.render(0).sum);
+        shown.push(room.render(&cell).sum);
     }
     if shown.iter().all(|sum| *sum == i64::MAX) {
         Ok(())
@@ -124,13 +193,11 @@ fn tops() -> Result<(), String> {
     {
         return Err("an equivocation is not Convicted".to_owned());
     }
-    let frame = room.compose(
-        &mut |_| (Vec::new(), Vec::new()),
-        [0; 32],
-        ([0; 17], 0),
-        Vec::new(),
-        &mut |_| ([5; 32], [0; 64]),
-    );
+    let frame = room
+        .compose(&mut |_| (Vec::new(), Vec::new()), &mut |_| {
+            ([5; 32], [0; 64])
+        })
+        .ok_or("the room composed no frame")?;
     let named: Vec<Author> = frame
         .header
         .references
@@ -153,19 +220,13 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
     let mut source = Room::new(by);
     let mut next = 0u32;
     let frames: Vec<Frame> = (0..size)
-        .map(|_| {
-            source.compose(
-                &mut |_| (Vec::new(), Vec::new()),
-                [0; 32],
-                ([0; 17], 0),
-                Vec::new(),
-                &mut |_| {
-                    next += 1;
-                    let mut digest = [0; 32];
-                    digest[..4].copy_from_slice(&next.to_le_bytes());
-                    (digest, [0; 64])
-                },
-            )
+        .filter_map(|_| {
+            source.compose(&mut |_| (Vec::new(), Vec::new()), &mut |_| {
+                next += 1;
+                let mut digest = [0; 32];
+                digest[..4].copy_from_slice(&next.to_le_bytes());
+                (digest, [0; 64])
+            })
         })
         .collect();
     let mut room = Room::new(author(9, 1));
@@ -193,7 +254,8 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
 /// log entries: the waiting frames the growth visited, and the frames still waiting.
 fn stuck(size: u32) -> Result<(u64, usize), String> {
     let mut room = Room::new(author(9, 1));
-    room.succeed([5; 32]);
+    room.0
+        .order(|room, landings| room.succeed([5; 32], landings));
     for account in 1..=size {
         let mut stuck = header(author(account, 1), 0, Vec::new(), 1);
         stuck.anchor = 1;
@@ -222,15 +284,15 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
     });
     let before = work(SCANNED);
     for at in 0..8u8 {
-        room.extend(
-            Era {
-                successions: 1,
-                removals: 0,
-            },
-            [6 + at; 32],
-        );
+        let era = Era {
+            successions: 1,
+            removals: 0,
+        };
+        room.0
+            .order(|room, landings| room.extend(era, [6 + at; 32], landings));
     }
-    Ok((work(SCANNED) - before, room.waits()))
+    let waits = room.0.room(storage::room::Room::waits).unwrap_or_default();
+    Ok((work(SCANNED) - before, waits))
 }
 
 fn repeats() -> Result<(), String> {
@@ -269,23 +331,17 @@ fn waiting() -> Result<(), String> {
 /// writes a render of cell 0 walked, a render.
 fn buried(size: u32) -> (u64, u64) {
     let mut room = Room::new(author(9, 1));
+    let writes = vec![
+        room.write(0, 0, Effect::Reset),
+        room.write(1, 1, Effect::Reset),
+    ];
+    let (zero, one) = (room.key(0, 0), room.key(1, 1));
     for account in 1..=size {
         room.take(&Frame {
             values: Vec::new(),
             header: header(author(account, 1), 0, Vec::new(), 1),
             signature: [0; 64],
-            writes: vec![
-                Write {
-                    unit: 0,
-                    cell: 0,
-                    effect: Effect::Reset,
-                },
-                Write {
-                    unit: 1,
-                    cell: 1,
-                    effect: Effect::Reset,
-                },
-            ],
+            writes: writes.clone(),
         });
     }
     let source = Reference {
@@ -296,11 +352,13 @@ fn buried(size: u32) -> (u64, u64) {
         depth: 2,
     };
     let floored = work(FLOORED);
-    room.land(1, &[(1, Some((source, 0)))], Marks::default());
+    let unit = one.unit.clone();
+    room.0
+        .order(|room, _| room.land(&unit, &[(one, Some((source, 0)))], Marks::default()));
     let floored = work(FLOORED) - floored;
     let before = work(WALKED);
     for _ in 0..10 {
-        std::hint::black_box(room.render(0));
+        std::hint::black_box(room.render(&zero));
     }
     ((work(WALKED) - before) / 10, floored)
 }
@@ -309,16 +367,9 @@ fn buried(size: u32) -> (u64, u64) {
 /// writes a render of cell 0 walked or looked at, a render.
 fn wide(size: u32) -> u64 {
     let mut room = Room::new(author(9, 1));
-    let mut writes = vec![Write {
-        unit: 0,
-        cell: 0,
-        effect: Effect::Reset,
-    }];
-    writes.extend((1..=size).map(|cell| Write {
-        unit: 1,
-        cell,
-        effect: Effect::Reset,
-    }));
+    let zero = room.key(0, 0);
+    let mut writes = vec![room.write(0, 0, Effect::Reset)];
+    writes.extend((1..=size).map(|cell| room.write(1, cell, Effect::Reset)));
     room.take(&Frame {
         values: Vec::new(),
         header: header(author(1, 1), 0, Vec::new(), 1),
@@ -327,7 +378,7 @@ fn wide(size: u32) -> u64 {
     });
     let before = work(WALKED);
     for _ in 0..10 {
-        std::hint::black_box(room.render(0));
+        std::hint::black_box(room.render(&zero));
     }
     (work(WALKED) - before) / 10
 }
@@ -373,8 +424,8 @@ fn hello() -> Result<(), String> {
             return Err("an honest frame was not placed".to_owned());
         }
     }
-    room.remove(2);
-    let vector = room.vector();
+    room.0.order(|room, _| room.remove(2));
+    let vector = room.0.room(storage::room::Room::vector).unwrap_or_default();
     if vector != [(author(1, 1), 1)] {
         return Err(format!(
             "the hello vector after the Remove of account 2 is {vector:?}, not account 1's entry alone"

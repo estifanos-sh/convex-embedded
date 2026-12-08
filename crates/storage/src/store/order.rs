@@ -1,0 +1,344 @@
+//! Each seated room's order, held among the store's residents and lent to one event's transaction
+//! at a time (docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md,
+//! Savepoint): a room's takes, landings and renders run inside the store transaction of the event
+//! that causes them, number their cells by `Names` ordinals minted in it, and read the landings
+//! they need from it. An event that fails, and a transaction that rolls back after an event lent
+//! its order, drop the order, as a rolled-back transaction drops the folds it touched: the order
+//! is never ahead of a store that refused what moved it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use super::Txn;
+use crate::error::StorageError;
+use crate::keyspace::key::{Fields, Key};
+use crate::keyspace::names::{ABSENT, Kind};
+use crate::room::{CellKey, Epoch, Keep, Landed, Render, Room, RowKey, RowState, UnitKey};
+
+/// The landings a room's events read since its last persist, by row and unit, each the entry
+/// the store keeps or none: what one turn's events read of a row is read once.
+type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
+
+/// The orders the store holds, by the handle each was seated under, each with the landings its
+/// events read since its last persist, and the handles lent since the transaction under way began,
+/// which its rollback drops.
+#[derive(Default)]
+pub(crate) struct Orders {
+    held: BTreeMap<u64, (Room, Read)>,
+    next: u64,
+    lent: Vec<u64>,
+}
+
+impl Orders {
+    pub(super) fn seat(&mut self, room: Room) -> u64 {
+        let handle = self.next;
+        self.next = self.next.wrapping_add(1);
+        self.held.insert(handle, (room, Read::new()));
+        handle
+    }
+
+    pub(super) fn close(&mut self, handle: u64) {
+        self.held.remove(&handle);
+    }
+
+    pub(super) const fn mark(&self) -> usize {
+        self.lent.len()
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint: the transaction rolled back to `to`, or whole:
+    /// every order an event lent since is dropped.
+    pub(super) fn undo(&mut self, to: usize) {
+        for handle in self.lent.drain(to.min(self.lent.len())..) {
+            self.held.remove(&handle);
+        }
+    }
+
+    pub(super) fn committed(&mut self) {
+        self.lent.clear();
+    }
+
+    /// How many orders the store holds.
+    pub(crate) fn len(&self) -> usize {
+        self.held.len()
+    }
+}
+
+/// One room's order lent to one event's transaction, and what the store holds beside it.
+pub struct Order<'o, 't> {
+    pub room: &'o mut Room,
+    pub facts: Facts<'o, 't>,
+}
+
+/// What an event reads and writes of the store beside the room's order, in its transaction: cell
+/// keys by `Names` ordinals, the landings the room keeps, the records a persist keeps and the rows
+/// a render writes. A failure is held, the call answering nothing, and fails the event, so the
+/// code the order runs stays one path.
+pub struct Facts<'o, 't> {
+    txn: &'o Txn<'t>,
+    room: &'o str,
+    landings: RefCell<&'o mut Read>,
+    failed: RefCell<Option<StorageError>>,
+    reads: Cell<u64>,
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn dropped() -> StorageError {
+    StorageError::Invariant("a room's order was dropped by a rolled-back event".to_owned())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unwritable() -> StorageError {
+    StorageError::Invariant(
+        "a room's event keyed a cell in a store that writes nothing, or past a key's width"
+            .to_owned(),
+    )
+}
+
+impl Facts<'_, '_> {
+    fn held<T>(&self, done: Result<T, StorageError>) -> Option<T> {
+        match done {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.failed.borrow_mut().get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    /// `error` fails the event.
+    pub fn fail(&self, error: StorageError) {
+        self.held::<()>(Err(error));
+    }
+
+    /// Whether a call failed, which fails the event.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed.borrow().is_some()
+    }
+
+    /// How many landings the event read from the store.
+    #[must_use]
+    pub fn reads(&self) -> u64 {
+        self.reads.get()
+    }
+
+    /// `name`'s ordinal of `kind`, minted where `mint`; one past a key's width fails the event.
+    fn ordinal(&self, kind: Kind, name: &str, mint: bool) -> Option<u32> {
+        let done = self.txn.driver.keys(&mut |keys| {
+            let ordinal = if mint {
+                match keys.ordinal(kind, name)? {
+                    ABSENT => return Err(unwritable()),
+                    ordinal => ordinal,
+                }
+            } else {
+                let Some(ordinal) = keys.name(kind, name)? else {
+                    return Ok(None);
+                };
+                ordinal
+            };
+            u32::try_from(ordinal).map(Some).map_err(|_| unwritable())
+        });
+        self.held(done).flatten()
+    }
+
+    fn named(&self, kind: Kind, ordinal: u32) -> Option<String> {
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.named(kind, u64::from(ordinal)));
+        self.held(done)
+    }
+
+    /// The fold unit of the row `(table, row)`, its collaborative field `field` (none for the
+    /// plain fields), its ordinals minted where `mint`, none where they are not.
+    #[must_use]
+    pub fn unit(&self, table: &str, row: &str, field: Option<&str>, mint: bool) -> Option<UnitKey> {
+        let table = self.ordinal(Kind::Table, table, mint)?;
+        let field = match field {
+            Some(field) => Some(self.ordinal(Kind::Field, field, mint)?),
+            None => None,
+        };
+        Some(UnitKey {
+            table,
+            row: RowKey::new(&Key::default().packed(row).into_bytes()),
+            field,
+        })
+    }
+
+    /// The cell `field` of the row `(table, row)` in `epoch`, of its collaborative field's own
+    /// unit where `own`, its ordinals minted where `mint`, none where they are not.
+    #[must_use]
+    pub fn cell(
+        &self,
+        (table, row, field): (&str, &str, &str),
+        own: bool,
+        epoch: Option<Epoch>,
+        mint: bool,
+    ) -> Option<CellKey> {
+        let unit = self.unit(table, row, own.then_some(field), mint)?;
+        let field = match (own, unit.field) {
+            (true, Some(field)) => field,
+            _ => self.ordinal(Kind::Field, field, mint)?,
+        };
+        Some(CellKey {
+            unit,
+            field,
+            epoch: epoch.map(std::sync::Arc::new),
+        })
+    }
+
+    /// The row of `unit` by its table's name and the id its frames name it by, and its
+    /// collaborative field's name, none for the plain fields.
+    #[must_use]
+    pub fn spell(&self, unit: &UnitKey) -> Option<(String, String, Option<String>)> {
+        let table = self.named(Kind::Table, unit.table)?;
+        let row = self.held(Fields::new(unit.row.bytes(), 0).packed())?;
+        let field = match unit.field {
+            Some(field) => Some(self.named(Kind::Field, field)?),
+            None => None,
+        };
+        Some((table, row, field))
+    }
+
+    /// The name of the field `cell` is of.
+    #[must_use]
+    pub fn field(&self, cell: &CellKey) -> Option<String> {
+        self.named(Kind::Field, cell.field)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the last landing the room keeps of the fold unit `unit`
+    /// (empty for the plain fields) of the row `(table, row)`, read once until the room's next
+    /// persist ([`Self::forget`]).
+    #[must_use]
+    pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
+        let key = (table.to_owned(), row.to_owned(), unit.to_owned());
+        if let Some(held) = self.landings.borrow().get(&key) {
+            return held.clone();
+        }
+        let identity = self.txn.identity_key.read();
+        let done = self.txn.driver.keys(&mut |keys| {
+            keys.room_units_read(
+                &identity,
+                self.room,
+                &mut std::iter::once((table, row, unit)),
+            )
+        });
+        let entry = self.held(done)?.into_iter().next().flatten();
+        self.reads.set(self.reads.get().saturating_add(1));
+        self.landings.borrow_mut().insert(key, entry.clone());
+        entry
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: a fold unit's landing kept in this transaction, in place
+    /// of its last.
+    pub fn land(&self, landed: Landed) {
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.room_unit_write(&identity, self.room, &landed));
+        self.held(done);
+        self.landings
+            .borrow_mut()
+            .insert((landed.table, landed.row, landed.unit), Some(landed.entry));
+    }
+
+    /// The landings read since the last persist let go: the next event reads what it needs again.
+    pub fn forget(&self) {
+        self.landings.borrow_mut().clear();
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the frame records and facts the room changed,
+    /// kept in this transaction.
+    pub fn keep(&self, keep: &Keep) {
+        if keep.is_empty() {
+            return;
+        }
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.room_keep(&identity, self.room, keep));
+        self.held(done);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Forked: all the partition kept of the room goes but
+    /// `kept`, the device's own last header, in this transaction.
+    pub fn clear(&self, kept: &Keep) {
+        let identity = self.txn.identity_key.read();
+        let done = self.txn.driver.keys(&mut |keys| {
+            keys.rooms_clear(&identity, self.room)?;
+            keys.room_keep(&identity, self.room, kept)
+        });
+        self.held(done);
+    }
+
+    /// What the store holds of each row of `rows`, by table and whichever id names it.
+    #[must_use]
+    pub fn states(&self, rows: &[(String, String)]) -> Option<Vec<Option<RowState>>> {
+        self.held(self.txn.room_states(rows))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: what the room shows at the cells of each row of
+    /// `rows`, written into the rows the device's reads see in this transaction: the rows that
+    /// moved, and the room records their held fields took and let go.
+    #[must_use]
+    pub fn render(&self, rows: &[Render]) -> Option<(Vec<(String, String)>, super::Rendered)> {
+        if rows.is_empty() {
+            return Some((Vec::new(), super::Rendered::default()));
+        }
+        self.held(self.txn.room_render(rows))
+    }
+}
+
+impl Txn<'_> {
+    /// Runs `work` on the order seated under `handle`, the room `room`'s, lent out of the store's
+    /// residents for the call and returned to them only where it and every store call it made
+    /// held (docs/spec/storage/durability.md, Savepoint).
+    pub(super) fn room_order(
+        &self,
+        (handle, room): (u64, &str),
+        work: &mut dyn FnMut(&mut Order<'_, '_>),
+    ) -> Result<(), StorageError> {
+        let (mut lent, mut read) = self
+            .store()
+            .rooms
+            .lock()
+            .held
+            .remove(&handle)
+            .ok_or_else(dropped)?;
+        let facts = Facts {
+            txn: self,
+            room,
+            landings: RefCell::new(&mut read),
+            failed: RefCell::new(None),
+            reads: Cell::new(0),
+        };
+        let mut order = Order {
+            room: &mut lent,
+            facts,
+        };
+        work(&mut order);
+        if let Some(error) = order.facts.failed.take() {
+            return Err(error);
+        }
+        let mut orders = self.store().rooms.lock();
+        orders.held.insert(handle, (lent, read));
+        orders.lent.push(handle);
+        Ok(())
+    }
+
+    /// Runs `read` on the order seated under `handle`, none where none is.
+    pub(super) fn room_view<T>(&self, handle: u64, read: &mut dyn FnMut(&Room) -> T) -> Option<T> {
+        self.store()
+            .rooms
+            .lock()
+            .held
+            .get(&handle)
+            .map(|(room, _)| read(room))
+    }
+}

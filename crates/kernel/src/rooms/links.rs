@@ -29,10 +29,10 @@ impl Rooms {
         for (at, held) in before.iter().map(Vec::as_slice).chain([log]).enumerate() {
             if at == 0 {
                 let successions = held.first().map_or_default(|(_, era)| era.successions);
-                stream.order().root(successions);
+                stream.order(|room, _| room.root(successions));
             } else {
                 let first = held.first().map_or([0; 32], |(digest, _)| *digest);
-                stream.order().succeed(first);
+                stream.order(|room, landings| room.succeed(first, landings));
             }
             Self::grow(stream, held);
         }
@@ -41,10 +41,21 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room: the audience log grew past what the room order holds: each
     /// entry's chain digest and era, the frames anchored there placing as it lands.
     pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) {
-        let held = usize::try_from(stream.room().length()).unwrap_or(usize::MAX);
-        for (digest, era) in log.iter().skip(held.saturating_add(1)) {
-            stream.order().extend(*era, *digest);
+        let held = stream.room(super::Order::length).unwrap_or(u32::MAX);
+        let grown = log.iter().skip(
+            usize::try_from(held)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1),
+        );
+        let grown: Vec<&(Digest, Era)> = grown.collect();
+        if grown.is_empty() {
+            return;
         }
+        stream.order(|room, landings| {
+            for (digest, era) in grown {
+                room.extend(*era, *digest, landings);
+            }
+        });
     }
 
     /// Whether a room's members name `key`.

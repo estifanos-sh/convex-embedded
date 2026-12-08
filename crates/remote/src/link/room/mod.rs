@@ -10,20 +10,24 @@
 //!
 //! On the wire (`Stream::encode`, `Stream::bytes`) a message is its length, then its body; a
 //! frame's header travels as the bytes its author signed, its writes by their cells' names, so
-//! each end numbers its cells its own way. A frame is checked at the wire before anything takes
+//! each end numbers its cells its own way, by the `Names` ordinals its store mints. The room
+//! order is the store's: every input that takes, lands or renders runs as one event in a store
+//! transaction, the order lent to it ([`storage::room::Order`]). A frame is checked at the wire before anything takes
 //! it: its digest is `sync/room-frame` over the room's id, the audience row's, and the header's
 //! bytes, its signature the device key's the room's logs give its author, and its body's digest
 //! `sync/room-body` over the room's id and its named writes (docs/spec/sync/peers.yaml, Room,
 //! Signed); a frame that fails either is forged and refuses its link.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::Writes;
 use storage::push::{Image, Push};
-pub use storage::room::Proof;
-use storage::room::{Effect, Frame, Pruned, Room, Sign, Taken, Write};
+pub use storage::room::Room;
+pub use storage::room::{CellKey, Epoch, Proof, UnitKey};
+use storage::room::{Effect, Frame, Order, Pruned, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -47,12 +51,12 @@ mod traffic;
 mod types;
 mod wired;
 
-pub use self::cells::{Cells, Framer, Ours, Record, Rendered, frames};
+pub use self::cells::{Framer, Ours, Record, Rendered, frames};
 #[cfg(feature = "counters")]
 pub use self::shown::STOOD;
 pub use self::shown::projected;
 pub use self::types::{
-    Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
+    Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, units};
 
@@ -62,15 +66,14 @@ pub use self::wired::{KEYS, Told, Unit, body, digest, units};
 pub type Tables = BTreeMap<String, BTreeSet<String>>;
 /// docs/spec/storage/durability.md, Marker: the records of the room this end changed since the
 /// store last took them, each by its key: the frames taken, written, decided or let go and the
-/// verdicts taken or retired, the membership deletes held or ordered, the proofs taken, and each
-/// unit's landing with its stored form, in the order landed, so a unit's later landing overwrites
-/// its earlier one in the same commit; a persist writes each as the room holds it then, in place.
+/// verdicts taken or retired, the membership deletes held or ordered, and the proofs taken; a
+/// persist writes each as the room holds it then, in place. A unit's landing is kept in the
+/// transaction of the event that lands it.
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
     deletes: BTreeSet<[u8; 32]>,
     proofs: BTreeSet<Author>,
-    landings: Vec<storage::room::Landed>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
@@ -84,7 +87,7 @@ enum Deleted {
 }
 
 /// What the stream asks of its host.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Send {
         link: u32,
@@ -126,6 +129,8 @@ struct Carries {
 /// What the stream counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
+    /// docs/spec/sync/peers.yaml, Ranked: the landings its events read from the store.
+    pub landings: u64,
     pub bodies: u64,
     pub headers: u64,
     /// Frames this end would have sent to an account a delete or `Remove` it holds removed.
@@ -190,87 +195,16 @@ pub enum Presence {
     HeldOut,
 }
 
-/// docs/spec/sync/peers.yaml, Room: the read side of a room's order, what the reports and the
-/// rows ask of it; only the stream's inputs change it.
-#[derive(Clone, Copy)]
-pub struct OrderView<'a>(&'a Room);
-
-impl<'a> OrderView<'a> {
-    #[must_use]
-    pub fn header(self, author: Author, turn: u32) -> Option<(&'a Header, &'a [u8; 64])> {
-        self.0.header(author, turn)
-    }
-
-    #[must_use]
-    pub fn headers(self, author: Author, turn: u32) -> Vec<(Header, [u8; 64])> {
-        self.0.headers(author, turn)
-    }
-
-    #[must_use]
-    pub fn frame(self, author: Author, turn: u32) -> Option<Frame> {
-        self.0.frame(author, turn)
-    }
-
-    #[must_use]
-    pub fn chain(self, author: Author, from: u32) -> Vec<Frame> {
-        self.0.chain(author, from)
-    }
-
-    #[must_use]
-    pub fn render(self, cell: u32) -> storage::room::Rendered {
-        self.0.render(cell)
-    }
-
-    #[must_use]
-    pub fn resets(self, cell: u32) -> Vec<(sequence::room::Rank, bool)> {
-        self.0.resets(cell)
-    }
-
-    #[must_use]
-    pub fn successions(self) -> u32 {
-        self.0.successions()
-    }
-
-    #[must_use]
-    pub fn length(self) -> u32 {
-        self.0.length()
-    }
-
-    #[must_use]
-    pub fn waits(self) -> usize {
-        self.0.waits()
-    }
-
-    #[must_use]
-    pub fn vector(self) -> Vec<(Author, u32)> {
-        self.0.vector()
-    }
-
-    #[must_use]
-    pub fn convicts(self, author: Author) -> bool {
-        self.0.convicts(author)
-    }
-
-    pub fn convicted(self) -> impl Iterator<Item = Author> + 'a {
-        self.0.convicted()
-    }
-
-    #[must_use]
-    pub fn deepest(self) -> Option<Author> {
-        self.0.deepest()
-    }
-
-    #[must_use]
-    pub fn owes(self) -> bool {
-        self.0.owes()
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
 pub struct Stream {
-    room: Room,
+    /// The store whose residents hold the room's order, and the handle it is seated under.
+    store: Arc<EmbeddedStore>,
+    order: u64,
+    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose transaction rolled
+    /// back, dropping the order, held until the next persist answers it; no event runs meanwhile.
+    fault: Option<StorageError>,
     /// The room's id, its audience row's, which a successor root keeps.
-    name: String,
+    name: Arc<str>,
     /// The root of the audience keyring the room is seated from: the one keyring its links tell
     /// tips and carry records of (docs/spec/sync/peers.yaml, Room, Keyrings).
     ring: Key,
@@ -287,7 +221,6 @@ pub struct Stream {
     members: BTreeMap<Key, Author>,
     /// The device key the room's logs give each author.
     keys: BTreeMap<Author, Key>,
-    cells: Cells,
     /// docs/spec/storage/durability.md, Marker: what the store keeps of the room.
     kept: Kept,
     roots: BTreeMap<Key, u32>,
@@ -316,9 +249,9 @@ pub struct Stream {
     /// with the seated devices it went to, or came from, on a link whose far end holds its frame.
     rejections: BTreeMap<(Author, u32), ([u8; 64], BTreeSet<Author>)>,
     /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
-    /// by the record's author, its turn and the cell's number, which the record's undecided write
-    /// keeps, with the push of the first own record that overwrote it, which alone claims it, by
-    /// the number `claimed` gives that push.
+    /// by the record's author, its turn and the cell, which the record's undecided write keeps,
+    /// with the push of the first own record that overwrote it, which alone claims it, by the
+    /// number `claimed` gives that push.
     claimants: BTreeMap<Claimed, u64>,
     /// The claims each own push not yet settled made, by its mutation id, under the push's number,
     /// so a refused push's claims are free again.
@@ -328,8 +261,16 @@ pub struct Stream {
 }
 
 /// docs/spec/sync/peers.yaml, Superseded: a foreign record's cell an own record claimed: the
-/// record's author and turn, and the cell's number.
-type Claimed = (Author, u32, u32);
+/// record's author and turn, and the cell.
+type Claimed = (Author, u32, CellKey);
+
+#[cfg(feature = "counters")]
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn injected() -> StorageError {
+    StorageError::Invariant("a room's event failed as the bench asked".to_owned())
+}
 
 fn packed(author: Author) -> u64 {
     (u64::from(author.account) << 32) | u64::from(author.device)
@@ -343,12 +284,13 @@ fn unpacked(author: u64) -> Author {
 }
 
 impl Stream {
-    /// The stream of the room `name`, its audience row's id, whose ring the keyring root `ring`
-    /// places, at the device `key`, whose author the verified logs make `me`, among `members`;
-    /// `secret` keys the witness's order; `tables` what the device's schema lets its frames write.
+    /// The stream of the room `name`, its audience row's id, whose order `store` holds, whose ring
+    /// the keyring root `ring` places, at the device `key`, whose author the verified logs make
+    /// `me`, among `members`; `secret` keys the witness's order; `tables` what the device's schema
+    /// lets its frames write.
     #[must_use]
     pub fn new(
-        name: &str,
+        (store, name): (Arc<EmbeddedStore>, &str),
         ring: Key,
         key: Key,
         me: Author,
@@ -356,9 +298,12 @@ impl Stream {
         members: &[Member],
         tables: Tables,
     ) -> Self {
+        let order = store.rooms().seat(Room::new(me));
         let mut stream = Self {
-            room: Room::new(me),
-            name: name.to_owned(),
+            store,
+            order,
+            fault: None,
+            name: Arc::from(name),
             ring,
             tips: Vec::new(),
             asked: Vec::new(),
@@ -369,7 +314,6 @@ impl Stream {
             tables,
             members: BTreeMap::new(),
             keys: BTreeMap::new(),
-            cells: Cells::default(),
             kept: Kept::default(),
             roots: BTreeMap::new(),
             stepping: None,
@@ -402,7 +346,7 @@ impl Stream {
     pub fn seat(&mut self, me: Author, members: &[Member]) {
         if self.me != me {
             self.me = me;
-            self.room.restore(me);
+            self.order(|room, _| room.restore(me));
         }
         let seats: Vec<Seat> = members
             .iter()
@@ -428,9 +372,13 @@ impl Stream {
         self.witness = Witness::new(&self.secret, &roots);
         self.stepping = None;
         let seated: BTreeSet<Author> = self.members.values().copied().collect();
-        let verdicts: Vec<(Author, u32)> = self.rejections.keys().copied().collect();
-        for key in verdicts {
-            self.retire(key);
+        if !self.rejections.is_empty() {
+            self.lend(|stream, order| {
+                let verdicts: Vec<(Author, u32)> = stream.rejections.keys().copied().collect();
+                for key in verdicts {
+                    stream.retire(order, key);
+                }
+            });
         }
         let gone: Vec<u32> = self
             .links
@@ -449,9 +397,69 @@ impl Stream {
         self.out.drain(..)
     }
 
+    /// `read` on the room's order as it stands between events, what the reports and the rows ask
+    /// of it; none once a failed event dropped it.
+    pub fn room<T>(&self, read: impl FnOnce(&Room) -> T) -> Option<T> {
+        self.store.rooms().view(self.order, read)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint: `work` as one
+    /// event of the room, on its order lent in a store transaction, which commits what it wrote;
+    /// none once an event failed, whose transaction dropped the order with what it moved.
+    fn lend<T>(&mut self, work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T) -> Option<T> {
+        if self.fault.is_some() {
+            return None;
+        }
+        let store = Arc::clone(&self.store);
+        let name = Arc::clone(&self.name);
+        let mut read = 0;
+        let done = store.rooms().order((self.order, &name), |order| {
+            let done = work(self, order);
+            read = order.facts.reads();
+            done
+        });
+        self.counts.landings = self.counts.landings.saturating_add(read);
+        match done {
+            Ok(done) => Some(done),
+            Err(error) => {
+                self.fault = Some(error);
+                None
+            }
+        }
+    }
+
+    /// `read` as one event that only reads the room's order and the store beside it; none where it
+    /// failed.
+    fn peek<T>(&self, read: impl FnOnce(&Self, &Order<'_, '_>) -> T) -> Option<T> {
+        if self.fault.is_some() {
+            return None;
+        }
+        self.store
+            .rooms()
+            .order((self.order, &self.name), |order| read(self, order))
+            .ok()
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint: whether a failed event dropped the room's
+    /// order, so its host opens the room again from the store.
     #[must_use]
-    pub const fn room(&self) -> OrderView<'_> {
-        OrderView(&self.room)
+    pub fn dropped(&self) -> bool {
+        self.room(|_| ()).is_none()
+    }
+
+    /// One event that fails, its order dropped as a store's refusal drops it, for the bench.
+    #[cfg(feature = "counters")]
+    pub fn fail(&mut self) {
+        self.lend(|_, order| order.facts.fail(injected()));
+    }
+
+    /// `work` on the room's order as one event, with the store's landings it reads; none once an
+    /// event failed.
+    pub fn order<T>(
+        &mut self,
+        work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
+    ) -> Option<T> {
+        self.lend(|_, order| work(order.room, &mut persist::Read(&order.facts)))
     }
 
     /// The device keys the room's logs seat under `account`.
@@ -464,14 +472,17 @@ impl Stream {
         self.keys.range(first..=last).map(|(_, key)| key)
     }
 
-    pub const fn order(&mut self) -> &mut Room {
-        &mut self.room
-    }
-
     /// docs/spec/sync/peers.yaml, Forked: whether a proof this end holds convicts it, so it writes
     /// no room frame.
     #[must_use]
     pub fn silenced(&self) -> bool {
-        self.room.convicts(self.me)
+        self.room(|room| room.convicts(self.me)).unwrap_or(true)
+    }
+}
+
+impl Drop for Stream {
+    /// The room's order leaves the store's residents with its stream.
+    fn drop(&mut self) {
+        self.store.rooms().close(self.order);
     }
 }

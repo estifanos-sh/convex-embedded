@@ -103,7 +103,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
     pub fn removed(&mut self, account: u32) {
-        self.room.remove(account);
+        self.order(|room, _| room.remove(account));
         self.withheld.insert(account);
         let ordered: Vec<[u8; 32]> = self
             .deletes

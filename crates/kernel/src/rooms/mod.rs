@@ -19,6 +19,7 @@
 //! the events that can make it reachable (Dialed).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use binding::{
     CoreEffect, PeersDevice, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
@@ -26,7 +27,7 @@ use binding::{
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
-    Author, Era, Member, Out, Principal, Stream, Unit, frames, projected, units,
+    Author, Era, Member, Out, Principal, Room as Order, Stream, Unit, frames, units,
 };
 use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
@@ -203,6 +204,11 @@ pub(crate) struct Rooms {
 }
 
 impl Rooms {
+    /// Whether a failed event dropped a held room's order, which the next seat opens again.
+    pub(crate) fn dropped(&self) -> bool {
+        self.held.values().any(|room| room.stream.dropped())
+    }
+
     /// Whether a room is held, so a commit has a room to frame its record in.
     pub(crate) fn framing(&self) -> bool {
         self.seed.is_some() && !self.held.is_empty()
@@ -211,7 +217,11 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Released: whether an input after the turn's last render (a
     /// landing, an ordered `Remove`) moved a cell, so the render is owed in the turn this one owes.
     pub(crate) fn owes(&self) -> bool {
-        !self.ranked.is_empty() || self.held.values().any(|room| room.stream.room().owes())
+        !self.ranked.is_empty()
+            || self
+                .held
+                .values()
+                .any(|room| room.stream.room(Order::owes).unwrap_or_default())
     }
 
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
@@ -222,7 +232,7 @@ impl Rooms {
     /// each room's witness order.
     pub(crate) fn stand(
         &mut self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         seated: Vec<Seated>,
         key: &[u8; 32],
         secret: &[u8; 32],
@@ -234,7 +244,7 @@ impl Rooms {
         let mut kept = BTreeMap::new();
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
-                Some(mut room) if room.root == seat.root => {
+                Some(mut room) if room.root == seat.root && !room.stream.dropped() => {
                     if room.members != seat.members || room.me != seat.me {
                         room.stream.seat(seat.me, &seat.members);
                         room.devices = Room::devices(&seat.members);
@@ -248,7 +258,10 @@ impl Rooms {
                     // docs/spec/sync/peers.yaml, Forked, Released: the stream on the old root keeps
                     // what it took and sends what it queued, its own turns and verdicts among them,
                     // before its successor opens from the store.
-                    if let Some(mut old) = replaced {
+                    // docs/spec/storage/durability.md, Savepoint: a room whose order a failed
+                    // event dropped opens again from the store, as a reopen opens it; what it
+                    // held unkept its links bring again at their `hello`.
+                    if let Some(mut old) = replaced.filter(|old| !old.stream.dropped()) {
                         Self::release(
                             store,
                             &mut old.stream,
@@ -284,7 +297,7 @@ impl Rooms {
                 &seat.withheld,
                 &seat.deleted,
             );
-            room.stream.order().answer(seat.read);
+            room.stream.order(|order, _| order.answer(seat.read));
             kept.insert(seat.audience, room);
         }
         for (audience, mut room) in std::mem::replace(&mut self.held, kept) {
@@ -313,13 +326,13 @@ impl Rooms {
     /// carry, and the streams its links already carry.
     fn opened(
         &self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
         queued: &[(String, Vec<storage::room::Pushed>)],
     ) -> Result<Stream, StorageError> {
         let mut stream = Stream::new(
-            &seat.audience.1,
+            (Arc::clone(store), &seat.audience.1),
             seat.root,
             *key,
             seat.me,
@@ -328,7 +341,7 @@ impl Rooms {
             std::mem::take(&mut seat.tables),
         );
         Self::logged(&mut stream, &seat.before, &seat.log);
-        stream.restore(store)?;
+        stream.restore()?;
         for (push, frames) in queued {
             for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
                 stream.resume(&frame.header, frame.signature);
@@ -376,8 +389,7 @@ impl Rooms {
             return Ok(());
         }
         let again = room.stream.met();
-        let (rows, rendered) =
-            Self::rendered(store, audience, room, &again, true, &|_, _, _, _| true)?;
+        let (rows, rendered) = Self::rendered(audience, room, &again, true, &|_, _, _, _| true)?;
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
         self.ranked.extend(rows);
@@ -397,7 +409,7 @@ impl Rooms {
         effects: &mut Vec<CoreEffect>,
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
-        stream.persist(store)?;
+        stream.persist()?;
         let mut dials = Vec::new();
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {

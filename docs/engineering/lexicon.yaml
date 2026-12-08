@@ -97,19 +97,27 @@ Nouns:
     `Adoption`, `Alias`, `Arrival`, `Ask`, `Assembly`, `Attachment`, `Author`, `Awaited`,
     `Backlog`, `Berth`, `Breaker`, `Buffered`, `CallPort`, `Capture`, `Card`, `Cleaner`, `Codec`,
     `Copy`, `Coverage`, `Debt`, `Debtor`, `Decoder`, `Delivery`, `Denial`, `Departure`, `Dialect`,
-    `Disclosed`, `Display`, `Draft`, `Effects`, `Entry`, `Exchange`, `Exit`, `Fault`, `Folder`,
+    `Disclosed`, `Display`, `Draft`, `Effects`, `Entry`, `Exchange`, `Exit`, `Facts`, `Fault`, `Folder`,
     `Glossary`, `Grantee`, `Halt`, `Held`, `Hold`, `Host`, `Hosted`, `IdMap`, `Import`, `Inbound`,
     `Inflight`, `Join`, `JoinState`, `KeyedMap`, `Keyer`, `Keystrokes`, `Lag`, `Lapse`, `Lead`,
     `Live`, `Locator`, `Locus`, `LogEntry`, `Lookup`, `Map`, `Metered`, `Mints`, `NativePort`,
-    `OpenRequest`, `OpenState`, `Opened`, `Opener`, `Outbound`, `PageRow`, `Pager`, `Parked`,
+    `OpenRequest`, `OpenState`, `Opened`, `Opener`, `Order`, `Orders`, `Outbound`, `PageRow`, `Pager`, `Parked`,
     `Payload`, `PlacedRead`, `Placement`, `Placer`, `Plain`, `Podium`, `Post`, `Postponed`,
     `Preparation`, `ProjectionRemoteIdMap`, `PushArgs`, `Queue`, `Queued`, `Readback`, `Reload`,
     `Relocation`, `Remnant`, `RemoteIdMap`, `RemoteRevisionMap`, `RemoteScheduleMap`,
     `RemoteWork`, `Render`, `Rerun`, `Residue`, `Restore`, `Restorer`, `Rewrite`, `Rooted`,
     `Roster`, `Route`, `Scanner`, `Scheme`, `Seal`, `Seated`, `Seeded`, `Sense`, `Settle`,
-    `SettleArgs`, `Share`, `Signer`, `Sketch`, `Sown`, `Spot`, `Stage`, `Staged`, `Stall`,
+    `SettleArgs`, `Share`, `Signer`, `Sketch`, `Snapshot`, `Snapshots`, `Sown`, `Spot`, `Stage`, `Staged`, `Stall`,
     `Stance`, `Stash`, `Stepper`, `Stood`, `StorePort`, `Streamed`, `Subject`, `Tenure`, `Texts`,
     `Throw`, `Ticket`, `Tip`, `Titles`, `Tracked`, `Traffic`, `Trail`, `Trainer`, `Trigger`,
     `Unlanded`, `Unread`, `UnsavedPrompt`, `Veil`, `Venue`, `Verdict`, `Vertex`, `Viewer`, `Wire`,
     `Withheld`.
+  from: []
+
+Snapshots:
+  rule: >-
+    A room's "snapshot" of a fold unit is the deployment's last answer for it as the store keeps it,
+    its marks and each cell's source (`remote::link::room::Snapshot`); the order reads the ones an
+    event needs through `storage::room::Snapshots`, and an order lent to an event is its `Order`,
+    the store's reads and writes beside it its `Facts`.
   from: []

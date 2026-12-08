@@ -1,5 +1,7 @@
 //! The stream's links: dialing, keyring tips, and the events that open and end a link.
 
+use storage::room::Order;
+
 use super::types::{Deletion, Message};
 use super::wired::Told;
 use super::{Author, BTreeMap, BTreeSet, Far, Inbound, Key, Out, Records, Stream, Tip};
@@ -8,11 +10,14 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Fingers: the finger links this end holds no link to, dialed.
     pub fn dial(&mut self) {
         let linked: BTreeSet<Author> = self.links.values().map(|far| far.author).collect();
+        let convicted: BTreeSet<Author> = self
+            .room(|room| room.convicted().collect())
+            .unwrap_or_default();
         for key in self.overlay.links(&self.key) {
             if self
                 .members
                 .get(&key)
-                .is_some_and(|author| !linked.contains(author) && !self.room.convicts(*author))
+                .is_some_and(|author| !linked.contains(author) && !convicted.contains(author))
             {
                 self.out.push(Out::Dial { key });
             }
@@ -50,11 +55,15 @@ impl Stream {
 
     /// A link to `key` opened: a member's, which hears this end's vector; any other key's refused.
     pub fn linked(&mut self, link: u32, key: &Key) {
+        self.lend(|stream, order| stream.linking(order, link, key));
+    }
+
+    fn linking(&mut self, order: &Order<'_, '_>, link: u32, key: &Key) {
         let Some(author) = self
             .members
             .get(key)
             .copied()
-            .filter(|author| !self.room.convicts(*author))
+            .filter(|author| !order.room.convicts(*author))
         else {
             self.out.push(Out::Refuse { link });
             return;
@@ -91,21 +100,21 @@ impl Stream {
         self.out.push(Out::Send {
             link,
             message: Box::new(Message::Hello {
-                vector: self
+                vector: order
                     .room
                     .vector()
                     .into_iter()
                     .map(|(author, turn)| {
-                        let chain = self.room.chained(author, turn).unwrap_or_default();
+                        let chain = order.room.chained(author, turn).unwrap_or_default();
                         (author, turn, chain)
                     })
                     .collect(),
-                log: (self.room.successions(), self.room.length()),
-                first: self.room.first(),
+                log: (order.room.successions(), order.room.length()),
+                first: order.room.first(),
             }),
         });
         let me = self.me;
-        let shown: Vec<(Author, u32)> = self
+        let shown: Vec<(Author, u32)> = order
             .room
             .shown()
             .filter(|(author, _)| *author != me)
@@ -196,7 +205,13 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Room: a link's tips of the room's audience keyring, which show
     /// how far the far end's log reaches at the successions its `hello` stated, releasing the
     /// frames held back from it there.
-    pub(super) fn told(&mut self, link: u32, tips: Vec<Tip>, reply: bool) {
+    pub(super) fn told(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        tips: Vec<Tip>,
+        reply: bool,
+    ) {
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.ring)
@@ -207,7 +222,7 @@ impl Stream {
         {
             let length = u32::try_from(length).unwrap_or(u32::MAX);
             far.log = far.log.max(Some((successions, length)));
-            self.release(link);
+            self.release(order, link);
         }
         if !tips.is_empty() {
             self.asked.push((link, tips, reply));
@@ -216,7 +231,7 @@ impl Stream {
 
     /// The frames held back from `link` that the log its far end showed now reaches, streamed in
     /// anchor order, so each author's in turn order.
-    pub(super) fn release(&mut self, link: u32) {
+    pub(super) fn release(&mut self, order: &mut Order<'_, '_>, link: u32) {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
@@ -228,8 +243,8 @@ impl Stream {
                 .split_off(&(successions, length.saturating_add(1), Author::default(), 0));
         let reached = std::mem::replace(&mut far.ahead, past);
         for (_, _, author, turn) in reached {
-            if let Some(frame) = self.room.frame(author, turn) {
-                self.cross(link, &frame);
+            if let Some(frame) = order.room.frame(author, turn) {
+                self.cross(order, link, &frame);
             }
         }
     }

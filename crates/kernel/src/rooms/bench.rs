@@ -5,6 +5,7 @@ use super::{
     PeersRoom, Push, Reach, Reader, Rooms, Seated, StorageError, Value,
 };
 use crate::sealer::Sealer;
+use std::sync::Arc;
 
 /// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
 /// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
@@ -27,7 +28,7 @@ impl Bench {
     /// # Errors
     /// The store's.
     pub fn open(
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         schema: &binding::Schema,
         (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
         key: &[u8; 32],
@@ -50,7 +51,7 @@ impl Bench {
     /// # Errors
     /// The store's.
     pub fn logged(
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         schema: &binding::Schema,
         (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
         (key, secret): (&[u8; 32], &[u8; 32]),
@@ -91,7 +92,7 @@ impl Bench {
     /// The store's.
     pub fn seated(
         &mut self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
         (key, secret): (&[u8; 32], &[u8; 32]),
         removed: Vec<Digest>,
@@ -120,7 +121,7 @@ impl Bench {
     /// The store's.
     pub fn unseated(
         &mut self,
-        store: &EmbeddedStore,
+        store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<(), StorageError> {
         self.rooms.stand(store, Vec::new(), key, secret)
@@ -200,10 +201,9 @@ impl Bench {
     ///
     /// # Errors
     /// The store's.
-    pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
+    pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
         let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.land(
-            store,
             units,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
             &|audience, table, row, value| {
@@ -216,17 +216,10 @@ impl Bench {
     ///
     /// # Errors
     /// The store's.
-    pub fn write(
-        &mut self,
-        store: &EmbeddedStore,
-        table: &str,
-        row: &str,
-        value: Value,
-    ) -> Result<(), StorageError> {
+    pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
         self.rows.insert((table.to_owned(), row.to_owned()), value);
         let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.place(
-            store,
             table,
             row,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
@@ -238,12 +231,19 @@ impl Bench {
 
     /// Whether a room shows a placed write standing at the cell `(table, row, field)`.
     #[must_use]
-    pub fn shows(&self, table: &str, row: &str, field: &str) -> bool {
-        self.rooms.held.values().any(|room| {
+    pub fn shows(&mut self, table: &str, row: &str, field: &str) -> bool {
+        self.rooms.held.values_mut().any(|room| {
             room.stream
                 .render(table, row, field)
                 .is_some_and(|rendered| rendered.standing.is_some())
         })
+    }
+
+    /// One event of every room fails, its order dropped.
+    pub fn fail(&mut self) {
+        for room in self.rooms.held.values_mut() {
+            room.stream.fail();
+        }
     }
 
     /// Frames the rooms hold that wait for their audience log to reach their anchor.
@@ -252,7 +252,7 @@ impl Bench {
         self.rooms
             .held
             .values()
-            .map(|room| room.stream.room().waits())
+            .map(|room| room.stream.room(super::Order::waits).unwrap_or_default())
             .sum()
     }
 

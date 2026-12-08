@@ -29,13 +29,13 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use remote::link::room::{
-    Author, Cells, Device, Member, Message, Motion, Named, Out, Principal, Stream, statement,
+    Author, Device, Member, Message, Motion, Named, Out, Principal, Stream, statement,
 };
 use seal::layout::{Anchor, Entry, Kind, Name, Op};
 use seal::{Device as Signer, Held, Log, Recipient};
 use sequence::room::Era;
 use storage::push::{FieldRow, Image, Push, Runtime};
-use storage::room::{Effect, Write};
+use storage::room::Effect;
 use value::{Digest, Object, Value};
 
 const ROOM: [u8; 32] = [7; 32];
@@ -44,6 +44,39 @@ const NAME: &str = "s1";
 /// The device key of `account`'s one device, whose seed signs its deletes.
 fn key(account: u8) -> [u8; 32] {
     seal::Seed::take(vec![account; 32]).map_or([account; 32], |seed| seed.key())
+}
+
+/// The stream of `account`'s device among `members`, its order in a store of its own.
+fn end(account: u8, members: &[Member]) -> Stream {
+    Stream::new(
+        (super::memory(), NAME),
+        ROOM,
+        key(account),
+        author(account),
+        &[account; 32],
+        members,
+        tables(),
+    )
+}
+
+/// The world's cell `cell` by name: the title of its own row of `notes`.
+fn cell(cell: u32) -> Named {
+    Named {
+        table: "notes".to_owned(),
+        row: format!("c{cell}"),
+        field: "title".to_owned(),
+        own: false,
+        effect: Effect::Reset,
+        epoch: None,
+        motion: Motion::Stay,
+        value: None,
+    }
+}
+
+/// What `end` renders at the world's cell `at`.
+fn shown(end: &Stream, at: u32) -> Option<storage::room::Rendered> {
+    let named = cell(at);
+    end.render(&named.table, &named.row, &named.field)
 }
 
 const fn author(account: u8) -> Author {
@@ -104,17 +137,7 @@ impl World {
     fn new(accounts: u8) -> Self {
         let members = members(accounts);
         let ends: Vec<Stream> = (1..=accounts)
-            .map(|account| {
-                Stream::new(
-                    NAME,
-                    ROOM,
-                    key(account),
-                    author(account),
-                    &[account; 32],
-                    &members,
-                    tables(),
-                )
-            })
+            .map(|account| end(account, &members))
             .collect();
         let count = ends.len();
         Self {
@@ -182,8 +205,11 @@ impl World {
         let account = u8::try_from(end + 1).unwrap_or(0);
         let digest = self.ends.get(end).and_then(|stream| {
             stream
-                .room()
-                .header(author(account), turn)
+                .room(|room| {
+                    room.header(author(account), turn)
+                        .map(|(header, signature)| (header.clone(), *signature))
+                })
+                .flatten()
                 .map(|(header, _)| header.digest)
         });
         let (Some(digest), Some(signer)) = (digest, seal::Seed::take(vec![account; 32])) else {
@@ -247,13 +273,16 @@ impl World {
     /// `end`'s own write, its messages collected and none delivered.
     fn compose(&mut self, end: usize, cell: u32) {
         if let Some(stream) = self.ends.get_mut(end) {
-            let turn = u8::try_from(stream.room().vector().len()).unwrap_or(0);
+            let turn = u8::try_from(
+                stream
+                    .room(storage::room::Room::vector)
+                    .unwrap_or_default()
+                    .len(),
+            )
+            .unwrap_or(0);
+            let writes = stream.number(&[self::cell(cell)]);
             stream.write(
-                vec![Write {
-                    unit: cell,
-                    cell,
-                    effect: Effect::Reset,
-                }],
+                writes,
                 [u8::try_from(cell).unwrap_or(0); 32],
                 Principal::default(),
                 &mut |header| {
@@ -319,11 +348,12 @@ fn around() -> Result<String, String> {
         return Err("the withholding relayer forwarded a frame".to_owned());
     }
     let mut events = 0;
-    while world
-        .ends
-        .get(2)
-        .is_none_or(|end| end.room().vector().iter().all(|(by, _)| *by != author(1)))
-    {
+    while world.ends.get(2).is_none_or(|end| {
+        end.room(storage::room::Room::vector)
+            .unwrap_or_default()
+            .iter()
+            .all(|(by, _)| *by != author(1))
+    }) {
         if events >= 4 {
             return Err(format!(
                 "the taker holds no frame of the author after {events} session events"
@@ -358,7 +388,10 @@ fn refused() -> Result<String, String> {
     }
     world.link(2, 1);
     world.pump();
-    let shown = world.ends.get(1).map(|end| end.room().render(5).standing);
+    let shown = world
+        .ends
+        .get(1)
+        .map(|end| shown(end, 5).unwrap_or_default().standing);
     if let Some(Some(standing)) = shown {
         return Err(format!(
             "the refused write renders again as {standing:?} once a peer streams it back"
@@ -393,7 +426,7 @@ fn bounded() -> Result<String, String> {
             world
                 .ends
                 .get(*end)
-                .is_some_and(|end| end.room().render(1).standing.is_some())
+                .is_some_and(|end| shown(end, 1).unwrap_or_default().standing.is_some())
         })
         .count();
     if (b_bodies, b_headers, c_bodies, c_headers, placed) != (1, 0, 1, 0, 2) {
@@ -458,7 +491,7 @@ fn relayed() -> Result<String, String> {
     ));
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.order().extend(Era::default(), [1; 32]);
+        end.order(|room, landings| room.extend(Era::default(), [1; 32], landings));
     }
     world.write(0, 1);
     let held_back = world.got(1, author(1));
@@ -471,7 +504,7 @@ fn relayed() -> Result<String, String> {
         world
             .ends
             .first()
-            .and_then(|end| end.room().frame(author(1), 0)),
+            .and_then(|end| end.room(|room| room.frame(author(1), 0)).flatten()),
         world
             .links
             .iter()
@@ -479,17 +512,20 @@ fn relayed() -> Result<String, String> {
     ) else {
         return Err("the writer holds no frame or no link to the relayer".to_owned());
     };
+    let writes = world.ends.first_mut().map(|end| end.spell(&frame));
     world.flight.push_back((
         0,
         link,
         Message::Frame {
             header: frame.header,
             signature: frame.signature,
-            writes: Some(frame.writes),
+            writes,
         },
     ));
     world.pump();
-    let waits = world.ends.get(1).map_or(0, |end| end.room().waits());
+    let waits = world.ends.get(1).map_or(0, |end| {
+        end.room(storage::room::Room::waits).unwrap_or_default()
+    });
     if waits != 1 {
         return Err(format!("the relayer holds {waits} waiting frame(s), not 1"));
     }
@@ -504,7 +540,7 @@ fn relayed() -> Result<String, String> {
 
 fn reseated() -> Result<String, String> {
     let members = members(2);
-    let mut stream = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members, tables());
+    let mut stream = end(1, &members);
     let write = |stream: &mut Stream, digest: u8| {
         stream.write(Vec::new(), [0; 32], Principal::default(), &mut |_| {
             ([digest; 32], [0; 64])
@@ -675,12 +711,11 @@ fn projected() -> Result<String, String> {
                 && matches!(value, Some(Value::Object(object))
                     if object.get("space") == Some(&Value::String("s1".to_owned()))))
     };
-    let cells = Cells::default();
     let written = storage::Writes {
         images: push.after_images.clone(),
         unset: Vec::new(),
     };
-    let writes = cells.project((&push, &written, &[]), &ours);
+    let writes = end(1, &members(2)).project((&push, &written, &[]), &ours);
     let expected = 4;
     if writes.len() != expected {
         return Err(format!(
@@ -702,8 +737,13 @@ fn headed() -> Result<String, String> {
     let (header, signature) = world
         .ends
         .first()
-        .and_then(|end| end.room().header(author(1), 0))
-        .map(|(header, signature)| (header.clone(), *signature))
+        .and_then(|end| {
+            end.room(|room| {
+                room.header(author(1), 0)
+                    .map(|(header, signature)| (header.clone(), *signature))
+            })
+            .flatten()
+        })
         .ok_or("the writer holds no header")?;
     let at = world
         .links
@@ -723,8 +763,14 @@ fn headed() -> Result<String, String> {
     }
     let writer = author(1);
     let reader = world.ends.get(1).ok_or("no reader")?;
-    let held = reader.room().header(writer, 0).is_some();
-    let unplaced = reader.room().render(0).standing.is_none();
+    let held = reader
+        .room(|room| {
+            room.header(writer, 0)
+                .map(|(header, signature)| (header.clone(), *signature))
+        })
+        .flatten()
+        .is_some();
+    let unplaced = shown(reader, 0).unwrap_or_default().standing.is_none();
     if !held || !unplaced {
         return Err(format!(
             "after the header alone: held {held}, nothing placed {unplaced} (both expected)"
@@ -734,12 +780,22 @@ fn headed() -> Result<String, String> {
         .ends
         .first()
         .ok_or("no writer")?
-        .room()
-        .chain(writer, 0);
+        .room(|room| room.chain(writer, 0))
+        .unwrap_or_default();
     let frame = frames.first().ok_or("the writer holds no frame")?;
+    let named = world
+        .ends
+        .first_mut()
+        .map_or_default(|end| end.spell(frame));
     let reader = world.ends.get_mut(1).ok_or("no reader")?;
-    let taken = reader.take(None, frame);
-    let standing = reader.room().render(0).standing;
+    let keyed = storage::room::Frame {
+        header: frame.header.clone(),
+        signature: frame.signature,
+        writes: reader.number(&named),
+        values: named.iter().map(|write| write.value.clone()).collect(),
+    };
+    let taken = reader.take(None, &keyed);
+    let standing = shown(reader, 0).unwrap_or_default().standing;
     if taken != storage::room::Taken::Placed || standing != Some((writer, 0, 0)) {
         return Err(format!(
             "the body that arrived after its header was {taken:?}, standing {standing:?}"
@@ -800,10 +856,10 @@ fn summed() -> Result<String, String> {
         unset: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
-    let cells = Cells::default();
-    let writes = cells.project((&push, &storage::Writes::default(), &[]), &|table, _, _| {
-        table == "notes"
-    });
+    let writes = end(1, &members(2))
+        .project((&push, &storage::Writes::default(), &[]), &|table, _, _| {
+            table == "notes"
+        });
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();
     if effects != [Effect::Sum(2)] {
         return Err(format!(
@@ -815,8 +871,8 @@ fn summed() -> Result<String, String> {
 
 fn claimed() -> Result<String, String> {
     let members = members(2);
-    let mut ours = Stream::new(NAME, ROOM, key(1), author(1), &[1; 32], &members, tables());
-    let mut theirs = Stream::new(NAME, ROOM, key(2), author(2), &[2; 32], &members, tables());
+    let mut ours = end(1, &members);
+    let mut theirs = end(2, &members);
     ours.linked(1, &key(2));
     theirs.linked(2, &key(1));
     let hello: Vec<Out> = ours.effects().collect();

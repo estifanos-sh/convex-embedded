@@ -5,6 +5,59 @@ scoped! { Rooms }
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
 impl Rooms<'_> {
+    /// docs/spec/sync/peers.yaml, Room: `room` seated among the store's residents; answers the
+    /// handle its events borrow it by.
+    #[must_use]
+    pub fn seat(&self, room: crate::room::Room) -> u64 {
+        self.store.rooms.lock().seat(room)
+    }
+
+    /// The order seated under `handle` let go.
+    pub fn close(&self, handle: u64) {
+        self.store.rooms.lock().close(handle);
+    }
+
+    /// How many room orders the store holds.
+    #[must_use]
+    pub fn orders(&self) -> usize {
+        self.store.rooms.lock().len()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Released; docs/spec/storage/durability.md, Savepoint:
+    /// one event of the room `room`, whose order is seated under `handle`: `work` on the order and
+    /// the store's facts beside it, in one transaction, which commits what it wrote; a failed call
+    /// fails it, and the order is dropped with what it moved.
+    pub fn order<T>(
+        &self,
+        (handle, room): (u64, &str),
+        work: impl FnOnce(&mut crate::room::Order<'_, '_>) -> T,
+    ) -> Result<T, StorageError> {
+        let mut work = Some(work);
+        let mut done = None;
+        self.order_run((handle, room), &mut |order| {
+            done = work.take().map(|work| work(order));
+        })?;
+        done.ok_or_else(unrun)
+    }
+
+    #[inline(never)]
+    fn order_run(
+        &self,
+        at: (u64, &str),
+        work: &mut dyn FnMut(&mut crate::room::Order<'_, '_>),
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.room_order(at, work)))
+    }
+
+    /// `read` on the order seated under `handle`, none where none is.
+    pub fn view<T>(&self, handle: u64, read: impl FnOnce(&crate::room::Room) -> T) -> Option<T> {
+        let mut read = Some(read);
+        self.store
+            .read(|txn| txn.room_view(handle, &mut |room| read.take().map(|read| read(room))))
+            .flatten()
+    }
+
     /// Keeps the frame records `frames`, the facts `facts` and the unit landings `units` of the
     /// room `room` (its audience row's id), each written or dropped in place, in one commit.
     pub fn keep(&self, room: &str, keep: &crate::room::Keep) -> Result<(), StorageError> {
@@ -32,24 +85,6 @@ impl Rooms<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.room_read(&identity, room, false))
-        })
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: the last landing `room` keeps of each fold unit `units`
-    /// names by its row's table and id and its name, none where it keeps none.
-    pub fn units(
-        &self,
-        room: &str,
-        units: &[(String, String, String)],
-    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| {
-                let mut units = units
-                    .iter()
-                    .map(|(table, row, unit)| (table.as_str(), row.as_str(), unit.as_str()));
-                keys.room_units_read(&identity, room, &mut units)
-            })
         })
     }
 
@@ -113,11 +148,10 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_framed())
     }
 
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Marker: one taken
-    /// batch of the room `room` in one commit: the frame records, facts and landings it changed
-    /// (`keep`), and what it shows at the cells of each row of `rows`, written into the rows the
-    /// device's reads see. Answers the rows that moved, by table and the id the store files them
-    /// under, and the room records their held fields took and let go.
+    /// docs/spec/sync/peers.yaml, Released: the records `keep` of the room `room` and what it
+    /// shows at the cells of each row of `rows`, written into the rows the device's reads see, in
+    /// one commit. Answers the rows that moved, and the room records their held fields took and let
+    /// go.
     pub fn render(
         &self,
         room: &str,
@@ -173,4 +207,11 @@ impl Rooms<'_> {
             })
         })
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrun() -> StorageError {
+    StorageError::Invariant("a room's event ran no work".to_owned())
 }

@@ -434,7 +434,6 @@ impl Core {
         self.outbox.sealer.changed(&self.store, row);
         let (store, sealer) = (&self.store, &self.outbox.sealer);
         let placed = self.peers.rooms.place(
-            store,
             &row.table,
             &row.id,
             &|table, id| crate::rooms::stored(store, table, id),

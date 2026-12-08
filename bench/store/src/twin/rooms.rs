@@ -45,6 +45,10 @@
 //! A world of one principal (`one`) is every device a sibling of one account: what main's sessions
 //! already place. A world of two (`two`) is a room. The probes (`rooms/probes.rs`) are the review
 //! scenarios, each run in both worlds.
+#![expect(
+    clippy::arc_with_non_send_sync,
+    reason = "a harness end reaches its store on one thread; the store's held fields share their runs by `Rc`"
+)]
 
 mod ends;
 mod hostile;
@@ -69,6 +73,26 @@ const BASES: [Content; CELLS] = [Content::Count(BASE), Content::Val(1), Content:
 const CODE: &str = "EMBEDDED_REJECTED";
 /// A synthesized source's digest, apart from every room frame's.
 const SYNTH: u64 = 1 << 40;
+
+/// An in-memory store a harness end's room order lives in.
+#[expect(
+    clippy::expect_used,
+    reason = "an in-memory store opens, or the harness has nothing to run"
+)]
+pub(super) fn memory() -> std::sync::Arc<storage::EmbeddedStore> {
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        storage::EmbeddedStore::open(":memory:", "", "identity", [0; 32], bench_trace::KEY, now)
+            .expect("an in-memory store opens");
+    store
+        .migration()
+        .prepare(&storage::StoreSchema {
+            hash: "0".repeat(64),
+            tables: Vec::new(),
+        })
+        .expect("an in-memory store prepares");
+    std::sync::Arc::new(store)
+}
 
 pub(super) const fn row(cell: usize) -> usize {
     if cell == 0 { 0 } else { 1 }

@@ -13,11 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use remote::link::room::{Device, Member, Message, Motion, Named, Out, Principal, Stream};
 use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
-use storage::room::{self as rooms, Effect, Write};
+use storage::room::{self as rooms, CellKey, Effect, Write};
 use storage::{EmbeddedStore, StoreSchema};
 use value::{Hex, Writer};
 
@@ -119,7 +120,7 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// The stores of ended product ends, their room cleared, which the next world's ends take
     /// rather than open more: opening one costs a directory and its files.
-    static IDLE: std::cell::RefCell<Vec<(PathBuf, EmbeddedStore)>> =
+    static IDLE: std::cell::RefCell<Vec<(PathBuf, Arc<EmbeddedStore>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -143,7 +144,7 @@ pub(super) struct Product {
     members: Vec<Member>,
     seed: Option<seal::Seed>,
     /// Closed before its directory goes, as the end drops.
-    store: Option<EmbeddedStore>,
+    store: Arc<EmbeddedStore>,
     home: PathBuf,
     fault: Option<String>,
     /// The audience logs and the `Remove`s the keys hold, oldest first, which a reopen's stream is
@@ -165,7 +166,6 @@ impl Product {
         let me = Self::author(&principals, author);
         let members = Self::members(&principals, seated);
         let seed = Self::seed(author);
-        let room = Self::stream(me, &members, seed.as_ref());
         let idle = IDLE.with_borrow_mut(Vec::pop);
         let (home, opened) = if let Some((home, store)) = idle {
             (home, Ok(store))
@@ -175,9 +175,10 @@ impl Product {
             (home, opened)
         };
         let (store, fault) = match opened {
-            Ok(store) => (Some(store), None),
-            Err(error) => (None, Some(format!("the store refused: {error}"))),
+            Ok(store) => (store, None),
+            Err(error) => (super::memory(), Some(format!("the store refused: {error}"))),
         };
+        let room = Self::stream(Arc::clone(&store), me, &members, seed.as_ref());
         Self {
             room,
             principals,
@@ -209,7 +210,7 @@ impl Product {
         std::fs::remove_dir_all(Self::root()).ok();
     }
 
-    fn open(home: &std::path::Path) -> Result<EmbeddedStore, String> {
+    fn open(home: &std::path::Path) -> Result<Arc<EmbeddedStore>, String> {
         std::fs::remove_dir_all(home).ok();
         std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
         let path = home.join("store").to_string_lossy().into_owned();
@@ -223,7 +224,7 @@ impl Product {
                 tables: Vec::new(),
             })
             .map_err(|error| error.to_string())?;
-        Ok(store)
+        Ok(Arc::new(store))
     }
 
     /// The seed of the device key of the world's room author `author`.
@@ -266,33 +267,39 @@ impl Product {
             .collect()
     }
 
-    /// The stream of the device `me` among `members`, its cells numbered by name as it meets them.
-    fn stream(me: Author, members: &[Member], seed: Option<&seal::Seed>) -> Stream {
+    /// The stream of the device `me` among `members`, its order in `store`, its cells keyed by
+    /// name as it meets them.
+    fn stream(
+        store: Arc<EmbeddedStore>,
+        me: Author,
+        members: &[Member],
+        seed: Option<&seal::Seed>,
+    ) -> Stream {
         let secret = seed.map_or([0; 32], |seed| *seed.bytes());
         let key = seed.map_or([0; 32], seal::Seed::key);
         let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
-        Stream::new(NAME, [0; 32], key, me, &secret, members, tables)
+        Stream::new((store, NAME), [0; 32], key, me, &secret, members, tables)
     }
 
     /// docs/spec/storage/durability.md, Marker: what the stream took or wrote this input, kept in
     /// the store before the turn ends.
     fn kept(&mut self) {
-        let (Some(store), None) = (&self.store, &self.fault) else {
+        if self.fault.is_some() {
             return;
-        };
-        if let Err(error) = self
-            .room
-            .recall(store)
-            .and_then(|_| self.room.persist(store))
-        {
+        }
+        if let Err(error) = self.room.persist() {
             self.fault = Some(format!("the store refused: {error}"));
         }
     }
 
     fn log(room: &mut Stream, logged: Logged) {
         match logged {
-            Logged::Succeed(digest) => room.order().succeed(digest),
-            Logged::Extend(era, digest) => room.order().extend(era, digest),
+            Logged::Succeed(digest) => {
+                room.order(|room, landings| room.succeed(digest, landings));
+            }
+            Logged::Extend(era, digest) => {
+                room.order(|room, landings| room.extend(era, digest, landings));
+            }
         }
     }
 
@@ -366,25 +373,21 @@ impl Product {
         record
             .writes
             .iter()
-            .map(|(cell, act)| {
+            .filter_map(|(cell, act)| {
                 let numbered = self.room.number(&[Self::named(*cell)]);
-                let (unit, at) = numbered
-                    .first()
-                    .map_or((0, 0), |write| (write.unit, write.cell));
-                Write {
-                    unit,
-                    cell: at,
+                Some(Write {
+                    cell: numbered.into_iter().next()?.cell,
                     effect: match act {
                         Act::Set(_) => Effect::Reset,
                         Act::Add => Effect::Sum(1),
                     },
-                }
+                })
             })
             .collect()
     }
 
-    /// This end's number of the world's cell `cell`, none where it holds nothing there.
-    fn number(&self, cell: usize) -> Option<u32> {
+    /// This end's key of the world's cell `cell`, none where it holds nothing there.
+    fn number(&self, cell: usize) -> Option<CellKey> {
         let named = Self::named(cell);
         self.room.cell(&named.table, &named.row, &named.field)
     }
@@ -553,20 +556,40 @@ impl End for Product {
 
     fn send(&mut self, frame: &Frame) {
         self.room
-            .order()
-            .send(Self::author(&self.principals, frame.author), frame.turn);
+            .order(|room, _| room.send(Self::author(&self.principals, frame.author), frame.turn));
     }
 
     fn land(&mut self, answer: &Answer<'_>) {
-        while self.room.room().successions() < answer.successions {
-            let successions = self.room.room().successions() + 1;
+        while self
+            .room
+            .room(storage::room::Room::successions)
+            .unwrap_or_default()
+            < answer.successions
+        {
+            let successions = self
+                .room
+                .room(storage::room::Room::successions)
+                .unwrap_or_default()
+                + 1;
             let logged = Logged::Succeed(Self::digest(super::log(successions, 0)));
             self.logs.push(logged);
             Self::log(&mut self.room, logged);
         }
-        while self.room.room().length() < answer.removals {
-            let removals = self.room.room().length() + 1;
-            let successions = self.room.room().successions();
+        while self
+            .room
+            .room(storage::room::Room::length)
+            .unwrap_or_default()
+            < answer.removals
+        {
+            let removals = self
+                .room
+                .room(storage::room::Room::length)
+                .unwrap_or_default()
+                + 1;
+            let successions = self
+                .room
+                .room(storage::room::Room::successions)
+                .unwrap_or_default();
             let logged = Logged::Extend(
                 Era {
                     successions,
@@ -581,7 +604,7 @@ impl End for Product {
             if !self.removed.contains(principal) {
                 self.removed.push(*principal);
             }
-            self.room.order().remove(*principal);
+            self.room.order(|room, _| room.remove(*principal));
         }
         let mut marks = Marks::default();
         for (author, mark) in answer.marks() {
@@ -665,17 +688,22 @@ impl End for Product {
     /// the keys hold them, the store's frames, verdicts, proofs and landings taken again, each
     /// `Remove` the logs ordered, and the records still queued owed their answers.
     fn reopen(&mut self) {
-        let mut room = Self::stream(self.me, &self.members, self.seed.as_ref());
+        let mut room = Self::stream(
+            Arc::clone(&self.store),
+            self.me,
+            &self.members,
+            self.seed.as_ref(),
+        );
         for logged in &self.logs {
             Self::log(&mut room, *logged);
         }
-        if let (Some(store), None) = (&self.store, &self.fault)
-            && let Err(error) = room.restore(store)
+        if self.fault.is_none()
+            && let Err(error) = room.restore()
         {
             self.fault = Some(format!("the store refused: {error}"));
         }
         for principal in &self.removed {
-            room.order().remove(*principal);
+            room.order(|room, _| room.remove(*principal));
         }
         room.owing(&mut self.owed.iter().map(|record| Self::principal(*record)));
         self.room = room;
@@ -693,7 +721,7 @@ impl End for Product {
     fn render(&self, cell: usize) -> Content {
         let rendered = self
             .number(cell)
-            .map_or_default(|at| self.room.room().render(at));
+            .map_or_default(|at| self.room.room(|room| room.render(&at)).unwrap_or_default());
         let standing = rendered.standing.and_then(|(author, turn, op)| {
             self.records
                 .get(&(author, turn))
@@ -709,13 +737,16 @@ impl End for Product {
     }
 
     fn waits(&self) -> usize {
-        self.room.room().waits()
+        self.room
+            .room(storage::room::Room::waits)
+            .unwrap_or_default()
     }
 
     fn convicted(&self) -> Vec<u32> {
         self.room
-            .room()
-            .convicted()
+            .room(|room| room.convicted().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
             .map(|author| author.device)
             .collect()
     }
@@ -760,7 +791,7 @@ impl End for Product {
             let Some(at) = self.number(cell) else {
                 continue;
             };
-            let resets = self.room.room().resets(at);
+            let resets = self.room.room(|room| room.resets(&at)).unwrap_or_default();
             if resets.is_empty() {
                 continue;
             }
@@ -783,8 +814,8 @@ impl End for Product {
 
     fn blamed(&self) -> Vec<u32> {
         self.room
-            .room()
-            .deepest()
+            .room(storage::room::Room::deepest)
+            .flatten()
             .map(|author| author.device)
             .into_iter()
             .collect()
@@ -797,9 +828,7 @@ impl End for Product {
 
 impl Drop for Product {
     fn drop(&mut self) {
-        let Some(store) = self.store.take() else {
-            return;
-        };
+        let store = Arc::clone(&self.store);
         if self.fault.is_none()
             && store
                 .rooms()

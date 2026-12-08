@@ -78,9 +78,6 @@ impl Keys<'_> {
         for fact in &keep.facts {
             self.room_fact_write(identity, room, fact)?;
         }
-        for landed in &keep.units {
-            self.room_unit_write(identity, room, landed)?;
-        }
         Ok(())
     }
 

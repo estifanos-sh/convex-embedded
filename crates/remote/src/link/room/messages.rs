@@ -1,5 +1,7 @@
 //! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
 
+use storage::room::Order;
+
 use super::types::{Message, Principal, statement};
 use super::{Author, BTreeMap, BTreeSet, Frame, Header, Out, Stream, unpacked};
 
@@ -9,21 +11,23 @@ impl Stream {
         if !self.links.contains_key(&link) {
             return;
         }
-        self.message(link, message);
-        self.proving();
+        self.lend(|stream, order| {
+            stream.message(order, link, message);
+            stream.proving(order);
+        });
     }
 
-    pub(super) fn message(&mut self, link: u32, message: Message) {
+    pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
         match message {
-            Message::Hello { vector, log, first } => self.hello(link, vector, log, first),
-            Message::Chain { headers } => self.compare(link, headers),
+            Message::Hello { vector, log, first } => self.hello(order, link, vector, log, first),
+            Message::Chain { headers } => self.compare(order, link, headers),
             Message::Undecided { records } => self.undecided(link, records),
             Message::Rejected {
                 author,
                 turn,
                 signature,
-            } => self.heard(link, author, turn, signature),
-            Message::Holds { author, turn } => self.told_by(link, author, turn),
+            } => self.heard(order, link, (author, turn), signature),
+            Message::Holds { author, turn } => self.told_by(order, link, author, turn),
             Message::Delete { deletion } => {
                 if !self.delete(&deletion) {
                     self.counts.refused += 1;
@@ -33,20 +37,11 @@ impl Stream {
                 header,
                 signature,
                 writes,
-            } => {
-                if let Some(writes) = writes {
-                    let frame = Frame {
-                        header,
-                        signature,
-                        writes,
-                        values: Vec::new(),
-                    };
-                    self.taking(Some(link), &frame);
-                } else {
-                    self.headed(&header, signature);
-                }
-            }
-            Message::Tips { tips, reply } => self.told(link, tips, reply),
+            } => match writes {
+                Some(named) => self.named(order, link, header, signature, &named),
+                None => self.headed(order, &header, signature),
+            },
+            Message::Tips { tips, reply } => self.told(order, link, tips, reply),
             Message::Keys { records } => self.brought(link, records),
             Message::Proof { proof } => {
                 let (first, second) = (&proof.first, &proof.second);
@@ -54,7 +49,7 @@ impl Stream {
                     && self.signed(&first.0, &first.1)
                     && self.signed(&second.0, &second.1)
                 {
-                    if self.room.prove(*proof) {
+                    if order.room.prove(*proof) {
                         self.counts.proofs += 1;
                     }
                 } else {
@@ -91,8 +86,8 @@ impl Stream {
                 if let Some(far) = self.links.get_mut(&link) {
                     far.takes.insert(author);
                 }
-                for frame in self.room.chain(author, from) {
-                    self.cross(link, &frame);
+                for frame in order.room.chain(author, from) {
+                    self.cross(order, link, &frame);
                 }
             }
         }
@@ -113,6 +108,7 @@ impl Stream {
     /// nothing: no frame, verdict, chain or proof.
     pub(super) fn hello(
         &mut self,
+        order: &mut Order<'_, '_>,
         link: u32,
         vector: Vec<(Author, u32, [u8; 32])>,
         log: (u32, u32),
@@ -130,21 +126,21 @@ impl Stream {
             far.first = first;
             far.ahead.clear();
         }
-        let lacked = self.room.lacks(&held);
+        let lacked = order.room.lacks(&held);
         if let Some(far) = self.links.get_mut(&link) {
             far.vector = held;
         }
         for frame in lacked {
-            self.cross(link, &frame);
+            self.cross(order, link, &frame);
         }
         self.verdicts(link);
         for (author, turn, chain) in vector {
-            if self
+            if order
                 .room
                 .chained(author, turn)
                 .is_some_and(|held| held != chain)
             {
-                let headers = self.room.headers(author, turn);
+                let headers = order.room.headers(author, turn);
                 for page in headers.chunks(value::Limits::ARRAY_ITEMS) {
                     self.out.push(Out::Send {
                         link,
@@ -154,21 +150,26 @@ impl Stream {
                     });
                 }
             }
-            self.prove(link, author);
+            self.prove(order, link, author);
         }
     }
 
     /// docs/spec/sync/peers.yaml, Forked: a link's chain exchange, each header verified under its
     /// author's key and checked against the frames this end holds; one that does not verify is
     /// forged and faults the link.
-    pub(super) fn compare(&mut self, link: u32, headers: Vec<(Header, [u8; 64])>) {
+    pub(super) fn compare(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        headers: Vec<(Header, [u8; 64])>,
+    ) {
         for (header, signature) in headers {
             if !self.signed(&header, &signature) {
                 self.counts.forged += 1;
                 self.out.push(Out::Fault { link });
                 return;
             }
-            if self.room.check(&header, signature) {
+            if order.room.check(&header, signature) {
                 self.counts.proofs += 1;
             }
         }
@@ -177,11 +178,11 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Forked: the proof this end holds against `author`, sent on `link`
     /// unless a proof of that cut or a lower one went on it already, or its far end's account is
     /// one this end withholds from.
-    pub(super) fn prove(&mut self, link: u32, author: Author) {
+    pub(super) fn prove(&mut self, order: &Order<'_, '_>, link: u32, author: Author) {
         if !self.keys.contains_key(&author) || !self.reaches(link) {
             return;
         }
-        let Some(proof) = self.room.proof(author) else {
+        let Some(proof) = order.room.proof(author) else {
             return;
         };
         let Some((_, cut)) = proof.cut() else {
@@ -206,8 +207,8 @@ impl Stream {
     /// for the store and sent once on every link; the links of a device it convicts, other than
     /// this end's own, then refused, the proof against it sent first, so it is no member here,
     /// Fingers routes around it, and it holds the proof against itself.
-    pub(super) fn proving(&mut self) {
-        let proved = self.room.proved();
+    pub(super) fn proving(&mut self, order: &mut Order<'_, '_>) {
+        let proved = order.room.proved();
         for author in proved {
             self.kept.proofs.insert(author);
             let links: Vec<u32> = self.links.keys().copied().collect();
@@ -217,7 +218,7 @@ impl Stream {
                         .links
                         .get(&link)
                         .is_some_and(|far| far.author == author);
-                self.prove(link, author);
+                self.prove(order, link, author);
                 if convicted {
                     self.links.remove(&link);
                     self.heads.closed(link);
@@ -293,10 +294,11 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Released: a frame taken of which this end holds a verdict,
     /// pruned since or taken again, is decided by it again.
-    pub(super) fn verdicted(&mut self, author: Author, turn: u32) {
-        if self.rejections.contains_key(&(author, turn)) && self.room.header(author, turn).is_some()
+    pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
+        if self.rejections.contains_key(&(author, turn))
+            && order.room.header(author, turn).is_some()
         {
-            self.room.reject(author, turn);
+            order.room.reject(author, turn);
         }
     }
 
@@ -329,7 +331,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Released: a verdict whose frame this end let go retires once
     /// every device the logs seat, its frame's author and this end aside, was told it.
-    pub(super) fn retire(&mut self, key: (Author, u32)) {
+    pub(super) fn retire(&mut self, order: &Order<'_, '_>, key: (Author, u32)) {
         let Some((_, told)) = self.rejections.get(&key) else {
             return;
         };
@@ -338,7 +340,7 @@ impl Stream {
             .keys
             .keys()
             .any(|device| *device != me && *device != key.0 && !told.contains(device));
-        if owed || self.room.header(key.0, key.1).is_some() {
+        if owed || order.room.header(key.0, key.1).is_some() {
             return;
         }
         self.rejections.remove(&key);
@@ -360,15 +362,21 @@ impl Stream {
     /// deployment's answer alone decides it. A signature that does not verify is forged and
     /// faults the link. A verdict this end then holds, or of a frame it let go and takes no more,
     /// is acknowledged on the link that brought it.
-    pub(super) fn heard(&mut self, link: u32, author: Author, turn: u32, signature: [u8; 64]) {
+    pub(super) fn heard(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        (author, turn): (Author, u32),
+        signature: [u8; 64],
+    ) {
         if author == self.me {
             return;
         }
-        let Some((header, _)) = self.room.header(author, turn) else {
+        let Some((header, _)) = order.room.header(author, turn) else {
             if self.rejections.contains_key(&(author, turn)) {
-                self.told_by(link, author, turn);
+                self.told_by(order, link, author, turn);
                 self.acknowledge(link, author, turn);
-            } else if self.room.past(author, turn) {
+            } else if order.room.past(author, turn) {
                 self.acknowledge(link, author, turn);
             } else {
                 self.counts.dropped += 1;
@@ -384,7 +392,7 @@ impl Stream {
             self.out.push(Out::Fault { link });
             return;
         }
-        self.decide(Some(link), author, turn, signature);
+        self.deciding(order, Some(link), (author, turn), signature);
         self.acknowledge(link, author, turn);
     }
 
@@ -410,10 +418,22 @@ impl Stream {
         turn: u32,
         signature: [u8; 64],
     ) -> bool {
-        if self.rejections.contains_key(&(author, turn)) || self.room.header(author, turn).is_none()
+        self.lend(|stream, order| stream.deciding(order, from, (author, turn), signature))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn deciding(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        from: Option<u32>,
+        (author, turn): (Author, u32),
+        signature: [u8; 64],
+    ) -> bool {
+        if self.rejections.contains_key(&(author, turn))
+            || order.room.header(author, turn).is_none()
         {
             if let Some(from) = from {
-                self.told_by(from, author, turn);
+                self.told_by(order, from, author, turn);
             }
             return false;
         }
@@ -421,9 +441,9 @@ impl Stream {
         self.rejections
             .insert((author, turn), (signature, BTreeSet::new()));
         if let Some(from) = from {
-            self.told_by(from, author, turn);
+            self.told_by(order, from, author, turn);
         }
-        self.room.reject(author, turn);
+        order.room.reject(author, turn);
         let message = Message::Rejected {
             author,
             turn,
@@ -449,14 +469,14 @@ impl Stream {
 
     /// `link`'s far end sent the verdict of `author`'s frame at `turn`, or said it holds it: its
     /// device holds it.
-    pub(super) fn told_by(&mut self, link: u32, author: Author, turn: u32) {
+    pub(super) fn told_by(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
         let Some((_, told)) = self.rejections.get_mut(&(author, turn)) else {
             return;
         };
         if let Some(far) = self.links.get(&link) {
             told.insert(far.author);
         }
-        self.retire((author, turn));
+        self.retire(order, (author, turn));
     }
 
     /// docs/spec/sync/peers.yaml, Released: this device's deployment answered its own record
@@ -464,12 +484,37 @@ impl Stream {
     /// wrote under its account (docs/spec/sync/keys.yaml, Slot), is decided, the device key
     /// signing the verdict that goes round.
     pub fn rejected(&mut self, principal: Principal, sign: &mut dyn FnMut(&[u8]) -> [u8; 64]) {
-        let Some((header, _)) = self.room.principal(&principal.writer, principal.counter) else {
+        self.lend(|stream, order| {
+            let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
+            else {
+                return;
+            };
+            let (author, turn) = (header.author, header.turn);
+            let signature = sign(&statement(&header.digest));
+            stream.deciding(order, None, (author, turn), signature);
+            order.room.answered(&principal.writer, principal.counter);
+        });
+    }
+
+    /// A frame a link sent by its writes' names: keyed by this end's cells and taken.
+    pub(super) fn named(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        link: u32,
+        header: Header,
+        signature: [u8; 64],
+        named: &[super::Named],
+    ) {
+        let values = named.iter().map(|write| write.value.clone()).collect();
+        let Some(writes) = self.moved.admit(&order.facts, self.me, &header, named) else {
             return;
         };
-        let (author, turn) = (header.author, header.turn);
-        let signature = sign(&statement(&header.digest));
-        self.decide(None, author, turn, signature);
-        self.answered(principal);
+        let frame = Frame {
+            header,
+            signature,
+            writes,
+            values,
+        };
+        self.taking(order, Some(link), &frame);
     }
 }
