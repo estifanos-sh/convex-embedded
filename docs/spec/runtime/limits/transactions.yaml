@@ -214,7 +214,8 @@ Replay:
     (fields/log.yaml, Fence): one insert of a component row, which reads nothing, and its entry in
     the pass that deletes the fences it supersedes, with a pass's marker and schedule for each
     `arrayItems` of the record's fences, counted as the run writes the row, for no plain write's fence is one the handler's metrics leave; and, where the
-    record renders, the module's second call (`fields.rendered`), which spends its context again;
+    record renders a field its log may write back (a written verdict, or a row its run started),
+    the module's second call (`fields.rendered`), which spends its context again;
     and its replay, alone or in a run, refuses the record `limitExceeded`, writing
     nothing, where its handler read past them, before its log starts or it defers, and again for
     that read once it logged, and a run whose last log finds no room fails at the record whose
@@ -244,7 +245,12 @@ Replay:
     fields' log and hold not yet written, and the same once its run has written them, for refusing
     a write plain Convex would apply is worse than a metric only a handler at the cap can see. The push holds that back before the record runs,
     through the call's end, so a record the call cannot log and hold ends the call at its boundary,
-    or, as its first, settles refused, never failing the call untyped; and once a record ran, the
+    or, as its first, settles refused, never failing the call untyped. It holds the once term as
+    the calls that spend it, each its module's context as the build counted it (Guarded): the
+    call's check in the transaction until the call's check ran (Viewed), each trial the record's
+    run alone makes, and the hold and log, with what they read of the writer once; and a refusal's
+    settle against the fold and hold of a record that applies, the larger of the two, for a record
+    either settles refused or holds, never both; and once a record ran, the
     hold its run grew is held back again, the call refusing typed (`EMBEDDED_INADMISSIBLE`
     `limitExceeded`) and writing nothing past it. The record's call, alone or its run's, is handed
     what the push leaves it, its start spent within it (Guarded), for Convex sets the limits it
@@ -374,7 +380,9 @@ Viewed:
     transaction as Convex counts it and, past what the record holds back for its log and hold,
     refuses the record `limitExceeded` before it runs, writing nothing; those of the records after it only while the transaction holds back that record's reserve and the
     line (Line), each read under the limits that leaves (`transactionLimits`) and starting only
-    while they hold one more field's check, so the check never crosses a limit for a record it may
+    while they hold one more field's check (the contexts of the settle module's `checking` and of
+    the `chunks` module's view, as the build counted them, Guarded, and what the field reads), so
+    the check never crosses a limit for a record it may
     not run. A field it left unread is read in no later step of the call: a later record naming it,
     or a held field of a row it names, ends the call at its boundary and runs first in the next,
     whose check reads it whole, so the bound splits a call and never refuses a record.

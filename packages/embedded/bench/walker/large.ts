@@ -317,6 +317,7 @@ export class LargeCost {
     const called = Reflect.get(stubs, "ctx");
     const checked = await Folds.check(
       called,
+      installation,
       {
         writer: "1".repeat(32),
         whole: true,

@@ -435,9 +435,16 @@ export class Heads {
         const mine = own.map(({ place }) => place);
         const checked =
           first?.reserve === undefined
-            ? await Folds.check(this.ctx, asking(mine, unstarted), false, rowsOf(own))
+            ? await Folds.check(
+                this.ctx,
+                this.installation,
+                asking(mine, unstarted),
+                false,
+                rowsOf(own),
+              )
             : await Folds.check(
                 this.ctx,
+                this.installation,
                 asking(mine, unstarted),
                 false,
                 rowsOf(own),
@@ -452,6 +459,7 @@ export class Heads {
       const theirs = rest.map(({ place }) => place);
       const checked = await Folds.check(
         this.ctx,
+        this.installation,
         asking(theirs, unstarted),
         false,
         rowsOf(rest),
@@ -486,7 +494,7 @@ export class Heads {
         read.length === 0 ? undefined : await Folds.stored(this.ctx, this.installation, read),
       );
     else {
-      const stale = await Folds.check(this.ctx, asking(read), true);
+      const stale = await Folds.check(this.ctx, this.installation, asking(read), true);
       const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
       const before = new Map(read.map((place, at) => [place.field, stale.fields[at]] as const));
       const unstarted = new Set(
@@ -613,7 +621,7 @@ export class Heads {
   ): Promise<Viewed | undefined> {
     const checked = viewed.get(place.field);
     if (checked === undefined || digest(written) === checked.digest) return checked;
-    const again = await Folds.check(this.ctx, {
+    const again = await Folds.check(this.ctx, this.installation, {
       writer: this.call.writer,
       whole: this.call.whole,
       fields: [{ ...place, ops: this.#ops.get(place.field) ?? [] }],
@@ -929,6 +937,11 @@ export class Heads {
   /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
    * rendered past the records the call prepared, else its row's as the call's check read it; and
    * whether the check read it started. None for a field the call has not opened. */
+  /** {@link ViewedLaw}: whether the call's check ran, at the first record that read its fields. */
+  get opened(): boolean {
+    return this.#opened;
+  }
+
   /** {@link Replay}: what the call's hold reads at most of the rows of the fields its records
    * logged so far ({@link Folds.reads}). */
   get hold(): number {

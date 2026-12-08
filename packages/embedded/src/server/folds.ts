@@ -47,7 +47,12 @@ import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested
 import { Transport } from "./transport";
 import { Paged, pagedValidator } from "./paged";
 import type { Born, Holding, Slice, Snapshot } from "../../../../docs/spec/fields/log.yaml";
-import type { Replay, Room, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Guarded,
+  Replay,
+  Room,
+  Viewed,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -210,8 +215,9 @@ export class Folds {
     Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
   >;
 
-  constructor(installation: Pick<Installation, "component" | "kinds">) {
+  constructor(installation: Pick<Installation, "component" | "kinds" | "loads">) {
     const { component } = installation;
+    const viewing = installation.loads.of(component.chunks.view).databaseQueries ?? 0;
     const kindOf = ({ table, name }: { table: string; name: string }): Kind => {
       const kind = installation.kinds.get(table)?.get(name);
       if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
@@ -233,9 +239,7 @@ export class Folds {
           unstarted?: boolean;
         }[] = [];
         const read = new Map<string, GenericDocument | null>();
-        const room =
-          (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining -
-          LIMITS.callIndexRanges;
+        const room = (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining - viewing;
         for (const { field, table, rowId, name, ops, unstarted, digest: given } of fields) {
           const key = `${table}\u0000${rowId}`;
           const get = given === undefined && !read.has(key) ? 1 : 0;
@@ -336,15 +340,26 @@ export class Folds {
     });
   }
 
-  /** {@link Viewed}: the most a field's check reads in the transaction with the load of the call
-   * that reads it: of a started field its stale snapshot left behind, its row, control, adoptions,
-   * the writer's dictionary entry and unfolded rows, and a map's entries
-   * (`component/chunked/check.ts`). */
-  static readonly #FIELD: Partial<Usage> = {
-    databaseQueries: LIMITS.callIndexRanges + 6,
-    documentsRead: LIMITS.heldFieldDocumentsRead,
-    bytesRead: LIMITS.heldFieldBytesRead,
-  };
+  /** {@link Viewed}: what a field's check reads in the transaction past the contexts of its calls:
+   * of a started field its stale snapshot left behind, its row, control, adoptions, the writer's
+   * dictionary entry and unfolded rows, and a map's entries (`component/chunked/check.ts`). The
+   * device's meter holds the same (`crates/kernel/src/handlers/meter.rs`, `CHECKED`). */
+  static readonly CHECKED = 6;
+
+  /** {@link Viewed}: the most one more field's check spends in the transaction: the contexts of
+   * the settle module's `checking` and of the `chunks` module's view it calls, as the build
+   * counted them ({@link Guarded}), and {@link CHECKED}. */
+  static #field(
+    this: void,
+    installation: Pick<Installation, "component" | "loads">,
+  ): Partial<Usage> {
+    const { loads, component } = installation;
+    return Meter.plus(Meter.plus(loads.of(Folds.CHECK), loads.of(component.chunks.view)), {
+      databaseQueries: Folds.CHECKED,
+      documentsRead: LIMITS.heldFieldDocumentsRead,
+      bytesRead: LIMITS.heldFieldBytesRead,
+    });
+  }
 
   /** {@link Snapshot}: the push's check of `asking`, on its stale snapshot where `stale`; of the
    * `S` alone where `rows` hands each field's row as the stale snapshot read it, the
@@ -356,6 +371,7 @@ export class Folds {
   static check(
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
+    installation: Pick<Installation, "component" | "loads">,
     asking: Asking,
     stale?: boolean,
     rows?: readonly (Stored | undefined)[],
@@ -363,6 +379,7 @@ export class Folds {
   static check(
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
+    installation: Pick<Installation, "component" | "loads">,
     asking: Asking,
     stale: boolean,
     rows: readonly (Stored | undefined)[] | undefined,
@@ -371,12 +388,14 @@ export class Folds {
   static async check(
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
+    installation: Pick<Installation, "component" | "loads">,
     asking: Asking,
     stale = false,
     rows?: readonly (Stored | undefined)[],
     reserve?: Partial<Usage>,
   ): Promise<Checked | undefined> {
     const meter = new Meter(ctx);
+    const field = Folds.#field(installation);
     const page = async (from: number) => {
       const args = {
         ...asking,
@@ -398,7 +417,7 @@ export class Folds {
     };
     const room = async (): Promise<boolean> =>
       reserve === undefined ||
-      Meter.short(await meter.metrics(), Meter.plus(reserve, Folds.#FIELD)) === undefined;
+      Meter.short(await meter.metrics(), Meter.plus(reserve, field)) === undefined;
     if (!(await room())) return undefined;
     let checked = await page(0);
     const fields = [...checked.fields];

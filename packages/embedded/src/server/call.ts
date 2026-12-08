@@ -84,6 +84,7 @@ import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yam
 import type { Cut } from "../../../../docs/spec/fields/merge.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
+  Guarded,
   Line,
   Replay,
   Room,
@@ -136,6 +137,13 @@ export class Call {
    * Convex warns of a transaction near its limits ({@link Meter.LINE}).
    */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.SETTLE, Meter.LINE);
+  /**
+   * {@link Replay}: what a call's hold and log of its held fields read of the writer once, past
+   * what their rows and fields read: its markers and admission row, the state's stamp, the receipt
+   * its verdicts are kept on and the capability secret the hold opens (`contract/limits.ts`,
+   * `heldIndexRanges`), a range each where the call's check did not read them before.
+   */
+  static readonly #WRITER = 5;
   readonly #meter: Meter;
   readonly #marks = new Marks();
   readonly #calling: number;
@@ -446,8 +454,14 @@ export class Call {
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
-      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#reserve),
-      Meter.plus(Meter.plus(rows, Call.#stands(pushed)), this.#admits),
+      Meter.plus(at === 0 ? {} : Meter.LINE, this.#reserve),
+      Meter.max(
+        Meter.plus(Meter.plus(Meter.SETTLE, Call.#stands(pushed)), this.#admits),
+        Meter.plus(
+          this.#folding(pushed),
+          this.#held(pushed, false, this.#heads?.opened === false, this.#trials(pushed)),
+        ),
+      ),
     );
     const { args, reads: _reads, unfolded: _unfolded, ...rest } = pushed;
     lineages.clear();
@@ -1021,6 +1035,14 @@ export class Call {
     );
   }
 
+  /** {@link Holding}: the trials `pushed`'s run alone makes: of the rows it tries that no run of
+   * it wrote, before the run, and of those it wrote, in its replay. */
+  #trials(pushed: Entry): number {
+    const touched = new Set((this.#touched.get(pushed.counter) ?? []).map((row) => Call.#at(row)));
+    const trying = this.#judging(pushed) ? [...this.#trying(pushed).keys()] : [];
+    return Number(trying.some((key) => !touched.has(key))) + Number(touched.size > 0);
+  }
+
   /** {@link Holding}: the rows a trial of `pushed` holds: its held fields' rows no record of the
    * call inserts, and the rows the call tried that its run wrote. */
   #trying(pushed: Entry): Map<string, Miss> {
@@ -1462,7 +1484,7 @@ export class Call {
       this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(tail));
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
-    const holds = this.#holds(pushed, true);
+    const holds = this.#held(pushed, true, false, 0);
     for (const { field, table, rowId } of pushed.held ?? []) {
       this.#logged.fields.add(field);
       this.#logged.rows.add(`${table}\u0000${rowId}`);
@@ -1621,6 +1643,30 @@ export class Call {
   #holds(pushed: Entry, ran = false): Partial<Usage> {
     const { read, born, once } = this.#terms(pushed, ran);
     return Meter.chunks(read, born, once);
+  }
+
+  /** {@link Replay}: {@link #holds} with its once term as the calls that spend it, each its
+   * module's context as the build counted it ({@link Guarded}) in place of `heldIndexRanges`: the
+   * call's check where `checks` (the settle module's `checking` and the `chunks` module's view,
+   * {@link Viewed}), each of `trials` trials and the hold and log (the `chunks` module's `hold` and
+   * `log`), and what they read of the writer once (`#WRITER`). The fields' and rows' terms
+   * stand, for what the check reads the hold reads again unspent. */
+  #held(pushed: Entry, ran: boolean, checks: boolean, trials: number): Partial<Usage> {
+    const { read, born, once } = this.#terms(pushed, ran);
+    const spent = Meter.chunks(read, born, once);
+    if (!once || read.fields + born.fields === 0) return spent;
+    const { loads, component } = this.installation;
+    const { chunks } = component;
+    const calls = Meter.plus(
+      Meter.plus(
+        checks ? Meter.plus(loads.of(Folds.CHECK), loads.of(chunks.view)) : {},
+        Meter.times(loads.of(chunks.hold), trials + 1),
+      ),
+      loads.of(chunks.log),
+    );
+    return Meter.plus(Meter.plus(spent, calls), {
+      databaseQueries: Call.#WRITER - LIMITS.heldIndexRanges,
+    });
   }
 
   /** {@link Viewed}: of {@link #holds}, what the call's check of `pushed`'s held fields reads in

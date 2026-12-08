@@ -21,6 +21,7 @@ import {
   status,
   view,
 } from "../../src/component/chunks";
+import { Loads } from "../../src/component/loads";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import type { Kind } from "../../src/sequence/schema";
@@ -60,10 +61,12 @@ const named = (reference: unknown): string => {
 };
 
 export class Deployment {
-  /** What `Heads` and `Folds` take of the installation: the component's functions they call, the
-   * held fields' kind, and the room tables and a row's room, none here. */
+  /** What `Heads` and `Folds` take of the installation: the component's functions they call, what
+   * each call holds back as it starts (a call's load, no context counted here), the held fields'
+   * kind, and the room tables and a row's room, none here. */
   readonly installation: {
     readonly component: { readonly chunks: Record<string, unknown> };
+    readonly loads: Loads;
     readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
     readonly roomed: (table: string) => boolean;
     readonly room: (table: string, rowId: string, row: unknown) => unknown;
@@ -93,6 +96,7 @@ export class Deployment {
     };
     this.installation = {
       component: { chunks },
+      loads: Loads.NONE,
       kinds: new Map([[table, new Map(names.map((name) => [name, kind] as const))]]),
       roomed: () => false,
       room: () => undefined,

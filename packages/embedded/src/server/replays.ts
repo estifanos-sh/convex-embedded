@@ -741,7 +741,7 @@ export class Replays {
             }),
       };
     };
-    await run.owe(false, rendering);
+    await run.owe(false, rendering && (written.length > 0 || starts.length > 0));
     if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =
       log === undefined
