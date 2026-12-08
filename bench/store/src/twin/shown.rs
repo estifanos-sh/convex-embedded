@@ -17,7 +17,7 @@ use std::sync::Arc;
 use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
-    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, Followed, IndexDef, Membership,
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, Fed, Followed, IndexDef, Membership,
     MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteMember, RemotePageWrite,
     RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
     RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail,
@@ -817,6 +817,37 @@ impl Note {
         let fed = self.fed(self.shape, &mut bases, rows, false);
         self.bases = bases;
         fed
+    }
+
+    /// The last feed page of an answer, each of `rows` with its refused flag, and what the store
+    /// answered of it: a driver asks the page again from its cursor unless it applied whole.
+    pub(super) fn feed_answered(&mut self, rows: &[(&Row, bool)]) -> Out<Fed> {
+        self.cursor += 1;
+        let mut bases = self.bases.clone();
+        let tail = Tail {
+            rows: rows
+                .iter()
+                .map(|(row, refused)| TailRow {
+                    row: bases.log(row),
+                    refused: *refused,
+                })
+                .collect(),
+            prefix: usize::MAX,
+            cursor: Some(Cursor {
+                ts: self.cursor,
+                seq: 0,
+            }),
+            more: false,
+        };
+        let (fed, ..) = self
+            .store
+            .fields()
+            .feed(&self.place(), &tail, None)
+            .map_err(held)?;
+        if !matches!(fed, Fed::Wait(_)) {
+            self.bases = bases;
+        }
+        Ok(fed)
     }
 
     /// A feed page of `rows` to `shape`'s field, spelled against `bases`, that field's own.

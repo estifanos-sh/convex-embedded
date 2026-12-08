@@ -48,7 +48,9 @@ Shown:
     view names, the device keeps that row's version once for the records it authored so far,
     counted on across the writers it takes (sync/reclaim.yaml, Fresh), until no held record it
     serves remains; a record's archive renders its view with the first version
-    kept for it of each row it names, and every other row as the device holds it. A rotation first
+    kept for it of each row it names, and every other row as the device holds it, save that a row
+    of its own writer above one kept pending renders pending too, as it stood when the write ran,
+    since no settled row folds above a pending row of its writer (fields/merge.yaml, Ready). A rotation first
     keeps the value each record such a version reaches renders, moved with its row
     (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its
     cost is the field's log, not the changed row. A held field keeps each landing since the first

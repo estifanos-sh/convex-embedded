@@ -3554,8 +3554,19 @@ impl Txn<'_> {
                 .entry((was.writer, was.counter))
                 .or_insert(was.version);
         }
-        let versions = std::cell::RefCell::new(versions);
         let named = |writer: &Writer, counter: u64| cover.get(writer) >= counter;
+        // docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/merge.yaml, Ready: no
+        // settled row folds above a pending one of its writer.
+        let pending = versions
+            .iter()
+            .filter(|((writer, counter), version)| {
+                *writer == own
+                    && named(writer, *counter)
+                    && matches!(version, Some(Logged::Held(_)))
+            })
+            .map(|((_, counter), _)| *counter)
+            .min();
+        let versions = std::cell::RefCell::new(versions);
         let fold = self.fields_build(
             at,
             kind,
@@ -3569,6 +3580,15 @@ impl Txn<'_> {
                     .remove(&(writer, counter))
                     .unwrap_or(Some(logged));
                 match logged {
+                    Some(Logged::Settled(row, _))
+                        if row.writer == own
+                            && pending.is_some_and(|pending| row.counter > pending) =>
+                    {
+                        Some(Logged::Held(Row {
+                            stamp: PENDING,
+                            ..row
+                        }))
+                    }
                     Some(Logged::Settled(row, after)) if !after.entries().is_empty() => Some(
                         Logged::Settled(row, Frontier::meet(&[after, cover.clone()])),
                     ),

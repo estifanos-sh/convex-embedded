@@ -52,6 +52,7 @@
 //! write's handler drawn plain, then steps by halves.
 
 mod archived;
+mod burst;
 mod declared;
 mod deployment;
 mod drain;
@@ -2876,6 +2877,25 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
         println!("paged: {}; {failed} failed", counted.line());
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("burst") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 1));
+        let (mut logged, mut failed) = (burst::Burst::default(), 0);
+        for seed in from..from.saturating_add(count) {
+            let (counted, failure) = burst::burst(seed);
+            logged.add(&counted);
+            if let Some(failure) = failure {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!("burst: {}; {failed} failed", logged.line());
         return if failed == 0 {
             ExitCode::SUCCESS
         } else {
