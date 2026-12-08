@@ -176,7 +176,11 @@ impl Txn<'_> {
         placed.rendered.append(&mut woken.rows);
         for row in rows_of(&woken.moved, None) {
             if self
-                .fields_row((&row.0, &row.1), Vec::new())?
+                .fields_row(
+                    (&row.0, &row.1),
+                    Vec::new(),
+                    Some((&mut placed.flipped, &mut placed.held)),
+                )?
                 .iter()
                 .any(|(_, committed)| !committed.is_empty())
             {
@@ -381,7 +385,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let mut moved = false;
-        for (_, committed) in self.fields_row((table, row), Vec::new())? {
+        for (_, committed) in self.fields_row((table, row), Vec::new(), None)? {
             moved |= !committed.is_empty();
         }
         self.fields_settled();
@@ -560,9 +564,13 @@ impl Txn<'_> {
         before: &Frontier,
         meta: &Meta,
         landing: bool,
-        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
+        (committed, flipped, handed): (
+            &mut Vec<CommitResult>,
+            &mut Vec<RetainedRevision>,
+            &mut Vec<PlacedHeld>,
+        ),
     ) -> Result<bool, StorageError> {
-        let woke = self.fields_woke(place, before, meta, landing, (committed, handed))?;
+        let woke = self.fields_woke(place, before, meta, landing, (committed, flipped, handed))?;
         let waits = self
             .store()
             .fields
@@ -604,7 +612,11 @@ impl Txn<'_> {
         before: &Frontier,
         meta: &Meta,
         landing: bool,
-        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
+        (committed, flipped, handed): (
+            &mut Vec<CommitResult>,
+            &mut Vec<RetainedRevision>,
+            &mut Vec<PlacedHeld>,
+        ),
     ) -> Result<bool, StorageError> {
         if self.session_member()?.is_none() {
             return Ok(false);
@@ -627,7 +639,9 @@ impl Txn<'_> {
         committed.append(&mut woken.commits);
         let own = woken.moved.contains(place);
         for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
-            for (_, mut rendered) in self.fields_row((&row.0, &row.1), Vec::new())? {
+            for (_, mut rendered) in
+                self.fields_row((&row.0, &row.1), Vec::new(), Some((flipped, handed)))?
+            {
                 committed.append(&mut rendered);
             }
         }
@@ -866,7 +880,7 @@ impl Txn<'_> {
             self.fields_respent(
                 &asked.place,
                 (asked.dot, asked.counter),
-                (&mut committed, handed),
+                (&mut committed, flipped, handed),
             )?;
             if meta.landed {
                 committed.extend(self.fields_render(&asked.place, &kind)?);
@@ -882,7 +896,11 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         spent: Dot,
-        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
+        (committed, flipped, handed): (
+            &mut Vec<CommitResult>,
+            &mut Vec<RetainedRevision>,
+            &mut Vec<PlacedHeld>,
+        ),
     ) -> Result<(), StorageError> {
         if self.session_member()?.is_none() {
             return Ok(());
@@ -905,7 +923,9 @@ impl Txn<'_> {
         handed.append(&mut woken.held);
         committed.append(&mut woken.commits);
         for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
-            for (_, mut rendered) in self.fields_row((&row.0, &row.1), Vec::new())? {
+            for (_, mut rendered) in
+                self.fields_row((&row.0, &row.1), Vec::new(), Some((flipped, handed)))?
+            {
                 committed.append(&mut rendered);
             }
         }

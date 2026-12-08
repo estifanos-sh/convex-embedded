@@ -89,6 +89,11 @@ wrote when any of its rows loses its base (`cascade_whole`, `cascade_closed`; on
 tears, `per_field_torn`), and the session's close, taking every other member's record, is such a
 set (`close_upward`). A refused last row's writer falls past every refused row
 (`fall_unrefused`; its row before alone can be refused, `chained_names`).
+
+**A window of pages** (lane wwindow). A field's pages from the first carrying an own record's
+answer wait unfiled until the row renders, so the fold holds the version of that record the
+document shows (`window_agrees`, `window_renders`); filed as they come, a page of `more` leaves the
+document behind a write's lens (`paged_torn`).
 -/
 
 namespace Embedded.Snapshot
@@ -1735,5 +1740,78 @@ theorem reopened_drops :
       resolve 5 1 3 = none := by decide
 
 end Reopen
+
+/-! ## A window of pages (lane wwindow)
+
+A field's row waits while a tail answer spans pages (`more`) or while another field of the row is
+read on to the round's bound (`docs/spec/fields/log.yaml, Unrendered`). A device's own record `r`
+is held as it authored it; its answer row in the log replaces that version with the deployment's
+(`docs/spec/fields/merge.yaml, Answered`), here `true`. The document shows the version the row
+last rendered; a write made meanwhile is positioned at the document and names the version's items
+in the fold, so it holds only while the two agree. A page is whether it carries `r`'s answer row
+and whether the row renders with it.
+
+- `paged_torn`: filing each page as it comes (the rule before), a page of `more` carrying `r`'s
+  answer moves the fold to the answered version while the document still shows the held one, so
+  the write is refused (`principles.NoLoss`). A round held open by another field is the same page
+  with `renders` false.
+- The rule taken: a field's pages from the first that carries an own record's answer wait unfiled
+  until the page the row renders with, then file with it (`window_agrees`): at every point the fold
+  holds the version the document shows, and the render moves both (`window_renders`). What waits
+  is the rows of the pages since that first one (`window_held`), none once the row renders.
+-/
+
+section Window
+
+structure Page where
+  answers : Bool
+  renders : Bool
+
+/-- Filed as it comes: the fold's version of `r`, the document's. -/
+def pagedStep (s : Bool × Bool) (p : Page) : Bool × Bool :=
+  let fold := s.1 || p.answers
+  (fold, if p.renders then fold else s.2)
+
+def paged (ps : List Page) : Bool × Bool := ps.foldl pagedStep (false, false)
+
+/-- The window: the fold's version, the document's, and whether an answer waits unfiled. -/
+def windowStep (s : Bool × Bool × Bool) (p : Page) : Bool × Bool × Bool :=
+  let waiting := s.2.2 || p.answers
+  if p.renders then (s.1 || waiting, s.1 || waiting, false) else (s.1, s.2.1, waiting)
+
+def window (ps : List Page) : Bool × Bool × Bool := ps.foldl windowStep (false, false, false)
+
+theorem paged_torn : paged [⟨true, false⟩] = (true, false) := by decide
+
+theorem windowStep_agrees (s : Bool × Bool × Bool) (p : Page) (h : s.1 = s.2.1) :
+    (windowStep s p).1 = (windowStep s p).2.1 := by
+  unfold windowStep; split <;> simp [h]
+
+theorem window_agrees_from (ps : List Page) (s : Bool × Bool × Bool) (h : s.1 = s.2.1) :
+    (ps.foldl windowStep s).1 = (ps.foldl windowStep s).2.1 := by
+  induction ps generalizing s with
+  | nil => exact h
+  | cons p ps ih => exact ih _ (windowStep_agrees s p h)
+
+theorem window_agrees (ps : List Page) : (window ps).1 = (window ps).2.1 :=
+  window_agrees_from ps _ rfl
+
+/-- The page the row renders with files every answer the window kept. -/
+theorem window_renders (ps : List Page) (p : Page) (r : p.renders = true) :
+    (window (ps ++ [p])).2.2 = false ∧
+      (window (ps ++ [p])).1 = ((window ps).1 || (window ps).2.2 || p.answers) := by
+  simp [window, List.foldl_append, windowStep, r, Bool.or_assoc]
+
+/-- The rows a window keeps: each page's rows from the first carrying an answer until a render. -/
+def heldStep (s : Bool × Nat) (q : Page × Nat) : Bool × Nat :=
+  let opens := s.1 || q.1.answers
+  if q.1.renders then (false, 0) else if opens then (true, s.2 + q.2) else (false, 0)
+
+theorem window_held : (([(⟨false, false⟩, 3), (⟨true, false⟩, 2), (⟨false, false⟩, 4)] :
+    List (Page × Nat)).foldl heldStep (false, 0)) = (true, 6) ∧
+    (([(⟨true, false⟩, 2), (⟨false, true⟩, 4)] : List (Page × Nat)).foldl heldStep (false, 0)) =
+      (false, 0) := by decide
+
+end Window
 
 end Embedded.Snapshot

@@ -42,6 +42,9 @@ pub(crate) struct Meta {
     /// docs/spec/fields/log.yaml, Unrendered: while the field's row waits, the bound its fields
     /// render at and how far this field's tail has read toward it.
     pub(crate) round: Option<Round>,
+    /// docs/spec/fields/log.yaml, Unrendered: while the row waits, the pages this field took
+    /// from the first that holds a row the device holds pending, kept unfiled until it renders.
+    pub(crate) window: Option<Window>,
     /// docs/spec/fields/merge.yaml, Holds: the transition the row last rendered through, which a
     /// held field's chunk answer at a later one waits for the row to reach.
     pub(crate) read: Option<i64>,
@@ -72,6 +75,14 @@ pub(crate) struct Meta {
 pub(crate) struct Round {
     pub(crate) bound: Option<i64>,
     pub(crate) reach: Reach,
+}
+
+/// docs/spec/fields/log.yaml, Unrendered: the rows a field's window keeps, `rows` of them, and
+/// each writer's last among them, which the next page's rows are read past.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Window {
+    pub(crate) rows: u64,
+    pub(crate) known: Frontier,
 }
 
 /// How far a field of a waiting row has read toward the row's bound.
@@ -322,6 +333,10 @@ impl Meta {
         });
         out.option(self.seed.as_ref(), &mut |out, seed| out.str(seed));
         out.option(self.read.as_ref(), &mut |out, read| out.i64(*read));
+        out.option(self.window.as_ref(), &mut |out, window| {
+            out.u64(window.rows);
+            write_frontier(out, &window.known);
+        });
         out.finish()
     }
 
@@ -395,6 +410,12 @@ impl Meta {
         })?;
         let seed = reader.option(&mut |reader| reader.str())?;
         let read = reader.option(&mut |reader| reader.i64())?;
+        let window = reader.option(&mut |reader| {
+            Ok(Window {
+                rows: reader.u64()?,
+                known: read_frontier(reader)?,
+            })
+        })?;
         reader.finish()?;
         Ok(Self {
             next,
@@ -404,6 +425,7 @@ impl Meta {
             unlanded,
             rendered,
             round,
+            window,
             read,
             shown,
             stood,

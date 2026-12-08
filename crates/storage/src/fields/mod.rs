@@ -12,6 +12,7 @@ pub use meta::{Asked, Unshown};
 pub use meta::{Cursor, Fed, Follow, Followed, Tail, TailRow};
 pub(crate) use meta::{
     Deferred, Grant, Kept, Logged, Meta, Owed, Reach, Replica, Retired, Round, Typed, Unlanded,
+    Window,
 };
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;

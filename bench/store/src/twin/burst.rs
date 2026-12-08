@@ -7,19 +7,22 @@
 //! Shown), and the note must read as the deployment's once everything is answered and fed.
 //!
 //! `BURST_STEPS`, `BURST_OWN`, `BURST_THEIRS`, `BURST_ANSWERS`, `BURST_REFUSED`, `BURST_HEAD`,
-//! `BURST_EARLY` and `BURST_MORE` override the draws, to isolate one interleaving: `BURST_EARLY`
-//! (0.3) feeds a record's row before its answer lands, which a driver does when the two race, so a
-//! page stops at an own row whose answer has not landed; `BURST_MORE` (0 until the fold keeps an
-//! own row's held version while its row waits unrendered) ends a page short of the log with more
-//! to come, so the row waits unrendered across the answer's pages while the device types
-//! (docs/spec/fields/log.yaml, Unrendered).
+//! `BURST_EARLY`, `BURST_MORE` and `BURST_ROUND` override the draws, to isolate one interleaving:
+//! `BURST_EARLY` (0.3) feeds a record's row before its answer lands, which a driver does when the
+//! two race, so a page stops at an own row whose answer has not landed; `BURST_MORE` (0.3) ends a
+//! page short of the log with more to come, and `BURST_ROUND` (0.3) holds the row's round open by
+//! a second field of the note, landed by the device's first record, whose tail says `more` until
+//! a later feed step ends it, its tail otherwise read with each page: either way the row waits
+//! across pages that answer the device's records while the device types, so those pages wait
+//! unfiled in the field's window until the row renders (docs/spec/fields/log.yaml, Unrendered).
 
 use std::collections::VecDeque;
 use std::path::Path;
 
 use sequence::Writer;
-use sequence::fold::{Fold, Op, Row};
+use sequence::fold::{Bases, Fold, Op, Row};
 use storage::Fed;
+use value::Value;
 
 use super::Out;
 use super::history::Random;
@@ -46,6 +49,7 @@ pub(super) struct Burst {
     pub(super) theirs: u64,
     pub(super) early: u64,
     pub(super) more: u64,
+    pub(super) rounds: u64,
 }
 
 /// The chance of each step and answer a case draws.
@@ -58,6 +62,7 @@ struct Draws {
     head: f64,
     early: f64,
     more: f64,
+    round: f64,
 }
 
 impl Draws {
@@ -79,7 +84,8 @@ impl Draws {
             refused: knob("BURST_REFUSED", 0.2),
             head: knob("BURST_HEAD", 0.35),
             early: knob("BURST_EARLY", 0.3),
-            more: knob("BURST_MORE", 0.0),
+            more: knob("BURST_MORE", 0.3),
+            round: knob("BURST_ROUND", 0.3),
         }
     }
 }
@@ -100,6 +106,9 @@ struct Case {
     random: Random,
     writer: Writer,
     draws: Draws,
+    /// The note's second field, and whether its tail holds the row's round open.
+    second: Shape,
+    round: bool,
 }
 
 impl Case {
@@ -112,7 +121,12 @@ impl Case {
         }
         let page = self.log[self.fed..end].to_vec();
         let marked: Vec<(&Row, bool)> = page.iter().map(|(row, refused)| (row, *refused)).collect();
-        match self.note.feed_answered(&marked, more)? {
+        let fed = self.note.feed_answered(&marked, more)?;
+        if !self.round {
+            self.note
+                .feed_to(self.second, &mut Bases::default(), &[], false)?;
+        }
+        match fed {
             Fed::Applied { stalled: false, .. } => self.fed = end,
             Fed::Applied { stalled: true, .. } => {
                 return Err("burst: the store stalled a page".to_owned());
@@ -277,12 +291,60 @@ impl Case {
         } else if roll < draws.own + draws.theirs + draws.answers {
             self.answer(counted)
         } else {
+            if self.round && self.random.next() < 0.5 {
+                self.round = false;
+                return self
+                    .note
+                    .feed_to(self.second, &mut Bases::default(), &[], false);
+            }
+            if !self.round && self.random.next() < self.draws.round {
+                self.note
+                    .feed_to(self.second, &mut Bases::default(), &[], true)?;
+                self.round = true;
+                counted.rounds += 1;
+            }
             let count = 1 + self.random.below(3);
             let more = self.random.next() < self.draws.more && self.fed + count < self.log.len();
             counted.more += u64::from(more);
             self.feed(count, more)
         }
     }
+}
+
+/// The device's first record, writing the case's field `value` and the note's second field,
+/// merged at stamp 1 and the second field's row fed, so both fields land. Answers the record's
+/// send of the case's field, and the second field.
+fn first(
+    note: &mut Note,
+    random: &mut Random,
+    (shape, value): (Shape, Value),
+) -> Out<(Sent, Shape)> {
+    let at = Shape::ALL
+        .iter()
+        .position(|each| each.field() == shape.field())
+        .unwrap_or(0);
+    let second = Shape::ALL[(at + 1) % Shape::ALL.len()];
+    let written = second.edited(random, &second.empty());
+    let mut sent = note
+        .put_both([(shape, value), (second, written)])?
+        .into_iter();
+    let (Some(first), Some(landing)) = (sent.next(), sent.next()) else {
+        return Err("burst: the first write sent no record".to_owned());
+    };
+    note.merged(&first, 1)?;
+    let Some(landed) = &landing.row else {
+        return Err("burst: the second field's first write carried no row".to_owned());
+    };
+    note.feed_to(
+        second,
+        &mut Bases::default(),
+        &[&Row {
+            stamp: 1,
+            ..landed.clone()
+        }],
+        false,
+    )?;
+    Ok((first, second))
 }
 
 fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
@@ -294,8 +356,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
     for _ in 0..=random.below(6) {
         value = shape.edited(&mut random, &value);
     }
-    let first = note.put(value)?;
-    note.merged(&first, 1)?;
+    let (first, second) = first(&mut note, &mut random, (shape, value))?;
     let writer = note.writer()?;
     let Some(row) = &first.row else {
         return Err("burst: the first write carried no row".to_owned());
@@ -327,6 +388,8 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
         random,
         writer,
         draws: Draws::new(),
+        second,
+        round: false,
     };
     case.feed(1, false)?;
     for step in 0..case.draws.steps {
@@ -336,6 +399,11 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
     while !case.pending.is_empty() {
         case.answer(counted)
             .map_err(|error| format!("burst seed {seed} answering: {error}"))?;
+    }
+    if case.round {
+        case.round = false;
+        case.note
+            .feed_to(case.second, &mut Bases::default(), &[], false)?;
     }
     for _ in 0..2 {
         case.feed(case.log.len() - case.fed, false)
@@ -384,11 +452,12 @@ impl Burst {
         self.theirs += other.theirs;
         self.early += other.early;
         self.more += other.more;
+        self.rounds += other.rounds;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come",
+            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come, {} rounds held open by the second field",
             self.cases,
             self.records,
             self.merged,
@@ -396,7 +465,8 @@ impl Burst {
             self.refused,
             self.early,
             self.theirs,
-            self.more
+            self.more,
+            self.rounds
         )
     }
 }

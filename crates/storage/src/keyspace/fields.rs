@@ -6,11 +6,13 @@
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 //! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
 //! - owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
+//! - window: `[FieldWindow]…[index]` → whether the deployment refused it and one row of a page
+//!   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
 //!
 //! and per identity, the replica, `[FieldReplica]`.
 
 use sequence::Writer;
-use sequence::fold::Base;
+use sequence::fold::{Base, Row};
 
 use super::Keys;
 use super::documents::{id_field, read_id};
@@ -788,11 +790,55 @@ impl Keys<'_> {
         )
     }
 
+    /// docs/spec/fields/log.yaml, Unrendered: the `index`th row the field's window keeps.
+    pub(crate) fn field_window_write(
+        &mut self,
+        place: Place<'_>,
+        index: u64,
+        (row, refused): (&Row, bool),
+    ) -> Result<(), StorageError> {
+        let key = self
+            .place(Table::FieldWindow, place)?
+            .fixed(&index.to_be_bytes());
+        let mut value = vec![u8::from(refused)];
+        value.extend_from_slice(&row.encode());
+        self.write(key, value);
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: the rows the field's window keeps, in the order
+    /// they came, taken out of it.
+    pub(crate) fn field_window_take(
+        &mut self,
+        place: Place<'_>,
+    ) -> Result<Vec<(Row, bool)>, StorageError> {
+        let prefix = self.place(Table::FieldWindow, place)?;
+        let end = prefix.end();
+        let start = prefix.as_bytes().to_vec();
+        let mut rows = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| {
+                let (refused, row) = value.split_first().ok_or_else(truncated)?;
+                let row = Row::decode(row)
+                    .map_err(|refusal| StorageError::unread("a window's row", &refusal))?;
+                rows.push((row, *refused != 0));
+                Ok(true)
+            },
+        )?;
+        self.delete_range(&start, end);
+        Ok(rows)
+    }
+
     /// Everything the store keeps of `place` but its grant.
     pub(crate) fn field_forget(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         for space in [
             Table::FieldMeta,
             Table::FieldRows,
+            Table::FieldWindow,
             Table::FieldPending,
             Table::FieldDeferred,
             Table::FieldBases,
@@ -905,6 +951,7 @@ impl Keys<'_> {
         for space in [
             Table::FieldMeta,
             Table::FieldRows,
+            Table::FieldWindow,
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,
@@ -935,6 +982,7 @@ impl Keys<'_> {
         for space in [
             Table::FieldMeta,
             Table::FieldRows,
+            Table::FieldWindow,
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,

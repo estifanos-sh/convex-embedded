@@ -2258,10 +2258,21 @@ Unrendered:
     lacks) or read past it leaving the field short, and the row renders every field at once with
     the page that brings the last one to it, then reads past it again. A page that stops at an own
     row whose answer has not landed files none of its rows, those before that row included, and
-    is asked again from the same cursor once the answer lands: a row it filed could replace an own
-    row the deployment ran at head (fields/merge.yaml, Answered) under a document still showing
-    the row as the device wrote it, so a write made meanwhile, positioned at that document, would
-    name items the fold no longer holds and be refused (principles.NoLoss). A page before that renders
+    is asked again from the same cursor once the answer lands. A field's page holding a row the
+    device holds pending, and every page of that field after it until the row renders, files
+    nothing while the row waits: its rows are kept in the field's window, in the order they came,
+    its cursor and bases moving past them, and file, ahead of the page that renders the row, with
+    that render, the answer that ends the round; a page that renders the row with it files at once
+    and keeps nothing. Each of those would replace an own row the deployment ran at head
+    (fields/merge.yaml, Answered) under a document still showing the row as the device wrote it,
+    and another writer's later rows name what the head run wrote, which the fold cannot hold
+    beside the device's version: a write made meanwhile, positioned at that document, would name
+    items the fold no longer holds and be refused (principles.NoLoss; `lean/Embedded/Snapshot.lean`,
+    `paged_torn`). Kept unfiled, the fold holds every own row at the version the document shows
+    until the render moves both (`window_agrees`, `window_renders`); a page is read past the
+    window's rows as it would be past filed ones, a stop or a stall among them keeping nothing of
+    it. The window is stored with the field, so a reopen holds it, and it goes with the render or
+    the field. A page before that renders
     nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, nor
     another member's row filed in any field of the row (sync/peers.yaml, Placed), which waits
     unrendered as a page's rows do and renders with the row's last page. A record that leaves the

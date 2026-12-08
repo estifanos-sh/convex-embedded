@@ -1161,7 +1161,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldDeferred
         | Table::FieldBases
         | Table::FieldKept
-        | Table::FieldOwed => field_samples(keys)?,
+        | Table::FieldOwed
+        | Table::FieldWindow => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::Session => {
             keys.session_clock_write(
@@ -1431,6 +1432,10 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 writers: vec![(writer, 1)],
             }),
             seed: Some("seed".to_owned()),
+            window: Some(crate::fields::Window {
+                rows: 1,
+                known: sequence::fold::Frontier::new(vec![(writer, 3)]),
+            }),
             ..crate::fields::Meta::default()
         },
     )?;
@@ -1460,6 +1465,20 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         ),
     )?;
     keys.field_own_write(place, &writer, 1, 0)?;
+    keys.field_window_write(
+        place,
+        0,
+        (
+            &sequence::fold::Row {
+                writer,
+                counter: 3,
+                stamp: 2,
+                frontier: sequence::fold::Frontier::new(vec![(writer, 2)]),
+                ops: Vec::new(),
+            },
+            true,
+        ),
+    )?;
     keys.field_grant_write(
         place,
         &crate::fields::Grant {
