@@ -186,6 +186,11 @@ pub(crate) struct Rooms {
 }
 
 impl Rooms {
+    /// Whether a room is held, so a commit has a room to frame its record in.
+    pub(crate) fn framing(&self) -> bool {
+        self.seed.is_some() && !self.held.is_empty()
+    }
+
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
     /// kept of it taken again, its members followed as the logs move them, a delete it holds
     /// withholding at once and each ordered `Remove` deciding its account's frames; a room it is no

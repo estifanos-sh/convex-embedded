@@ -119,7 +119,8 @@ pub struct CommitPush {
     /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read and
     /// did not insert, by table and the row's id in the store.
     pub(crate) reads: Vec<(String, String)>,
-    /// What its run wrote, which the store keeps beside the push until it settles.
+    /// What its run wrote, which the store keeps beside the push until it settles: a replay's,
+    /// and a run's while a room's render stands on a row of the partition.
     pub(crate) written: Writes,
     /// docs/spec/sync/peers.yaml, Departed
     pub(crate) swaps: Vec<Swap>,

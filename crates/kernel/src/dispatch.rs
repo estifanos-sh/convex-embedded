@@ -411,6 +411,9 @@ impl Core {
     /// docs/spec/sync/peers.yaml, Ranked: the record `mutation` committed, and each room it wrote
     /// rows of frames it in this commit.
     fn framed(&mut self, mutation: &str) {
+        if !self.peers.rooms.framing() {
+            return;
+        }
         match self.store.remote().envelope().written(mutation) {
             Ok(Some((push, written))) => {
                 let (store, sealer) = (&self.store, &self.outbox.sealer);

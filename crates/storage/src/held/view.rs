@@ -5,7 +5,9 @@
 //! cells alone; a keyed cell is placed before the first keyed cell past it, after every local of
 //! its gap.
 
+use std::cell::Cell as Flag;
 use std::cmp::Ordering;
+use std::hash::Hasher;
 use std::rc::Rc;
 
 use sequence::chunk::key::{El, Inc, Key, Run};
@@ -288,6 +290,10 @@ pub struct View {
     pub router: Router,
     /// Keys compared by the view's searches.
     pub compared: u64,
+    /// Whether its row shows the text as it stands: no cell it shows was placed, taken out,
+    /// hidden, shown again or given other chars since [`View::moved`] last answered. A view
+    /// built afresh has not been shown.
+    rendered: Flag<bool>,
 }
 
 #[cold]
@@ -322,6 +328,17 @@ impl View {
     #[must_use]
     pub fn total(&self) -> Count {
         self.tree.total()
+    }
+
+    /// Whether a cell it shows changed since this last answered, which its row then shows: a
+    /// landing or a verdict that leaves every shown cell as it was moves nothing to render.
+    pub fn moved(&self) -> bool {
+        !self.rendered.replace(true)
+    }
+
+    /// Its row may not show it: the next [`View::moved`] answers that it moved.
+    pub fn stale(&self) {
+        self.rendered.set(false);
     }
 
     #[must_use]
@@ -518,6 +535,7 @@ impl View {
             let first = self.alloc(len);
             cells.push((first, len));
             let at = self.at_items(items);
+            self.stale();
             self.tree.insert(
                 at,
                 Piece {
@@ -578,6 +596,7 @@ impl View {
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
         let first = self.alloc(len);
         let at = self.at_items(items);
+        self.stale();
         self.tree.insert(
             at,
             Piece {
@@ -592,19 +611,54 @@ impl View {
         first
     }
 
-    /// Applies `change` to the `len` cells from `handle`, piece by piece.
+    /// Applies `change` to the `len` cells from `handle`, piece by piece. A piece it shows or
+    /// hides, or whose shown chars it changes, leaves the view moved ([`View::moved`]).
     pub fn change(
         &mut self,
         handle: Handle,
         len: usize,
         change: &mut dyn FnMut(&mut Piece),
     ) -> Result<(), StorageError> {
-        self.each(handle, len, &mut Write::Change(change))
+        let mut shifted = false;
+        self.each(
+            handle,
+            len,
+            &mut Write::Change(&mut |piece: &mut Piece| {
+                let before = (piece.hidden == 0).then(|| digest(&piece.text));
+                change(piece);
+                let after = (piece.hidden == 0).then(|| digest(&piece.text));
+                shifted |= before != after;
+            }),
+        )?;
+        if shifted {
+            self.stale();
+        }
+        Ok(())
     }
 
-    /// Takes the `len` cells from `handle` out of the order.
+    /// Takes the `len` cells from `handle` out of the order; one it showed leaves the view moved.
     pub fn remove(&mut self, handle: Handle, len: usize) -> Result<(), StorageError> {
+        if self.shows(handle, len) {
+            self.stale();
+        }
         self.each(handle, len, &mut Write::Remove)
+    }
+
+    /// Whether any of the `len` cells from `handle` is shown.
+    fn shows(&self, handle: Handle, len: usize) -> bool {
+        let end = u64::from(handle) + u64::try_from(len).unwrap_or(u64::MAX);
+        let mut at = handle;
+        while u64::from(at) < end {
+            let Some(found) = self.tree.find(at) else {
+                return false;
+            };
+            let piece = self.tree.span(found);
+            if piece.hidden == 0 {
+                return true;
+            }
+            at = piece.first + piece.len;
+        }
+        false
     }
 
     fn each(
@@ -699,11 +753,22 @@ impl View {
         run: &Run,
         off: i64,
     ) -> Result<(), StorageError> {
-        self.change(handle, len, &mut |piece| {
-            piece.cell = Cell::Keyed {
-                run: Run::clone(run),
-                off: off + i64::from(piece.first - handle),
-            };
-        })
+        self.each(
+            handle,
+            len,
+            &mut Write::Change(&mut |piece: &mut Piece| {
+                piece.cell = Cell::Keyed {
+                    run: Run::clone(run),
+                    off: off + i64::from(piece.first - handle),
+                };
+            }),
+        )
     }
+}
+
+/// The chars of a shown piece, told apart from other chars without a copy of them.
+fn digest(text: &str) -> u64 {
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(text.as_bytes());
+    hasher.finish()
 }

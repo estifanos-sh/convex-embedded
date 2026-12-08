@@ -402,6 +402,7 @@ impl Chars {
     pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         if self.raw != raw {
             self.unsaved.raw = true;
+            self.view.stale();
         }
         self.raw = raw;
     }

@@ -133,6 +133,16 @@ pub struct EmbeddedStore {
     /// docs/spec/sync/peers.yaml, Ranked: the room records the rooms decided at their held
     /// fields' cells since the driver last asked.
     left: Guarded<Vec<session::LeftHeld>>,
+    /// docs/spec/sync/peers.yaml, Released: whether a room's render stands on any row of the
+    /// partition it stands in, once read, so a device that holds no room reads no row's room
+    /// state.
+    rowed: Guarded<Option<bool>>,
+    /// docs/spec/sync/peers.yaml, Effects: what the run of the last push a commit queued wrote, by
+    /// its mutation id, which the rooms frame the record by. The store keeps it beside the push
+    /// (`Origin::PushWritten`) only while a room's render stands on a row of the partition, where
+    /// a settle advances a row by it rather than by its after-image
+    /// (docs/spec/sync/pages.yaml, Rejected).
+    written: Guarded<Option<(String, crate::types::Writes)>>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

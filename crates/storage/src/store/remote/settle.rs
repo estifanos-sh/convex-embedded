@@ -255,7 +255,7 @@ impl Txn<'_> {
             })
             .collect();
         let written = self.queued_written(&settlement.mutation_id)?;
-        let wrote = written.rows();
+        let wrote = written.as_ref().map(crate::types::Writes::rows);
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
         for image in &push.after_images {
@@ -263,10 +263,29 @@ impl Txn<'_> {
             if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
                 continue;
             }
-            if let (Image::Value { creation_time, .. }, Some(at)) = (image, committed_at) {
-                let row = (table, row_id);
-                let wrote = wrote.get(&row).copied().unwrap_or((&unwritten, &[]));
-                self.origin_base_advance(table, row_id, wrote, *creation_time)?;
+            if let (
+                Image::Value {
+                    value,
+                    creation_time,
+                    ..
+                },
+                Some(at),
+            ) = (image, committed_at)
+            {
+                let advance = match (&wrote, value) {
+                    (Some(wrote), _) => {
+                        let (set, unset) = wrote
+                            .get(&(table, row_id))
+                            .copied()
+                            .unwrap_or((&unwritten, &[]));
+                        Some((set, Some(unset)))
+                    }
+                    (None, value::Value::Object(image)) => Some((image, None)),
+                    (None, _) => None,
+                };
+                if let Some(advance) = advance {
+                    self.origin_base_advance(table, row_id, advance, *creation_time)?;
+                }
                 if self.remote_settle_unanswered(
                     table,
                     row_id,
@@ -575,7 +594,7 @@ impl Txn<'_> {
         (table, local_id): (&str, &str),
         accepted: Option<&value::Value>,
     ) -> Result<Image, StorageError> {
-        let written = self.queued_written(mutation_id)?;
+        let written = self.queued_written(mutation_id)?.unwrap_or_default();
         let rows = written.rows();
         let deleted = written.images.iter().any(|image| {
             matches!(image, Image::Deleted { table: at, row_id } if at == table && row_id == local_id)

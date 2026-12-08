@@ -373,12 +373,28 @@ pub fn body(size: usize) -> Value {
     Value::String("x".repeat(size))
 }
 
+/// `size` chars the outbox's packer cannot shrink, so the bytes a write carries are about the
+/// row's own: a full disk then meets them (docs/spec/storage/outbox.md, Batch).
+pub fn noise(size: usize) -> Value {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let text = (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(ALPHABET[(state >> 58) as usize])
+        })
+        .collect();
+    Value::String(text)
+}
+
 pub fn drafted(
     store: &EmbeddedStore,
     held: usize,
     insert: bool,
     rank: usize,
-    fill: usize,
+    body: &Value,
 ) -> Result<(), StorageError> {
     start(store)?;
     for at in 0..held {
@@ -400,7 +416,7 @@ pub fn drafted(
         };
         let mut row = Object::new();
         row.insert("rank", number(rank));
-        row.insert("body", body(fill));
+        row.insert("body", body.clone());
         store
             .run()
             .write(&write, ROOM, &Value::Object(row).encode())?;
@@ -442,9 +458,9 @@ pub fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    drafted(&store, held, true, 1, storage::STEP)?;
+    drafted(&store, held, true, 1, &body(storage::STEP))?;
     store.outbox().keep()?;
-    drafted(&store, held, false, 2, storage::STEP)?;
+    drafted(&store, held, false, 2, &body(storage::STEP))?;
     store.outbox().keep()?;
     store.close()?;
     drop(store);
@@ -458,7 +474,8 @@ pub fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
 
 /// docs/spec/storage/outbox.md, Restored. The disk fills between the copies: every write past
 /// [`FULL`] fails, which the older copy's small rows never make and the newer copy's rows, whose
-/// frames the log writes a window at a time, each do.
+/// frames the log writes a window at a time, each do: [`noise`], for a batch the packer shrinks
+/// to less than [`FULL`] would write past the full disk unmet.
 pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     const FULL: usize = storage::STEP / 16;
     let path = fresh(dir, &format!("scale-doubled-full-{held}"));
@@ -472,9 +489,9 @@ pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    drafted(&store, held, true, 1, FULL / 16)?;
+    drafted(&store, held, true, 1, &body(FULL / 16))?;
     store.outbox().keep()?;
-    drafted(&store, held, false, 2, 2 * storage::STEP)?;
+    drafted(&store, held, false, 2, &noise(2 * storage::STEP))?;
     store.outbox().keep()?;
     store.close()?;
     drop(store);
@@ -483,6 +500,11 @@ pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     storage::FILES.fill(FULL as u64);
     let failed = store.outbox().restore().is_err();
     storage::FILES.fill(0);
+    // The full disk ends the instance (docs/spec/storage/end.md, Sync), which the core opens
+    // again (Reopen), and that open's restore reads the kept copy again.
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
     store.outbox().restore()?;
     let left = older(&store, held)?;
     store.close()?;
@@ -572,7 +594,7 @@ pub fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    drafted(&store, held, true, 1, storage::STEP)?;
+    drafted(&store, held, true, 1, &body(storage::STEP))?;
     store.outbox().keep()?;
     store.close()?;
     drop(store);

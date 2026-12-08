@@ -151,6 +151,17 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Whether a room's render left a write standing on any row: one entry read at most.
+    pub(crate) fn rooms_rowed(&self, identity: &str) -> Result<bool, StorageError> {
+        let prefix = self.scoped(Table::RoomRows, identity)?;
+        let mut rowed = false;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            rowed = true;
+            Ok(false)
+        })?;
+        Ok(rowed)
+    }
+
     /// Every row a room's render left a write standing on, by table and the id the store files it
     /// under.
     pub(crate) fn room_rows(&self, identity: &str) -> Result<Vec<(String, String)>, StorageError> {

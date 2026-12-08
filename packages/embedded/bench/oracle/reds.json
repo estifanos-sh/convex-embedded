@@ -18,44 +18,37 @@
   {
     "side": "scale",
     "harness": "core page keystroke",
-    "gate": "B3 store operations of the commit per keystroke, no page watched (floor 10, 1.6x)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
-  },
-  {
-    "side": "scale",
-    "harness": "core page keystroke",
     "gate": "S4 store commit allocations per keystroke, no page watched (floor 15, 1.6x)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
+    "owner": "unassigned",
+    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
   },
   {
     "side": "scale",
     "harness": "core page keystroke",
     "gate": "S3 store writes per keystroke online (floor 1.6x 6)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
+    "owner": "unassigned",
+    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
   },
   {
     "side": "scale",
     "harness": "core page keystroke",
     "gate": "S3 store writes per keystroke offline (floor 1.6x 6)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
+    "owner": "unassigned",
+    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
   },
   {
     "side": "scale",
     "harness": "core page keystroke",
     "gate": "S3 store writes per keystroke device (floor 1.6x 6)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
+    "owner": "unassigned",
+    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
   },
   {
     "side": "scale",
     "harness": "core page keystroke",
     "gate": "B3 product allocations per keystroke device (floor 1.6x 1040)",
-    "owner": "wroomview",
-    "cause": "typing floors red since a0ced72e (12-02: S4 63, S3 7, B3 1,049), worse since: Origin 1 -> 2 writes and 2 -> 6 reads a keystroke; the page plan read 70 allocations, 4,126 B a keystroke; suspects b403238c, f233a56a, not bisected"
+    "owner": "unassigned",
+    "cause": "1,049 a keystroke against 1,040, as at a0ced72e (12-02: 'device is 9 over'), not rooms; the room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke). The rest is the run masks every pushing run keeps (f233a56a), which the rooms frame a record by with no store session open"
   },
   {
     "side": "scale",
@@ -94,18 +87,11 @@
   },
   {
     "side": "scale",
-    "harness": "core answered pushes",
-    "gate": "core answered pushes held views one call of pushes to one field renders",
-    "owner": "wheldtails2",
-    "cause": "110 -> 2,842 B at 20 -> 200 pushes (25.8x, bound 20x; 9.2x at 73d79e1e, 12-03): renders at 200 pushes 5 -> 14, about 203 B each, the whole text; suspects 0898ee38, 65005056, f233a56a, 7480bf05, 00246ed1, 0fd2bd3b, not bisected"
-  },
-  {
-    "side": "scale",
     "item": "bounded",
     "gate": "regions mapped and malloc in use, 10 watches, by stored rows",
-    "growth": 2.1,
+    "growth": 1.8,
     "owner": "unassigned",
-    "cause": "2.074-2.084x (7.13 -> 14.86 MB at 1k -> 100k rows, 10 watches), 1.5772x after f300ecc2 (12-01): at 100k the LSM cache 3.64 MB (+2.7 MB since 12-01), turn lent 8.46 MB, rust live 7.53 MB, memtables 2.98 MB; commit not bisected"
+    "cause": "1.73-1.75x (6.81-7.01 -> 11.79-12.25 MB at 1k -> 100k rows, 10 watches, two runs) after wregcost dropped the room reads and the stored write sets of room-less pushes (2.08x before: at 100k the LSM cache 3.64 -> 1.73 MB, turn lent 8.46 -> 5.20 MB, memtables 2.98 -> 1.88 MB); 1.5772x after f300ecc2 (12-01): the rest not bisected"
   },
   {
     "side": "scale",
@@ -130,31 +116,17 @@
   },
   {
     "side": "scale",
-    "harness": "chunk laws",
-    "gate": "Q10 set add",
-    "owner": "wkeystroke",
-    "cause": "the allocation count varies run to run (46-52 at 11-23, once 52/821); 49 at n, 47 at 10n today, fewer at 10n; cause not measured"
-  },
-  {
-    "side": "scale",
     "harness": "outbox scale",
     "gate": "F15 outbox open and restore in another partition: bytes read",
     "owner": "woutbox",
-    "cause": "+526 B (131,472 -> 131,998, 1.004x) at 10n: the live log's current file after a compaction, read whole by the open, not the kept items (woutbox 11-26); since storage format 9"
-  },
-  {
-    "side": "scale",
-    "harness": "outbox scale",
-    "gate": "F18 outbox kept twice, a full disk between the copies: rows left at the older copy",
-    "owner": "woutbox",
-    "cause": "the full-disk fault (FILES.fill) no longer fails the newer copy's restore, so the row measures nothing; red since at least 11-20; cause not measured (likely the fault misses the one-file WAL's writes)"
+    "cause": "+526 B (131,472 -> 131,998) at 10n is the file of calls, not a kept file: at 100 items a compaction laid a current file 606 B longer (148,142 vs 147,536 B), which the open reads a window at a time (outbox.md, Current); the kept files (1,065,269 / 1,183,145 B) are read by neither the open nor the restore (Shelved). The gate counts every outbox file as one class: it should count kept files alone, which needs the counted io to class a kept file apart (wregcost, not done). Alone: bench-store scale outbox elsewhere"
   },
   {
     "side": "scale",
     "harness": "driver scale",
     "gate": "S8 drain-fields: a settled push (floor 30, 1.6x)",
     "owner": "wsettlerows",
-    "cause": "red since added (8ebf132b, 441 allocations); 125 at 395536d2 (12-05), 144 now (+19, cause not measured); flat from 100 to 1,000 fields"
+    "cause": "red since added (8ebf132b, 441 allocations); 125 at 395536d2 (12-05), 144 at 12-07, 128 after wregcost (a settle reads and decodes no write set for a room-less push: settle apply 45 -> 31, store settle 15 -> 13); the rest: settle read 26, rows 20, settle apply 31, store settle 13, outbox 8, settle 7, dispatch 4 against floor 30; flat from 100 to 1,000 fields"
   },
   {
     "side": "scale",

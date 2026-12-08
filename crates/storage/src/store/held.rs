@@ -382,7 +382,7 @@ impl Holds {
             else {
                 continue;
             };
-            if field.moved()? || field.sequence() != *sequence {
+            if field.moved(*sequence)? {
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
@@ -674,7 +674,7 @@ impl Txn<'_> {
                 return Err(unheld());
             };
             let shown = held.view(at)?;
-            held.moved()?;
+            held.moved(held.sequence())?;
             if shown != value {
                 rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
             }

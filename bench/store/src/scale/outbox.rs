@@ -27,7 +27,7 @@
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
 //! - F15: the bytes an open and a restore read with `n` and `10n` items kept in another
-//!   partition: none of them (`Shelved`).
+//!   partition: none of them (`Shelved`). Alone as `elsewhere`; F18 alone as `doubled`.
 //! - F16: a file of 1 MiB and one of 10 MiB kept and restored whole, the larger's peak within a
 //!   chunk of the smaller's, its allocations flat, and the bytes and writes of each file class.
 //! - F17 to F24: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`, `Damaged`.
@@ -1646,6 +1646,8 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("unread") => Some(unread_page(10)),
         Some("packed") => Some(packed(64)),
         Some("durable") => Some(durable(100, 5)),
+        Some("elsewhere") => Some(elsewhere(10)),
+        Some("doubled") => Some(doubled(1)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),

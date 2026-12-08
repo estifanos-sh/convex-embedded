@@ -523,7 +523,11 @@ Holds:
     wrote (`lean/Embedded/Snapshot.lean`, `render_torn`), and forgetting the state would diff a
     write at the head, taking out what the filed transition added (`forgotten_drops`). What waits
     is at most the field's whole state, replaced by each later answer and never added to (lane
-    wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents).
+    wspikem2 measured 1.23 MB, a 20,000-item list in 478 documents). A held text renders its row
+    only where a char it shows moved since its row last showed it (placed, taken out, hidden, shown
+    again or spelled otherwise), or while it shows none: a landing or a verdict that leaves every
+    shown char where it stood writes nothing, so the calls a push is cut into (sync/push.yaml,
+    Carried) render the text once a change, never once a call.
   from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]
 
 Born:

@@ -608,20 +608,23 @@ impl Field {
         Ok(Spelling { held })
     }
 
-    /// Whether its view may have moved since this last answered: a text's always, a kind's where
-    /// a fold wrote its view ([`Containers::moved`]).
-    pub fn moved(&mut self) -> Result<bool, StorageError> {
+    /// Whether its view may have moved since this last answered, at the landing sequence `since`:
+    /// a text's where a cell it shows changed ([`super::view::View::moved`]), or while it shows none, as a
+    /// record's verdict may key it or not; a kind's where a fold wrote its view
+    /// ([`Containers::moved`]) or a landing moved its head.
+    pub fn moved(&mut self, since: u64) -> Result<bool, StorageError> {
         match self {
-            Self::Text(_) => Ok(true),
-            Self::Kinds(containers) => containers.moved(),
+            Self::Text(chars) => Ok(chars.view.moved() | (chars.view.total().shown == 0)),
+            Self::Kinds(containers) => Ok(containers.moved()? || containers.sequence != since),
         }
     }
 
     /// Read again from its store after a rollback, its row may not show its view: the next pass
     /// that names it renders it (docs/spec/storage/durability.md, Cached).
     pub fn stale(&self) {
-        if let Self::Kinds(containers) = self {
-            containers.stale();
+        match self {
+            Self::Text(chars) => chars.view.stale(),
+            Self::Kinds(containers) => containers.stale(),
         }
     }
 

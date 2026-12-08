@@ -145,7 +145,7 @@ impl Txn<'_> {
         local_id: &str,
     ) -> Result<(), StorageError> {
         if self.row_has_pending_edit(table, local_id)?
-            || self.origin_landed_held(table, local_id)?
+            || (self.rooms_rowed()? && self.origin_landed_held(table, local_id)?)
         {
             return Ok(());
         }
@@ -239,14 +239,17 @@ impl Txn<'_> {
     /// wrote of it, advances the plain fields of its kept accepted row by those writes alone: the
     /// fields it set take their values, those it unset leave, and every other field, its `_id`,
     /// its `_creationTime` and its collaborative fields stay as kept, so a value another writer's
-    /// write rendered into the row never becomes the deployment's. The row as the deployment last
-    /// answered it stays beside it for the write's release. A row with no kept accepted row reads
-    /// its documents, which hold the write already.
+    /// write rendered into the row never becomes the deployment's. A record committed while no
+    /// room's render stood on a row of the partition keeps no write set (`unset` none): `set` is
+    /// then its after-image, whose plain fields replace the kept row's, the same row where no
+    /// render stood on it (docs/spec/sync/peers.yaml, Effects). The row as the deployment last answered it stays
+    /// beside it for the write's release. A row with no kept accepted row reads its documents,
+    /// which hold the write already.
     pub(super) fn origin_base_advance(
         &self,
         table: &str,
         local_id: &str,
-        (set, unset): (&Object, &[String]),
+        (set, unset): (&Object, Option<&[String]>),
         creation_time: f64,
     ) -> Result<(), StorageError> {
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
@@ -282,8 +285,18 @@ impl Txn<'_> {
             Some(Value::Object(kept)) => kept,
             _ => Object::new(),
         };
-        for field in unset.iter().filter(|field| plain(field)) {
-            accepted.remove(field);
+        match unset {
+            Some(unset) => {
+                for field in unset.iter().filter(|field| plain(field)) {
+                    accepted.remove(field);
+                }
+            }
+            None => {
+                accepted = accepted
+                    .into_iter()
+                    .filter(|(field, _)| !plain(field))
+                    .collect();
+            }
         }
         for (field, value) in set.iter().filter(|(field, _)| plain(field)) {
             accepted.insert(field, value.clone());

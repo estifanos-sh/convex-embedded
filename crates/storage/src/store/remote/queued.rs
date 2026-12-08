@@ -417,12 +417,39 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Effects: what the run of the push `mutation_id` queued wrote,
-    /// nothing where it wrote no row, each id it names read through its lineage as the push's
-    /// are.
-    pub(in super::super) fn queued_written(
+    /// as its commit left it in memory or the store kept it, each id it names read through its
+    /// lineage as the push's are; nothing where neither holds it.
+    pub(in super::super) fn queued_writes(
         &self,
         mutation_id: &str,
     ) -> Result<crate::types::Writes, StorageError> {
+        let kept = self
+            .store()
+            .written
+            .lock()
+            .as_ref()
+            .filter(|(id, _)| id == mutation_id)
+            .map(|(_, written)| written.clone());
+        let Some(mut written) = kept else {
+            return Ok(self.queued_written(mutation_id)?.unwrap_or_default());
+        };
+        let identity = self.identity_key.read();
+        self.images_named(
+            self.driver.generation(),
+            &identity,
+            &mut written.images,
+            (&mut [], &mut []),
+        )?;
+        Ok(written)
+    }
+
+    /// docs/spec/sync/peers.yaml, Effects: what the run of the push `mutation_id` queued wrote,
+    /// each id it names read through its lineage as the push's are; none where the store kept
+    /// none, no room's render standing on a row of the partition at its commit.
+    pub(in super::super) fn queued_written(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<crate::types::Writes>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
@@ -443,9 +470,9 @@ impl Txn<'_> {
                     &mut written.images,
                     (&mut [], &mut []),
                 )?;
-                Ok(written)
+                Ok(Some(written))
             }
-            _ => Ok(crate::types::Writes::default()),
+            _ => Ok(None),
         }
     }
 

@@ -328,7 +328,7 @@ impl Envelope<'_> {
             let Some(push) = txn.queued_push(mutation_id)? else {
                 return Ok(None);
             };
-            Ok(Some((push, txn.queued_written(mutation_id)?)))
+            Ok(Some((push, txn.queued_writes(mutation_id)?)))
         })
     }
 

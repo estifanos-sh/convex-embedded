@@ -181,6 +181,9 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.room_row_write(&identity, (table, id), now))?;
+            if now.is_some() {
+                self.store().rowed.write(Some(true));
+            }
         }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
@@ -229,12 +232,29 @@ impl Txn<'_> {
         Ok(self.room_row(table, id)?.is_some())
     }
 
+    /// Whether a room's render stands on any row of the partition: read once a stay, then set by
+    /// the first render that stands on one. A rolled back render leaves it set, which costs only
+    /// the reads it spares.
+    pub(super) fn rooms_rowed(&self) -> Result<bool, StorageError> {
+        if let Some(rowed) = self.store().rowed.read() {
+            return Ok(rowed);
+        }
+        let identity = self.identity_key.read();
+        let rowed = self.driver.keys(&mut |keys| keys.rooms_rowed(&identity))?;
+        drop(identity);
+        self.store().rowed.write(Some(rowed));
+        Ok(rowed)
+    }
+
     /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.
     pub(super) fn room_withheld(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         Ok(self.room_row(table, id)? == Some(Rowed::Withheld))
     }
 
     fn room_row(&self, table: &str, id: &str) -> Result<Option<Rowed>, StorageError> {
+        if !self.rooms_rowed()? {
+            return Ok(None);
+        }
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.room_row(&identity, table, id))

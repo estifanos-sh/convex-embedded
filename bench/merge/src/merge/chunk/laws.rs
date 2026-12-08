@@ -932,6 +932,9 @@ fn leaves(n: usize) -> Out<Vec<(&'static str, heap::Usage, u64)>> {
 }
 
 fn leaf_lines(n: usize) -> Out<Vec<String>> {
+    // The first set add on a thread makes 2 allocations no later one makes, at every size from
+    // 200 B to 100 KB: unwarmed, the size measured first read 49 and the second 47.
+    leaves(n)?;
     let (small, large) = (leaves(n)?, leaves(10 * n)?);
     let mut out = Vec::new();
     for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
