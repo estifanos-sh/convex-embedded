@@ -842,7 +842,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           bump: Array<{ rowId: string; table: string }>;
           handles?: { remint: string; run: string };
-          rooms?: Array<{ cells: Array<string>; rowId: string; table: string }>;
+          rooms?: Array<{
+            cells: Array<string>;
+            room?: string;
+            rowId: string;
+            table: string;
+          }>;
           writes: Array<{
             digest: string;
             field: string;
@@ -2537,6 +2542,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
           units: Array<{
             cells: Array<{ cell: string; source: number }>;
+            epoch?: ArrayBuffer;
             marks: ArrayBuffer;
             sources: ArrayBuffer;
             unit: string;
