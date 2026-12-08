@@ -16,7 +16,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::{Turn, Wait};
 use crate::push::Frame;
 use crate::store::Txn;
-use crate::store::session::{LeftHeld, Placed, PlacedHeld};
+use crate::store::session::{Placed, PlacedHeld};
 use crate::types::{CommitResult, RetainedRevision};
 
 /// What offering one frame's row to its field did.
@@ -560,9 +560,9 @@ impl Txn<'_> {
         before: &Frontier,
         meta: &Meta,
         landing: bool,
-        committed: &mut Vec<CommitResult>,
+        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
     ) -> Result<bool, StorageError> {
-        let woke = self.fields_woke(place, before, meta, landing, committed)?;
+        let woke = self.fields_woke(place, before, meta, landing, (committed, handed))?;
         let waits = self
             .store()
             .fields
@@ -604,7 +604,7 @@ impl Txn<'_> {
         before: &Frontier,
         meta: &Meta,
         landing: bool,
-        committed: &mut Vec<CommitResult>,
+        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
     ) -> Result<bool, StorageError> {
         if self.session_member()?.is_none() {
             return Ok(false);
@@ -623,7 +623,7 @@ impl Txn<'_> {
         let mut woken = Woken::default();
         woken.wakes.push((place.clone(), risen, landing));
         self.fields_woken(&mut woken)?;
-        self.fields_handed(&mut woken);
+        handed.append(&mut woken.held);
         committed.append(&mut woken.commits);
         let own = woken.moved.contains(place);
         for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
@@ -632,40 +632,6 @@ impl Txn<'_> {
             }
         }
         Ok(own)
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the held records a wait no placement answers placed
-    /// (a feed's or a rejection's), kept for the driver, which holds each pending on its author's
-    /// push ([`Txn::fields_placed`]).
-    pub(in crate::store) fn fields_handed(&self, woken: &mut Woken) {
-        if !woken.held.is_empty() {
-            self.store().placed.lock().append(&mut woken.held);
-        }
-    }
-
-    /// The held records [`Txn::fields_handed`] kept since this was last asked.
-    pub(in crate::store) fn fields_placed(&self) -> Vec<PlacedHeld> {
-        std::mem::take(&mut *self.store().placed.lock())
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: the room records a render `placed` in their held fields
-    /// and those it saw `left`, kept for the driver's held state.
-    pub(in crate::store) fn fields_roomed(
-        &self,
-        mut placed: Vec<PlacedHeld>,
-        mut left: Vec<LeftHeld>,
-    ) {
-        if !placed.is_empty() {
-            self.store().placed.lock().append(&mut placed);
-        }
-        if !left.is_empty() {
-            self.store().left.lock().append(&mut left);
-        }
-    }
-
-    /// The room records [`Txn::fields_roomed`] saw leave since this was last asked.
-    pub(in crate::store) fn fields_left(&self) -> Vec<LeftHeld> {
-        std::mem::take(&mut *self.store().left.lock())
     }
 
     /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own
@@ -852,6 +818,7 @@ impl Txn<'_> {
         &self,
         rows: &[Asked],
         flipped: &mut Vec<RetainedRevision>,
+        handed: &mut Vec<PlacedHeld>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let own = self.fields_replica()?.writer;
@@ -895,7 +862,11 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             committed.extend(listed);
             flipped.extend(kept);
-            self.fields_respent(&asked.place, (asked.dot, asked.counter), &mut committed)?;
+            self.fields_respent(
+                &asked.place,
+                (asked.dot, asked.counter),
+                (&mut committed, handed),
+            )?;
             if meta.landed {
                 committed.extend(self.fields_render(&asked.place, &kind)?);
             }
@@ -910,7 +881,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         spent: Dot,
-        committed: &mut Vec<CommitResult>,
+        (committed, handed): (&mut Vec<CommitResult>, &mut Vec<PlacedHeld>),
     ) -> Result<(), StorageError> {
         if self.session_member()?.is_none() {
             return Ok(());
@@ -930,7 +901,7 @@ impl Txn<'_> {
                 .map(|frame| (frame, (place.0.clone(), place.1.clone()))),
         );
         self.fields_woken(&mut woken)?;
-        self.fields_handed(&mut woken);
+        handed.append(&mut woken.held);
         committed.append(&mut woken.commits);
         for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
             for (_, mut rendered) in self.fields_row((&row.0, &row.1), Vec::new())? {

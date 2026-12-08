@@ -183,9 +183,14 @@ impl Client {
         self.driver.home(now, asked);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn placed(&mut self, now: Time, held: Vec<storage::PlacedHeld>) {
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    pub(crate) fn placed(
+        &mut self,
+        now: Time,
+        (held, left): (Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>),
+    ) {
         self.driver.placed(now, held);
+        self.driver.left(now, left);
     }
 
     /// docs/spec/fields/log.yaml, Followed

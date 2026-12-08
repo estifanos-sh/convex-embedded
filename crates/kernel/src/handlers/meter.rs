@@ -375,9 +375,9 @@ const TRIAL: usize = 4;
 
 /// docs/spec/runtime/limits/transactions.yaml, Viewed: what a held field's check reads in the
 /// transaction past the contexts of the settle module's `checking` and the `chunks` module's view
-/// it calls, as the deployment holds it back (`Folds.#FIELD`, `server/folds.ts`): of a started
-/// field its stale snapshot left behind, its row, control, adoptions, the writer's dictionary
-/// entry and unfolded rows, and a map's entries.
+/// it calls, as the deployment holds it back (`Folds.CHECKED`, which `Folds.#field` adds,
+/// `server/folds.ts`): of a started field its stale snapshot left behind, its row, control,
+/// adoptions, the writer's dictionary entry and unfolded rows, and a map's entries.
 const CHECKED: usize = 6;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its

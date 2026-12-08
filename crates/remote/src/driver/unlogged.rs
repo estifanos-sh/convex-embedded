@@ -26,8 +26,14 @@ struct Watch {
 }
 
 impl Unlogged {
-    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    /// The turn's tick, and the held records the frames its answer woke placed
+    /// (docs/spec/sync/peers.yaml, Released).
+    pub(crate) fn turn(
+        &mut self,
+        session: &mut Session,
+    ) -> RemoteResult<(RemoteTick, Vec<storage::PlacedHeld>)> {
         let mut tick = RemoteTick::default();
+        let mut placed = Vec::new();
         if let Some(watch) = &mut self.watch {
             let stamp = session.base.latest_results().stamp(&watch.id);
             if stamp.is_some() && stamp != watch.taken {
@@ -50,13 +56,14 @@ impl Unlogged {
                     }
                 }
                 if !spent.is_empty() {
-                    let (committed, kept) = session
+                    let (committed, kept, woken) = session
                         .store
                         .write(|store| Ok(store.fields().unlogged(&spent)?))?;
                     for commit in &committed {
                         tick.committed(commit);
                     }
                     tick.revisions(kept);
+                    placed = woken;
                 }
             }
         }
@@ -64,13 +71,13 @@ impl Unlogged {
             .store
             .read(|store| Ok(store.fields().asking(NAMED)?))?;
         if self.watch.as_ref().is_some_and(|watch| watch.rows == rows) {
-            return Ok(tick);
+            return Ok((tick, placed));
         }
         if let Some(watch) = self.watch.take() {
             session.base.unsubscribe(watch.id);
         }
         if rows.is_empty() {
-            return Ok(tick);
+            return Ok((tick, placed));
         }
         let id = session.pull(crate::protocol::unlogged_args(&rows)?)?;
         self.watch = Some(Watch {
@@ -79,7 +86,7 @@ impl Unlogged {
             taken: None,
         });
         session.need()?;
-        Ok(tick)
+        Ok((tick, placed))
     }
 
     /// The indices of the named rows the answer holds spent, or none when it is no answer.

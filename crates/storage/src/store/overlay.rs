@@ -10,7 +10,7 @@
 use value::{Object, Value};
 
 use super::fields::Roomed;
-use super::{CommitOptions, CommitSource, RowKey, StorageError, Txn};
+use super::{CommitOptions, CommitSource, Rendered, RowKey, StorageError, Txn};
 use crate::keyspace::rooms::Rowed;
 use crate::room::Shown;
 use crate::types::MergeFieldKind;
@@ -25,14 +25,15 @@ type Landed = Option<(Object, f64)>;
 impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released: `cells`, what a room shows at each cell of the row
     /// `id` of `table` (the id the store files it under), rendered over the row's landed copy in
-    /// one commit, then its collaborative fields' rows filed and rendered; answers whether the row
-    /// moved. A row no write stands on and no render left a state on is not read.
+    /// one commit, then its collaborative fields' rows filed and rendered: whether the row moved,
+    /// and the room records its held fields took and let go. A row no write stands on and no
+    /// render left a state on is not read.
     pub(super) fn room_show(
         &self,
         table: &str,
         id: &str,
         cells: &[(String, Shown)],
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Rendered, StorageError> {
         let mut logged: Vec<Roomed<'_>> = Vec::new();
         let mut held: Vec<(&str, &Shown)> = Vec::new();
         let mut own = &Shown::Landed;
@@ -57,11 +58,14 @@ impl Txn<'_> {
         } else {
             (self.doc_has(table, id)?, false, false)
         };
+        let mut rendered = Rendered {
+            moved,
+            ..Rendered::default()
+        };
         if !present {
             self.fields_hidden((table, id), &logged)?;
-            return Ok(moved);
+            return Ok(rendered);
         }
-        let mut moved = moved;
         for (field, shown) in held {
             if let Shown::Held {
                 principal,
@@ -70,14 +74,19 @@ impl Txn<'_> {
                 dropped,
             } = shown
             {
-                moved |=
-                    self.held_room((table, id, field), *principal, placed, (taken, dropped))?;
+                rendered.moved |= self.held_room(
+                    (table, id, field),
+                    *principal,
+                    placed,
+                    (taken, dropped),
+                    &mut rendered,
+                )?;
             }
         }
-        if logged.is_empty() {
-            return Ok(moved);
+        if !logged.is_empty() {
+            rendered.moved |= self.fields_logged((table, id), &logged, inserted)?;
         }
-        Ok(self.fields_logged((table, id), &logged, inserted)? || moved)
+        Ok(rendered)
     }
 
     /// The row as `own` (its own cell) and `plain` fold over its landed copy, written in one commit

@@ -195,13 +195,14 @@ impl Session<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released: a verdict named `author`'s record `counter` rejected,
-    /// signed by its author where `vouch` gives the signature, kept beside the frame.
+    /// signed by its author where `vouch` gives the signature, kept beside the frame; with the
+    /// held records the frames it woke placed.
     pub fn retract(
         &self,
         author: u32,
         counter: Turn,
         vouch: Option<&Signature>,
-    ) -> Result<Option<CommitResult>, StorageError> {
+    ) -> Result<(Option<CommitResult>, Vec<crate::PlacedHeld>), StorageError> {
         self.store
             .read(|txn| txn.session_retract(author, counter, vouch))
     }

@@ -70,6 +70,16 @@ pub struct LeftHeld {
     pub landed: bool,
 }
 
+/// docs/spec/sync/peers.yaml, Released, Ranked: what a room's render of a row did: whether the
+/// row moved, the room records it placed in held fields and those it saw leave, which the
+/// driver's held state takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub moved: bool,
+    pub placed: Vec<PlacedHeld>,
+    pub left: Vec<LeftHeld>,
+}
+
 /// What a frame's sender said its author's chain stood at before it, where the member may not
 /// hold the frame before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1760,18 +1770,18 @@ impl Txn<'_> {
         author: u32,
         counter: Turn,
         vouch: Option<&Signature>,
-    ) -> Result<Option<CommitResult>, StorageError> {
+    ) -> Result<(Option<CommitResult>, Vec<PlacedHeld>), StorageError> {
         self.atomic(|| {
             let head = self.session_head()?.ok_or_else(closed)?;
             let Some(frame) = self.session_frame(author, counter)? else {
-                return Ok(None);
+                return Ok((None, Vec::new()));
             };
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.session_reject(&identity, author, counter, vouch))?;
             drop(identity);
             if author == head.me {
-                return self.session_reverted(&frame);
+                return Ok((self.session_reverted(&frame)?, Vec::new()));
             }
             self.fields_rejected(&frame)?;
             let mut woken = super::fields::Woken::default();
@@ -1823,8 +1833,7 @@ impl Txn<'_> {
             drop(identity);
             let commit = self.session_commit(rows)?;
             self.fields_woken(&mut woken)?;
-            self.fields_handed(&mut woken);
-            Ok(commit.or_else(|| woken.commits.pop()))
+            Ok((commit.or_else(|| woken.commits.pop()), woken.held))
         })
     }
 

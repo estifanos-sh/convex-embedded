@@ -6,6 +6,14 @@ use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
+/// What the deployment's decision of records with no row logged did: the commits, the revisions
+/// it kept, and the held records the frames it woke placed.
+type Unlogged = (
+    Vec<CommitResult>,
+    Vec<RetainedRevision>,
+    Vec<crate::PlacedHeld>,
+);
+
 /// What an own record waits on (docs/spec/sync/peers.yaml, Return).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
@@ -178,18 +186,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_answers())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the held records a feed's or a rejection's wake placed
-    /// since this was last asked, each pending on its author's push.
-    pub fn placed(&self) -> Result<Vec<crate::PlacedHeld>, StorageError> {
-        self.store.read(|txn| Ok(txn.fields_placed()))
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided at their held
-    /// fields' cells since this was last asked.
-    pub fn left(&self) -> Result<Vec<crate::LeftHeld>, StorageError> {
-        self.store.read(|txn| Ok(txn.fields_left()))
-    }
-
     /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, turn)`, a held record
     /// of `held` stands on, one the deployment has not admitted; none where none is.
     pub fn held_resting(
@@ -211,16 +207,17 @@ impl Fields<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Spent: the deployment decided the records of `rows` with no
-    /// row logged.
+    /// row logged; with the held records the frames it woke placed (docs/spec/sync/peers.yaml,
+    /// Released).
     pub fn unlogged(
         &self,
         rows: &[Asked],
-    ) -> Result<(Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
+    ) -> Result<Unlogged, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                let mut flipped = Vec::new();
-                let committed = txn.fields_unlogged(rows, &mut flipped)?;
-                Ok((committed, flipped))
+                let (mut flipped, mut placed) = (Vec::new(), Vec::new());
+                let committed = txn.fields_unlogged(rows, &mut flipped, &mut placed)?;
+                Ok((committed, flipped, placed))
             })
         })
     }
@@ -315,7 +312,8 @@ impl Fields<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let mut flipped = Vec::new();
-                let (fed, committed) = txn.fields_feed(place, tail, up_to, &mut flipped)?;
+                let (fed, committed) =
+                    txn.fields_feed(place, tail, up_to, (&mut flipped, &mut Vec::new()))?;
                 Ok((fed, committed, flipped))
             })
         })

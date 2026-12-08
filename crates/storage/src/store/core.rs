@@ -184,8 +184,6 @@ impl EmbeddedStore {
                 custody: Guarded::new(std::collections::BTreeSet::new()),
                 landed: Guarded::new(super::session::Landed::default()),
                 answered: Guarded::new(Vec::new()),
-                placed: Guarded::new(Vec::new()),
-                left: Guarded::new(Vec::new()),
                 rowed: Guarded::new(None),
                 written: Guarded::new(None),
                 entropy: Guarded::new(entropy),

@@ -503,6 +503,15 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided at their held
+    /// fields' cells, each leaving the held state as its landing or its taking back says.
+    pub fn left(&mut self, now: value::Time, left: Vec<storage::LeftHeld>) {
+        if !left.is_empty() {
+            self.pushes.leave(left);
+            self.event(now, Event::Listed);
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Followed: a member's frame placed into a field this device does
     /// not follow waits on its landing, which only the driver's turn starts.
     pub fn wanted(&mut self, now: value::Time) {
@@ -2089,7 +2098,9 @@ impl RemoteDriver {
         if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
-        tick.merge(self.unlogged.turn(&mut self.session)?);
+        let (unlogged, placed) = self.unlogged.turn(&mut self.session)?;
+        self.pushes.place(placed);
+        tick.merge(unlogged);
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }
@@ -2187,6 +2198,7 @@ impl RemoteDriver {
         pull_changes: usize,
     ) -> RemoteResult<(RemoteTick, bool)> {
         let downloads = written.downloads;
+        self.pushes.place(std::mem::take(&mut written.placed));
         let fed = std::mem::take(&mut written.fed);
         let mut tick = PullLane::written(written, pull_changes);
         let stood = fed.iter().any(|(_, fed)| {

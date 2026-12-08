@@ -81,14 +81,14 @@ impl Rooms<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released: what a room shows at the cells of the row `id` of
-    /// `table`, by the id the store files it under, written into the row the device's reads see;
-    /// whether the row moved.
+    /// `table`, by the id the store files it under, written into the row the device's reads see:
+    /// whether the row moved, and the room records its held fields took and let go.
     pub fn show(
         &self,
         table: &str,
         id: &str,
         cells: &[(String, crate::room::Shown)],
-    ) -> Result<bool, StorageError> {
+    ) -> Result<crate::Rendered, StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.room_show(table, id, cells)))
     }

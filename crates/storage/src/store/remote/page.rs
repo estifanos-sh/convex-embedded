@@ -132,16 +132,8 @@ impl Txn<'_> {
                 && self.deletion(&record.table, &record.server_document_id)? == Deletion::Settled
             {
                 return Ok(RemotePageWriteResult {
-                    projection: AuthoritativeApplyResult::default(),
-                    projection_deleted: 0,
-                    result_changed: None,
                     stale: true,
-                    files: Vec::new(),
-                    downloads: false,
-                    fed: Vec::new(),
-                    tailed: Vec::new(),
-                    flipped: Vec::new(),
-                    filed: Vec::new(),
+                    ..RemotePageWriteResult::default()
                 });
             }
             fresh.push(Cow::Owned(record));
@@ -207,6 +199,7 @@ impl Txn<'_> {
             tailed: Vec::new(),
             flipped: Vec::new(),
             filed: Vec::new(),
+            placed: Vec::new(),
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)

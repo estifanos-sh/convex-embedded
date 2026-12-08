@@ -66,7 +66,7 @@ pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::REVISIONS;
-pub use session::{Decided, Given, LeftHeld, Placed, PlacedHeld};
+pub use session::{Decided, Given, LeftHeld, Placed, PlacedHeld, Rendered};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
@@ -126,13 +126,6 @@ pub struct EmbeddedStore {
     /// session's link last asked, by writer and counter: an own record standing on one looks
     /// again, and no other does. An open starts with none, its links asking each record anew.
     answered: Guarded<Vec<(sequence::Writer, u64)>>,
-    /// docs/spec/sync/peers.yaml, Released: the held records a feed's or a rejection's wake placed
-    /// since the driver last asked. An open starts with none, the driver reading every placed
-    /// record from the held fields as its held state resumes.
-    placed: Guarded<Vec<session::PlacedHeld>>,
-    /// docs/spec/sync/peers.yaml, Ranked: the room records the rooms decided at their held
-    /// fields' cells since the driver last asked.
-    left: Guarded<Vec<session::LeftHeld>>,
     /// docs/spec/sync/peers.yaml, Released: whether a room's render stands on any row of the
     /// partition it stands in, once read, so a device that holds no room reads no row's room
     /// state.

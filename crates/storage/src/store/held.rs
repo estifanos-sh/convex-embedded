@@ -21,7 +21,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
-use crate::store::session::{LeftHeld, PlacedHeld};
+use crate::store::session::{LeftHeld, PlacedHeld, Rendered};
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
     OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
@@ -1606,14 +1606,16 @@ impl Txn<'_> {
     /// (Indexed) as it does a session member's. Each the room took back since (`dropped`: a
     /// verdict, a `Remove`, a conviction or a cut) leaves at once; each a landing's marks decided
     /// or a switched row held out (`taken`) is handed to the held state, which takes it out in the
-    /// transition its field's chunks read at or past that landing land (Released). Answers
-    /// whether a commit showed the view it moved.
+    /// transition its field's chunks read at or past that landing land (Released); both join
+    /// `rendered`, which the driver's held state takes. Answers whether a commit showed the view
+    /// it moved.
     pub(super) fn held_room(
         &self,
         (table, id, field): (&str, &str, &str),
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
         placed: &[crate::room::Placed],
         (taken, dropped): (&[Left], &[Left]),
+        rendered: &mut Rendered,
     ) -> Result<bool, StorageError> {
         let name = super::reference(table, id, field);
         {
@@ -1643,8 +1645,11 @@ impl Txn<'_> {
                 );
             }
         }
-        let mut handed = Vec::with_capacity(placed.len());
-        let mut left = Vec::with_capacity(taken.len() + dropped.len());
+        let Rendered {
+            placed: handed,
+            left,
+            ..
+        } = rendered;
         let written = self.held_with(std::slice::from_ref(&name), &mut |holds| {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Ok(());
@@ -1688,7 +1693,6 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        self.fields_roomed(handed, left);
         Ok(!written.committed.is_empty())
     }
 

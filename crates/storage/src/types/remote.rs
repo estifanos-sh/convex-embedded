@@ -772,7 +772,7 @@ pub struct RetainedRevision {
     pub archived_rev_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
@@ -793,6 +793,9 @@ pub struct RemotePageWriteResult {
     pub tailed: Vec<CommitResult>,
     pub flipped: Vec<RetainedRevision>,
     pub filed: Vec<String>,
+    /// docs/spec/sync/peers.yaml, Released: the held records the page's feeds woke a member's
+    /// frames to place, each pending on its author's push.
+    pub placed: Vec<crate::PlacedHeld>,
 }
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.

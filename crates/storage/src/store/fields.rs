@@ -2536,7 +2536,7 @@ impl Txn<'_> {
             let (fed, committed) = self.fields_tail(
                 &place,
                 (tail, Some(page.up_to)),
-                &mut out.flipped,
+                (&mut out.flipped, &mut out.placed),
                 &mut kept,
             )?;
             out.tailed.extend(committed);
@@ -2801,11 +2801,11 @@ impl Txn<'_> {
         place: &FieldPlace,
         tail: &Tail,
         up_to: Option<i64>,
-        flipped: &mut Vec<RetainedRevision>,
+        (flipped, placed): (&mut Vec<RetainedRevision>, &mut Vec<super::PlacedHeld>),
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let mut kept = None;
         let (mut fed, mut committed) =
-            self.fields_tail(place, (tail, up_to), flipped, &mut kept)?;
+            self.fields_tail(place, (tail, up_to), (flipped, placed), &mut kept)?;
         let tailed = Tailed {
             field: place.2.clone(),
             up_to,
@@ -2831,7 +2831,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         (before, moved): (&Frontier, bool),
         meta: &mut Meta,
-        committed: &mut Vec<CommitResult>,
+        (committed, placed): (&mut Vec<CommitResult>, &mut Vec<super::PlacedHeld>),
     ) -> Result<(), StorageError> {
         if meta.landed && moved {
             meta.rendered.get_or_insert_with(|| before.clone());
@@ -2840,7 +2840,7 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, meta))?;
-        self.fields_risen(place, before, meta, false, committed)?;
+        self.fields_risen(place, before, meta, false, (committed, placed))?;
         Ok(())
     }
 
@@ -2852,7 +2852,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         (tail, up_to): (&Tail, Option<i64>),
-        flipped: &mut Vec<RetainedRevision>,
+        (flipped, placed): (&mut Vec<RetainedRevision>, &mut Vec<super::PlacedHeld>),
         kept: &mut Option<Meta>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let identity = self.fields_identity();
@@ -2915,7 +2915,7 @@ impl Txn<'_> {
                 if (Some(row.writer) == writer || writers.contains(&row.writer))
                     && deferred.is_none()
                 {
-                    self.fields_wait(place, (&before, moved), &mut meta, &mut committed)?;
+                    self.fields_wait(place, (&before, moved), &mut meta, (&mut committed, placed))?;
                     return Ok((Fed::Wait(row.counter), committed));
                 }
                 if !held.refused && !known_covers(&meta.known, row) {
@@ -2976,7 +2976,7 @@ impl Txn<'_> {
             }
             if own {
                 if self.fields_ahead(at, row)? {
-                    self.fields_wait(place, (&before, moved), &mut meta, &mut committed)?;
+                    self.fields_wait(place, (&before, moved), &mut meta, (&mut committed, placed))?;
                     return Ok((Fed::Wait(row.counter), committed));
                 }
                 let logged = if held.refused {
@@ -3048,7 +3048,9 @@ impl Txn<'_> {
                 self.store().fields.lock().changed.insert(place.clone());
             }
         }
-        if meta.landed && self.fields_risen(place, &before, &meta, landing, &mut committed)? {
+        if meta.landed
+            && self.fields_risen(place, &before, &meta, landing, (&mut committed, placed))?
+        {
             moved = true;
             if let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
                 meta = risen;

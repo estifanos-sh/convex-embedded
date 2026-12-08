@@ -277,11 +277,18 @@ impl Peers {
             .map_or_default(|session| session.resolving(outbox))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn pending(&mut self, outbox: &mut Outbox) -> Vec<storage::PlacedHeld> {
-        self.session
+    /// docs/spec/sync/peers.yaml, Released, Ranked: the held records placement filed, and the
+    /// room records the rooms' renders saw leave, since this was last asked.
+    pub(crate) fn pending(
+        &mut self,
+        outbox: &mut Outbox,
+    ) -> (Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>) {
+        let mut pending = self
+            .session
             .as_mut()
-            .map_or_default(|session| session.pending(outbox))
+            .map_or_default(|session| session.pending(outbox));
+        pending.append(&mut self.rooms.pending());
+        (pending, self.rooms.left())
     }
 
     /// The deployment decided the record `mutation_id`: its session and its rooms hear it.

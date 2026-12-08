@@ -176,6 +176,10 @@ pub(crate) struct Rooms {
     /// The rows an own record's room rank moved since the last render, which the watches reading
     /// them run again over (docs/spec/sync/peers.yaml, Ranked).
     ranked: Vec<(String, String)>,
+    /// docs/spec/sync/peers.yaml, Released, Ranked: the room records the renders placed in held
+    /// fields and those they saw leave since the driver last took them.
+    pending: Vec<storage::PlacedHeld>,
+    left: Vec<storage::LeftHeld>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,

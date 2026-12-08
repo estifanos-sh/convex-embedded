@@ -481,9 +481,12 @@ impl Links {
                 Some(Proof::Signed(vouch)) => Some(vouch),
                 Some(Proof::Forked(_)) | None => None,
             };
-            let commit = store
+            let (commit, held) = store
                 .session()
                 .retract(verdict.author, verdict.counter, vouch)?;
+            if !held.is_empty() {
+                self.effects.push(Effect::Pending { held });
+            }
             (commit, rows)
         } else {
             let named: Vec<(String, String)> = verdict

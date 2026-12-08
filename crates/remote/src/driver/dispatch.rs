@@ -647,6 +647,9 @@ pub(crate) struct PushLane {
     /// docs/spec/sync/peers.yaml, Released: the held records placement filed since the held
     /// state last took them.
     placed: Vec<storage::PlacedHeld>,
+    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided since the held
+    /// state last took them.
+    left: Vec<storage::LeftHeld>,
     /// docs/spec/fields/log.yaml, Unlanded: a held transition landed while a record waited on its
     /// field's chunk answer, so the lane sends again.
     pub(crate) keyed: bool,
@@ -1005,13 +1008,10 @@ impl PushLane {
             return Ok(tick);
         };
         let writer = Writer::replica(replica.as_str());
-        let handed = session.store.read(|store| Ok(store.fields().placed()?))?;
         if self.held.as_ref().is_none_or(|held| held.writer != writer) {
             self.held = Some(Self::resumed(session, writer)?);
             self.gone.clear();
             self.placed.extend(Self::placed_held(session)?);
-        } else {
-            self.placed.extend(handed);
         }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
@@ -1020,10 +1020,9 @@ impl PushLane {
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
-        let left = session.store.read(|store| Ok(store.fields().left()?))?;
-        if !left.is_empty() {
+        if !self.left.is_empty() {
             let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
-            held.left(left, ts);
+            held.left(std::mem::take(&mut self.left), ts);
         }
         let transitions = self.watch.transitions;
         let turned = self.watch.turn(session, held, paged, &mut tick);
@@ -1043,6 +1042,12 @@ impl PushLane {
     /// takes at its next turn.
     pub(crate) fn place(&mut self, held: Vec<storage::PlacedHeld>) {
         self.placed.extend(held);
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided, which the held
+    /// state takes at its next turn.
+    pub(crate) fn leave(&mut self, left: Vec<storage::LeftHeld>) {
+        self.left.extend(left);
     }
 
     /// The records placed in the store's held fields as it opened: each waits on its author's

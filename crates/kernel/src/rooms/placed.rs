@@ -253,12 +253,27 @@ impl Rooms {
                     room.stream.unshown(&table, &row);
                     continue;
                 }
-                if store.rooms().show(&table, &id, &cells)? {
+                let rendered = store.rooms().show(&table, &id, &cells)?;
+                self.pending.extend(rendered.placed);
+                self.left.extend(rendered.left);
+                if rendered.moved {
                     moved.push((table, id));
                 }
             }
         }
         Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the room records the renders placed in held fields
+    /// since this was last asked, each pending on its author's push.
+    pub(crate) fn pending(&mut self) -> Vec<storage::PlacedHeld> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the room records the renders saw leave their held
+    /// fields since this was last asked.
+    pub(crate) fn left(&mut self) -> Vec<storage::LeftHeld> {
+        std::mem::take(&mut self.left)
     }
 
     /// Rooms seated anew: every row's kept units are offered again.
