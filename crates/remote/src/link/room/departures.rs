@@ -1,7 +1,7 @@
 //! Rows leaving and arriving, and the landing of a fold unit's answer.
 
 use super::cells::Record;
-use super::types::{Motion, Named, Principal};
+use super::types::{Epoch, Motion, Named, Principal};
 use super::wired::{Landing, body, digest, header_bytes};
 use super::{
     BTreeMap, BTreeSet, Digest, Effect, Frame, Header, Image, Marks, Presence, Push, Reference,
@@ -237,6 +237,35 @@ impl Stream {
             unit: unit.to_owned(),
             entry: landing.encode(),
         });
+        // Each unit of a minted row the marks decide keeps them too: once it goes, a frame
+        // writing that row by its minted id recalls them under its own name.
+        for minted in &landing.minted {
+            let units: Vec<(Option<String>, Option<Epoch>)> = self
+                .cells
+                .units
+                .range((table.to_owned(), minted.clone(), None, None)..)
+                .take_while(|((at, id, _, _), _)| at == table && id == minted)
+                .map(|((_, _, field, epoch), _)| (field.clone(), *epoch))
+                .collect();
+            for (field, epoch) in units {
+                let unit = field.unwrap_or_default();
+                let decided = Landing {
+                    table: table.to_owned(),
+                    row: minted.clone(),
+                    unit: unit.clone(),
+                    marks: landing.marks.clone(),
+                    cells: Vec::new(),
+                    minted: Vec::new(),
+                    epoch,
+                };
+                self.kept.landings.push(storage::room::Landed {
+                    table: table.to_owned(),
+                    row: minted.clone(),
+                    unit,
+                    entry: decided.encode(),
+                });
+            }
+        }
         self.landed(&landing);
     }
 

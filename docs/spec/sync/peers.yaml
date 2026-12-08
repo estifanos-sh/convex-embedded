@@ -542,9 +542,12 @@ Released:
     walks in memory the writes placed at or taken out of a collaborative cell since its last
     render, which the room keeps the changes of until that render, never every write standing
     there. What a room holds in memory is its undecided frames and the cells, fold units, marks,
-    floors and names they write: a unit no held body writes goes, its landing kept in the store,
-    and a frame that later writes there, a late relay among them, has that landing read and landed
-    over it before it renders, one read a unit, so a frame its marks decided never shows; the
+    floors and names they write: a unit no held body writes goes, its landing kept in the store
+    (a row a landing's source inserted under its minted id keeps the marks under that id too),
+    unless a cell of it stays, as one whose landed source a held frame or this end's next `top`
+    names does, for a unit and its cells go together; and a frame that later writes there, a late
+    relay among them, has that landing read and landed over it before it renders, one read a unit,
+    so a frame its marks decided never shows; the
     queries reading a row it
     moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the

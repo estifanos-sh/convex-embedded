@@ -502,8 +502,9 @@ pub struct Room {
     index: BTreeSet<(u32, Author, u32, u32, u32)>,
     /// Each resident fold unit's landed marks. A unit, a cell and its name stay resident while a
     /// frame held with its body writes there (`refs`, `unit_refs`); once none does they go at the
-    /// next [`Room::evict`], their landing kept in the store, which [`Room::unrecalled`] names
-    /// again as a later frame writes there (docs/spec/sync/peers.yaml, Ranked).
+    /// next [`Room::evict`], a unit no sooner than its last cell, their landing kept in the
+    /// store, which [`Room::unrecalled`] names again as a later frame writes there
+    /// (docs/spec/sync/peers.yaml, Ranked).
     units: BTreeMap<u32, Marks>,
     refs: BTreeMap<u32, u32>,
     unit_refs: BTreeMap<u32, u32>,
@@ -676,13 +677,15 @@ impl Room {
                 named.insert(cell);
                 continue;
             }
-            if let Some(held) = self.cells.remove(&cell)
-                && let Some(source) = held.source
-                && let Some(count) = self.sources.get_mut(&source)
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.sources.remove(&source);
+            if let Some(held) = self.cells.remove(&cell) {
+                self.idle_units.insert(held.unit);
+                if let Some(source) = held.source
+                    && let Some(count) = self.sources.get_mut(&source)
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.sources.remove(&source);
+                    }
                 }
             }
             self.unoffered.remove(&cell);
@@ -690,10 +693,16 @@ impl Room {
             self.moved.remove(&cell);
             cells.push(cell);
         }
+        // A unit stays while a cell of it does: the cell's name keeps the unit's number, so a
+        // write the cell takes later is indexed under the unit its landing's marks decide.
+        let kept: BTreeSet<u32> = named
+            .iter()
+            .filter_map(|cell| self.cells.get(cell).map(|held| held.unit))
+            .collect();
         self.idle = named;
         let mut units = Vec::new();
         for unit in std::mem::take(&mut self.idle_units) {
-            if self.unit_refs.contains_key(&unit) {
+            if self.unit_refs.contains_key(&unit) || kept.contains(&unit) {
                 continue;
             }
             self.units.remove(&unit);

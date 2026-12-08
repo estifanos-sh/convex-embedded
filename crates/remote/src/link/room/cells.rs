@@ -141,10 +141,19 @@ impl Cells {
         epoch: Option<Epoch>,
     ) -> (u32, u32) {
         let key = (table.to_owned(), row.to_owned(), field.to_owned(), epoch);
-        if let Some(held) = self.numbers.get(&key) {
-            return *held;
+        let held = self.numbers.get(&key).copied();
+        if let Some((unit, cell)) = held
+            && self.unit_names.contains_key(&unit)
+        {
+            return (unit, cell);
         }
         let unit = self.unit(table, row, own.then_some(field), epoch);
+        // A name the room held nothing at kept its number while its unit went: it takes the
+        // unit's number now, which a landing's marks are indexed under.
+        if let Some((_, cell)) = held {
+            self.numbers.insert(key, (unit, cell));
+            return (unit, cell);
+        }
         let cell = self.next_cell;
         self.next_cell = self.next_cell.saturating_add(1);
         self.numbers.insert(key, (unit, cell));

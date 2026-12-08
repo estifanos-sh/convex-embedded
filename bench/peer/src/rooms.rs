@@ -2473,8 +2473,9 @@ fn touched(work: &mut dyn FnMut() -> Result<(), String>) -> Result<[u64; 3], Str
 
 /// What each path cost at account 2 after account 1's device wrote `n` frames of history to the
 /// row `n0`, each ten decided by the row's next landing, beside 4 undecided frames on rows of
-/// their own, account 2 persisting after each frame as a turn's drain does: room work and store
-/// writes a co-member frame, room work a landing and its persist's store writes, records kept, records read at the reopen with its
+/// their own, account 2 recalling and persisting after each frame as a turn's render and drain
+/// do: room work (its take and recall) and store writes a co-member frame, room work a landing
+/// and its persist's store writes, records kept, records read at the reopen with its
 /// room work and the store keys it read, the headers held of account 1 after it, its own next
 /// frame's room work, and the frames a link open's `hello` sends.
 fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
@@ -2493,8 +2494,9 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
         let before = work();
         world.writes(0, 1, "n0");
         world.pump();
-        framed += work() - before;
         let taker = world.ends.get_mut(1).ok_or("no end")?;
+        taker.recall(&store).map_err(|error| error.to_string())?;
+        framed += work() - before;
         if at % 10 == 9 {
             let mut marks = sequence::room::Marks::default();
             marks.take(author(1), u32::try_from(at + 5).unwrap_or(u32::MAX));
