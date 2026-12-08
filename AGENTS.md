@@ -12,17 +12,18 @@ with a Convex deployment. What the code must do is [`docs/spec`](docs/spec/index
 written, `docs/engineering`. Patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`); load the ones your task touches:
 
-| Skill                  | Load it                                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which spec file governs which code                                                |
-| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `tools/` or `demos/`: the Shape rules by example, and the review checklist                                 |
-| `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`                     |
-| `cpp-coding-standards` | before writing or reviewing C++ or ObjC++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                              |
-| `cpp-patterns`         | before writing or reviewing C++ or ObjC++ in `packages/platforms/react-native/cpp`, `ios`, `android`: boundaries, FFI ownership; overrides `cpp-coding-standards` |
-| `spike-method`         | before measuring, benchmarking or settling a design question, and for the decisions already closed                                                                |
-| `lanes-and-landing`    | when starting, finishing or landing a lane, or resolving a jj conflict                                                                                            |
-| `web-frontend`         | before writing or reviewing React in `demos/notes/web`                                                                                                            |
-| `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                                        |
+| Skill                  | Load it                                                                                                                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `primitives`           | before designing or writing anything in `crates/` or `packages/embedded/src` that keeps state, renders rows, syncs peers or adds a keyspace, Origin kind, index or table: which core primitive to build on, its cost, never a parallel structure |
+| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which spec file governs which code                                                                                                                               |
+| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `tools/` or `demos/`: the Shape rules by example, and the review checklist                                                                                                                |
+| `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`                                                                                                    |
+| `cpp-coding-standards` | before writing or reviewing C++ or ObjC++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                                                                                                             |
+| `cpp-patterns`         | before writing or reviewing C++ or ObjC++ in `packages/platforms/react-native/cpp`, `ios`, `android`: boundaries, FFI ownership; overrides `cpp-coding-standards`                                                                                |
+| `spike-method`         | before measuring, benchmarking or settling a design question, and for the decisions already closed                                                                                                                                               |
+| `lanes-and-landing`    | when starting, finishing or landing a lane, or resolving a jj conflict                                                                                                                                                                           |
+| `web-frontend`         | before writing or reviewing React in `demos/notes/web`                                                                                                                                                                                           |
+| `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                                                                                                                       |
 
 ## How a task runs (owner, 2026-11-26: iterate as fast as possible)
 
