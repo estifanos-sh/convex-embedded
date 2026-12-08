@@ -203,6 +203,11 @@ impl Builder {
         Some((number, &self.closed_first, &self.closed_last))
     }
 
+    /// The bytes of the block closed last.
+    pub(crate) const fn closed_size(&self) -> usize {
+        self.last_block.len()
+    }
+
     /// Caches the block closed last under this segment, as a block reads keep hitting, so the
     /// segment serves them once it is published. Costs a copy of one block.
     pub(crate) fn carry(&self, cache: &Cache) -> Result<(), Error> {
@@ -1618,10 +1623,16 @@ impl Segment {
     }
 
     /// Whether reads keep hitting a cached block of this segment holding keys from `first` to
-    /// `last`. Looks at no more than `HOT` blocks, by the partitions the cache holds alone, so a
-    /// check reads nothing, and costs nothing for a segment the cache holds no block of: a block
-    /// reads hit was found through its partition, which a query's read admitted beside it.
-    pub(crate) fn hot(&self, first: &[u8], last: &[u8]) -> bool {
+    /// `last` that `take` accepts, handed the block's segment and number and the bytes it holds.
+    /// Looks at no more than `HOT` blocks, by the partitions the cache holds alone, so a check
+    /// reads nothing, and costs nothing for a segment the cache holds no block of: a block reads
+    /// hit was found through its partition, which a query's read admitted beside it.
+    pub(crate) fn hot(
+        &self,
+        first: &[u8],
+        last: &[u8],
+        take: &mut dyn FnMut((u64, usize), usize) -> bool,
+    ) -> bool {
         if !self.cache.holds(self.id) {
             return false;
         }
@@ -1643,7 +1654,9 @@ impl Segment {
                     return false;
                 }
                 looked += 1;
-                if self.cache.hot(self.id, number) {
+                if let Some(held) = self.cache.hot(self.id, number)
+                    && take((self.id, number), held)
+                {
                     return true;
                 }
             }

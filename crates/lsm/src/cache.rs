@@ -44,7 +44,18 @@ impl Unit {
 
 struct Entry {
     unit: Unit,
-    referenced: bool,
+    mark: Mark,
+}
+
+/// What the ring knows of an entry since it last passed it; any mark but `Cold` keeps it one pass.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Mark {
+    Cold,
+    /// Carried through a merge from blocks reads were hitting, and not hit since. Not hot: were it,
+    /// every later merge would carry its keys again, and one read would cache a whole table
+    /// (docs/spec/storage/segments.md, Hot).
+    Carried,
+    Hit,
 }
 
 /// Hashes the cache's keys, segment ids and block numbers the engine itself assigns, by one
@@ -141,7 +152,9 @@ impl Cache {
     fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry(key)?;
-        entry.referenced |= touch;
+        if touch {
+            entry.mark = Mark::Hit;
+        }
         Some(match &entry.unit {
             Unit::Block(block) => Unit::Block(Arc::clone(block)),
             Unit::Part(part) => Unit::Part(Arc::clone(part)),
@@ -183,23 +196,25 @@ impl Cache {
         held.blocks.contains_key(&segment)
     }
 
-    /// Whether block `block` of `segment` is cached and was hit since the ring last passed it.
-    pub(crate) fn hot(&self, segment: u64, block: usize) -> bool {
+    /// The bytes block `block` of `segment` holds, if it is cached and a read hit it since the
+    /// ring last passed it.
+    pub(crate) fn hot(&self, segment: u64, block: usize) -> Option<usize> {
         let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         held.blocks
             .get(&segment)
             .and_then(|blocks| blocks.get(&block))
-            .is_some_and(|entry| entry.referenced)
+            .filter(|entry| entry.mark == Mark::Hit)
+            .map(|entry| entry.unit.size())
     }
 
-    /// Caches a block a merge carries forward from hot blocks it replaces: hit already, so it
-    /// outlasts one pass of the ring as they would have.
+    /// Caches a block a merge carries forward from hot blocks it replaces: it outlasts one pass of
+    /// the ring as they would have, and is hot once a read hits it.
     pub(crate) fn warm(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
         self.insert(
             (segment, block),
             Unit::Block(Arc::clone(decoded)),
             false,
-            true,
+            Mark::Carried,
         );
     }
 
@@ -209,7 +224,7 @@ impl Cache {
             (segment, block),
             Unit::Block(Arc::clone(decoded)),
             cold,
-            false,
+            Mark::Cold,
         );
     }
 
@@ -219,21 +234,21 @@ impl Cache {
             (segment, PART | part),
             Unit::Part(Arc::clone(decoded)),
             false,
-            false,
+            Mark::Cold,
         );
     }
 
-    fn insert(&self, key: (u64, usize), unit: Unit, cold: bool, referenced: bool) {
+    fn insert(&self, key: (u64, usize), unit: Unit, cold: bool, mark: Mark) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = held.entry(key) {
-            entry.referenced |= referenced;
+            entry.mark = entry.mark.max(mark);
             return;
         }
         let size = unit.size();
         held.blocks
             .entry(key.0)
             .or_default()
-            .insert(key.1, Entry { unit, referenced });
+            .insert(key.1, Entry { unit, mark });
         if cold {
             held.ring.push_front(key);
         } else {
@@ -253,8 +268,8 @@ impl Cache {
                 held.stale = held.stale.saturating_sub(1);
                 continue;
             };
-            if entry.referenced {
-                entry.referenced = false;
+            if entry.mark != Mark::Cold {
+                entry.mark = Mark::Cold;
                 held.ring.push_back(oldest);
             } else if let Some(dropped) = held.remove(oldest) {
                 held.bytes -= dropped.unit.size();

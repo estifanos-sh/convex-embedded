@@ -17,14 +17,6 @@
   },
   {
     "side": "scale",
-    "item": "bounded",
-    "gate": "regions mapped and malloc in use, 10 watches, by stored rows",
-    "growth": 1.8,
-    "owner": "unassigned",
-    "cause": "1.73-1.75x (6.81-7.01 -> 11.79-12.25 MB at 1k -> 100k rows, 10 watches, two runs) after wregcost dropped the room reads and the stored write sets of room-less pushes (2.08x before: at 100k the LSM cache 3.64 -> 1.73 MB, turn lent 8.46 -> 5.20 MB, memtables 2.98 -> 1.88 MB); 1.5772x after f300ecc2 (12-01): the rest not bisected"
-  },
-  {
-    "side": "scale",
     "harness": "chunk laws",
     "gate": "20 keystroke",
     "owner": "wkeystroke",

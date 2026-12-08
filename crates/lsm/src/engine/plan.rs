@@ -13,7 +13,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{Admit, Clear, Engine, Job, Run, Slice, State, Target, Work};
+use super::{Admit, Carried, Clear, Engine, Job, Run, Slice, State, Target, Work};
 
 impl Engine {
     pub(super) fn plan(&self, work: &mut Work) -> Result<(), Error> {
@@ -145,6 +145,7 @@ impl Engine {
             total,
             read: 0,
             exhausted: false,
+            carried: Carried::new(),
         })
     }
 
@@ -339,7 +340,7 @@ impl Engine {
             return Ok((written, false));
         }
         let sealed = job.builder.seal(&job.ranges)?;
-        self.carry(&mut job.builder, &members)?;
+        self.carry((&mut job.builder, &mut job.carried), &members)?;
         Ok((written + sealed, true))
     }
 
@@ -389,7 +390,7 @@ impl Engine {
             };
             if hidden != Some(0) {
                 job.builder.push(key, value)?;
-                self.carry(&mut job.builder, members)?;
+                self.carry((&mut job.builder, &mut job.carried), members)?;
             }
             if let Some(hidden @ 1..) = hidden {
                 self.deletions.fetch_add(1, Ordering::Relaxed);
@@ -442,12 +443,29 @@ impl Engine {
     }
 
     /// Caches the block a merge just closed when reads kept hitting a block of its inputs that
-    /// held the same keys, so the publish that drops the inputs' blocks keeps what reads hit.
-    pub(super) fn carry(&self, builder: &mut Builder, members: &[&Segment]) -> Result<(), Error> {
+    /// held the same keys, so the publish that drops the inputs' blocks keeps what reads hit. A
+    /// hot block carries no more bytes than it held: a small input's block spans the keys of
+    /// many of a large one's, and caching every output block over it would grow the cache with
+    /// the store rather than with what reads hit (docs/spec/storage/segments.md, Hot).
+    pub(super) fn carry(
+        &self,
+        (builder, carried): (&mut Builder, &mut Carried),
+        members: &[&Segment],
+    ) -> Result<(), Error> {
+        let size = builder.closed_size();
         let Some((_, first, last)) = builder.closed() else {
             return Ok(());
         };
-        if members.iter().any(|segment| segment.hot(first, last)) {
+        let mut take = |hot: (u64, usize), held: usize| {
+            let left = carried.entry(hot).or_insert(held);
+            let spare = *left > 0;
+            *left = left.saturating_sub(size);
+            spare
+        };
+        if members
+            .iter()
+            .any(|segment| segment.hot(first, last, &mut take))
+        {
             builder.carry(&self.cache)?;
         }
         Ok(())

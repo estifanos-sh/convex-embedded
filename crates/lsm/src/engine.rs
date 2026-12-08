@@ -205,7 +205,12 @@ struct Job {
     read: u64,
     /// Whether every entry of the run is written, leaving the segment's table to write.
     exhausted: bool,
+    carried: Carried,
 }
+
+/// By the segment and number of each hot block a merge carried output over, the bytes it may
+/// still carry over that block (docs/spec/storage/segments.md, Hot).
+type Carried = std::collections::BTreeMap<(u64, usize), usize>;
 
 impl Job {
     /// Bytes of work the merge has left: its entries', and its segment's table's.
