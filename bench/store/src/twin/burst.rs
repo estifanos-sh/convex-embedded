@@ -50,6 +50,8 @@ pub(super) struct Burst {
     pub(super) early: u64,
     pub(super) more: u64,
     pub(super) rounds: u64,
+    /// The most rows a field's window kept at once.
+    pub(super) window: u64,
 }
 
 /// The chance of each step and answer a case draws.
@@ -109,9 +111,23 @@ struct Case {
     /// The note's second field, and whether its tail holds the row's round open.
     second: Shape,
     round: bool,
+    window: u64,
 }
 
 impl Case {
+    /// docs/spec/fields/log.yaml, Unrendered: a window stands only while its row waits, so the
+    /// feed answer that ends the round files it whole.
+    fn watched(&mut self) -> Out<()> {
+        let (rows, waits) = self.note.window(self.shape)?;
+        if rows > 0 && !waits {
+            return Err(format!(
+                "burst: the window keeps {rows} rows of a row that no longer waits"
+            ));
+        }
+        self.window = self.window.max(rows);
+        Ok(())
+    }
+
     /// The next `count` rows of the log as one feed page, the last of its answer unless `more`,
     /// taken as fed once the store applied it whole.
     fn feed(&mut self, count: usize, more: bool) -> Out<()> {
@@ -133,7 +149,7 @@ impl Case {
             }
             Fed::Wait(_) | Fed::Unseeded => {}
         }
-        Ok(())
+        self.watched()
     }
 
     fn type_own(&mut self, counted: &mut Burst) -> Out<()> {
@@ -293,9 +309,9 @@ impl Case {
         } else {
             if self.round && self.random.next() < 0.5 {
                 self.round = false;
-                return self
-                    .note
-                    .feed_to(self.second, &mut Bases::default(), &[], false);
+                self.note
+                    .feed_to(self.second, &mut Bases::default(), &[], false)?;
+                return self.watched();
             }
             if !self.round && self.random.next() < self.draws.round {
                 self.note
@@ -314,7 +330,7 @@ impl Case {
 /// The device's first record, writing the case's field `value` and the note's second field,
 /// merged at stamp 1 and the second field's row fed, so both fields land. Answers the record's
 /// send of the case's field, and the second field.
-fn first(
+pub(super) fn first(
     note: &mut Note,
     random: &mut Random,
     (shape, value): (Shape, Value),
@@ -390,6 +406,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
         draws: Draws::new(),
         second,
         round: false,
+        window: 0,
     };
     case.feed(1, false)?;
     for step in 0..case.draws.steps {
@@ -416,6 +433,13 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
             case.log.len()
         ));
     }
+    let (rows, _) = case.note.window(shape)?;
+    if rows > 0 {
+        return Err(format!(
+            "burst seed {seed}: the window keeps {rows} rows once the log is fed"
+        ));
+    }
+    counted.window = counted.window.max(case.window);
     let want = case.model.value(None).map_err(|error| engine(&error))?;
     let read = case.note.value()?;
     if shape.compared(&read) != shape.compared(&want) {
@@ -453,11 +477,14 @@ impl Burst {
         self.early += other.early;
         self.more += other.more;
         self.rounds += other.rounds;
+        if other.window > self.window {
+            self.window = other.window;
+        }
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come, {} rounds held open by the second field",
+            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come, {} rounds held open by the second field, a window keeping {} rows at most",
             self.cases,
             self.records,
             self.merged,
@@ -466,7 +493,8 @@ impl Burst {
             self.early,
             self.theirs,
             self.more,
-            self.rounds
+            self.rounds,
+            self.window
         )
     }
 }

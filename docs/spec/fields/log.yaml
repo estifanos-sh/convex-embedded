@@ -2271,8 +2271,12 @@ Unrendered:
     `paged_torn`). Kept unfiled, the fold holds every own row at the version the document shows
     until the render moves both (`window_agrees`, `window_renders`); a page is read past the
     window's rows as it would be past filed ones, a stop or a stall among them keeping nothing of
-    it. The window is stored with the field, so a reopen holds it, and it goes with the render or
-    the field. A page before that renders
+    it. A page is kept only as filing would take it: the deployment's first row that is not the
+    seed the device laid lets the field go then, keeping nothing (Born), and a row of the device's
+    writer past its replica's last moves the replica past it then, so no write made while the row
+    waits takes its counter (sync/reclaim.yaml, Ahead); the render files the window a page at a
+    time, in the order the pages came. The window is stored with the field, so a reopen holds it,
+    and it goes with the render or the field. A page before that renders
     nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, nor
     another member's row filed in any field of the row (sync/peers.yaml, Placed), which waits
     unrendered as a page's rows do and renders with the row's last page. A record that leaves the

@@ -75,6 +75,7 @@ mod settled;
 mod shown;
 mod spread;
 mod values;
+mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -2902,6 +2903,25 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("window") {
+        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let (from, count) = (number(1, 1), number(2, 1));
+        let (mut counted, mut failed) = (window::Windowed::default(), 0);
+        for seed in from..from.saturating_add(count) {
+            let (case, failures) = window::window(seed);
+            counted.add(&case);
+            for failure in failures {
+                failed += 1;
+                println!("seed {seed}: {failure}");
+            }
+        }
+        println!("window: {}; {failed} failed", counted.line());
+        return if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("shown") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
@@ -2954,7 +2974,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if args.first().map(String::as_str) == Some("burst") {
+    if args.first().map(String::as_str) == Some("rounds") {
         let number = |at: usize, or: f64| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let rate = number(1, 1.0);
         #[expect(

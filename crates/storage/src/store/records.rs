@@ -1433,7 +1433,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             }),
             seed: Some("seed".to_owned()),
             window: Some(crate::fields::Window {
-                rows: 1,
+                pages: 1,
                 known: sequence::fold::Frontier::new(vec![(writer, 3)]),
             }),
             ..crate::fields::Meta::default()
@@ -1467,7 +1467,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     keys.field_own_write(place, &writer, 1, 0)?;
     keys.field_window_write(
         place,
-        0,
+        (0, 0),
         (
             &sequence::fold::Row {
                 writer,

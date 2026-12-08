@@ -1191,6 +1191,22 @@ impl Txn<'_> {
         self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
     }
 
+    /// The rows the field's window keeps, and whether its row waits.
+    #[cfg(feature = "counters")]
+    pub(crate) fn fields_window_held(
+        &self,
+        place: &FieldPlace,
+    ) -> Result<(u64, bool), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        self.driver.keys(&mut |keys| {
+            let waits = keys
+                .field_meta_read(at)?
+                .is_some_and(|meta| meta.round.is_some());
+            Ok((keys.field_window_rows(at)?, waits))
+        })
+    }
+
     /// The counter the partition's last record took and the clock its next one mints from.
     #[cfg(feature = "counters")]
     pub(crate) fn fields_counters(&self) -> Result<(u64, u64), StorageError> {
@@ -2713,12 +2729,19 @@ impl Txn<'_> {
             match (render, taken, filing.as_mut()) {
                 (true, taken, Some((flipped, placed))) if windowed => {
                     let kind = self.fields_kind(table, &place.2)?;
-                    answered |= self.fields_window_file(
+                    let Some(settled) = self.fields_window_file(
                         &place,
                         (&kind, &mut meta),
                         taken,
                         (&mut committed, flipped, placed),
-                    )?;
+                    )?
+                    else {
+                        if !committed.is_empty() {
+                            shown.push((place, committed));
+                        }
+                        continue;
+                    };
+                    answered |= settled;
                 }
                 (false, Some(taken), _) => self.fields_window_keep(&place, &mut meta, &taken)?,
                 _ => {}
@@ -3076,6 +3099,23 @@ impl Txn<'_> {
         {
             stalled |= stop.stall.is_some();
             if !stalled {
+                if !self.fields_window_sown(at, &mut meta, &page)? {
+                    self.fields_unsown(place)?;
+                    return Ok((
+                        Fed::Applied {
+                            moved: false,
+                            stalled: false,
+                        },
+                        committed,
+                    ));
+                }
+                // docs/spec/sync/reclaim.yaml, Ahead: the replica moves past a copy's row when
+                // the page is kept, so no write made while the row waits takes its counter.
+                for ((row, _), entry) in page.iter().zip(&stop.owned) {
+                    if matches!(entry, Some(None)) && Some(row.writer) == writer {
+                        self.fields_ahead(row)?;
+                    }
+                }
                 meta.cursor = tail.cursor.max(meta.cursor);
                 for (named, base) in reading.through(tail.prefix).entries() {
                     self.driver
@@ -3309,9 +3349,39 @@ impl Txn<'_> {
         Ok(Some(filed))
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the rows the field's window kept and the page
-    /// `taken` this answer brought, filed at once as the row renders. Answers whether a row of
-    /// the device's own settled, its row then let go of where nothing else keeps it.
+    /// docs/spec/fields/log.yaml, Born: whether the field still stands on the seed the device
+    /// laid, checked as a page holding the deployment's first row is kept, so the window never
+    /// holds a seed the render would find is another start's.
+    fn fields_window_sown(
+        &self,
+        at: Place<'_>,
+        meta: &mut Meta,
+        page: &[(Row, bool)],
+    ) -> Result<bool, StorageError> {
+        if meta.seed.is_none() {
+            return Ok(true);
+        }
+        let Some((seed, _)) = page
+            .iter()
+            .find(|(row, _)| row.writer == Writer::deployment() && row.counter == 1)
+        else {
+            return Ok(true);
+        };
+        if !self.fields_sown(at, seed)? {
+            return Ok(false);
+        }
+        meta.seed = None;
+        self.store()
+            .sown
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(true)
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: the pages the field's window kept and the page
+    /// `taken` this answer brought, filed at once as the row renders, a page decoded at a time.
+    /// Answers whether a row of the device's own settled, its row then let go of where nothing
+    /// else keeps it; none where the deployment's first row is not the seed the field stands on,
+    /// the field then let go (docs/spec/fields/log.yaml, Born).
     fn fields_window_file(
         &self,
         place: &FieldPlace,
@@ -3322,42 +3392,56 @@ impl Txn<'_> {
             &mut Vec<RetainedRevision>,
             &mut Vec<super::PlacedHeld>,
         ),
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<bool>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let mut rows = match meta.window.take() {
-            Some(_) => self.driver.keys(&mut |keys| keys.field_window_take(at))?,
-            None => Vec::new(),
-        };
-        rows.extend(taken.into_iter().flatten());
-        if rows.is_empty() {
-            return Ok(false);
+        let pages = meta.window.take().map_or_default(|window| window.pages);
+        let mut taken = taken.filter(|page| !page.is_empty());
+        if pages == 0 && taken.is_none() {
+            return Ok(Some(false));
         }
         let writer = self.fields_replica()?.writer;
         let writers = self.replica_writers()?;
         let before = meta.known.clone();
-        let Some(filed) = self
-            .fields_file_rows(
+        let mut answered = false;
+        for page in 0..=pages {
+            let rows = if page < pages {
+                self.driver
+                    .keys(&mut |keys| keys.field_window_page(at, page))?
+            } else {
+                match taken.take() {
+                    Some(rows) => rows,
+                    None => break,
+                }
+            };
+            let Some(filed) = self.fields_file_rows(
                 place,
                 (kind, meta),
                 (rows, Vec::new()),
                 (writer, &writers),
                 (committed, flipped),
             )?
-            .filter(|filed| !filed.stalled)
-        else {
-            return Err(corrupt("a window's row before a row its frontier names"));
-        };
+            else {
+                return Ok(None);
+            };
+            if filed.stalled {
+                return Err(corrupt("a window's row before a row its frontier names"));
+            }
+            answered |= filed.answered;
+        }
+        if pages > 0 {
+            self.driver.keys(&mut |keys| keys.field_window_drop(at))?;
+        }
         if self.fields_risen(place, &before, meta, false, (committed, flipped, placed))?
             && let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))?
         {
             *meta = risen;
         }
-        Ok(filed.answered)
+        Ok(Some(answered))
     }
 
     /// docs/spec/fields/log.yaml, Unrendered: the page `taken` kept in the field's window, after
-    /// the rows it keeps, until the row renders.
+    /// the pages it keeps, until the row renders.
     fn fields_window_keep(
         &self,
         place: &FieldPlace,
@@ -3367,16 +3451,19 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let window = meta.window.get_or_insert_with(|| crate::fields::Window {
-            rows: 0,
+            pages: 0,
             known: Frontier::default(),
         });
-        for (row, refused) in taken {
-            let index = window.rows;
-            self.driver
-                .keys(&mut |keys| keys.field_window_write(at, index, (row, *refused)))?;
-            window.known.raise(row.writer, row.counter);
-            window.rows += 1;
+        if taken.is_empty() {
+            return Ok(());
         }
+        let page = window.pages;
+        for (index, (row, refused)) in (0_u64..).zip(taken) {
+            self.driver
+                .keys(&mut |keys| keys.field_window_write(at, (page, index), (row, *refused)))?;
+            window.known.raise(row.writer, row.counter);
+        }
+        window.pages += 1;
         Ok(())
     }
 

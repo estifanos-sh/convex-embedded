@@ -77,11 +77,11 @@ pub(crate) struct Round {
     pub(crate) reach: Reach,
 }
 
-/// docs/spec/fields/log.yaml, Unrendered: the rows a field's window keeps, `rows` of them, and
-/// each writer's last among them, which the next page's rows are read past.
+/// docs/spec/fields/log.yaml, Unrendered: the pages a field's window keeps, `pages` of them, and
+/// each writer's last row among them, which the next page's rows are read past.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Window {
-    pub(crate) rows: u64,
+    pub(crate) pages: u64,
     pub(crate) known: Frontier,
 }
 
@@ -334,7 +334,7 @@ impl Meta {
         out.option(self.seed.as_ref(), &mut |out, seed| out.str(seed));
         out.option(self.read.as_ref(), &mut |out, read| out.i64(*read));
         out.option(self.window.as_ref(), &mut |out, window| {
-            out.u64(window.rows);
+            out.u64(window.pages);
             write_frontier(out, &window.known);
         });
         out.finish()
@@ -412,7 +412,7 @@ impl Meta {
         let read = reader.option(&mut |reader| reader.i64())?;
         let window = reader.option(&mut |reader| {
             Ok(Window {
-                rows: reader.u64()?,
+                pages: reader.u64()?,
                 known: read_frontier(reader)?,
             })
         })?;

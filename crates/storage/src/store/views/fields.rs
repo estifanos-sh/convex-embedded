@@ -322,6 +322,13 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_work(place))
     }
 
+    /// The rows the field's window keeps, and whether its row waits
+    /// (docs/spec/fields/log.yaml, Unrendered).
+    #[cfg(feature = "counters")]
+    pub fn window(&self, place: &FieldPlace) -> Result<(u64, bool), StorageError> {
+        self.store.read(|txn| txn.fields_window_held(place))
+    }
+
     /// The counter this partition's last record took and the clock its next one mints from.
     #[cfg(feature = "counters")]
     #[expect(

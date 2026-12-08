@@ -18,10 +18,10 @@ use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, Fed, Followed, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
-    RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef, TablePlacement, Tail,
-    TailRow,
+    MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef,
+    TablePlacement, Tail, TailRow,
 };
 use value::{Domain, Hasher, Hex, Minted, Object, Value};
 
@@ -426,6 +426,133 @@ impl Note {
             bases: Bases::default(),
             cursor: 0,
         })
+    }
+
+    /// A note the device inserts holding `writes`, each field born on the seed of its value
+    /// (docs/spec/fields/log.yaml, Born), and the insert's commit sequence: the note goes by its
+    /// minted id until [`Self::hosted`] answers the insert.
+    pub(super) fn born(
+        dir: &Path,
+        seed: u32,
+        shape: Shape,
+        writes: &[(Shape, Value)],
+    ) -> Out<(Self, i64)> {
+        let db = dir
+            .join(format!("born-{seed}.db"))
+            .to_string_lossy()
+            .into_owned();
+        let store = Self::opened(&db, 0)?;
+        let minted = bench_trace::fixture::minted(NOTES, 0);
+        let mut row = Object::new();
+        for (shape, value) in writes {
+            row.insert(shape.field(), value.clone());
+        }
+        store
+            .run()
+            .start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: "born".to_owned(),
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })
+            .map_err(held)?;
+        store
+            .run()
+            .write(
+                &RunWrite::Insert {
+                    table: NOTES.to_owned(),
+                    id: minted.clone(),
+                    root: true,
+                },
+                ROOM,
+                &Value::Object(row).encode(),
+            )
+            .map_err(held)?;
+        let seq = store
+            .run()
+            .finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
+            .map_err(held)?
+            .commit_seq;
+        let note = Self {
+            store,
+            shape,
+            db,
+            opens: 0,
+            id: minted,
+            made: 0,
+            previous: Some((seq, "born".to_owned())),
+            bases: Bases::default(),
+            cursor: 0,
+        };
+        Ok((note, seq))
+    }
+
+    /// The insert at `seq` of a [`Self::born`] note answered under its hosted id, which the note
+    /// goes by from now; a later record of the note still queued keeps it on the device.
+    pub(super) fn hosted(&mut self, seq: i64) -> Out<()> {
+        let hosted = bench_trace::fixture::convex_id(0);
+        self.store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: "born".to_owned(),
+                expected_commit_seq: seq,
+                now_ms: 1,
+                outcome: RemoteSettlementOutcome::Applied {
+                    ids: vec![RemoteIdMapping {
+                        table: NOTES.to_owned(),
+                        server_document_id: hosted.clone(),
+                        local_document_id: self.id.clone(),
+                    }],
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: Vec::new(),
+                    revisions: Arc::from(Vec::new()),
+                    committed_at: None,
+                },
+                rows: Some(SettledRows::Stamped {
+                    stamp: 1,
+                    refused: Vec::new(),
+                    archives: false,
+                }),
+                observed: None,
+            })
+            .map_err(held)?;
+        if self
+            .store
+            .doc()
+            .image(NOTES, &hosted)
+            .map_err(held)?
+            .is_none()
+        {
+            return Err(format!(
+                "born: the insert's answer did not file the note under {hosted}"
+            ));
+        }
+        self.id = hosted;
+        Ok(())
+    }
+
+    /// The rows the note's field of `shape` keeps in its window, and whether its row waits
+    /// (docs/spec/fields/log.yaml, Unrendered).
+    pub(super) fn window(&self, shape: Shape) -> Out<(u64, bool)> {
+        self.store
+            .fields()
+            .window(&self.place_of(shape))
+            .map_err(held)
     }
 
     /// The note's row as a page answer shows it with its held title `title`, before any of its

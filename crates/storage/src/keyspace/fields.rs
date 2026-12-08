@@ -6,7 +6,7 @@
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 //! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
 //! - owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
-//! - window: `[FieldWindow]…[index]` → whether the deployment refused it and one row of a page
+//! - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
 //!   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
 //!
 //! and per identity, the replica, `[FieldReplica]`.
@@ -790,15 +790,17 @@ impl Keys<'_> {
         )
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the `index`th row the field's window keeps.
+    /// docs/spec/fields/log.yaml, Unrendered: the `index`th row of the `page`th page the field's
+    /// window keeps.
     pub(crate) fn field_window_write(
         &mut self,
         place: Place<'_>,
-        index: u64,
+        (page, index): (u64, u64),
         (row, refused): (&Row, bool),
     ) -> Result<(), StorageError> {
         let key = self
             .place(Table::FieldWindow, place)?
+            .fixed(&page.to_be_bytes())
             .fixed(&index.to_be_bytes());
         let mut value = vec![u8::from(refused)];
         value.extend_from_slice(&row.encode());
@@ -806,15 +808,16 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the rows the field's window keeps, in the order
-    /// they came, taken out of it.
-    pub(crate) fn field_window_take(
-        &mut self,
+    /// docs/spec/fields/log.yaml, Unrendered: the rows of the `page`th page the field's window
+    /// keeps, in the order they came: one page decoded at a time, as a feed answer files it.
+    pub(crate) fn field_window_page(
+        &self,
         place: Place<'_>,
+        page: u64,
     ) -> Result<Vec<(Row, bool)>, StorageError> {
-        let prefix = self.place(Table::FieldWindow, place)?;
-        let end = prefix.end();
-        let start = prefix.as_bytes().to_vec();
+        let prefix = self
+            .place(Table::FieldWindow, place)?
+            .fixed(&page.to_be_bytes());
         let mut rows = Vec::new();
         self.range(
             prefix,
@@ -829,7 +832,31 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        self.delete_range(&start, end);
+        Ok(rows)
+    }
+
+    /// docs/spec/fields/log.yaml, Unrendered: the field's window, gone with the render.
+    pub(crate) fn field_window_drop(&mut self, place: Place<'_>) -> Result<(), StorageError> {
+        let prefix = self.place(Table::FieldWindow, place)?;
+        let end = prefix.end();
+        self.delete_range(prefix.as_bytes(), end);
+        Ok(())
+    }
+
+    /// The rows the field's window keeps.
+    #[cfg(feature = "counters")]
+    pub(crate) fn field_window_rows(&self, place: Place<'_>) -> Result<u64, StorageError> {
+        let mut rows = 0;
+        self.range(
+            self.place(Table::FieldWindow, place)?,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, _| {
+                rows += 1;
+                Ok(true)
+            },
+        )?;
         Ok(rows)
     }
 
