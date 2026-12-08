@@ -431,6 +431,7 @@ impl Product {
             out.str(cell);
             out.count(at);
         }
+        out.bool(false);
         out.finish()
     }
 
@@ -594,9 +595,9 @@ impl End for Product {
         let bytes = self.rooms(answer, &marks);
         if let Ok(rows) = remote::link::room::units(&bytes) {
             for (table, row, units) in rows {
-                for (unit, marks, cells) in units {
+                for (unit, marks, cells, epoch) in units {
                     self.marked.push(marks.clone());
-                    self.room.land(&table, &row, &unit, &cells, marks);
+                    self.room.land(&table, &row, &unit, &cells, marks, epoch);
                 }
             }
         }

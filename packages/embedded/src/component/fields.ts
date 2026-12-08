@@ -1267,7 +1267,14 @@ export const hosted = mutation({
       /** {@link Ranked}: the plain cells of room rows the run wrote, which no room frame made:
        * each takes a synthesized source in the run's transaction. */
       rooms: v.optional(
-        v.array(v.object({ table: v.string(), rowId: v.string(), cells: v.array(v.string()) })),
+        v.array(
+          v.object({
+            table: v.string(),
+            rowId: v.string(),
+            room: v.optional(v.string()),
+            cells: v.array(v.string()),
+          }),
+        ),
       ),
     };
   },
@@ -1279,8 +1286,8 @@ export const hosted = mutation({
     { writes, bump, handles, rooms },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     const room = new Rooms(ctx);
-    for (const { table, rowId, cells } of rooms ?? [])
-      await room.render({ table, rowId, unit: "" }, [{}], cells);
+    for (const { table, rowId, room: named, cells } of rooms ?? [])
+      await room.render({ table, rowId, unit: "", room: named }, [{}], cells);
     if (!(await Stamp.stands(ctx, handles)))
       return (await Stamp.reminting(ctx.db)) === undefined ? null : "reminting";
     await Secret.open(ctx.db);

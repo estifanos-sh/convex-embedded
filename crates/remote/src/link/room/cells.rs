@@ -22,9 +22,10 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// A cell by its name: its table, row and field, and the row's epoch it is a cell of.
 pub(super) type Name = (String, String, String, Option<Epoch>);
 
-/// A fold unit by its name: its table and row, the collaborative field it is the cell of (none for
-/// the row's plain fields), and the row's epoch.
-pub(super) type UnitName = (String, String, Option<String>, Option<Epoch>);
+/// A fold unit by its name: its table and row, and the collaborative field it is the cell of (none
+/// for the row's plain fields). It names no epoch, so a landing's marks decide a frame's writes in
+/// every epoch of the row (docs/spec/sync/peers.yaml, Departed).
+pub(super) type UnitName = (String, String, Option<String>);
 
 /// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
 /// projected into the room of each of `streams`, `ours` answering whether a row, given its whole
@@ -91,19 +92,8 @@ pub struct Cells {
 }
 
 impl Cells {
-    pub(super) fn unit(
-        &mut self,
-        table: &str,
-        row: &str,
-        field: Option<&str>,
-        epoch: Option<Epoch>,
-    ) -> u32 {
-        let name = (
-            table.to_owned(),
-            row.to_owned(),
-            field.map(str::to_owned),
-            epoch,
-        );
+    pub(super) fn unit(&mut self, table: &str, row: &str, field: Option<&str>) -> u32 {
+        let name = (table.to_owned(), row.to_owned(), field.map(str::to_owned));
         if let Some(unit) = self.units.get(&name) {
             return *unit;
         }
@@ -129,16 +119,16 @@ impl Cells {
     }
 
     /// The fold units of the row `(table, row)` it numbers, each by its collaborative field (none
-    /// for the row's plain fields) and epoch.
+    /// for the row's plain fields).
     pub(super) fn row_units<'a>(
         &'a self,
         table: &'a str,
         row: &'a str,
-    ) -> impl Iterator<Item = (&'a Option<String>, Option<Epoch>, u32)> + 'a {
+    ) -> impl Iterator<Item = (&'a Option<String>, u32)> + 'a {
         self.units
-            .range((table.to_owned(), row.to_owned(), None, None)..)
-            .take_while(move |((at, id, ..), _)| at == table && id == row)
-            .map(|((.., field, epoch), unit)| (field, *epoch, *unit))
+            .range((table.to_owned(), row.to_owned(), None)..)
+            .take_while(move |((at, id, _), _)| at == table && id == row)
+            .map(|((.., field), unit)| (field, *unit))
     }
 
     /// The cells of the row `(table, row)` it numbers, each by its field, epoch and number, and
@@ -177,7 +167,7 @@ impl Cells {
         {
             return (unit, cell);
         }
-        let unit = self.unit(table, row, own.then_some(field), epoch);
+        let unit = self.unit(table, row, own.then_some(field));
         // A name the room held nothing at kept its number while its unit went: it takes the
         // unit's number now, which a landing's marks are indexed under.
         if let Some((_, cell)) = held {

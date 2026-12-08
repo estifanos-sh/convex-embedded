@@ -143,9 +143,9 @@ export class Mutation {
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
       const rooms = [...run.capture.cells].flatMap(([key, cells]) => {
         const [table = "", rowId = ""] = key.split("\u0000");
-        return !this.installation.roomed(table) || cells.size === 0
-          ? []
-          : [{ table, rowId, cells: [...cells] }];
+        if (!this.installation.roomed(table) || cells.size === 0) return [];
+        const room = this.installation.room(table, rowId, run.capture.left(table, rowId));
+        return [{ table, rowId, ...(typeof room === "string" ? { room } : {}), cells: [...cells] }];
       });
       const renders = await this.hold(ctx, run.capture, writes, handles);
       if (logged.length > 0 || bump.length > 0)

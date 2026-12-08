@@ -48,8 +48,6 @@ mod types;
 mod wired;
 
 pub use self::cells::{Cells, Framer, Ours, Record, Rendered, frames};
-#[cfg(feature = "counters")]
-pub use self::moves::{epochs, orders};
 pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
@@ -64,15 +62,13 @@ pub type Tables = BTreeMap<String, BTreeSet<String>>;
 /// store last took them, each by its key: the frames taken, written, decided or let go and the
 /// verdicts taken or retired, the membership deletes held or ordered, the proofs taken, and each
 /// unit's landing with its stored form, in the order landed, so a unit's later landing overwrites
-/// its earlier one in the same commit, and the rows whose decided moves moved; a persist writes
-/// each as the room holds it then, in place.
+/// its earlier one in the same commit; a persist writes each as the room holds it then, in place.
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
     deletes: BTreeSet<[u8; 32]>,
     proofs: BTreeSet<Author>,
     landings: Vec<storage::room::Landed>,
-    departed: BTreeSet<moves::Row>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.

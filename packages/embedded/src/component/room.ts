@@ -15,6 +15,7 @@ import { Reference } from "../sequence/room/reference";
 import { Replicas } from "./sequenced/replicas";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
+  Departed,
   Ranked,
   Room as RoomLaw,
   Superseded as SupersededLaw,
@@ -107,6 +108,7 @@ export interface Unit {
   readonly marks: ArrayBuffer;
   readonly sources: ArrayBuffer;
   readonly cells: { cell: string; source: number }[];
+  readonly epoch?: ArrayBuffer;
 }
 
 const SIGNATURE = 64;
@@ -447,10 +449,13 @@ export class Room {
    * {@link Ranked}: the render of `unit` took in `records`, in its order: each room author's mark
    * moves one past its turn, and each of `cells` names as its source the last record's reference,
    * or, where no room frame made that record, its synthesized source. One document a unit, which
-   * only the transaction that writes the unit's row writes.
+   * only the transaction that writes the unit's row writes. A plain unit's render naming the room
+   * its row is in keeps the row's epoch ({@link Departed}): a render moving the row from the room
+   * it last rendered in states the last record's reference, its arrival, or none where no room
+   * frame made it; one in the same room keeps the epoch it held.
    */
   async render(
-    { table, rowId, unit }: Pick<RoomUnit, "table" | "rowId" | "unit">,
+    { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
     records: readonly Rendered[],
     cells: readonly string[],
   ): Promise<void> {
@@ -486,10 +491,19 @@ export class Room {
         return [{ cell, source: index }];
       })
       .sort((a, b) => compare(a.cell, b.cell));
+    const moved = unit === "" && room !== undefined && held !== null && held.room !== room;
+    const epoch = moved
+      ? last.reference === undefined
+        ? undefined
+        : Writer.encode((out) => last.reference?.encode(out), REFERENCE).slice().buffer
+      : held?.epoch;
+    const placed = room ?? held?.room;
     const row = {
       table,
       rowId,
       unit,
+      ...(placed === undefined ? {} : { room: placed }),
+      ...(epoch === undefined ? {} : { epoch }),
       marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
       sources: Writer.encode((out) => {
         out.count(kept.length);
@@ -555,7 +569,8 @@ export class Room {
     );
   }
 
-  /** {@link Ranked}: the fold units of `rows`, each with its marks and its cells' sources. */
+  /** {@link Ranked}: the fold units of `rows`, each with its marks and its cells' sources, and the
+   * plain unit with the row's epoch ({@link Departed}). */
   static async units(
     this: void,
     db: QueryCtx["db"],
@@ -571,7 +586,13 @@ export class Room {
       out.push({
         table,
         rowId,
-        units: units.map(({ unit, marks, sources, cells }) => ({ unit, marks, sources, cells })),
+        units: units.map(({ unit, marks, sources, cells, epoch }) => ({
+          unit,
+          marks,
+          sources,
+          cells,
+          ...(epoch === undefined ? {} : { epoch }),
+        })),
       });
     }
     return out;

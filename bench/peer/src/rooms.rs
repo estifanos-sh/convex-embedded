@@ -707,7 +707,14 @@ fn verdict(dir: &Path) -> Result<String, String> {
         let mut marks = sequence::room::Marks::default();
         marks.take(author(1), 1);
         if let Some(end) = world.ends.get_mut(at) {
-            end.land("notes", "n1", "", &[("title".to_owned(), None)], marks);
+            end.land(
+                "notes",
+                "n1",
+                "",
+                &[("title".to_owned(), None)],
+                marks,
+                None,
+            );
             end.answered(applied);
             end.persist(store).map_err(|error| error.to_string())?;
         }
@@ -1312,6 +1319,7 @@ fn early(dir: &Path) -> Result<String, String> {
     units.bytes(&encoded.finish());
     units.bytes(&[0]);
     units.count(0);
+    units.bool(false);
     device
         .land(&store, &units.finish())
         .map_err(|error| error.to_string())?;
@@ -2354,7 +2362,14 @@ fn lost(dir: &Path) -> Result<String, String> {
         end.frame(&[named("n1", "title")], applied, &mut sign(1));
         let mut marks = sequence::room::Marks::default();
         marks.take(author(1), 1);
-        end.land("notes", "n1", "", &[("title".to_owned(), None)], marks);
+        end.land(
+            "notes",
+            "n1",
+            "",
+            &[("title".to_owned(), None)],
+            marks,
+            None,
+        );
         end.answered(applied);
         end.persist(&store).map_err(|error| error.to_string())?;
     }
@@ -2564,8 +2579,9 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
         if at % 10 == 9 {
             let mut marks = sequence::room::Marks::default();
             marks.take(author(1), u32::try_from(at + 5).unwrap_or(u32::MAX));
+            let cells = [("title".to_owned(), None)];
             let before = work();
-            taker.land("notes", "n0", "", &[("title".to_owned(), None)], marks);
+            taker.land("notes", "n0", "", &cells, marks, None);
             landed += work() - before;
         }
         let [_, _, writes] =
@@ -2725,10 +2741,7 @@ fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
 /// of account 1, each history frame on a row of its own, decided by its row's landing ten at a
 /// time, each render's commit letting go what the room no longer holds (`Stream::kept`,
 /// `Stream::evict`); and its resident cell and unit names.
-fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
-    let home = dir.join(format!("rooms-resident-{n}"));
-    std::fs::remove_dir_all(&home).ok();
-    let store = open(&home).map_err(|error| error.to_string())?;
+fn resident_at(n: usize) -> Result<(i64, usize), String> {
     let (mut writer, mut taker) = (end(1, 2), end(2, 2));
     writer.linked(1, &key(2));
     taker.linked(2, &key(1));
@@ -2760,12 +2773,13 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                         "",
                         &[("title".to_owned(), None)],
                         marks,
+                        None,
                     );
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                let kept = taker.kept(&store).map(drop);
+                drop(taker.kept());
                 taker.evict();
-                kept
+                Ok::<(), StorageError>(())
             });
             kept.map_err(|error| error.to_string())?;
             live += usage.live;
@@ -2783,9 +2797,9 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
 /// docs/spec/sync/peers.yaml, Ranked, Forked: what a room holds grows with its undecided frames,
 /// never its history: account 2's live bytes and resident cell names for 100 and 1,000 decided
 /// frames of history on rows of their own beside 4 undecided ones are within twice.
-fn resident(dir: &Path) -> Result<String, String> {
-    let (small, small_names) = resident_at(dir, 100)?;
-    let (large, large_names) = resident_at(dir, 1_000)?;
+fn resident(_: &Path) -> Result<String, String> {
+    let (small, small_names) = resident_at(100)?;
+    let (large, large_names) = resident_at(1_000)?;
     let said = format!(
         "live bytes the history left {small} -> {large}, cell and unit names held {small_names} -> {large_names}, at 100 -> 1,000 decided frames beside 4 undecided"
     );
@@ -2834,12 +2848,20 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
         carried(&mut writer, &mut taker);
     }
     let mut live = 0;
+    let mut epochs = Vec::with_capacity(n);
     for at in 0..n {
-        writer.frame(
-            &arrival(&format!("r{at}")),
-            Principal::default(),
-            &mut sign(1),
-        );
+        let framed = writer
+            .frame(
+                &arrival(&format!("r{at}")),
+                Principal::default(),
+                &mut sign(1),
+            )
+            .ok_or("the writer framed no arrival")?;
+        epochs.push(remote::link::room::Epoch {
+            author: framed.header.author,
+            turn: framed.header.turn,
+            digest: framed.header.digest,
+        });
         live += carried(&mut writer, &mut taker);
         if at % 10 == 9 {
             let (usage, kept) = bench_trace::HEAP.measure(|| {
@@ -2848,11 +2870,19 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                     taker.recall_rows(&store, &[("notes", &id)])?;
                     let mut marks = sequence::room::Marks::default();
                     marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
-                    taker.land("notes", &id, "", &[("title".to_owned(), None)], marks);
+                    let epoch = epochs.get(row).copied();
+                    taker.land(
+                        "notes",
+                        &id,
+                        "",
+                        &[("title".to_owned(), None)],
+                        marks,
+                        epoch,
+                    );
                 }
                 taker.recall(&store)?;
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                taker.kept(&store)
+                Ok::<_, StorageError>(taker.kept())
             });
             let keep = kept.map_err(|error| error.to_string())?;
             store
@@ -2892,8 +2922,8 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
 /// docs/spec/sync/peers.yaml, Departed: what a room holds of its moves grows with its undecided
 /// ones, never with the rows it ever moved: account 2's live bytes, resident moves and decided
 /// records, and cell names, for 100 and 1,000 rows moved in and decided beside 4 undecided
-/// arrivals, are within twice; a decided row read back from its record stands in the epoch its
-/// arrival opened.
+/// arrivals, are within twice; a decided row read back from its landing stands in the epoch the
+/// answer states, its arrival's.
 fn moved(dir: &Path) -> Result<String, String> {
     let small = moved_at(dir, 100)?;
     let large = moved_at(dir, 1_000)?;
@@ -3070,6 +3100,7 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
         units.bytes(&encoded.finish());
         units.bytes(&[0]);
         units.count(0);
+        units.bool(false);
         device.land(&store, &units.finish()).map_err(failed)?;
     }
     if rendered {

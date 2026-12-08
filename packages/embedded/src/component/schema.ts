@@ -583,6 +583,8 @@ export default defineSchema({
    * A room row's fold unit ({@link Ranked}): its plain fields (`unit` empty) or one collaborative
    * field, with its marks, one a room author whose record its render took in, its cells' distinct
    * sources and each cell's source by index; written only by the transaction that renders the unit.
+   * The plain unit keeps the room its row was last rendered in and the row's epoch there: the
+   * reference of the arrival record whose push moved the row in, none where no arrival did.
    */
   roomUnits: defineTable({
     table: v.string(),
@@ -591,6 +593,8 @@ export default defineSchema({
     marks: v.bytes(),
     sources: v.bytes(),
     cells: v.array(v.object({ cell: v.string(), source: v.number() })),
+    room: v.optional(v.string()),
+    epoch: v.optional(v.bytes()),
   }).index("by_unit", ["table", "rowId", "unit"]),
   /**
    * A claim a later record of another principal made of a cell it overwrote blindly

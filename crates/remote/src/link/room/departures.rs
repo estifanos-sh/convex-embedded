@@ -4,8 +4,8 @@ use super::cells::Record;
 use super::types::{Epoch, Motion, Named, Principal};
 use super::wired::{Landing, body, digest, header_bytes};
 use super::{
-    BTreeMap, BTreeSet, Digest, Effect, Frame, Header, Image, Marks, Presence, Push, Reference,
-    Stream, Value, Write,
+    Author, BTreeMap, BTreeSet, Digest, Effect, Frame, Header, Image, Marks, Presence, Push,
+    Reference, Stream, Value, Write,
 };
 
 impl Stream {
@@ -124,33 +124,33 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Departed: this end's own undecided departures a standing
-    /// departure of the same epoch outranks, undecided or decided, each once, whose arrivals
-    /// elsewhere it withdraws; only rows whose departures moved since the last read are judged,
-    /// their decided records read ([`Self::recall`]).
+    /// undecided departure of the same epoch outranks, each once, whose arrivals elsewhere it
+    /// withdraws; only rows whose departures moved since the last read are judged. A departure the
+    /// marks decided moved the row at the deployment, whose landing states where it stands.
     pub fn lost(&mut self) -> Vec<[u8; 32]> {
         let mut lost = Vec::new();
         for row in std::mem::take(&mut self.moved.contested) {
             let Some(moves) = self.moved.rows.get(&row) else {
                 continue;
             };
-            let decided = self.moved.decided.get(&row).and_then(Option::as_ref);
-            for ((author, turn), (left, op)) in &moves.departures {
-                if *author != self.me || !self.room.live(*author, *turn) {
+            let standing = |author: Author, turn: u32, unit: u32| {
+                self.room.live(author, turn) && !self.room.decided(unit, author, turn)
+            };
+            for ((author, turn), (left, op, unit)) in &moves.departures {
+                if *author != self.me || !standing(*author, *turn, *unit) {
                     continue;
                 }
                 let Some(rank) = self.rank(*author, *turn, *op) else {
                     continue;
                 };
-                let beaten = moves.departures.iter().any(|((other, at), (epoch, by))| {
-                    epoch == left
-                        && self.room.live(*other, *at)
-                        && self.rank(*other, *at, *by).is_some_and(|held| held > rank)
-                }) || decided.is_some_and(|decided| {
-                    decided
-                        .left
-                        .iter()
-                        .any(|(epoch, held, _)| epoch == left && *held > rank)
-                });
+                let beaten = moves
+                    .departures
+                    .iter()
+                    .any(|((other, at), (epoch, by, unit))| {
+                        epoch == left
+                            && standing(*other, *at, *unit)
+                            && self.rank(*other, *at, *by).is_some_and(|held| held > rank)
+                    });
                 let Some((header, _)) = self.room.header(*author, *turn) else {
                     continue;
                 };
@@ -194,7 +194,8 @@ impl Stream {
     /// marks decide. A source whose frame inserted the row under the id its author minted names the
     /// row's hosted id landing (Released): the marks decide that frame's writes at every unit of
     /// the minted row too, so the row its insert brought goes as the hosted one lands, never
-    /// showing twice.
+    /// showing twice. `epoch` is the row's epoch the answer's plain unit states (Departed), which
+    /// every unit of the row lands under.
     pub fn land(
         &mut self,
         table: &str,
@@ -202,10 +203,13 @@ impl Stream {
         unit: &str,
         cells: &[(String, Option<Reference>)],
         marks: Marks,
+        epoch: Option<Epoch>,
     ) {
         let own = !unit.is_empty();
-        let epoch = self.stands(table, row).1;
-        let number = self.cells.unit(table, row, own.then_some(unit), epoch);
+        self.moved
+            .landed
+            .insert((table.to_owned(), row.to_owned()), epoch);
+        let number = self.cells.unit(table, row, own.then_some(unit));
         let mut numbered = Vec::with_capacity(cells.len());
         let cells: Vec<(String, Option<(Reference, u32)>)> = cells
             .iter()
@@ -247,12 +251,12 @@ impl Stream {
         // Each unit of a minted row the marks decide keeps them too: once it goes, a frame
         // writing that row by its minted id recalls them under its own name.
         for minted in &landing.minted {
-            let units: Vec<(Option<String>, Option<Epoch>)> = self
+            let units: Vec<Option<String>> = self
                 .cells
                 .row_units(table, minted)
-                .map(|(field, epoch, _)| (field.clone(), epoch))
+                .map(|(field, _)| field.clone())
                 .collect();
-            for (field, epoch) in units {
+            for field in units {
                 let unit = field.unwrap_or_default();
                 let decided = Landing {
                     table: table.to_owned(),
@@ -261,7 +265,7 @@ impl Stream {
                     marks: landing.marks.clone(),
                     cells: Vec::new(),
                     minted: Vec::new(),
-                    epoch,
+                    epoch: None,
                 };
                 self.kept.landings.push(storage::room::Landed {
                     table: table.to_owned(),
@@ -274,8 +278,9 @@ impl Stream {
         self.landed(&landing);
     }
 
-    /// `landing` landed in the room order: its marks decide the frames they name at every unit
-    /// of its row and of the rows it minted, and its sources set its cells' floors.
+    /// `landing` landed in the room order: its marks decide the frames they name at its unit, in
+    /// every epoch of its row, and at every unit of the rows it minted, and its sources set the
+    /// floors of its cells in the epoch it states.
     pub(super) fn landed(&mut self, landing: &Landing) {
         let Landing {
             table,
@@ -288,9 +293,10 @@ impl Stream {
         } = landing;
         let own = !unit.is_empty();
         let epoch = *epoch;
-        let number = self
-            .cells
-            .unit(table, row, own.then_some(unit.as_str()), epoch);
+        self.moved
+            .landed
+            .insert((table.clone(), row.clone()), epoch);
+        let number = self.cells.unit(table, row, own.then_some(unit.as_str()));
         let landed: Vec<(u32, Option<(Reference, u32)>)> = cells
             .iter()
             .map(|(name, source)| (self.cells.cell(table, row, name, own, epoch).1, *source))
@@ -299,24 +305,11 @@ impl Stream {
             let units: Vec<u32> = self
                 .cells
                 .row_units(table, minted)
-                .map(|(.., unit)| unit)
+                .map(|(_, unit)| unit)
                 .collect();
             for unit in units {
                 self.room.land(unit, &[], marks.clone());
             }
-        }
-        // docs/spec/sync/peers.yaml, Departed: an end that never held the arrival that opened
-        // the row's epoch lands under the epoch it stands in, so the marks decide the frames it
-        // holds stating another epoch of the row too, which no landing names otherwise.
-        let field = own.then(|| unit.clone());
-        let others: Vec<u32> = self
-            .cells
-            .row_units(table, row)
-            .filter(|(named, held, _)| **named == field && *held != epoch)
-            .map(|(.., unit)| unit)
-            .collect();
-        for other in others {
-            self.room.land(other, &[], marks.clone());
         }
         self.room.land(number, &landed, marks.clone());
     }

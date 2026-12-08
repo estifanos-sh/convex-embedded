@@ -1468,6 +1468,10 @@ Ranked:
     renders in its own transaction, the settle of a deferred one (fields/log.yaml, Deferred), the
     fold of a held field; each writes the unit's row anyway, so a mark contends for no document its
     render does not already write, and a deferred record's push, which renders nothing, moves none.
+    The row's plain unit keeps beside its marks the row's epoch at the deployment: the reference
+    of the arrival record whose push last moved the row into its room, written by that push's
+    render, none for a row no arrival moved there, so the answer states where the row stands in
+    the same snapshot as the marks that decided its moves (Departed).
     The answer carries each unit's marks with its cells, a held field's with its chunks, so a cell's
     content and the marks that judge it are one snapshot by construction: a committed record no
     render has taken in is neither in the content nor below the mark and adds once offline, over
@@ -1908,12 +1912,18 @@ Departed:
     and pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the
     epoch's writes render one value (`epoch_agree`), and the mover's later edits name its arrival,
     so they stand above the state it carried at every end (`moved_own_wins`); a move back opens a
-    fresh epoch, and no rank crosses rooms. A row's current epoch is its one standing arrival no
-    standing departure of that epoch left and its unit's marks leave undecided, else its greatest
-    such decided one; a row every arrival of which departed, or that never arrived and departed,
-    is withheld. What the decided moves leave is one in every order they are decided in: a
-    departure of an epoch whose arrival is not yet decided stays until that arrival is, so a late
-    arrival of an older epoch finds its departure. Concurrent moves of one row rank as departures in A, so every A end picks one;
+    fresh epoch, and no rank crosses rooms. A unit names no epoch: a landing's marks decide a
+    frame's writes in every epoch of the row. A row's current epoch is its one standing undecided
+    arrival that no standing undecided departure of that epoch left; where none stands, the epoch
+    the row's latest landing states (Ranked), unless a standing undecided departure left it; a row
+    holding two standing undecided arrivals renders in neither, and a row whose landed epoch, or
+    whose first presence where it never arrived, a standing undecided departure left is withheld.
+    The decided moves leave no record of their own: a move the marks decided was committed at the
+    deployment, whose answer states where the row stands, and one a verdict, a `Remove` or a cut
+    decided never stood and moves nothing, so the row's presence is one function of its landing
+    and the undecided frames, whatever order the facts came in (`lean/Embedded/RoomStore.lean`,
+    `presence_order_free`). Where the deployment's commit order and the rank order disagree, the
+    landing is the fact every end shares (Ranked, `answers_split`). Concurrent moves of one row rank as departures in A, so every A end picks one;
     the losing mover, on placing the winner, signs a verdict withdrawing its arrival, a frame of its
     own in the arrival's room naming it, which an end honours only from the arrival's author; and
     an end holding two live arrivals of one row renders it in neither until a withdrawal or the

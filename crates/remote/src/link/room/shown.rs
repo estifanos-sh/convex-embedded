@@ -1,7 +1,6 @@
 //! What a room shows: the render of each row and field and the order of the records placed in it.
 
 use super::cells::Rendered;
-use super::moves::Decided;
 use super::types::{Epoch, Motion, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeSet, Carries, Op, Presence, Stream, Value};
@@ -397,74 +396,51 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Departed: where the row `(table, row)` stands in this room, and
-    /// the epoch this end's writes of it state. Its arrivals that stand, none withdrawn by its own
-    /// author, are its epochs; one a standing departure left is closed. Two open and undecided at
-    /// the row's unit hold it out; else the undecided one, or the greatest decided one, is its
-    /// epoch; a row every arrival of which departed, or that never arrived and departed, is
-    /// withheld. The decided moves stand as the row's record keeps them, which the event that
-    /// names the row read.
+    /// the epoch this end's writes of it state, one function of the epoch its latest landing
+    /// states and its undecided moves (`lean/Embedded/RoomStore.lean`, `here`). An undecided
+    /// arrival its own author withdrew in none, and none an undecided departure of its epoch left,
+    /// stands: one is the row's epoch, two hold it out; where none stands, the landed epoch is,
+    /// unless an undecided departure of it stands, which withholds the row. The landed epoch is
+    /// the one the event that names the row read.
     pub(super) fn stands(&self, table: &str, row: &str) -> (Presence, Option<Epoch>) {
         let key = (table.to_owned(), row.to_owned());
-        let moves = self.moved.rows.get(&key);
-        let decided = self.moved.decided.get(&key).and_then(Option::as_ref);
-        if moves.is_none() && decided.is_none() {
-            return (Presence::Here(None), None);
-        }
+        let landed = self.moved.landed.get(&key).copied().flatten();
+        let Some(moves) = self.moved.rows.get(&key) else {
+            return (Presence::Here(landed), landed);
+        };
+        let undecided = |author: Author, turn: u32, unit: u32| {
+            self.room.live(author, turn) && !self.room.decided(unit, author, turn)
+        };
         let departed = |epoch: Option<Epoch>| {
-            decided.is_some_and(|decided| decided.departed(epoch))
-                || moves.is_some_and(|moves| {
-                    moves.departures.iter().any(|((author, turn), (left, _))| {
-                        *left == epoch && self.room.live(*author, *turn)
-                    })
+            moves
+                .departures
+                .iter()
+                .any(|((author, turn), (left, _, unit))| {
+                    *left == epoch && undecided(*author, *turn, *unit)
                 })
         };
         let withdrawn = |epoch: &Epoch| {
-            decided.is_some_and(|decided| decided.withdrew(&epoch.digest, epoch.author))
-                || moves.is_some_and(|moves| {
-                    moves
-                        .withdrawn
-                        .get(&epoch.digest)
-                        .is_some_and(|by| by.contains(&epoch.author))
-                })
+            moves.withdrawn.get(&epoch.digest).is_some_and(|by| {
+                by.iter()
+                    .any(|(author, turn)| *author == epoch.author && self.room.live(*author, *turn))
+            })
         };
-        let mut arrived = decided.is_some_and(Decided::arrived);
-        let mut open: Vec<(bool, Option<sequence::room::Rank>, Epoch)> = Vec::new();
-        for (epoch, rank) in decided.iter().flat_map(|decided| &decided.open) {
-            if withdrawn(epoch) {
-                continue;
-            }
-            arrived = true;
-            if !departed(Some(*epoch)) {
-                open.push((true, Some(*rank), *epoch));
-            }
-        }
-        for ((author, turn), (epoch, _, unit)) in moves.iter().flat_map(|moves| &moves.arrivals) {
-            if withdrawn(epoch) || !self.room.live(*author, *turn) {
-                continue;
-            }
-            arrived = true;
-            if departed(Some(*epoch)) {
-                continue;
-            }
-            open.push((
-                self.room.decided(*unit, *author, *turn),
-                self.rank(*author, *turn, 0),
-                *epoch,
-            ));
-        }
-        let undecided: Vec<&(bool, Option<sequence::room::Rank>, Epoch)> =
-            open.iter().filter(|(decided, ..)| !decided).collect();
-        match undecided[..] {
-            [(_, _, epoch)] => (Presence::Here(Some(*epoch)), Some(*epoch)),
+        let standing: Vec<(Option<sequence::room::Rank>, Epoch)> = moves
+            .arrivals
+            .iter()
+            .filter(|((author, turn), (epoch, _, unit))| {
+                undecided(*author, *turn, *unit) && !withdrawn(epoch) && !departed(Some(*epoch))
+            })
+            .map(|((author, turn), (epoch, ..))| (self.rank(*author, *turn, 0), *epoch))
+            .collect();
+        match standing[..] {
+            [(_, epoch)] => (Presence::Here(Some(epoch)), Some(epoch)),
             [_, _, ..] => {
-                let newest = undecided.iter().max_by_key(|(_, rank, _)| *rank);
-                (Presence::HeldOut, newest.map(|(_, _, epoch)| *epoch))
+                let newest = standing.iter().max_by_key(|(rank, _)| *rank);
+                (Presence::HeldOut, newest.map(|(_, epoch)| *epoch))
             }
-            [] => match open.iter().max_by_key(|(_, rank, _)| *rank) {
-                Some((_, _, epoch)) => (Presence::Here(Some(*epoch)), Some(*epoch)),
-                None if arrived || departed(None) => (Presence::Departed, None),
-                None => (Presence::Here(None), None),
-            },
+            [] if departed(landed) => (Presence::Departed, None),
+            [] => (Presence::Here(landed), landed),
         }
     }
 
@@ -475,13 +451,13 @@ impl Stream {
     }
 
     /// Whether this end met the row `(table, row)` in this room: a frame or a landing numbered a
-    /// cell of it, or a move named it, undecided or decided (as the row's record keeps it, which
-    /// the event that names the row read).
+    /// cell of it, an undecided move named it, or its landing states an epoch (which the event that
+    /// names the row read).
     #[must_use]
     pub fn holds(&self, table: &str, row: &str) -> bool {
         let key = (table.to_owned(), row.to_owned());
         self.moved.rows.contains_key(&key)
-            || self.moved.decided.get(&key).is_some_and(Option::is_some)
+            || self.moved.landed.get(&key).is_some_and(Option::is_some)
             || self.cells.row_units(table, row).next().is_some()
     }
 }

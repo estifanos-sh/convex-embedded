@@ -367,27 +367,13 @@ pub struct Keep {
     pub frames: Vec<Kept>,
     pub facts: Vec<Fact>,
     pub units: Vec<Landed>,
-    pub departed: Vec<Departed>,
 }
 
 impl Keep {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.frames.is_empty()
-            && self.facts.is_empty()
-            && self.units.is_empty()
-            && self.departed.is_empty()
+        self.frames.is_empty() && self.facts.is_empty() && self.units.is_empty()
     }
-}
-
-/// docs/spec/sync/peers.yaml, Departed: what the decided moves of one row leave in a room, by its
-/// table and the id its frames name it by, overwritten in place as another move of it is
-/// decided, none once they leave nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Departed {
-    pub table: String,
-    pub row: String,
-    pub entry: Option<Vec<u8>>,
 }
 
 /// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id the store files

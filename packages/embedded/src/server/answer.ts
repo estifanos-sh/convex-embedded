@@ -169,8 +169,8 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
   /** {@link Ranked}: each room row's fold units as the answer's part carries them: a count of
-   * rows, each its table, id and units, each unit its name, marks, sources and each cell's name
-   * and source index. */
+   * rows, each its table, id and units, each unit its name, marks, sources, each cell's name
+   * and source index, and the row's epoch where its plain unit states one (Departed). */
   static rooms(
     this: void,
     rows: readonly {
@@ -181,6 +181,7 @@ export class Answer {
         marks: ArrayBuffer;
         sources: ArrayBuffer;
         cells: readonly { cell: string; source: number }[];
+        epoch?: ArrayBuffer;
       }[];
     }[],
   ): Uint8Array<ArrayBuffer> {
@@ -190,7 +191,7 @@ export class Answer {
         out.str(table);
         out.str(rowId);
         out.count(units.length);
-        for (const { unit, marks, sources, cells } of units) {
+        for (const { unit, marks, sources, cells, epoch } of units) {
           out.str(unit);
           out.bytes(new Uint8Array(marks));
           out.bytes(new Uint8Array(sources));
@@ -199,6 +200,8 @@ export class Answer {
             out.str(cell);
             out.count(source);
           }
+          out.bool(epoch !== undefined);
+          if (epoch !== undefined) out.raw(new Uint8Array(epoch));
         }
       }
     });

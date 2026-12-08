@@ -65,9 +65,6 @@
 //! stream-side work at 1x and 10x (`costed`, `twin rooms costs` alone): the placed writes a
 //! collaborative cell's renders walk, and the claims an own keystroke builds at a collaborative
 //! cell and over one plain cell (Released, Superseded).
-//!
-//! `main` reads the row with the render step skipped, as main's core did: the co-member's edit
-//! never reaches the read.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -530,7 +527,7 @@ impl Room {
                 cells: shown,
             });
         }
-        let keep = end.kept(store).map_err(held)?;
+        let keep = end.kept();
         store.rooms().render(NAME, &keep, &renders).map_err(held)?;
         end.evict();
         Ok((rows, cells))
@@ -631,7 +628,7 @@ fn expect(failed: &mut Vec<String>, check: &str, got: Option<&str>, want: Option
     }
 }
 
-fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
+fn history(dir: &Path) -> Ran<Vec<String>> {
     let db = dir.join("queried.db").to_string_lossy().into_owned();
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
     let store =
@@ -648,9 +645,7 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
     let none = BTreeSet::new();
     let mut read =
         |room: &mut Room, again: &BTreeSet<(String, String)>, check: &str, id: &str, want: &str| {
-            if !main {
-                room.show(&store, again, &room.switched.clone())?;
-            }
+            room.show(&store, again, &room.switched.clone())?;
             expect(
                 &mut failed,
                 check,
@@ -661,13 +656,6 @@ fn history(dir: &Path, main: bool) -> Ran<Vec<String>> {
         };
 
     room.write(1, vec![edit(&x, "a1")]);
-    if main {
-        let read = title(&store, &x)?;
-        if read.as_deref() != Some("a1") {
-            failed.push("main shown".to_owned());
-        }
-        return Ok(failed);
-    }
     read(&mut room, &none, "shown", &x, "a1")?;
     land(&store, &[(&x, "srv")], 2)?;
     room.switched.insert(x.clone());
@@ -842,6 +830,7 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
             "",
             &[(TITLE.to_owned(), reference), ("tag".to_owned(), reference)],
             marks,
+            None,
         );
     }
     room.show(store, &none, &BTreeSet::from([hosted.clone()]))?;
@@ -961,12 +950,7 @@ fn fielded(note: &Note, row: &sequence::fold::Row, counter: u64) -> Push {
 
 /// The reading end of `notes` holding the rows `rows`, account 2's at index 0 and account 3's at
 /// 1, framed in `order`: its room.
-fn render(
-    notes: &[Note],
-    rows: &[sequence::fold::Row],
-    order: [usize; 2],
-    main: bool,
-) -> Ran<Room> {
+fn render(notes: &[Note], rows: &[sequence::fold::Row], order: [usize; 2]) -> Ran<Room> {
     let mut room = Room::new(3);
     for end in order {
         let (Some(note), Some(row)) = (notes.get(end + 1), rows.get(end)) else {
@@ -976,7 +960,7 @@ fn render(
         let record = fielded(note, row, room.counter);
         room.framed(end + 1, &record);
     }
-    if !main && let Some(reader) = notes.first() {
+    if let Some(reader) = notes.first() {
         room.show(&reader.store, &BTreeSet::new(), &BTreeSet::new())?;
     }
     Ok(room)
@@ -993,7 +977,7 @@ struct Logged {
 /// `shape`'s field: account 2's write of `edits[0]` and account 3's of `edits[1]`, concurrent,
 /// reaching one reading end in that order and another in the opposite; then account 2's frame
 /// rejected at the first.
-fn logged(dir: &Path, main: bool, shape: Shape, edits: [Value; 2]) -> Ran<Logged> {
+fn logged(dir: &Path, shape: Shape, edits: [Value; 2]) -> Ran<Logged> {
     let tag = shape.field();
     let mut first = notes(dir, &format!("{tag}-a"), shape)?;
     let second = notes(dir, &format!("{tag}-b"), shape)?;
@@ -1008,17 +992,15 @@ fn logged(dir: &Path, main: bool, shape: Shape, edits: [Value; 2]) -> Ran<Logged
                 .ok_or_else(|| "queried: an edit carried no row".to_owned())?,
         );
     }
-    let mut room = render(&first, &rows, [0, 1], main)?;
+    let mut room = render(&first, &rows, [0, 1])?;
     let one = first
         .first()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
     let read = one.value()?;
     room.reject(1, 0);
-    if !main {
-        room.show(&one.store, &BTreeSet::new(), &BTreeSet::new())?;
-    }
+    room.show(&one.store, &BTreeSet::new(), &BTreeSet::new())?;
     let asked = one.store.fields().asking(16).map_err(held)?.len();
-    render(&second, &rows, [1, 0], main)?;
+    render(&second, &rows, [1, 0])?;
     let two = second
         .first()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
@@ -1077,7 +1059,7 @@ fn waiting(dir: &Path, failed: &mut Vec<String>) -> Ran<()> {
 }
 
 /// The logged checks for rich text and a list.
-fn fields(dir: &Path, main: bool, failed: &mut Vec<String>) -> Ran<()> {
+fn fields(dir: &Path, failed: &mut Vec<String>) -> Ran<()> {
     let item = |text: &str| {
         Value::Object(Object::from([(
             "text".to_owned(),
@@ -1098,7 +1080,7 @@ fn fields(dir: &Path, main: bool, failed: &mut Vec<String>) -> Ran<()> {
     ];
     for (shape, edits, both) in cases {
         let name = shape.field();
-        let logged = logged(dir, main, shape, edits)?;
+        let logged = logged(dir, shape, edits)?;
         let spelled = |value: &Value| match value {
             Value::Array(items) => items.iter().map(texted).collect::<Vec<_>>().join(","),
             _ => texted(value),
@@ -1743,7 +1725,14 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(author, 0);
     if let Some(end) = room.ends.first_mut() {
-        end.land(NOTES, &id, "", &[(TITLE.to_owned(), reference)], marks);
+        end.land(
+            NOTES,
+            &id,
+            "",
+            &[(TITLE.to_owned(), reference)],
+            marks,
+            None,
+        );
     }
     let again = BTreeSet::from([(NOTES.to_owned(), id.clone())]);
     room.show(&store, &again, &BTreeSet::new())?;
@@ -1798,7 +1787,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(author, 0);
     if let Some(end) = room.ends.first_mut() {
-        end.land(NOTES, &a, "", &[(TITLE.to_owned(), reference)], marks);
+        end.land(NOTES, &a, "", &[(TITLE.to_owned(), reference)], marks, None);
     }
     let again = BTreeSet::from([(NOTES.to_owned(), a.clone())]);
     room.show(&store, &again, &BTreeSet::new())?;
@@ -1941,6 +1930,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         "",
         &[(TITLE.to_owned(), None), ("tag".to_owned(), None)],
         marks,
+        None,
     );
     end.persist(&store).map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
@@ -2318,33 +2308,8 @@ pub(super) fn run() -> bool {
         println!("queried: threw {error}");
         return false;
     }
-    let main = std::fs::create_dir_all(dir.join("main"))
-        .map_err(|error| error.to_string())
-        .and_then(|()| history(&dir.join("main"), true));
-    if let Ok(failed) = &main {
-        println!(
-            "queried main (no render step): {}",
-            if failed.is_empty() {
-                "shows"
-            } else {
-                "the co-member's edit never reaches the read (the red main held)"
-            }
-        );
-    }
-    let main_fields = std::fs::create_dir_all(dir.join("main-fields"))
-        .map_err(|error| error.to_string())
-        .and_then(|()| {
-            let mut failed = Vec::new();
-            fields(&dir.join("main-fields"), true, &mut failed).map(|()| failed)
-        });
-    if let Ok(failed) = &main_fields {
-        println!(
-            "queried main fields (no render step): {} of 6 red",
-            failed.len()
-        );
-    }
-    let ran = history(&dir, false).and_then(|mut failed| {
-        fields(&dir, false, &mut failed)?;
+    let ran = history(&dir).and_then(|mut failed| {
+        fields(&dir, &mut failed)?;
         failed.extend(written(&dir)?);
         failed.extend(refused(&dir)?);
         waiting(&dir, &mut failed)?;
@@ -3314,19 +3279,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
         &format!("read {read:?}, want 2 under 1: the move names the sibling's node by its tie"),
     );
 
-    let control = own_ranked(true)?;
-    println!(
-        "queried main held own rank (own record by session): {}",
-        if control.0 == control.1 {
-            "agrees".to_owned()
-        } else {
-            format!(
-                "the reading end reads {:?}, a member {:?} (the red main held)",
-                control.0, control.1
-            )
-        }
-    );
-    let read = own_ranked(false)?;
+    let read = own_ranked()?;
     expect_true(
         &mut failed,
         "held own room rank",
@@ -3374,18 +3327,16 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     Ok(failed)
 }
 
-/// The reading end's own put of a map key, its record ranked by its room frame (by its session's
-/// unsent rank in the `main` control, as main ranked it), beside a co-member's concurrent put of the
-/// key ranked above it: what the reading end reads, and what a member placing both reads.
-fn own_ranked(main: bool) -> Ran<(Option<Value>, Option<Value>)> {
+/// The reading end's own put of a map key, its record ranked by its room frame, beside a
+/// co-member's concurrent put of the key ranked above it: what the reading end reads, and what a
+/// member placing both reads.
+fn own_ranked() -> Ran<(Option<Value>, Option<Value>)> {
     let principal = sequence::chunk::rank::Rank::roomed(NAME);
     let key = |value: i64| Value::Object(Object::from([("k".to_owned(), Value::Int64(value))]));
     let mut reading = Authored::new("props", 0)?;
     let (own, own_rows) = reading.write(&key(1))?;
     let own_rank = (principal, ranked(1, 1, 2, 0));
-    if !main {
-        reading.field.room_ranked(&[own], own_rank).map_err(held)?;
-    }
+    reading.field.room_ranked(&[own], own_rank).map_err(held)?;
     let mut other = Authored::new("props", 2)?;
     let (put, put_rows) = other.write(&key(2))?;
     let put_rank = (principal, ranked(3, 1, 2, 0));

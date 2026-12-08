@@ -1200,7 +1200,9 @@ Held:
     A device keeps, in its store under the signed-in user's partition, every keyring log, wrap and
     sender record the deployment answered it, as the bytes arrived once it verified them, each
     `Key` beside the recipients it filed (Staged), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
-    the device key its slot holds, so a store copied without its slot opens nothing. Offline, every
+    the device key its slot holds, so a store copied without its slot opens nothing. Each log entry
+    is filed with the chain digest and era its verification reached at it, so a room reads a frame's
+    anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every
     audience a wrap reached it for opens and seals as online; only an audience it was never wrapped
     is Pending (fields/sealed.yaml, Pending). Online, each keyring read the keys want is held as a
     subscription and its every answer handed to them; keys loaded afresh while the session holds

@@ -177,8 +177,10 @@ impl Rooms {
                 continue;
             }
             room.stream.recall_rows(store, &[(table, row)])?;
-            for (unit, marks, cells) in kept.values() {
-                room.stream.land(table, row, unit, cells, marks.clone());
+            let epoch = kept.get("").and_then(|(.., epoch)| *epoch);
+            for (unit, marks, cells, _) in kept.values() {
+                room.stream
+                    .land(table, row, unit, cells, marks.clone(), epoch);
             }
             landed = true;
         }
@@ -311,7 +313,7 @@ impl Rooms {
             });
         }
         room.stream.rendered();
-        let keep = room.stream.kept(store)?;
+        let keep = room.stream.kept();
         if renders.is_empty() && keep.is_empty() {
             room.stream.evict();
             return Ok((Vec::new(), storage::Rendered::default()));

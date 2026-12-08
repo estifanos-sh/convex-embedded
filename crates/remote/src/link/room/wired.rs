@@ -348,8 +348,14 @@ impl Landing {
 }
 
 /// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
-/// (empty) or one collaborative field, its marks, and each cell's name and source.
-pub type Unit = (String, Marks, Vec<(String, Option<Reference>)>);
+/// (empty) or one collaborative field, its marks, each cell's name and source, and, for the plain
+/// unit, the row's epoch at the deployment (Departed).
+pub type Unit = (
+    String,
+    Marks,
+    Vec<(String, Option<Reference>)>,
+    Option<Epoch>,
+);
 
 /// The room rows an answer carried (`Answer.rooms` of `packages/embedded/src/server/answer.ts`):
 /// each row's table, hosted id and fold units.
@@ -383,7 +389,15 @@ pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> 
                     Ok((name, references.get(at).copied()))
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            units.push((unit, marks, cells));
+            let epoch = input.option(&mut |input| {
+                let arrival = Reference::read(input)?;
+                Ok(Epoch {
+                    author: arrival.author,
+                    turn: arrival.turn,
+                    digest: arrival.digest,
+                })
+            })?;
+            units.push((unit, marks, cells, epoch));
         }
         rows.push((table, row, units));
     }

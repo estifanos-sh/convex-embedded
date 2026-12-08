@@ -1,5 +1,4 @@
 use super::scoped;
-use crate::keyspace::table::Table;
 use crate::store::StorageError;
 
 scoped! { Rooms }
@@ -15,33 +14,6 @@ impl Rooms<'_> {
                 txn.driver
                     .keys(&mut |keys| keys.room_keep(&identity, room, keep))
             })
-        })
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed: what the decided moves of each row of `rows` leave in
-    /// `room`, none where they leave nothing.
-    pub fn moves(
-        &self,
-        room: &str,
-        rows: &[(String, String)],
-    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| {
-                let mut rows = rows
-                    .iter()
-                    .map(|(table, row)| (table.as_str(), row.as_str(), None));
-                keys.room_rows_read(Table::RoomMoves, &identity, room, &mut rows)
-            })
-        })
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed: whether `room` keeps what any decided move left.
-    pub fn moved(&self, room: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.room_moved(&identity, room))
         })
     }
 
@@ -75,8 +47,8 @@ impl Rooms<'_> {
             txn.driver.keys(&mut |keys| {
                 let mut units = units
                     .iter()
-                    .map(|(table, row, unit)| (table.as_str(), row.as_str(), Some(unit.as_str())));
-                keys.room_rows_read(Table::RoomUnits, &identity, room, &mut units)
+                    .map(|(table, row, unit)| (table.as_str(), row.as_str(), unit.as_str()));
+                keys.room_units_read(&identity, room, &mut units)
             })
         })
     }
