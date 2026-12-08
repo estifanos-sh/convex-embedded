@@ -33,10 +33,13 @@ import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race merge|scale|nearby|slot|trace|oracle|product
+  --race merge|scale|costs|nearby|slot|trace|oracle|product
                             the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
+                            or costs: the fast cost rows of that table alone (core answered pushes,
+                            core page keystroke, core bounded, chunk laws, the outbox elsewhere and
+                            doubled), with the same reds.json rule,
                             or two Node devices finding each other by DNS-SD and linking by
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
@@ -1303,6 +1306,14 @@ const mergeRace = async (prefix: string): Promise<void> => {
   );
 };
 
+/** The scale rows `--race costs` keeps; the outbox selectors it adds run under `outbox scale`. */
+const COST_ROWS: ReadonlySet<string> = new Set([
+  "core answered pushes",
+  "core page keystroke",
+  "core bounded",
+  "chunk laws",
+]);
+
 /**
  * Every scale gate, each a measure of its domain's bench binary (`bench/*`) run in turn: the
  * device store's, the engine's in Rust (kinds, and the cost laws of the chunk core and the
@@ -1312,19 +1323,17 @@ const mergeRace = async (prefix: string): Promise<void> => {
  * own: the harnesses name their stores by gate alone, so two runs sharing one (a lane's beside the
  * race) write into each other's stores.
  */
-const scaleRace = async (prefix: string): Promise<void> => {
+const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
   const before = Monitor.others(ours);
   await workspace.cargo(
     "-p",
     "bench-store",
-    "-p",
-    "bench-driver",
+    ...(costs ? [] : ["-p", "bench-driver"]),
     "-p",
     "bench-merge",
     "-p",
     "bench-core",
-    "-p",
-    "bench-peer",
+    ...(costs ? [] : ["-p", "bench-peer"]),
     "--profile",
     "trace",
   );
@@ -1334,9 +1343,10 @@ const scaleRace = async (prefix: string): Promise<void> => {
     cwd: workspace.package,
   });
   const pack = join(workspace.package, "bench/linear/convex/_embedded/contract.pack");
-  await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
-    cwd: workspace.package,
-  });
+  if (!costs)
+    await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+      cwd: workspace.package,
+    });
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
     cwd: workspace.package,
@@ -1348,7 +1358,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const [store, driver, merge, core] = ["store", "driver", "merge", "core"].map((domain) =>
     join(workspace.target, `trace/bench-${domain}`),
   );
-  const runs = [
+  const all = [
     ["device scale", store, ["scale", "store", stores]],
     ["store cipher", store, ["scale", "cipher", stores]],
     ["device fields", driver, ["scale", "fielded", join(stores, "fielded")]],
@@ -1515,19 +1525,27 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker sown", "node", ["--no-warnings", walker, "sown"]],
     ["walker keyrings", "node", ["--no-warnings", walker, "keyrings"]],
   ] as const;
+  const runs: readonly (readonly [string, string, readonly string[]])[] = costs
+    ? [
+        ...all.filter(([harness]) => COST_ROWS.has(harness)),
+        ["outbox scale", store, ["scale", "outbox", "elsewhere"]],
+        ["outbox scale", store, ["scale", "outbox", "doubled"]],
+      ]
+    : all;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);
     return { harness, ...workspace.outcome(program, args, { TMPDIR: temporary }) };
   });
-  console.log("scale: link rows");
-  const linked = workspace.outcome(
-    join(workspace.target, "trace/bench-peer"),
-    ["link", "all", join(stores, "link")],
-    {
-      TMPDIR: temporary,
-    },
-  );
-  console.log(linked.output);
+  const linked = costs
+    ? { code: 0, output: "" }
+    : workspace.outcome(
+        join(workspace.target, "trace/bench-peer"),
+        ["link", "all", join(stores, "link")],
+        {
+          TMPDIR: temporary,
+        },
+      );
+  if (!costs) console.log(`scale: link rows\n${linked.output}`);
   rmSync(stores, { recursive: true, force: true });
   const scale = new Scale(ran);
   writeFileSync(at(prefix, "scale.txt"), scale.table.text);
@@ -1555,8 +1573,8 @@ const main = async (): Promise<void> => {
     await mergeRace(out("merge"));
     return;
   }
-  if (values.race === "scale") {
-    await scaleRace(out("scale"));
+  if (values.race === "scale" || values.race === "costs") {
+    await scaleRace(out(values.race), values.race === "costs");
     return;
   }
   if (values.race === "trace") {
@@ -1676,7 +1694,7 @@ const main = async (): Promise<void> => {
   }
   if (values.race !== "product")
     throw new Error(
-      `--race is merge, scale, trace, oracle, nearby, slot or product, not ${values.race}`,
+      `--race is merge, scale, costs, trace, oracle, nearby, slot or product, not ${values.race}`,
     );
   if (values.host === "node" || values.host === "bun") {
     if (values.venue === "backend") {
