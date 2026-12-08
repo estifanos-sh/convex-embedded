@@ -491,7 +491,9 @@ impl Room {
         let Some(end) = self.ends.first_mut() else {
             return Ok((0, 0));
         };
+        end.recall(store).map_err(held)?;
         let (mut rows, mut cells) = (0, 0);
+        let mut renders = Vec::new();
         for (table, id, shown) in end.shown(again, &|_, id| switched.contains(id)) {
             rows += 1;
             cells += shown.len();
@@ -502,8 +504,15 @@ impl Room {
                     _ => 0,
                 })
                 .sum::<usize>();
-            store.rooms().show(&table, &id, &shown).map_err(held)?;
+            renders.push(storage::room::Render {
+                table,
+                id,
+                cells: shown,
+            });
         }
+        let keep = end.kept();
+        store.rooms().render(NAME, &keep, &renders).map_err(held)?;
+        end.evict();
         Ok((rows, cells))
     }
 
@@ -552,6 +561,26 @@ impl Room {
                 _ => None,
             })
     }
+}
+
+/// `rendered`, one room's renders, written into `store`'s rows in one commit, as the core writes
+/// a taken batch's.
+fn rendered_into(
+    store: &EmbeddedStore,
+    rendered: &[remote::link::room::Rendered],
+) -> Result<(), storage::StorageError> {
+    let renders: Vec<storage::room::Render> = rendered
+        .iter()
+        .map(|(table, id, cells)| storage::room::Render {
+            table: table.clone(),
+            id: id.clone(),
+            cells: cells.clone(),
+        })
+        .collect();
+    store
+        .rooms()
+        .render(NAME, &storage::room::Keep::default(), &renders)
+        .map(drop)
 }
 
 /// The title the reading end's query reads of row `id`, none where it holds no row.
@@ -1445,8 +1474,7 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         reader.persist(&store).map_err(held)?;
     }
     room.reopen(&store)?;
-    let rows: BTreeSet<(String, String)> =
-        store.rooms().rows().map_err(held)?.into_iter().collect();
+    let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&store, &rows, &BTreeSet::new())?;
     expect(
         &mut failed,
@@ -1652,8 +1680,7 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
         reader.persist(&store).map_err(held)?;
     }
     room.reopen(&store)?;
-    let rows: BTreeSet<(String, String)> =
-        store.rooms().rows().map_err(held)?.into_iter().collect();
+    let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&store, &rows, &BTreeSet::new())?;
     expect(
         &mut failed,
@@ -1710,8 +1737,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         reader.persist(&store).map_err(held)?;
     }
     room.reopen(&store)?;
-    let rows: BTreeSet<(String, String)> =
-        store.rooms().rows().map_err(held)?.into_iter().collect();
+    let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(
         &store,
         &rows.into_iter().chain(again).collect(),
@@ -1766,8 +1792,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         reader.persist(&store).map_err(held)?;
     }
     room.reopen(&store)?;
-    let rows: BTreeSet<(String, String)> =
-        store.rooms().rows().map_err(held)?.into_iter().collect();
+    let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(
         &store,
         &rows.into_iter().chain(again).collect(),
@@ -2042,13 +2067,7 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
         .first_mut()
         .map_or_default(|end| end.shown(&none, &|_, _| false));
     let cells = rendered.iter().map(|(_, _, shown)| shown.len()).sum();
-    let render = storage::operated(&mut || {
-        for (table, id, shown) in &rendered {
-            store.rooms().show(table, id, shown)?;
-        }
-        Ok(())
-    })
-    .map_err(held)?;
+    let render = storage::operated(&mut || rendered_into(&store, &rendered)).map_err(held)?;
     let read =
         storage::operated(&mut || store.doc().image(NOTES, &shared).map(drop)).map_err(held)?;
     if title(&store, &shared)?.as_deref() != Some("last") {
@@ -2068,6 +2087,63 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
         parts,
         read: total(&read),
     })
+}
+
+/// [`committed`] at 1 and 10 rows, printed: whether each made one commit.
+fn commits(dir: &Path) -> bool {
+    let mut flat = true;
+    for rows in [1, 10] {
+        match committed(dir, rows) {
+            Ok((commits, moved)) => {
+                flat &= commits == 1;
+                println!(
+                    "queried commits a co-member frame of {rows} row(s): {commits} commit(s), {moved} row(s) moved"
+                );
+            }
+            Err(error) => {
+                flat = false;
+                println!("queried commits a co-member frame of {rows} row(s): threw {error}");
+            }
+        }
+    }
+    if !flat {
+        println!("queried commits: red, want 1 commit a co-member frame at 1 and 10 rows");
+    }
+    flat
+}
+
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released: the commits the
+/// reading end's render of one co-member frame writing `rows` rows makes, as the core renders a
+/// taken batch (its records and every row that moved in one), and the rows that moved.
+fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
+    let db = dir
+        .join(format!("committed-{rows}.db"))
+        .to_string_lossy()
+        .into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let ids: Vec<String> = (0..rows).map(row).collect();
+    let landed: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "base")).collect();
+    land(&store, &landed, 1)?;
+    let mut room = Room::new(2);
+    room.write(1, ids.iter().map(|id| edit(id, "w")).collect());
+    let before = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed);
+    room.show(&store, &BTreeSet::new(), &BTreeSet::new())?;
+    let commits = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let mut moved = 0;
+    for id in &ids {
+        if title(&store, id)?.as_deref() == Some("w") {
+            moved += 1;
+        }
+    }
+    if moved != rows {
+        return Err(format!(
+            "queried committed: {moved} of {rows} rows show the frame"
+        ));
+    }
+    Ok((commits, moved))
 }
 
 /// The store's reads, writes and scans the reading end's render of one co-member's
@@ -2110,13 +2186,8 @@ fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
         let reader = notes
             .first()
             .ok_or_else(|| "queried: no reading end".to_owned())?;
-        let counted = storage::operated(&mut || {
-            for (table, id, shown) in &rendered {
-                reader.store.rooms().show(table, id, shown)?;
-            }
-            Ok(())
-        })
-        .map_err(held)?;
+        let counted =
+            storage::operated(&mut || rendered_into(&reader.store, &rendered)).map_err(held)?;
         for (slot, count) in session.iter_mut().zip(total(&counted)) {
             *slot += count;
         }
@@ -2191,21 +2262,14 @@ fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
             .first_mut()
             .map_or_default(|end| end.shown(&BTreeSet::new(), &|_, _| false));
         if edit == 0 {
-            for (table, id, shown) in &rendered {
-                reader.store.rooms().show(table, id, shown).map_err(held)?;
-            }
+            rendered_into(&reader.store, &rendered).map_err(held)?;
         }
     }
     let reader = notes
         .first()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
-    let counted = storage::operated(&mut || {
-        for (table, id, shown) in &rendered {
-            reader.store.rooms().show(table, id, shown)?;
-        }
-        Ok(())
-    })
-    .map_err(held)?;
+    let counted =
+        storage::operated(&mut || rendered_into(&reader.store, &rendered)).map_err(held)?;
     if texted(&reader.value()?) != text {
         return Err(format!(
             "queried cost: the {length}-character edit did not show"
@@ -2295,7 +2359,7 @@ pub(super) fn run() -> bool {
             Err(error) => println!("queried cost of a tree move at {nodes} nodes: threw {error}"),
         }
     }
-    let costs = [2, 20].map(|members| cost(&dir, members));
+    let (costs, flat) = ([2, 20].map(|members| cost(&dir, members)), commits(&dir));
     std::fs::remove_dir_all(&dir).ok();
     for (members, cost) in [2, 20].iter().zip(&costs) {
         match cost {
@@ -2315,7 +2379,7 @@ pub(super) fn run() -> bool {
     match ran {
         Ok(failed) if failed.is_empty() => {
             println!("queried: green");
-            costs.iter().all(Result::is_ok) && edits.iter().all(Result::is_ok)
+            flat && costs.iter().all(Result::is_ok) && edits.iter().all(Result::is_ok)
         }
         Ok(failed) => {
             println!("queried: {} red: {}", failed.len(), failed.join(", "));
@@ -3462,13 +3526,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
             .ends
             .first_mut()
             .map_or_default(|end| end.shown(&again, &|_, _| false));
-        let counts = storage::operated(&mut || {
-            for (table, id, shown) in &rendered {
-                store.rooms().show(table, id, shown)?;
-            }
-            Ok(())
-        })
-        .map_err(held)?;
+        let counts = storage::operated(&mut || rendered_into(&store, &rendered)).map_err(held)?;
         if step == 1 {
             measured = counts;
         }

@@ -518,8 +518,10 @@ Released:
     stand on stays gone while either does (`View.fold_delete_stays`); an own write equal to a
     foreign one stands as any other write once that one leaves (`View.fold_equal_kept`); no value
     is compared to infer who wrote it. Each render's event is the commit that moved one of its
-    inputs, and the store's open renders again every row a write stood on, so a render a crash cut
-    off is made then; each collaborative field's cell files the field-log rows other
+    inputs: a taken batch's frame records and the renders of every row its frames moved are one
+    commit (storage/durability.md, Marker), so no crash cuts a render off and an open renders
+    again only the rows its undecided frames write; this end's own write is not rendered again
+    where it stands, for its commit wrote it; each collaborative field's cell files the field-log rows other
     accounts' records stand placed with there as its writers' pending rows, as Placed files a
     member's frame's rows, folded with the field whatever their rank (fields/conflicts.yaml,
     Siblings), each render offering the store the rows placed there since the cell's last render
@@ -530,12 +532,19 @@ Released:
     verdict took back leaves what is kept and is asked of the deployment's log (fields/log.yaml,
     Spent); a held field's cell offers the held records placed there since its last render, the
     store keeping each it took among the field's own records, which its reopen reads back, and a
-    render whose row the store files nowhere offering them again at the next; and a count's cell adds over the landed copy's value the sums every record stands
+    render whose row the store files nowhere offering every record standing there again at the
+    next, the room keeping no mirror of what the store filed: a write taken out of its cell
+    keeps, until the next render, whether a landing or a take-back took it and the row or record
+    it carried; and a count's cell adds over the landed copy's value the sums every record stands
     placed with above its standing reset (Ranked; fields/conflicts.yaml, Exact); a render reads
     and writes the store for the cells its event moved, the rows placed or taken back at them
     since their last render and the kept rows those wake, never every undecided row again, and
     walks in memory the writes placed at or taken out of a collaborative cell since its last
-    render, which the room keeps a cell's changes of, never every write standing there; the
+    render, which the room keeps the changes of until that render, never every write standing
+    there. What a room holds in memory is its undecided frames and the cells, fold units, marks,
+    floors and names they write: a unit no held body writes goes, its landing kept in the store,
+    and a frame that later writes there, a late relay among them, has that landing read and landed
+    over it before it renders, one read a unit, so a frame its marks decided never shows; the
     queries reading a row it
     moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the

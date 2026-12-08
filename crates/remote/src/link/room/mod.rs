@@ -115,15 +115,6 @@ struct Carries {
     row: bool,
 }
 
-/// The placed writes a collaborative cell's last render took in, every author's, with what each
-/// carries, and how many carry a held record and a field-log row.
-#[derive(Default)]
-struct Logged {
-    writes: BTreeMap<Op, Carries>,
-    held: usize,
-    rows: usize,
-}
-
 /// What the stream counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -331,17 +322,10 @@ pub struct Stream {
     out: Vec<Out>,
     pub counts: Counts,
     moved: Moved,
-    /// docs/spec/sync/peers.yaml, Released: the value each held frame's write sets, by its author,
-    /// turn and op index, which a render shows and a relay sends on.
-    values: BTreeMap<(Author, u32), Vec<Option<Value>>>,
-    /// The writes each collaborative cell's last render took in, so one a verdict takes back
-    /// since is asked of the deployment's log (fields/log.yaml, Spent).
-    logged: BTreeMap<u32, Logged>,
-    /// How many of `logged`'s writes each record has: a frame pruned while a cell's last render
-    /// offered it keeps its values, `spent`, until the render that takes it back has read them, so
-    /// its taken or dropped rows still reach the store.
-    offered: BTreeMap<(Author, u32), u32>,
-    spent: BTreeSet<(Author, u32)>,
+    /// The values a frame's writes set between its decode off the wire and its take, which holds
+    /// them with the frame's body (`storage::room::Room::value`); empty past each read of a
+    /// link's bytes.
+    arriving: BTreeMap<(Author, u32), Vec<Option<Value>>>,
     /// docs/spec/sync/peers.yaml, Released: each `rejected` this end holds, its author's
     /// signature, of a frame it holds or one pruned since, until every seated device may hold it.
     rejections: BTreeMap<(Author, u32), [u8; 64]>,
@@ -411,10 +395,7 @@ impl Stream {
             out: Vec::new(),
             counts: Counts::default(),
             moved: Moved::default(),
-            values: BTreeMap::new(),
-            logged: BTreeMap::new(),
-            offered: BTreeMap::new(),
-            spent: BTreeSet::new(),
+            arriving: BTreeMap::new(),
             rejections: BTreeMap::new(),
             told: BTreeMap::new(),
             claimants: BTreeMap::new(),

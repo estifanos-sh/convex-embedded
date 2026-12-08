@@ -266,28 +266,12 @@ impl Product {
             .collect()
     }
 
-    /// The stream of the device `me` among `members`, every cell numbered in the world's order.
+    /// The stream of the device `me` among `members`, its cells numbered by name as it meets them.
     fn stream(me: Author, members: &[Member], seed: Option<&seal::Seed>) -> Stream {
         let secret = seed.map_or([0; 32], |seed| *seed.bytes());
         let key = seed.map_or([0; 32], seal::Seed::key);
         let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
-        let mut room = Stream::new(NAME, [0; 32], key, me, &secret, members, tables);
-        // Names every cell in the world's numbering, so frames written and taken by number and
-        // answers landed by name meet at the same cells and units.
-        let named: Vec<Named> = (0..CELLS)
-            .map(|cell| Named {
-                table: TABLE.to_owned(),
-                row: row(cell).to_string(),
-                field: NAMES.get(cell).copied().unwrap_or("?").to_owned(),
-                own: false,
-                effect: Effect::Reset,
-                epoch: None,
-                motion: Motion::Stay,
-                value: None,
-            })
-            .collect();
-        room.number(&named);
-        room
+        Stream::new(NAME, [0; 32], key, me, &secret, members, tables)
     }
 
     /// docs/spec/storage/durability.md, Marker: what the stream took or wrote this input, kept in
@@ -296,7 +280,11 @@ impl Product {
         let (Some(store), None) = (&self.store, &self.fault) else {
             return;
         };
-        if let Err(error) = self.room.persist(store) {
+        if let Err(error) = self
+            .room
+            .recall(store)
+            .and_then(|_| self.room.persist(store))
+        {
             self.fault = Some(format!("the store refused: {error}"));
         }
     }
@@ -358,19 +346,47 @@ impl Product {
         }
     }
 
-    fn writes(record: &Record) -> Vec<Write> {
+    /// The world's cell `cell` by name, as the stream spells it.
+    fn named(cell: usize) -> Named {
+        Named {
+            table: TABLE.to_owned(),
+            row: row(cell).to_string(),
+            field: NAMES.get(cell).copied().unwrap_or("?").to_owned(),
+            own: false,
+            effect: Effect::Reset,
+            epoch: None,
+            motion: Motion::Stay,
+            value: None,
+        }
+    }
+
+    /// `record`'s writes by this end's numbers, met by name: a cell the room let go is numbered
+    /// again as a frame writes it.
+    fn writes(&mut self, record: &Record) -> Vec<Write> {
         record
             .writes
             .iter()
-            .map(|(cell, act)| Write {
-                unit: u32::try_from(row(*cell)).unwrap_or(0),
-                cell: u32::try_from(*cell).unwrap_or(0),
-                effect: match act {
-                    Act::Set(_) => Effect::Reset,
-                    Act::Add => Effect::Sum(1),
-                },
+            .map(|(cell, act)| {
+                let numbered = self.room.number(&[Self::named(*cell)]);
+                let (unit, at) = numbered
+                    .first()
+                    .map_or((0, 0), |write| (write.unit, write.cell));
+                Write {
+                    unit,
+                    cell: at,
+                    effect: match act {
+                        Act::Set(_) => Effect::Reset,
+                        Act::Add => Effect::Sum(1),
+                    },
+                }
             })
             .collect()
+    }
+
+    /// This end's number of the world's cell `cell`, none where it holds nothing there.
+    fn number(&self, cell: usize) -> Option<u32> {
+        let named = Self::named(cell);
+        self.room.cell(&named.table, &named.row, &named.field)
     }
 
     /// The row's answer as the deployment's `Answer.rooms` writes it
@@ -469,9 +485,10 @@ impl Product {
 
 impl End for Product {
     fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
+        let writes = self.writes(record);
         let seed = self.seed.as_ref();
         let written = self.room.write(
-            Self::writes(record),
+            writes,
             Self::digest(Frame::digest(record.id)),
             Self::principal(record.id),
             &mut |header| {
@@ -517,15 +534,17 @@ impl End for Product {
 
     fn receive(&mut self, frame: &Frame) {
         let (header, signature) = self.header(frame);
+        let writes = self.writes(&frame.record);
         self.records
             .insert((header.author, header.turn), frame.record.clone());
         self.taken.push(header.clone());
         self.room.take(
             None,
             &rooms::Frame {
+                values: Vec::new(),
                 header,
                 signature,
-                writes: Self::writes(&frame.record),
+                writes,
             },
         );
         self.kept();
@@ -671,7 +690,9 @@ impl End for Product {
     }
 
     fn render(&self, cell: usize) -> Content {
-        let rendered = self.room.room().render(u32::try_from(cell).unwrap_or(0));
+        let rendered = self
+            .number(cell)
+            .map_or_default(|at| self.room.room().render(at));
         let standing = rendered.standing.and_then(|(author, turn, op)| {
             self.records
                 .get(&(author, turn))
@@ -735,7 +756,10 @@ impl End for Product {
             ));
         }
         for cell in 0..CELLS {
-            let resets = self.room.room().resets(u32::try_from(cell).unwrap_or(0));
+            let Some(at) = self.number(cell) else {
+                continue;
+            };
+            let resets = self.room.room().resets(at);
             if resets.is_empty() {
                 continue;
             }

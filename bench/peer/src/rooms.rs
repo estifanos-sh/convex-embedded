@@ -94,6 +94,10 @@
 //!   reopen's room work, the store keys it reads and the headers it holds again are within twice,
 //!   as are a co-member frame's work and store writes, a landing's, an own frame's and a link
 //!   open's costs (docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked).
+//! - `resident`: account 2 holds 4 undecided frames of account 1 beside 100, then 1,000, frames
+//!   of history each on a row of its own, decided by their rows' landings: the live bytes the
+//!   history leaves at account 2 and the cell and unit names it holds are within twice
+//!   (docs/spec/sync/peers.yaml, Ranked).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -2611,7 +2615,116 @@ fn reopened(dir: &Path) -> Result<String, String> {
     Ok(format!("{said} at 100 -> 1,000 decided frames"))
 }
 
-const ROWS: [&str; 26] = [
+/// Carries every message between account 1's end `writer` (link 1) and account 2's `taker`
+/// (link 2) until neither sends more, the taker's own calls alone measured: the live bytes they
+/// left.
+fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
+    let mut live = 0;
+    loop {
+        let sends: Vec<Vec<u8>> = writer
+            .effects()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|out| match out {
+                Out::Send { message, .. } => Some(message),
+                _ => None,
+            })
+            .map(|message| writer.encode(&message))
+            .collect();
+        let (usage, back) = bench_trace::HEAP.measure(|| {
+            for bytes in &sends {
+                taker.bytes(2, bytes);
+            }
+            taker
+                .effects()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|out| match out {
+                    Out::Send { message, .. } => Some(taker.encode(&message)),
+                    _ => None,
+                })
+                .collect::<Vec<Vec<u8>>>()
+        });
+        live += usage.live;
+        if sends.is_empty() && back.is_empty() {
+            return live;
+        }
+        for bytes in back {
+            writer.bytes(1, &bytes);
+        }
+    }
+}
+
+/// The live heap bytes account 2's end holds for `n` frames of history past 4 undecided frames
+/// of account 1, each history frame on a row of its own, decided by its row's landing ten at a
+/// time, each render's commit letting go what the room no longer holds (`Stream::kept`,
+/// `Stream::evict`); and its resident cell and unit names.
+fn resident_at(n: usize) -> Result<(i64, usize), String> {
+    let (mut writer, mut taker) = (end(1, 2), end(2, 2));
+    writer.linked(1, &key(2));
+    taker.linked(2, &key(1));
+    carried(&mut writer, &mut taker);
+    for at in 0..4 {
+        writer.frame(
+            &[named(&format!("u{at}"), "title")],
+            Principal::default(),
+            &mut sign(1),
+        );
+        carried(&mut writer, &mut taker);
+    }
+    let mut live = 0;
+    for at in 0..n {
+        writer.frame(
+            &[named(&format!("r{at}"), "title")],
+            Principal::default(),
+            &mut sign(1),
+        );
+        live += carried(&mut writer, &mut taker);
+        if at % 10 == 9 {
+            let (usage, ()) = bench_trace::HEAP.measure(|| {
+                for row in at - 9..=at {
+                    let mut marks = sequence::room::Marks::default();
+                    marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
+                    taker.land(
+                        "notes",
+                        &format!("r{row}"),
+                        "",
+                        &[("title".to_owned(), None)],
+                        marks,
+                    );
+                }
+                drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
+                drop(taker.kept());
+                taker.evict();
+            });
+            live += usage.live;
+        }
+    }
+    let undecided = (0..4).all(|at| world_shows(&taker, &format!("u{at}")));
+    if !undecided {
+        return Err(format!(
+            "{n} frames of history: an undecided row shows no more"
+        ));
+    }
+    Ok((live, taker.names()))
+}
+
+/// docs/spec/sync/peers.yaml, Ranked, Forked: what a room holds grows with its undecided frames,
+/// never its history: account 2's live bytes and resident cell names for 100 and 1,000 decided
+/// frames of history on rows of their own beside 4 undecided ones are within twice.
+fn resident() -> Result<String, String> {
+    let (small, small_names) = resident_at(100)?;
+    let (large, large_names) = resident_at(1_000)?;
+    let said = format!(
+        "live bytes the history left {small} -> {large}, cell and unit names held {small_names} -> {large_names}, at 100 -> 1,000 decided frames beside 4 undecided"
+    );
+    if large > small.max(4_096) * 2 || large_names > small_names.max(1) * 2 {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+const ROWS: [&str; 27] = [
     "exchange",
     "forged",
     "principal",
@@ -2638,6 +2751,7 @@ const ROWS: [&str; 26] = [
     "lost",
     "reported",
     "reopened",
+    "resident",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -2668,6 +2782,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "lost" => vec![("lost", lost(dir))],
         "reported" => vec![("reported", reported(dir))],
         "reopened" => vec![("reopened", reopened(dir))],
+        "resident" => vec![("resident", resident())],
         _ => Vec::new(),
     }
 }

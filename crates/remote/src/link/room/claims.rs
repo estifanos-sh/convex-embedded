@@ -9,8 +9,8 @@ impl Stream {
     /// undecided at the plain cells `named` writes, a record of another account's each, with the
     /// cells it overwrites, claimed by this device's record whose push is `push`; called at its
     /// commit, before its own frame places. Each foreign cell is claimed once, by the first own
-    /// record that overwrote it: a later one claims only what was placed there since, so a commit
-    /// costs the cells it writes and the foreign writes newly placed there. A collaborative field's
+    /// record that overwrote it: a later one claims only what no push claims yet, so a commit
+    /// costs the cells it writes and the undecided writes standing there. A collaborative field's
     /// or a count's cell is never claimed, for a record writing an order-free op is never refused.
     /// The deployment makes a claim stand only for a record that overwrote its cell blind, passing
     /// one that stands for none on to the writer's next such record.
@@ -36,15 +36,7 @@ impl Stream {
                 continue;
             };
             let place = (write.table.clone(), write.row.clone(), write.field.clone());
-            let records: BTreeSet<(Author, u32)> = match self.room.since(cell) {
-                Some(fresh) => fresh
-                    .into_iter()
-                    .filter(|(_, placed)| *placed)
-                    .map(|((author, turn, _), _)| (author, turn))
-                    .collect(),
-                None => self.room.placed(cell).into_iter().collect(),
-            };
-            for (author, turn) in records {
+            for (author, turn) in self.room.placed(cell) {
                 if author.account != self.me.account
                     && !self.claimants.contains_key(&(author, turn, place.clone()))
                 {
@@ -88,20 +80,9 @@ impl Stream {
             return;
         }
         for (author, turn, place) in claimed {
-            let (table, row, field) = &place;
-            let cells: Vec<u32> = self
-                .cells
-                .numbers
-                .range((table.clone(), row.clone(), field.clone(), None)..)
-                .take_while(|((at, id, name, _), _)| at == table && id == row && name == field)
-                .map(|(_, (_, cell))| *cell)
-                .collect();
             let key = (author, turn, place);
             if self.claimants.get(&key).is_some_and(|by| by == push) {
                 self.claimants.remove(&key);
-                for cell in cells {
-                    self.room.untrack(cell);
-                }
             }
         }
     }

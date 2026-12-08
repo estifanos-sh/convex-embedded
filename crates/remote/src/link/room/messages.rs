@@ -35,10 +35,15 @@ impl Stream {
                 writes,
             } => {
                 if let Some(writes) = writes {
+                    let values = self
+                        .arriving
+                        .remove(&(header.author, header.turn))
+                        .unwrap_or_default();
                     let frame = Frame {
                         header,
                         signature,
                         writes,
+                        values,
                     };
                     self.taking(Some(link), &frame);
                 } else {

@@ -98,9 +98,39 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every frame record, fact and unit landing kept of `room`: its frames by author and turn,
-    /// its facts by kind, its landings by row.
-    pub(crate) fn room_read(&self, room: &str) -> Result<Stored, StorageError> {
+    /// The last landing `room` keeps of each fold unit `units` names by its row's table and id
+    /// and its name, none where it keeps none: a point read a unit.
+    pub(crate) fn room_units_read(
+        &self,
+        room: &str,
+        units: &[(String, String, String)],
+    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(vec![None; units.len()]);
+        };
+        let mut read = Vec::with_capacity(units.len());
+        for (table, row, unit) in units {
+            let Some(table) = self.name(Kind::Table, table)? else {
+                read.push(None);
+                continue;
+            };
+            let key = self
+                .table(Table::RoomUnits)
+                .ordinal(ordinal)
+                .ordinal(table)
+                .packed(row)
+                .text(unit);
+            read.push(match self.read(key)? {
+                Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
+                None => None,
+            });
+        }
+        Ok(read)
+    }
+
+    /// Every frame record and fact kept of `room`, and, where `units`, every unit landing: its
+    /// frames by author and turn, its facts by kind, its landings by row.
+    pub(crate) fn room_read(&self, room: &str, units: bool) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
         let Some(ordinal) = self.name(Kind::Room, room)? else {
             return Ok(stored);
@@ -145,6 +175,9 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
+        if !units {
+            return Ok(stored);
+        }
         let units = self.table(Table::RoomUnits).ordinal(ordinal);
         self.range(units, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
             stored.units.push(Values::new(bytes).bytes()?.to_vec());

@@ -35,7 +35,26 @@ impl Rooms<'_> {
     /// Every frame record, fact and unit landing kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store
-            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room)))
+            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room, true)))
+    }
+
+    /// Every frame record and fact kept of `room`, which its reopen takes again; no landing.
+    pub fn frames(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room, false)))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the last landing `room` keeps of each fold unit `units`
+    /// names by its row's table and id and its name, none where it keeps none.
+    pub fn units(
+        &self,
+        room: &str,
+        units: &[(String, String, String)],
+    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.room_units_read(room, units))
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
@@ -88,17 +107,44 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: what a room shows at the cells of the row `id` of
-    /// `table`, by the id the store files it under, written into the row the device's reads see:
-    /// whether the row moved, and the room records its held fields took and let go.
-    pub fn show(
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Marker: one taken
+    /// batch of the room `room` in one commit: the frame records, facts and landings it changed
+    /// (`keep`), and what it shows at the cells of each row of `rows`, written into the rows the
+    /// device's reads see. Answers the rows that moved, by table and the id the store files them
+    /// under, and the room records their held fields took and let go.
+    pub fn render(
         &self,
-        table: &str,
-        id: &str,
-        cells: &[(String, crate::room::Shown)],
-    ) -> Result<crate::Rendered, StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.room_show(table, id, cells)))
+        room: &str,
+        keep: &crate::room::Keep,
+        rows: &[crate::room::Render],
+    ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.driver.keys(&mut |keys| {
+                    for kept in &keep.frames {
+                        keys.room_frame_write(room, kept)?;
+                    }
+                    for fact in &keep.facts {
+                        keys.room_fact_write(room, fact)?;
+                    }
+                    for landed in &keep.units {
+                        keys.room_unit_write(room, landed)?;
+                    }
+                    Ok(())
+                })?;
+                txn.room_render(rows)
+            })
+        })
+    }
+
+    /// What the store holds of each row of `rows`, by table and whichever id names it: the id it
+    /// files the row under, whether the row shows this device's own writes alone, and its value;
+    /// none for a row it files under no id (docs/spec/sync/peers.yaml, Released).
+    pub fn states(
+        &self,
+        rows: &[(String, String)],
+    ) -> Result<Vec<Option<crate::room::RowState>>, StorageError> {
+        self.store.snapshot(|txn| txn.room_states(rows))
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed; where a
@@ -110,22 +156,10 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| txn.room_landed(table, id, holds)))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: whether the row shows this device's own writes alone
-    /// over its landed answer.
-    pub fn switched(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.room_switched(table, id))
-    }
-
     /// docs/spec/sync/peers.yaml, Released: the device went offline: every row that showed its own
     /// writes alone over its answer shows its room's frames again; answers those rows.
     pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.room_rows(true)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: every row a room's render stands on, by table and the
-    /// id the store files it under, which an open renders again from its room's frames.
-    pub fn rows(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store.read(|txn| txn.room_rows(false))
+        self.store.read(|txn| txn.atomic(|| txn.room_rows()))
     }
 
     /// The device left `room`: its frames go.

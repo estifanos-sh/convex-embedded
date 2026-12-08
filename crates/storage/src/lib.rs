@@ -83,6 +83,9 @@ pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// The transactions the store committed, which the bench reads.
+#[cfg(feature = "counters")]
+pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// For the bench alone: the next held pass that keeps a refused record as a `rejected` revision
 /// fails as a withdrawn commit does once it flushed its fields and wrote its revisions, rolling
 /// its transaction back and ending the driver (docs/spec/storage/outbox.md, Withdrawn).

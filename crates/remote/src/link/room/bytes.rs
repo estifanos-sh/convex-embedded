@@ -90,6 +90,7 @@ impl Stream {
             };
             self.received(link, message);
         }
+        self.arriving.clear();
         if fault {
             self.out.push(Out::Fault { link });
             self.unlinked(link);

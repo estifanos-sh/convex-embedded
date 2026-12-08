@@ -22,6 +22,10 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// A cell by its name: its table, row and field, and the row's epoch it is a cell of.
 pub(super) type Name = (String, String, String, Option<Epoch>);
 
+/// A fold unit by its name: its table and row, the collaborative field it is the cell of (none for
+/// the row's plain fields), and the row's epoch.
+pub(super) type UnitName = (String, String, Option<String>, Option<Epoch>);
+
 /// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
 /// projected into the room of each of `streams`, `ours` answering whether a row, given its whole
 /// image, is the room's at that place,
@@ -69,14 +73,19 @@ pub fn frames(
 
 /// docs/spec/sync/peers.yaml, Projected: the cells of one room's rows, each a fold unit's: a row's
 /// plain fields one unit, each collaborative field its own. Each end numbers them in the order it
-/// meets them, so the wire names them and each end maps the names to its own numbers.
+/// meets them, so the wire names them and each end maps the names to its own numbers. A number
+/// and its name go once the room holds nothing at them ([`storage::room::Room::evict`]), so the
+/// names held are those of the cells undecided frames write, never the room's history.
 #[derive(Default)]
 pub struct Cells {
-    pub(super) units: BTreeMap<(String, String, Option<String>, Option<Epoch>), u32>,
+    pub(super) units: BTreeMap<UnitName, u32>,
+    pub(super) unit_names: BTreeMap<u32, UnitName>,
     pub(super) numbers: BTreeMap<Name, (u32, u32)>,
     /// Each cell's name by its number, whether its unit is a collaborative field's own, and the
     /// row's epoch it is a cell of (docs/spec/sync/peers.yaml, Departed).
-    pub(super) names: Vec<(String, String, String, bool, Option<Epoch>)>,
+    pub(super) names: BTreeMap<u32, (String, String, String, bool, Option<Epoch>)>,
+    next_unit: u32,
+    next_cell: u32,
 }
 
 impl Cells {
@@ -87,16 +96,40 @@ impl Cells {
         field: Option<&str>,
         epoch: Option<Epoch>,
     ) -> u32 {
-        let next = u32::try_from(self.units.len()).unwrap_or(u32::MAX);
-        *self
-            .units
-            .entry((
-                table.to_owned(),
-                row.to_owned(),
-                field.map(str::to_owned),
-                epoch,
-            ))
-            .or_insert(next)
+        let name = (
+            table.to_owned(),
+            row.to_owned(),
+            field.map(str::to_owned),
+            epoch,
+        );
+        if let Some(unit) = self.units.get(&name) {
+            return *unit;
+        }
+        let unit = self.next_unit;
+        self.next_unit = self.next_unit.saturating_add(1);
+        self.unit_names.insert(unit, name.clone());
+        self.units.insert(name, unit);
+        unit
+    }
+
+    /// The cells and units `evicted` named let go.
+    pub(super) fn forget(&mut self, (cells, units): (Vec<u32>, Vec<u32>)) {
+        for cell in cells {
+            if let Some((table, row, field, _, epoch)) = self.names.remove(&cell) {
+                self.numbers.remove(&(table, row, field, epoch));
+            }
+        }
+        for unit in units {
+            if let Some(name) = self.unit_names.remove(&unit) {
+                self.units.remove(&name);
+            }
+        }
+    }
+
+    /// How many cells and units it names.
+    #[must_use]
+    pub fn resident(&self) -> usize {
+        self.names.len() + self.unit_names.len()
     }
 
     pub(super) fn cell(
@@ -112,15 +145,19 @@ impl Cells {
             return *held;
         }
         let unit = self.unit(table, row, own.then_some(field), epoch);
-        let cell = u32::try_from(self.numbers.len()).unwrap_or(u32::MAX);
+        let cell = self.next_cell;
+        self.next_cell = self.next_cell.saturating_add(1);
         self.numbers.insert(key, (unit, cell));
-        self.names.push((
-            table.to_owned(),
-            row.to_owned(),
-            field.to_owned(),
-            own,
-            epoch,
-        ));
+        self.names.insert(
+            cell,
+            (
+                table.to_owned(),
+                row.to_owned(),
+                field.to_owned(),
+                own,
+                epoch,
+            ),
+        );
         (unit, cell)
     }
 
@@ -140,7 +177,7 @@ impl Cells {
     /// One write by its cell's name, the epoch it is in stated; none for a cell this end never
     /// numbered.
     pub(super) fn name(&self, write: &Write) -> Option<Named> {
-        let (table, row, field, own, epoch) = self.names.get(usize::try_from(write.cell).ok()?)?;
+        let (table, row, field, own, epoch) = self.names.get(&write.cell)?;
         Some(Named {
             table: table.clone(),
             row: row.clone(),

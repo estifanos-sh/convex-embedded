@@ -50,6 +50,7 @@ fn depth() -> Result<(), String> {
         depth: u64::MAX,
     };
     let frame = Frame {
+        values: Vec::new(),
         header: header(author(1, 1), 0, vec![named], 1),
         signature: [0; 64],
         writes: Vec::new(),
@@ -64,6 +65,7 @@ fn depth() -> Result<(), String> {
 
 fn sums() -> Result<(), String> {
     let frame = |account: u32, amount: i64| Frame {
+        values: Vec::new(),
         header: header(
             author(account, 1),
             0,
@@ -103,6 +105,7 @@ fn tops() -> Result<(), String> {
     let convicted = header(author(1, 1), 0, Vec::new(), 1);
     for header in [&convicted, &honest] {
         room.take(&Frame {
+            values: Vec::new(),
             header: header.clone(),
             signature: [0; 64],
             writes: Vec::new(),
@@ -113,6 +116,7 @@ fn tops() -> Result<(), String> {
         ..convicted
     };
     if room.take(&Frame {
+        values: Vec::new(),
         header: proof,
         signature: [0; 64],
         writes: Vec::new(),
@@ -163,6 +167,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
         let mut header = frame.header.clone();
         header.digest[31] ^= 1;
         let taken = room.take(&Frame {
+            values: Vec::new(),
             header,
             signature: [0; 64],
             writes: Vec::new(),
@@ -183,6 +188,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
         let mut stuck = header(author(account, 1), 0, Vec::new(), 1);
         stuck.anchor = 1;
         if room.take(&Frame {
+            values: Vec::new(),
             header: stuck,
             signature: [0; 64],
             writes: Vec::new(),
@@ -199,6 +205,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
     live.anchor = 1;
     live.log = [6; 32];
     room.take(&Frame {
+        values: Vec::new(),
         header: live,
         signature: [0; 64],
         writes: Vec::new(),
@@ -254,6 +261,7 @@ fn buried(size: u32) -> (u64, u64) {
     let mut room = Room::new(author(9, 1));
     for account in 1..=size {
         room.take(&Frame {
+            values: Vec::new(),
             header: header(author(account, 1), 0, Vec::new(), 1),
             signature: [0; 64],
             writes: vec![
@@ -302,6 +310,7 @@ fn wide(size: u32) -> u64 {
         effect: Effect::Reset,
     }));
     room.take(&Frame {
+        values: Vec::new(),
         header: header(author(1, 1), 0, Vec::new(), 1),
         signature: [0; 64],
         writes,
@@ -345,6 +354,7 @@ fn hello() -> Result<(), String> {
     let mut room = Room::new(author(9, 1));
     for (account, digest) in [(1, 1), (2, 2)] {
         let frame = Frame {
+            values: Vec::new(),
             header: header(author(account, 1), 0, Vec::new(), digest),
             signature: [0; 64],
             writes: Vec::new(),

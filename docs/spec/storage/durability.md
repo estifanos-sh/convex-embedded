@@ -49,10 +49,12 @@ that fence, as one record keyed by its author and turn: its wire form (its signe
 signature, its writes by name), with the signature of the verdict that names it beside it, the
 record rewritten in place as the frame is decided and dropped once it holds neither. The room's
 signed facts (a membership delete, a proof of least cut, a unit's last landing) are kept the same
-way, each under its own key. An open takes the facts again, then the frames in author and turn
-order, then the landings over them, so the room's order, its conviction index and its own turns
-stand as they stood, it reads what the room holds and never its history, and nothing that
-decides a frame's fate lives only in memory. On Apple and Android that burst, after its
+way, each under its own key. The records a taken batch changed are kept in the commit that
+renders the rows its frames moved (sync/peers.yaml, Released). An open takes the facts again,
+then the frames in author and turn order, then the landings of the units those frames write over
+them, one point read a unit, so the room's order, its conviction index and its own turns stand
+as they stood, it reads what the room holds and never its history, and nothing that decides a
+frame's fate lives only in memory. On Apple and Android that burst, after its
 fence and before it goes, also writes the count of room frames the store has written through it
 into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a
 burst that carries a room frame, none in one that carries none.

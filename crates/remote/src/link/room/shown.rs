@@ -4,13 +4,18 @@ use super::cells::Rendered;
 use super::types::{Epoch, Motion, Named, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeSet, Carries, Header, Op, Presence, Stream, Value, Write};
+use storage::room::Change;
+
+/// A write taken out of its cell since the last render: its key, whether its frame still stood
+/// then (a landing decided it), and the collaborative value it set.
+type Left = (Op, bool, Option<Value>);
 
 impl Stream {
-    /// A frame's named writes numbered here, each in the epoch it states, and the values they set
-    /// kept for the renders and relays that read them.
+    /// A frame's named writes numbered here, each in the epoch it states; the values they set wait
+    /// for the take that holds them with the frame's body.
     pub(super) fn admit(&mut self, header: &Header, named: &[Named]) -> Vec<Write> {
         if named.iter().any(|write| write.value.is_some()) {
-            self.values.insert(
+            self.arriving.insert(
                 (header.author, header.turn),
                 named.iter().map(|write| write.value.clone()).collect(),
             );
@@ -18,37 +23,51 @@ impl Stream {
         self.moved.admit(&mut self.cells, self.me, header, named)
     }
 
+    /// The rows whose render moved since this was last asked, and each row of `again`, by table
+    /// and the id each frame names it by.
+    pub fn rows(&mut self, again: &BTreeSet<(String, String)>) -> Vec<(String, String)> {
+        let mut rows: BTreeSet<(String, String)> = again.clone();
+        for cell in self.room.changed() {
+            if let Some((table, row, ..)) = self.cells.names.get(&cell) {
+                rows.insert((table.clone(), row.clone()));
+            }
+        }
+        rows.into_iter().collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Released, Departed: what this room shows at the cells of each
-    /// row whose render moved since this was last asked, and of each row of `again`, by the id
-    /// each frame names it by: the row withheld where a departure stands in its epoch or two
-    /// arrivals hold it out; else its own cell a standing insert or delete, or nothing; each plain
-    /// field the value of the write standing there, whoever wrote it, or nothing; and each
-    /// collaborative field the field-log rows other accounts' records stand placed with there, or a
-    /// count the sum the standing records add (Ranked). A row `switched` answers for, whose answer
-    /// landed online, shows this device's own undecided writes alone.
+    /// row whose render moved since this was last asked, and of each row of `again`
+    /// ([`Self::rows`], [`Self::row_shown`]), every row's render made.
     pub fn shown(
         &mut self,
         again: &BTreeSet<(String, String)>,
         switched: &dyn Fn(&str, &str) -> bool,
     ) -> Vec<Rendered> {
-        let mut rows: BTreeSet<(String, String)> = again.clone();
-        for cell in self.room.changed() {
-            if let Some((table, row, ..)) = usize::try_from(cell)
-                .ok()
-                .and_then(|cell| self.cells.names.get(cell))
-            {
-                rows.insert((table.clone(), row.clone()));
-            }
-        }
-        rows.into_iter()
+        let shown = self
+            .rows(again)
+            .into_iter()
             .map(|(table, row)| {
                 let cells = self.row_shown(&table, &row, switched(&table, &row));
                 (table, row, cells)
             })
-            .collect()
+            .collect();
+        self.rendered();
+        shown
     }
 
-    pub(super) fn row_shown(
+    /// Every row's render that moved is made: what moves since is the next render's.
+    pub fn rendered(&mut self) {
+        self.room.rendered();
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Departed: what this room shows at the cells of the row
+    /// `(table, row)`, by the id its frames name it by: the row withheld where a departure stands
+    /// in its epoch or two arrivals hold it out; else its own cell a standing insert or delete, or
+    /// nothing; each plain field the value of the write standing there, whoever wrote it, or
+    /// nothing; and each collaborative field the field-log rows other accounts' records stand
+    /// placed with there, or a count the sum the standing records add (Ranked). A row `switched`,
+    /// whose answer landed online, shows this device's own undecided writes alone.
+    pub fn row_shown(
         &mut self,
         table: &str,
         row: &str,
@@ -102,20 +121,19 @@ impl Stream {
 
     /// A collaborative field's cell: the field-log rows of other accounts' writes placed there
     /// since its last render, folded together whatever their rank (fields/conflicts.yaml,
-    /// Siblings), the store keeping those it offered before (Released); with the rows its last
-    /// render offered that a verdict, a `Remove` or a conviction took back since; or,
-    /// where none carries a row, the sum every standing write adds over the landed count
-    /// (Exact). A field-log row of this end's own account is the store's already. A held field's
-    /// cell, where its writes carry held records: the records every other device's writes placed
-    /// there carry since its last render, this device's own account's other devices' among them,
-    /// for a room row's writes place from room frames alone, each with its frame's room rank, the
-    /// store keeping those it took before in the field it reopens them with; and the records of
-    /// the writes its last render offered that left since: those a landing's marks decided or held
-    /// out of a row an answer `switched`, which folds only this device's own (Released), apart
-    /// from those a verdict, a removal or a cut took back, which no chunks will hold. A record
-    /// carries its writer's dictionary index where its author's view held one (Indexed). Each
-    /// render reads the writes placed at the cell or taken out of it since its last
-    /// ([`storage::room::Room::since`]), never every write standing there.
+    /// Siblings), the store keeping those it filed before (Released); with the rows of the writes
+    /// a verdict, a `Remove` or a conviction took out since; or, where none carries a row, the sum
+    /// every standing write adds over the landed count (Exact). A field-log row of this end's own
+    /// account is the store's already. A held field's cell, where its writes carry held records:
+    /// the records every other device's writes placed there carry since its last render, this
+    /// device's own account's other devices' among them, for a room row's writes place from room
+    /// frames alone, each with its frame's room rank; and the records of the writes taken out
+    /// since: those a landing's marks decided (`taken`), apart from those a verdict, a removal or
+    /// a cut took back (`dropped`), which no chunks will hold. A record carries its writer's
+    /// dictionary index where its author's view held one (Indexed). Each render reads the writes
+    /// placed at the cell or taken out of it since its last ([`storage::room::Room::took`]), its
+    /// values from the frames that hold them, and keeps no mirror of what the store filed: a cell
+    /// whose last render reached no store offers every write standing there again.
     pub(super) fn field_shown(&mut self, cell: u32, switched: bool) -> storage::room::Shown {
         use storage::room::Shown;
         if switched {
@@ -125,32 +143,51 @@ impl Stream {
             let me = self.me;
             return Shown::Summed(self.room.summed(cell, &|author| author == me));
         }
-        let (placed, left) = match self.room.since(cell) {
-            Some(fresh) => {
-                let (placed, left): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(_, at)| *at);
-                (
-                    placed.into_iter().map(|(key, _)| key).collect::<Vec<Op>>(),
-                    left.into_iter().map(|(key, _)| key).collect::<Vec<Op>>(),
-                )
+        let (placed, left) = match self.room.took(cell) {
+            Some(changes) => {
+                let mut placed = Vec::new();
+                let mut left: Vec<Left> = Vec::new();
+                for (key, change) in changes {
+                    match change {
+                        Change::Placed => placed.push(key),
+                        Change::Left { live, value } => left.push((key, live, value)),
+                    }
+                }
+                (placed, left)
             }
             None => (self.room.writes(cell).collect(), Vec::new()),
         };
-        let (held, logs) = self
-            .logged
-            .get(&cell)
-            .map_or((false, false), |logged| (logged.held > 0, logged.rows > 0));
-        let carried: Vec<(Op, Carries)> =
-            placed.iter().map(|key| (*key, self.carries(key))).collect();
-        if held || carried.iter().any(|(_, carries)| carries.held) {
-            return self.held_shown(cell, &carried, &left);
+        let walked = placed.len() + left.len();
+        self.counts.rendered += u64::try_from(walked).unwrap_or(u64::MAX);
+        let moved: Vec<Carries> = placed
+            .iter()
+            .map(|key| self.carries(key))
+            .chain(
+                left.iter()
+                    .map(|(key, _, value)| self.carrying(key, value.as_ref())),
+            )
+            .collect();
+        let standing = || {
+            self.room
+                .writes(cell)
+                .map(|key| self.carries(&key))
+                .find(|carries| carries.held || carries.row)
+        };
+        let carries = moved
+            .iter()
+            .find(|carries| carries.held || carries.row)
+            .copied()
+            .or_else(standing)
+            .unwrap_or_default();
+        if carries.held {
+            return self.held_shown(&placed, &left);
         }
-        let logs = logs || carried.iter().any(|(_, carries)| carries.row);
         let me = self.me.account;
         let row = |key: &Op| match self.payload(key.0, key.1, key.2) {
             Some(Value::Bytes(row)) => Some(row.clone()),
             _ => None,
         };
-        let shown = if logs {
+        if carries.row {
             Shown::Logged {
                 rows: placed
                     .iter()
@@ -159,32 +196,26 @@ impl Stream {
                     .collect(),
                 taken: left
                     .iter()
-                    .filter(|(author, turn, _)| {
-                        author.account != me && !self.room.live(*author, *turn)
+                    .filter(|((author, ..), live, _)| author.account != me && !*live)
+                    .filter_map(|(_, _, value)| match value {
+                        Some(Value::Bytes(row)) => Some(row.clone()),
+                        _ => None,
                     })
-                    .filter_map(row)
                     .collect(),
             }
         } else {
             Shown::Summed(self.room.summed(cell, &|_| true))
-        };
-        self.relog(cell, carried, &left);
-        shown
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Released: a held field's cell, given the writes placed
     /// there since its last render and those taken out ([`Self::field_shown`]).
-    pub(super) fn held_shown(
-        &mut self,
-        cell: u32,
-        placed: &[(Op, Carries)],
-        left: &[Op],
-    ) -> storage::room::Shown {
+    pub(super) fn held_shown(&self, placed: &[Op], left: &[Left]) -> storage::room::Shown {
         let me = self.me;
         let placed_records = placed
             .iter()
-            .filter(|((author, ..), _)| *author != me)
-            .filter_map(|(key, _)| {
+            .filter(|(author, ..)| *author != me)
+            .filter_map(|key| {
                 let (writer, counter, rows, index) = self.record(key)?;
                 Some(storage::room::Placed {
                     writer,
@@ -196,16 +227,15 @@ impl Stream {
             })
             .collect();
         let (mut taken, mut dropped) = (Vec::new(), Vec::new());
-        for key in left.iter().filter(|(author, ..)| *author != me) {
-            if let Some((writer, counter, ..)) = self.record(key) {
-                if self.room.live(key.0, key.1) {
+        for (_, live, value) in left.iter().filter(|((author, ..), ..)| *author != me) {
+            if let Some((writer, counter, ..)) = Self::record_of(value.as_ref()) {
+                if *live {
                     taken.push((writer, counter));
                 } else {
                     dropped.push((writer, counter));
                 }
             }
         }
-        self.relog(cell, placed.to_vec(), left);
         storage::room::Shown::Held {
             principal: sequence::chunk::rank::Rank::roomed(&self.name),
             placed: placed_records,
@@ -214,22 +244,33 @@ impl Stream {
         }
     }
 
-    /// A held field's cell rendered for a row an answer `switched`: every record its last render
-    /// offered leaves, and its next render offers what then stands; none for any other cell.
+    /// A held field's cell rendered for a row an answer `switched`: every other device's record
+    /// standing there leaves, and its next render offers what then stands; none for a cell
+    /// whose writes carry no held record of another device.
     pub(super) fn held_switched(&mut self, cell: u32) -> Option<storage::room::Shown> {
         let me = self.me;
-        let logged = self.logged.get(&cell).filter(|logged| logged.held > 0)?;
         let (mut taken, mut dropped) = (Vec::new(), Vec::new());
-        for key in logged.writes.keys().filter(|(author, ..)| *author != me) {
-            if let Some((writer, counter, ..)) = self.record(key) {
-                if self.room.live(key.0, key.1) {
+        for (key, change) in self.room.took(cell).into_iter().flatten() {
+            if let (Change::Left { live, value }, true) = (change, key.0 != me)
+                && let Some((writer, counter, ..)) = Self::record_of(value.as_ref())
+            {
+                if live {
                     taken.push((writer, counter));
                 } else {
                     dropped.push((writer, counter));
                 }
             }
         }
-        self.unlog(cell);
+        for key in self.room.writes(cell).filter(|(author, ..)| *author != me) {
+            if let Some((writer, counter, ..)) = self.record(&key) {
+                taken.push((writer, counter));
+            }
+        }
+        if taken.is_empty() && dropped.is_empty() {
+            return None;
+        }
+        self.counts.rendered += u64::try_from(taken.len() + dropped.len()).unwrap_or(u64::MAX);
+        self.room.unoffer(cell);
         Some(storage::room::Shown::Held {
             principal: sequence::chunk::rank::Rank::roomed(&self.name),
             placed: Vec::new(),
@@ -243,7 +284,14 @@ impl Stream {
         &self,
         key: &Op,
     ) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
-        let Some(Value::Array(record)) = self.payload(key.0, key.1, key.2) else {
+        Self::record_of(self.payload(key.0, key.1, key.2))
+    }
+
+    /// The held record `value` is: its writer, counter, rows and writer's dictionary index.
+    pub(super) fn record_of(
+        value: Option<&Value>,
+    ) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
+        let Some(Value::Array(record)) = value else {
             return None;
         };
         let (writer, counter, rows, index) = match record.as_slice() {
@@ -270,73 +318,20 @@ impl Stream {
 
     /// Whether a write carries another device's held record and another account's field-log row.
     pub(super) fn carries(&self, key: &Op) -> Carries {
+        self.carrying(key, self.payload(key.0, key.1, key.2))
+    }
+
+    /// What the write `key`, setting `value`, carries.
+    pub(super) fn carrying(&self, key: &Op, value: Option<&Value>) -> Carries {
         Carries {
-            held: key.0 != self.me && self.record(key).is_some(),
-            row: key.0.account != self.me.account
-                && matches!(self.payload(key.0, key.1, key.2), Some(Value::Bytes(_))),
+            held: key.0 != self.me && Self::record_of(value).is_some(),
+            row: key.0.account != self.me.account && matches!(value, Some(Value::Bytes(_))),
         }
     }
 
-    /// `cell`'s render took in `placed` and let `left` go: each record its renders no longer
-    /// offer anywhere, once pruned, lets its values go.
-    pub(super) fn relog(&mut self, cell: u32, placed: Vec<(Op, Carries)>, left: &[Op]) {
-        let walked = placed.len() + left.len();
-        self.counts.rendered += u64::try_from(walked).unwrap_or(u64::MAX);
-        let logged = self.logged.entry(cell).or_default();
-        for (key, carries) in placed {
-            if logged.writes.insert(key, carries).is_none() {
-                logged.held += usize::from(carries.held);
-                logged.rows += usize::from(carries.row);
-                *self.offered.entry((key.0, key.1)).or_default() += 1;
-            }
-        }
-        let mut gone = Vec::new();
-        for key in left {
-            if let Some(carries) = logged.writes.remove(key) {
-                logged.held -= usize::from(carries.held);
-                logged.rows -= usize::from(carries.row);
-                gone.push((key.0, key.1));
-            }
-        }
-        for record in gone {
-            self.unoffer(record);
-        }
-    }
-
-    /// `cell`'s writes leave its log, and its next render offers what then stands.
-    pub(super) fn unlog(&mut self, cell: u32) {
-        self.room.untrack(cell);
-        let Some(logged) = self.logged.remove(&cell) else {
-            return;
-        };
-        self.counts.rendered += u64::try_from(logged.writes.len()).unwrap_or(u64::MAX);
-        for (author, turn, _) in logged.writes.keys() {
-            self.unoffer((*author, *turn));
-        }
-    }
-
-    /// One write of `record` is offered no more: a pruned frame no cell offers lets its values go.
-    pub(super) fn unoffer(&mut self, record: (Author, u32)) {
-        let left = self
-            .offered
-            .get(&record)
-            .map_or_default(|count| count.saturating_sub(1));
-        if left > 0 {
-            self.offered.insert(record, left);
-            return;
-        }
-        self.offered.remove(&record);
-        if self.spent.remove(&record) {
-            self.values.remove(&record);
-        }
-    }
-
-    /// What `author`'s frame at `turn` writes at its op `op`, where this end holds it.
+    /// What `author`'s frame at `turn` writes at its op `op`, where this end holds its body.
     pub(super) fn payload(&self, author: Author, turn: u32, op: u32) -> Option<&Value> {
-        self.values
-            .get(&(author, turn))
-            .and_then(|values| values.get(usize::try_from(op).ok()?))
-            .and_then(Option::as_ref)
+        self.room.value(author, turn, op)
     }
 
     /// The cells of the row `(table, row)` this end numbered in `epoch`, its own cell among them,
@@ -354,26 +349,32 @@ impl Stream {
             .take_while(move |((at, id, _, _), _)| *at == table && *id == row)
             .filter(move |((_, _, _, at), _)| *at == epoch)
             .filter_map(|((_, _, field, _), (_, cell))| {
-                let own = self.cells.names.get(usize::try_from(*cell).ok()?)?.3;
+                let own = self.cells.names.get(cell)?.3;
                 Some((field.clone(), *cell, own))
             })
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the render [`Self::shown`] gave the row `(table, row)`
-    /// reached no store, which files no such row: its next render offers its cells' writes again.
+    /// docs/spec/sync/peers.yaml, Released: the render [`Self::row_shown`] gave the row
+    /// `(table, row)` reached no store, which files no such row: its next render offers its
+    /// collaborative cells' writes again.
     pub fn unshown(&mut self, table: &str, row: &str) {
         let cells: Vec<u32> = self
             .cells
             .numbers
             .range((table.to_owned(), row.to_owned(), String::new(), None)..)
             .take_while(|((at, id, _, _), _)| at == table && id == row)
+            .filter(|(_, (_, cell))| self.cells.names.get(cell).is_some_and(|name| name.3))
             .map(|(_, (_, cell))| *cell)
             .collect();
         for cell in cells {
-            if self.logged.contains_key(&cell) {
-                self.unlog(cell);
-            }
+            self.room.unoffer(cell);
         }
+    }
+
+    /// How many cell and fold unit names this end holds.
+    #[must_use]
+    pub fn names(&self) -> usize {
+        self.cells.resident()
     }
 
     /// The room's id: its audience row's.
@@ -401,6 +402,16 @@ impl Stream {
         };
         let cell = self.cells.number(table, row, field, epoch)?;
         Some(self.room.render(cell))
+    }
+
+    /// This end's number of the cell `(table, row, field)` in the epoch the row stands in here,
+    /// none where it holds nothing there.
+    #[must_use]
+    pub fn cell(&self, table: &str, row: &str, field: &str) -> Option<u32> {
+        let Presence::Here(epoch) = self.presence(table, row) else {
+            return None;
+        };
+        self.cells.number(table, row, field, epoch)
     }
 
     pub(super) fn rank(&self, author: Author, turn: u32, op: u32) -> Option<sequence::room::Rank> {

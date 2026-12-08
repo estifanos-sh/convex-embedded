@@ -171,8 +171,7 @@ pub(crate) struct Rooms {
     /// left so shows its frames again once the device is offline.
     offline: bool,
     /// The rows that render again over their landed copy at the next render: those a landing wrote
-    /// the deployment's copy of since the last, and, once a room opened from its kept frames, every
-    /// row a render stood on (docs/spec/sync/peers.yaml, Released).
+    /// the deployment's copy of since the last (docs/spec/sync/peers.yaml, Released).
     landing: BTreeSet<(String, String)>,
     /// The rows an own record's room rank moved since the last render, which the watches reading
     /// them run again over (docs/spec/sync/peers.yaml, Ranked).
@@ -215,7 +214,6 @@ impl Rooms {
             self.pushing = Some(Self::queue(store)?);
         }
         let mut kept = BTreeMap::new();
-        let mut opened = false;
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
                 Some(mut room) if room.root == seat.root => {
@@ -264,7 +262,6 @@ impl Rooms {
                         }
                     }
                     stream.dial();
-                    opened = true;
                     Room {
                         root: seat.root,
                         me: seat.me,
@@ -285,9 +282,6 @@ impl Rooms {
             kept.insert(seat.audience, room);
         }
         self.held = kept;
-        if opened {
-            self.landing.extend(store.rooms().rows()?);
-        }
         self.ask(key);
         self.moved = true;
         self.rehome(store)?;

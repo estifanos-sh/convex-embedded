@@ -25,16 +25,79 @@ const CREATED: &str = "_creationTime";
 type Landed = Option<(Object, f64)>;
 
 impl Txn<'_> {
+    /// docs/spec/sync/peers.yaml, Released: each row of `rows` rendered ([`Self::room_show`]) in
+    /// the caller's transaction, the rows whose documents moved written as one commit: the rows
+    /// that moved, and the room records their held fields took and let go.
+    pub(super) fn room_render(
+        &self,
+        rows: &[crate::room::Render],
+    ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
+        let mut written = Vec::new();
+        let mut moved = Vec::new();
+        let mut rendered = Rendered::default();
+        for row in rows {
+            let shown = self.room_show(&row.table, &row.id, &row.cells, &mut written)?;
+            rendered.placed.extend(shown.placed);
+            rendered.left.extend(shown.left);
+            if shown.moved {
+                rendered.moved = true;
+                moved.push((row.table.clone(), row.id.clone()));
+            }
+        }
+        if !written.is_empty() {
+            let mut tables: Vec<String> = written.iter().map(|row| row.table.clone()).collect();
+            tables.sort_unstable();
+            tables.dedup();
+            self.write_commit(
+                tables,
+                written,
+                Vec::new(),
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?;
+        }
+        Ok((moved, rendered))
+    }
+
+    /// What the store holds of each row of `rows`, by table and whichever id names it
+    /// (`crate::room::RowState`), none for a row it files under no id.
+    pub(super) fn room_states(
+        &self,
+        rows: &[(String, String)],
+    ) -> Result<Vec<Option<crate::room::RowState>>, StorageError> {
+        let mut states = Vec::with_capacity(rows.len());
+        for (table, row) in rows {
+            let Some(filing) =
+                value::RowId::decode(row).and_then(|id| self.id_resolve(table, id).ok())
+            else {
+                states.push(None);
+                continue;
+            };
+            let id = filing.id().to_owned();
+            let switched = self.origin_standing(table, &id)?.switched;
+            let image = self.doc_image(table, &id)?;
+            states.push(Some(crate::room::RowState {
+                id,
+                switched,
+                image,
+            }));
+        }
+        Ok(states)
+    }
+
     /// docs/spec/sync/peers.yaml, Released: `cells`, what a room shows at each cell of the row
-    /// `id` of `table` (the id the store files it under), rendered over the row's landed copy in
-    /// one commit, then its collaborative fields' rows filed and rendered: whether the row moved,
-    /// and the room records its held fields took and let go. A row no write stands on and no
-    /// render left a state on is not read.
-    pub(super) fn room_show(
+    /// `id` of `table` (the id the store files it under), rendered over the row's landed copy,
+    /// its document noted in `written` where it moved, then its collaborative fields' rows filed
+    /// and rendered: whether the row moved, and the room records its held fields took and let go.
+    /// A row no write stands on and no render left a state on is not read.
+    fn room_show(
         &self,
         table: &str,
         id: &str,
         cells: &[(String, Shown)],
+        written: &mut Vec<RowKey>,
     ) -> Result<Rendered, StorageError> {
         let mut logged: Vec<Roomed<'_>> = Vec::new();
         let mut held: Vec<(&str, &Shown)> = Vec::new();
@@ -63,7 +126,13 @@ impl Txn<'_> {
             .as_ref()
             .and_then(|projection| projection.standing.rowed);
         let (present, inserted, moved) = if layered || rowed.is_some() {
-            self.room_render((table, id), own, &plain, (layered, projection.as_ref()))?
+            self.room_row(
+                (table, id),
+                own,
+                &plain,
+                (layered, projection.as_ref()),
+                written,
+            )?
         } else {
             (self.doc_has(table, id)?, false, false)
         };
@@ -98,16 +167,18 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    /// The row as `own` (its own cell) and `plain` fold over its landed copy, written in one commit
-    /// where it moved, its state kept in its projection record while a write stands; answers
-    /// whether it is present, whether a standing insert alone brings it, and whether it moved. Its
-    /// collaborative fields keep what the field log renders of them, but for a count's sums.
-    fn room_render(
+    /// The row as `own` (its own cell) and `plain` fold over its landed copy, its document written
+    /// and noted in `written` where it moved, its state kept in its projection record while a
+    /// write stands; answers whether it is present, whether a standing insert alone brings it, and
+    /// whether it moved. Its collaborative fields keep what the field log renders of them, but for
+    /// a count's sums.
+    fn room_row(
         &self,
         (table, id): (&str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
         (layered, projection): (bool, Option<&Projection>),
+        written: &mut Vec<RowKey>,
     ) -> Result<(bool, bool, bool), StorageError> {
         let runtime = self.store().runtime(table)?;
         let stored = self.documents(&runtime, |documents| documents.read(id))?;
@@ -187,18 +258,10 @@ impl Txn<'_> {
             (None, false) => false,
         };
         if moved {
-            self.write_commit(
-                vec![table.to_owned()],
-                vec![RowKey {
-                    table: table.to_owned(),
-                    document_id: id.to_owned(),
-                }],
-                Vec::new(),
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    ..CommitOptions::default()
-                },
-            )?;
+            written.push(RowKey {
+                table: table.to_owned(),
+                document_id: id.to_owned(),
+            });
         }
         if kept {
             self.origin_standing_count(before, standing)?;
@@ -310,14 +373,9 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Whether the row `id` of `table` shows this device's own writes alone over its answer.
-    pub(super) fn room_switched(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        Ok(self.origin_standing(table, id)?.switched)
-    }
-
-    /// The rows a render stands on, by table and the id the store files them under, each that
-    /// showed its own writes alone over its answer (`unswitch`) showing its room's frames again.
-    pub(super) fn room_rows(&self, unswitch: bool) -> Result<Vec<(String, String)>, StorageError> {
+    /// The rows that showed their own writes alone over their answer, by table and the id the store
+    /// files them under, each showing its room's frames again.
+    pub(super) fn room_rows(&self) -> Result<Vec<(String, String)>, StorageError> {
         if !self.rooms_rowed()? {
             return Ok(Vec::new());
         }
@@ -344,27 +402,23 @@ impl Txn<'_> {
             let Some((table, id)) = origin_row(&record.record_key) else {
                 continue;
             };
-            if unswitch {
-                if !standing.switched {
-                    continue;
-                }
-                let projection = Projection {
-                    head,
-                    row,
-                    applied,
-                    standing,
-                };
-                self.origin_standing_write(
-                    (&table, &id),
-                    Some(&projection),
-                    Standing {
-                        switched: false,
-                        ..standing
-                    },
-                )?;
-            } else if standing.rowed.is_none() {
+            if !standing.switched {
                 continue;
             }
+            let projection = Projection {
+                head,
+                row,
+                applied,
+                standing,
+            };
+            self.origin_standing_write(
+                (&table, &id),
+                Some(&projection),
+                Standing {
+                    switched: false,
+                    ..standing
+                },
+            )?;
             rows.push((table, id));
         }
         Ok(rows)

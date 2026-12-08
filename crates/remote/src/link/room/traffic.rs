@@ -68,12 +68,14 @@ impl Stream {
     /// with the motion it made, and an arrival's writes of its row stating no epoch.
     pub(super) fn spoken(&self, header: &Header, writes: &[Write]) -> Vec<Named> {
         let mut named: Vec<Named> = Vec::with_capacity(writes.len());
-        let values = self.values.get(&(header.author, header.turn));
         for (op, write) in writes.iter().enumerate() {
             let Some(mut name) = self.cells.name(write) else {
                 continue;
             };
-            name.value = values.and_then(|values| values.get(op)).cloned().flatten();
+            name.value = u32::try_from(op)
+                .ok()
+                .and_then(|op| self.room.value(header.author, header.turn, op))
+                .cloned();
             if let Some(motion) = self
                 .moved
                 .motions
@@ -258,6 +260,7 @@ impl Stream {
             header: header.clone(),
             signature,
             writes: Vec::new(),
+            values: Vec::new(),
         };
         let takers: Vec<u32> = self
             .links

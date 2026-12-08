@@ -1,6 +1,6 @@
 //! What the store keeps of a room: keeping, pruning, persisting and restoring.
 
-use storage::room::{Fact, Kept as Record};
+use storage::room::{Fact, Keep, Kept as Record};
 
 use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Landing, Wired, digest, undecoded};
@@ -55,11 +55,6 @@ impl Stream {
             }
         });
         for (author, turn, left) in pruned {
-            if self.offered.contains_key(&(author, turn)) {
-                self.spent.insert((author, turn));
-            } else {
-                self.values.remove(&(author, turn));
-            }
             self.kept.frames.insert((author, turn));
             if left == Pruned::Gone {
                 self.retire((author, turn));
@@ -128,19 +123,98 @@ impl Stream {
         }
     }
 
-    /// docs/spec/storage/durability.md, Marker: the frame records and facts this end changed since
-    /// the last keep, each kept in `store` in place under the room's id, in one commit, so a
-    /// reopen takes the room again before any of its frames is sent.
+    /// docs/spec/storage/durability.md, Marker: the frames decided since the last prune let go,
+    /// and the frame records and facts this end changed since the last keep, each kept in `store`
+    /// in place under the room's id, in one commit, so a reopen takes the room again before any
+    /// of its frames is sent; then what the room holds nothing at any more let go.
     pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         self.prune();
         self.unclaim();
+        self.save(store)
+    }
+
+    /// What the room changed since the store last took it, kept, then what it holds nothing at
+    /// any more let go.
+    fn save(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        let keep = self.records();
+        if !keep.is_empty() {
+            store
+                .rooms()
+                .keep(&self.name, &keep.frames, &keep.facts, &keep.units)?;
+        }
+        self.evict();
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the frames decided since the last prune let go, and
+    /// what the room changed since the store last took it, which the commit of a render keeps
+    /// ([`Self::evict`] once it did).
+    pub fn kept(&mut self) -> Keep {
+        self.prune();
+        self.unclaim();
+        self.records()
+    }
+
+    /// The cells and units the room holds nothing at any more let go, with their names: called
+    /// once the store keeps what the room changed, so a landing it lets go is the store's.
+    pub fn evict(&mut self) {
+        let evicted = self.room.evict();
+        self.cells.forget(evicted);
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the last landing the store keeps of each fold unit a
+    /// frame newly writes, whose marks and floors the room let go, landed again over it before
+    /// it renders, so a frame its unit's marks decided before never shows; one point read a
+    /// unit. Answers how many it read.
+    pub fn recall(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
+        let units = self.room.unrecalled();
+        if units.is_empty() {
+            return Ok(0);
+        }
+        let named: Vec<((String, String, String), Option<super::Epoch>)> = units
+            .iter()
+            .filter_map(|unit| {
+                let (table, row, field, epoch) = self.cells.unit_names.get(unit)?;
+                Some((
+                    (
+                        table.clone(),
+                        row.clone(),
+                        field.clone().unwrap_or_default(),
+                    ),
+                    *epoch,
+                ))
+            })
+            .collect();
+        let keys: Vec<(String, String, String)> =
+            named.iter().map(|(key, _)| key.clone()).collect();
+        let entries = store.rooms().units(&self.name, &keys)?;
+        let mut read = 0;
+        for ((_, epoch), entry) in named.iter().zip(entries) {
+            let Some(entry) = entry else {
+                continue;
+            };
+            read += 1;
+            let mut tagged = Reader::new(unframed(&entry)?);
+            if !matches!(tagged.u64(), Ok(LANDED)) {
+                return Err(undecoded());
+            }
+            let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
+            if landing.epoch == *epoch {
+                self.landed(&landing);
+            }
+        }
+        Ok(read)
+    }
+
+    /// What the room changed since the store last took it, as the store keeps it.
+    fn records(&mut self) -> Keep {
         let kept = std::mem::take(&mut self.kept);
         if kept.frames.is_empty()
             && kept.deletes.is_empty()
             && kept.proofs.is_empty()
             && kept.landings.is_empty()
         {
-            return Ok(());
+            return Keep::default();
         }
         let frames: Vec<Record> = kept.frames.iter().map(|key| self.stored(*key)).collect();
         let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
@@ -170,19 +244,22 @@ impl Stream {
                 entry,
             });
         }
-        store
-            .rooms()
-            .keep(&self.name, &frames, &facts, &kept.landings)
+        Keep {
+            frames,
+            facts,
+            units: kept.landings,
+        }
     }
 
     /// What `store` kept of this room, taken again: its membership deletes held, withholding
     /// their accounts again, and its proofs, convicting again; then its frames in author and turn
-    /// order, each decided again by the verdict kept beside it; then each unit's last landing, by
-    /// row, landed again over the frames it decides in the epoch it landed in: the room order, its
-    /// conviction index, its decided frames, its verdicts, its deletes and this end's own turns
-    /// stand as they stood. Answers how many records it read.
+    /// order, each decided again by the verdict kept beside it; then the last landing of each unit
+    /// those frames write, landed again over the frames it decides in the epoch it landed in
+    /// ([`Self::recall`]): the room order, its conviction index, its decided frames, its verdicts,
+    /// its deletes and this end's own turns stand as they stood, and no landing of a unit no held
+    /// frame writes is read. Answers how many records it read.
     pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
-        let stored = store.rooms().read(&self.name)?;
+        let stored = store.rooms().frames(&self.name)?;
         for (kind, entry) in &stored.facts {
             let body = unframed(entry)?;
             match (*kind, Wired::decode(body, &self.name)) {
@@ -218,11 +295,13 @@ impl Stream {
                 };
                 match writes {
                     Some(writes) => {
-                        let writes = self.admit(&header, &writes);
+                        let values = writes.iter().map(|write| write.value.clone()).collect();
+                        let writes = self.moved.admit(&mut self.cells, self.me, &header, &writes);
                         self.room.take(&Frame {
                             header,
                             signature,
                             writes,
+                            values,
                         });
                     }
                     None => {
@@ -235,17 +314,12 @@ impl Stream {
             }
             self.verdicted(key.0, key.1);
         }
-        for entry in &stored.units {
-            let mut tagged = Reader::new(unframed(entry)?);
-            if !matches!(tagged.u64(), Ok(LANDED)) {
-                return Err(undecoded());
-            }
-            let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
-            self.landed(&landing);
-        }
+        let recalled = self.recall(store)?;
         // The proofs taken again are kept already, and each goes to a link whose `hello` names
         // its author.
         self.room.proved();
-        Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX))
+        Ok(u64::try_from(stored.records())
+            .unwrap_or(u64::MAX)
+            .saturating_add(recalled))
     }
 }

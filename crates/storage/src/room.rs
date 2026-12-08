@@ -110,12 +110,14 @@ pub struct Write {
 }
 
 /// A room frame as an end takes it: its signed header, its author's device key's signature of the
-/// header's digest, and its writes.
+/// header's digest, its writes, and the value each write sets by its op index, where it sets one:
+/// the room holds them with the frame's body, never apart from it.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub header: Header,
     pub signature: [u8; 64],
     pub writes: Vec<Write>,
+    pub values: Vec<Option<value::Value>>,
 }
 
 /// What taking a frame did (docs/spec/sync/peers.yaml, Checked, Room).
@@ -175,6 +177,7 @@ struct Held {
     header: Header,
     signature: [u8; 64],
     writes: Vec<Write>,
+    values: Vec<Option<value::Value>>,
     bodied: bool,
     depth: u64,
 }
@@ -185,6 +188,7 @@ impl Held {
             header: self.header.clone(),
             signature: self.signature,
             writes: self.writes.clone(),
+            values: self.values.clone(),
         }
     }
 
@@ -208,12 +212,12 @@ impl Held {
     }
 }
 
-/// A cell's landed floor and its placed writes: its resets in rank order, those whose record the
-/// record floor does not absorb apart, so a render reads the standing reset with no walk; its sums
-/// in rank order with their total; and each write by its author's turn, so a landing's marks take
-/// out exactly the writes they decide.
+/// A cell's fold unit, its landed floor and its placed writes: its resets in rank order, those
+/// whose record the record floor does not absorb apart, so a render reads the standing reset with
+/// no walk; its sums in rank order with their total; and each write by its author's turn.
 #[derive(Default)]
 struct Cell {
+    unit: u32,
     floor: Option<Rank>,
     source: Option<[u8; 32]>,
     resets: BTreeSet<Rank>,
@@ -233,20 +237,31 @@ fn saturate(sum: i128) -> i64 {
     i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// `key`'s write was placed at `cell` or taken out of it, where `cell` is tracked
-/// ([`Room::since`]).
+/// docs/spec/sync/peers.yaml, Released: how a write moved at its cell since the last render:
+/// placed, or taken out, then with whether its frame still stood (a landing's marks decided it)
+/// or not (a verdict, a `Remove` or a cut took it back), and the collaborative value it set
+/// (a field-log row's bytes, a held record), which the render that takes it out reads whatever
+/// was pruned since.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Placed,
+    Left {
+        live: bool,
+        value: Option<value::Value>,
+    },
+}
+
+/// `key`'s write moved at `cell` since the last render ([`Room::took`]).
 fn note(
-    fresh: &mut BTreeMap<u32, BTreeMap<(Author, u32, u32), bool>>,
+    changes: &mut BTreeMap<u32, BTreeMap<(Author, u32, u32), Change>>,
     cell: u32,
     key: (Author, u32, u32),
-    placed: bool,
+    change: Change,
 ) {
-    let Some(fresh) = fresh.get_mut(&cell) else {
-        return;
-    };
+    let changes = changes.entry(cell).or_default();
     // A write is placed and taken out in turn, so an entry held is always the other motion.
-    if fresh.remove(&key).is_none() {
-        fresh.insert(key, placed);
+    if changes.remove(&key).is_none() {
+        changes.insert(key, change);
     }
 }
 
@@ -347,6 +362,41 @@ pub struct Landed {
     pub entry: Vec<u8>,
 }
 
+/// docs/spec/storage/durability.md, Marker: what a room changed since the store last took it, its
+/// frame records, facts and unit landings, each kept in place in the commit that renders it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keep {
+    pub frames: Vec<Kept>,
+    pub facts: Vec<Fact>,
+    pub units: Vec<Landed>,
+}
+
+impl Keep {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.frames.is_empty() && self.facts.is_empty() && self.units.is_empty()
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id the store files
+/// it under, and what the room shows at each of its cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Render {
+    pub table: String,
+    pub id: String,
+    pub cells: Vec<(String, Shown)>,
+}
+
+/// What the store holds of a row a frame names: the id it files the row under, whether the row
+/// shows this device's own writes alone over its landed answer, and its value, none where it
+/// holds no row (docs/spec/sync/peers.yaml, Released).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowState {
+    pub id: String,
+    pub switched: bool,
+    pub image: Option<value::Value>,
+}
+
 /// What the store keeps of a room: its frame records in author and turn order, its facts' entries
 /// by kind, and its units' last landings by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -382,6 +432,9 @@ impl Stored {
 /// What a room holds of one frame: its signed header, its signature, and its writes where it holds
 /// its body.
 pub type Holding<'a> = (&'a Header, &'a [u8; 64], Option<&'a [Write]>);
+
+/// What a frame this end writes writes, given its signed header: its writes and the value each sets.
+pub type Composed = (Vec<Write>, Vec<Option<value::Value>>);
 
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
@@ -444,9 +497,19 @@ pub struct Room {
     /// docs/spec/sync/peers.yaml, Ranked (the record floor): each placed record's resets ranked
     /// below their cell's landed floor; a record counted here is absorbed at every cell it resets.
     under: BTreeMap<(Author, u32), u32>,
-    /// The cells each fold unit's placed writes touched, so its marks reach all of them.
-    touched: BTreeMap<u32, BTreeSet<u32>>,
+    /// Each placed write by its fold unit, author and turn, then its cell and op index, so a
+    /// landing's marks visit exactly the writes they decide.
+    index: BTreeSet<(u32, Author, u32, u32, u32)>,
+    /// Each resident fold unit's landed marks. A unit, a cell and its name stay resident while a
+    /// frame held with its body writes there (`refs`, `unit_refs`); once none does they go at the
+    /// next [`Room::evict`], their landing kept in the store, which [`Room::unrecalled`] names
+    /// again as a later frame writes there (docs/spec/sync/peers.yaml, Ranked).
     units: BTreeMap<u32, Marks>,
+    refs: BTreeMap<u32, u32>,
+    unit_refs: BTreeMap<u32, u32>,
+    idle: BTreeSet<u32>,
+    idle_units: BTreeSet<u32>,
+    unrecalled: BTreeSet<u32>,
     rejected: BTreeSet<(Author, u32)>,
     /// docs/spec/sync/peers.yaml, Released: each record with a write placed at a cell, and how
     /// many: the records whose cells this end shows, which a link's `Undecided` names.
@@ -476,9 +539,12 @@ pub struct Room {
     /// its carrier's author and turn, kept as frames are held and let go, so the deepest is the
     /// last and a report reads no frame.
     unheld: BTreeSet<(u64, [u8; 32], Author, Author, u32)>,
-    /// Each tracked cell's writes placed there (`true`) or taken out (`false`) since
-    /// [`Room::since`] last took them, so a render or a claim costs what moved at the cell.
-    fresh: BTreeMap<u32, BTreeMap<(Author, u32, u32), bool>>,
+    /// Each cell's writes placed there (`true`) or taken out (`false`) since the last render
+    /// ([`Room::took`], [`Room::rendered`]), so a render costs what moved at the cell.
+    changes: BTreeMap<u32, BTreeMap<(Author, u32, u32), Change>>,
+    /// The cells whose next render offers every write standing there: a render that reached no
+    /// store, or a switched row's, which took back what it offered.
+    unoffered: BTreeSet<u32>,
 }
 
 impl Room {
@@ -500,8 +566,13 @@ impl Room {
             refused: Vec::new(),
             cells: BTreeMap::new(),
             under: BTreeMap::new(),
-            touched: BTreeMap::new(),
+            index: BTreeSet::new(),
             units: BTreeMap::new(),
+            refs: BTreeMap::new(),
+            unit_refs: BTreeMap::new(),
+            idle: BTreeSet::new(),
+            idle_units: BTreeSet::new(),
+            unrecalled: BTreeSet::new(),
             rejected: BTreeSet::new(),
             shown: BTreeMap::new(),
             left: Vec::new(),
@@ -516,7 +587,8 @@ impl Room {
             fenced: 0,
             moved: BTreeSet::new(),
             unheld: BTreeSet::new(),
-            fresh: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            unoffered: BTreeSet::new(),
         }
     }
 
@@ -527,21 +599,149 @@ impl Room {
         std::mem::take(&mut self.moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Superseded: the writes placed at `cell` (`true`) or
-    /// taken out of it (`false`) since this was last asked of it, none for a cell not tracked
-    /// yet, which is tracked from now on.
-    pub fn since(&mut self, cell: u32) -> Option<BTreeMap<(Author, u32, u32), bool>> {
-        let Some(fresh) = self.fresh.get_mut(&cell) else {
-            self.fresh.insert(cell, BTreeMap::new());
+    /// docs/spec/sync/peers.yaml, Released: the writes placed at `cell` (`true`) or taken out of
+    /// it (`false`) since the last render, or, where its last render reached no store or took
+    /// back what it offered ([`Room::unoffer`]), none: its render then offers every write
+    /// standing there.
+    pub fn took(&mut self, cell: u32) -> Option<BTreeMap<(Author, u32, u32), Change>> {
+        let changes = self.changes.remove(&cell).unwrap_or_default();
+        if self.unoffered.remove(&cell) {
             return None;
-        };
-        count(VISITED, fresh.len());
-        Some(std::mem::take(fresh))
+        }
+        count(VISITED, changes.len());
+        Some(changes)
     }
 
-    /// `cell` is tracked no more: the next [`Room::since`] of it answers none.
-    pub fn untrack(&mut self, cell: u32) {
-        self.fresh.remove(&cell);
+    /// `cell`'s next render offers every write standing there.
+    pub fn unoffer(&mut self, cell: u32) {
+        if self.refs.contains_key(&cell) {
+            self.unoffered.insert(cell);
+        }
+    }
+
+    /// The renders of every cell that moved are made: what moved since is the next render's.
+    pub fn rendered(&mut self) {
+        self.changes.clear();
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: this end's own write `key` stands at `cell`, which the
+    /// row's document holds already from its commit: the cell renders again only where another
+    /// write stands there.
+    pub fn own(&mut self, cell: u32, key: (Author, u32, u32)) {
+        if self.render(cell).standing == Some(key) {
+            self.moved.remove(&cell);
+        }
+    }
+
+    /// The fold units a frame held with its body writes since this was last asked, whose cells
+    /// held nothing resident before: their landing, kept in the store, lands again over them
+    /// before they render (docs/spec/sync/peers.yaml, Ranked).
+    pub fn unrecalled(&mut self) -> BTreeSet<u32> {
+        std::mem::take(&mut self.unrecalled)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the cells and fold units no frame held with its body
+    /// writes any more let go, their floors, sources and marks with them, kept in the store
+    /// already: what a room holds grows with its undecided frames, never its history. Answers
+    /// them, whose names the stream lets go.
+    pub fn evict(&mut self) -> (Vec<u32>, Vec<u32>) {
+        let mut cells = Vec::new();
+        let mut named = BTreeSet::new();
+        for cell in std::mem::take(&mut self.idle) {
+            if self.refs.contains_key(&cell) {
+                continue;
+            }
+            // docs/spec/sync/peers.yaml, Observed: a source a held frame names, or that this
+            // end's next frame may name as `top`, stays, so the `deepest` report still blames its
+            // author; it goes once neither holds.
+            // A cell goes with its fold unit, so a write the unit takes later ranks against the
+            // floor its unit's landing set, which a recall lands again only for a unit it let go.
+            if self
+                .cells
+                .get(&cell)
+                .is_some_and(|held| self.unit_refs.contains_key(&held.unit))
+            {
+                named.insert(cell);
+                continue;
+            }
+            if let Some(source) = self.cells.get(&cell).and_then(|held| held.source)
+                && (self.naming.contains_key(&source)
+                    || self.tops.values().any(|tops| {
+                        [tops.first, tops.second]
+                            .iter()
+                            .flatten()
+                            .any(|top| top.digest == source)
+                    }))
+            {
+                named.insert(cell);
+                continue;
+            }
+            if let Some(held) = self.cells.remove(&cell)
+                && let Some(source) = held.source
+                && let Some(count) = self.sources.get_mut(&source)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.sources.remove(&source);
+                }
+            }
+            self.unoffered.remove(&cell);
+            self.changes.remove(&cell);
+            self.moved.remove(&cell);
+            cells.push(cell);
+        }
+        self.idle = named;
+        let mut units = Vec::new();
+        for unit in std::mem::take(&mut self.idle_units) {
+            if self.unit_refs.contains_key(&unit) {
+                continue;
+            }
+            self.units.remove(&unit);
+            self.unrecalled.remove(&unit);
+            units.push(unit);
+        }
+        (cells, units)
+    }
+
+    /// The writes of a frame held with its body: each cell and unit it writes stays resident.
+    fn reference(&mut self, writes: &[Write]) {
+        for write in writes {
+            *self.refs.entry(write.cell).or_default() += 1;
+            let unit = self.unit_refs.entry(write.unit).or_default();
+            *unit += 1;
+            if *unit == 1 && !self.units.contains_key(&write.unit) {
+                self.unrecalled.insert(write.unit);
+            }
+        }
+    }
+
+    /// A frame's body let go: a cell or unit no other held body writes goes at the next evict.
+    fn unreference(&mut self, writes: &[Write]) {
+        for write in writes {
+            if let Some(refs) = self.refs.get_mut(&write.cell) {
+                *refs = refs.saturating_sub(1);
+                if *refs == 0 {
+                    self.refs.remove(&write.cell);
+                    self.idle.insert(write.cell);
+                }
+            }
+            if let Some(refs) = self.unit_refs.get_mut(&write.unit) {
+                *refs = refs.saturating_sub(1);
+                if *refs == 0 {
+                    self.unit_refs.remove(&write.unit);
+                    self.idle_units.insert(write.unit);
+                }
+            }
+        }
+    }
+
+    /// What `author`'s frame at `turn` sets at its op `op`, where this end holds its body.
+    #[must_use]
+    pub fn value(&self, author: Author, turn: u32, op: u32) -> Option<&value::Value> {
+        self.frames
+            .get(&(author, turn))
+            .and_then(|held| held.values.get(usize::try_from(op).ok()?))
+            .and_then(Option::as_ref)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the records whose writes stand placed and undecided
@@ -650,7 +850,7 @@ impl Room {
     ) -> Frame {
         let mut writes = Some(writes);
         self.compose(
-            &mut |_| writes.take().unwrap_or_default(),
+            &mut |_| (writes.take().unwrap_or_default(), Vec::new()),
             body,
             principal,
             deletes,
@@ -662,7 +862,7 @@ impl Room {
     /// its own digest opens (docs/spec/sync/peers.yaml, Departed).
     pub fn compose(
         &mut self,
-        writes: &mut dyn FnMut(&Header) -> Vec<Write>,
+        writes: &mut dyn FnMut(&Header) -> Composed,
         body: [u8; 32],
         principal: ([u8; 17], u64),
         deletes: Vec<[u8; 32]>,
@@ -690,10 +890,12 @@ impl Room {
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
         self.chain = header.chained();
+        let (writes, values) = writes(&header);
         let frame = Frame {
-            writes: writes(&header),
             header,
             signature,
+            writes,
+            values,
         };
         self.take(&frame);
         frame
@@ -725,6 +927,7 @@ impl Room {
                 header: header.clone(),
                 signature,
                 writes: Vec::new(),
+                values: Vec::new(),
             },
             false,
         )
@@ -753,9 +956,10 @@ impl Room {
                 return Taken::Convicted;
             }
             if held.bodied || !bodied {
+                self.idle_all(&frame.writes);
                 return Taken::Held;
             }
-            return self.body(key, &frame.writes);
+            return self.body(key, frame);
         }
         if header.author == self.me && header.turn >= self.turn {
             // A frame of this end's own the store kept, taken again as the store reopens: its
@@ -768,6 +972,7 @@ impl Room {
         let entry = self.entry(header);
         if let Some((log, era)) = entry {
             if log != header.log {
+                self.idle_all(&frame.writes);
                 return Taken::Split;
             }
             if era != header.era {
@@ -832,8 +1037,17 @@ impl Room {
         Taken::Placed
     }
 
+    /// What `writes` name holds nothing resident unless a held body writes there: it goes at the
+    /// next evict.
+    fn idle_all(&mut self, writes: &[Write]) {
+        for write in writes {
+            self.idle.insert(write.cell);
+            self.idle_units.insert(write.unit);
+        }
+    }
+
     /// The body of a frame held as its header alone arrived: placed now, or as its anchor lands.
-    fn body(&mut self, key: (Author, u32), writes: &[Write]) -> Taken {
+    fn body(&mut self, key: (Author, u32), frame: &Frame) -> Taken {
         self.unsettled.insert(key);
         let cut = self.cut(key.0, key.1);
         let waits = self
@@ -843,12 +1057,15 @@ impl Room {
         if let Some(held) = self.frames.get_mut(&key) {
             held.bodied = true;
             if !cut {
-                held.writes = writes.to_vec();
+                held.writes.clone_from(&frame.writes);
+                held.values.clone_from(&frame.values);
             }
         }
         if cut {
+            self.idle_all(&frame.writes);
             return Taken::Convicted;
         }
+        self.reference(&frame.writes);
         if waits {
             return Taken::Waits;
         }
@@ -886,17 +1103,20 @@ impl Room {
                 .or_insert(key);
         }
         // docs/spec/sync/peers.yaml, Forked: a convicted chain's bodies past its cut are not kept.
-        let writes = if self.cut(header.author, header.turn) {
-            Vec::new()
+        let (writes, values) = if self.cut(header.author, header.turn) {
+            self.idle_all(&frame.writes);
+            (Vec::new(), Vec::new())
         } else {
-            frame.writes.clone()
+            (frame.writes.clone(), frame.values.clone())
         };
+        self.reference(&writes);
         self.frames.insert(
             key,
             Held {
                 header: header.clone(),
                 signature: frame.signature,
                 writes,
+                values,
                 bodied,
                 depth: header.depth(),
             },
@@ -932,13 +1152,12 @@ impl Room {
 
     fn put(&mut self, write: Write, rank: Rank) {
         self.moved.insert(write.cell);
-        self.touched
-            .entry(write.unit)
-            .or_default()
-            .insert(write.cell);
+        self.index
+            .insert((write.unit, rank.author, rank.turn, write.cell, rank.op));
         let record = (rank.author, rank.turn);
         let absorbed = self.under.contains_key(&record);
         let cell = self.cells.entry(write.cell).or_default();
+        cell.unit = write.unit;
         let key = (rank.author, rank.turn, rank.op);
         let placed = cell.authored.insert(key, (rank, write.effect)).is_none();
         if placed {
@@ -961,20 +1180,26 @@ impl Room {
             }
         }
         if placed {
-            note(&mut self.fresh, write.cell, key, true);
+            note(&mut self.changes, write.cell, key, Change::Placed);
         }
     }
 
     /// Takes one placed write out of `cell`; whether it was placed.
     fn out(&mut self, cell: u32, key: (Author, u32, u32)) -> bool {
         self.moved.insert(cell);
+        let live = self.live(key.0, key.1);
+        let value = self
+            .value(key.0, key.1, key.2)
+            .filter(|value| matches!(value, value::Value::Bytes(_) | value::Value::Array(_)))
+            .cloned();
         let Some(held) = self.cells.get_mut(&cell) else {
             return false;
         };
         let Some((rank, effect)) = held.authored.remove(&key) else {
             return false;
         };
-        note(&mut self.fresh, cell, key, false);
+        self.index.remove(&(held.unit, key.0, key.1, cell, key.2));
+        note(&mut self.changes, cell, key, Change::Left { live, value });
         self.unsettled.insert((key.0, key.1));
         if let Some(count) = self.shown.get_mut(&(key.0, key.1)) {
             *count = count.saturating_sub(1);
@@ -1048,9 +1273,13 @@ impl Room {
 
     /// `cell`'s landed floor moves to `floor`: each placed reset it crosses goes below it or comes
     /// back above it.
-    fn floor(&mut self, cell: u32, floor: Option<Rank>) {
+    fn floor(&mut self, unit: u32, cell: u32, floor: Option<Rank>) {
         self.moved.insert(cell);
+        if !self.refs.contains_key(&cell) {
+            self.idle.insert(cell);
+        }
         let held = self.cells.entry(cell).or_default();
+        held.unit = unit;
         let old = held.floor;
         if old == floor {
             return;
@@ -1281,9 +1510,11 @@ impl Room {
         for key in keys {
             self.unplace(key);
             self.unsettled.insert(key);
-            if let Some(held) = self.frames.get_mut(&key) {
-                held.writes = Vec::new();
-            }
+            let writes = self.frames.get_mut(&key).map_or_else(Vec::new, |held| {
+                held.values = Vec::new();
+                std::mem::take(&mut held.writes)
+            });
+            self.unreference(&writes);
         }
     }
 
@@ -1400,6 +1631,7 @@ impl Room {
         let Some(held) = self.frames.remove(&key) else {
             return;
         };
+        self.unreference(&held.writes);
         for reference in &held.header.references {
             self.unheld.remove(&(
                 reference.depth,
@@ -1507,10 +1739,12 @@ impl Room {
                 if !held.bodied {
                     continue;
                 }
-                if let Some(held) = self.frames.get_mut(&key) {
+                let writes = self.frames.get_mut(&key).map_or_else(Vec::new, |held| {
                     held.bodied = false;
-                    held.writes = Vec::new();
-                }
+                    held.values = Vec::new();
+                    std::mem::take(&mut held.writes)
+                });
+                self.unreference(&writes);
                 pruned.push((key.0, key.1, Pruned::Header));
             } else {
                 self.forget(key);
@@ -1549,7 +1783,8 @@ impl Room {
 
     /// One fold unit's answer, landed whole: its cells' sources, each with the op index of the
     /// write that stands, and the unit's marks, one snapshot (docs/spec/sync/peers.yaml, Ranked).
-    /// The marks take out the writes they decide at every cell the unit's placed writes touched.
+    /// The marks take out the placed writes they decide, each found by its unit, author and turn,
+    /// so a landing visits what it decides and never the unit's history.
     pub fn land(&mut self, unit: u32, cells: &[(u32, Option<(Reference, u32)>)], marks: Marks) {
         for (cell, source) in cells {
             let floor = source.map(|(reference, op)| reference.rank(op));
@@ -1576,27 +1811,24 @@ impl Room {
                     }
                 }
             }
-            self.floor(*cell, floor);
+            self.floor(unit, *cell, floor);
         }
-        let mut reached: BTreeSet<u32> = cells.iter().map(|(cell, _)| *cell).collect();
-        reached.extend(self.touched.get(&unit).into_iter().flatten());
-        for cell in reached {
-            let Some(held) = self.cells.get(&cell) else {
-                continue;
-            };
-            let mut decided = Vec::new();
-            for (author, mark) in marks.iter() {
-                decided.extend(
-                    held.authored
-                        .range((author, 0, 0)..(author, mark, 0))
-                        .map(|(key, _)| *key),
-                );
-            }
-            count(UNPLACED, decided.len());
-            for key in decided {
-                self.out(cell, key);
-            }
+        let mut decided = Vec::new();
+        for (author, mark) in marks.iter() {
+            decided.extend(
+                self.index
+                    .range((unit, author, 0, 0, 0)..(unit, author, mark, 0, 0))
+                    .map(|(_, author, turn, cell, op)| (*cell, (*author, *turn, *op))),
+            );
         }
+        count(UNPLACED, decided.len());
+        for (cell, key) in decided {
+            self.out(cell, key);
+        }
+        if !self.unit_refs.contains_key(&unit) {
+            self.idle_units.insert(unit);
+        }
+        self.unrecalled.remove(&unit);
         self.units.insert(unit, marks);
     }
 

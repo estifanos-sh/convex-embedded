@@ -2,8 +2,7 @@
 
 use super::{
     Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Out, Outbox,
-    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, stored,
-    units,
+    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -201,15 +200,17 @@ impl Rooms {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked, Departed: each room's renders that moved,
-    /// written into the rows the device's reads see; answers the rows that moved, which the
-    /// watches reading them run again over. Online is whether the lane is up: going offline, every
-    /// row an answer switched shows its room's frames again. A row a landing wrote renders again
-    /// over that answer, and after a room opened from its kept frames every row a render stood on
-    /// does: the documents are a cache of the landed copies and the frames, so a render a crash cut
-    /// off is made then. A row renders only in a room `ours` answers it is, given the image its
-    /// frames insert or else the one the store holds, so no member's frame reaches a row of another
-    /// room (docs/spec/sync/peers.yaml, Projected).
+    /// docs/spec/sync/peers.yaml, Released, Ranked, Departed; docs/spec/storage/durability.md,
+    /// Marker: each room's batch taken since its last render, in one commit a room: the frame
+    /// records, facts and landings it changed, and every row whose render moved written into the
+    /// rows the device's reads see; answers the rows that moved, which the watches reading them
+    /// run again over. Online is whether the lane is up: going offline, every row an answer
+    /// switched shows its room's frames again. A row a landing wrote renders again over that
+    /// answer. The documents are a cache of the landed copies and the frames, kept in the commit
+    /// that keeps the frames, so no crash cuts a render off. What the store holds of the rows a
+    /// render reads is one read a room. A row renders only in a room `ours` answers it is, given
+    /// the image its frames insert or else the one the store holds, so no member's frame reaches
+    /// a row of another room (docs/spec/sync/peers.yaml, Projected).
     pub(crate) fn show(
         &mut self,
         store: &EmbeddedStore,
@@ -228,47 +229,58 @@ impl Rooms {
         again.append(&mut self.landing);
         self.offline = !online;
         let mut moved = std::mem::take(&mut self.ranked);
-        let failed = std::cell::RefCell::new(None);
-        let mine = |table: &str, row: &str| {
-            filed(store, table, row).is_some_and(|id| {
-                store.rooms().switched(table, &id).unwrap_or_else(|error| {
-                    failed.borrow_mut().get_or_insert(error);
-                    false
-                })
-            })
-        };
         for (audience, room) in &mut self.held {
-            let rows: BTreeSet<(String, String)> = again
+            room.stream.recall(store)?;
+            let again: BTreeSet<(String, String)> = again
                 .iter()
                 .filter(|(table, id)| room.stream.holds(table, id))
                 .cloned()
                 .collect();
-            for (table, row, cells) in room.stream.shown(&rows, &mine) {
-                let Some(id) = filed(store, &table, &row) else {
+            let rows = room.stream.rows(&again);
+            let states = if rows.is_empty() {
+                Vec::new()
+            } else {
+                store.rooms().states(&rows)?
+            };
+            let mut renders = Vec::with_capacity(rows.len());
+            for ((table, row), state) in rows.into_iter().zip(states) {
+                let Some(state) = state else {
                     room.stream.unshown(&table, &row);
                     continue;
                 };
+                let cells = room.stream.row_shown(&table, &row, state.switched);
                 let inserted = cells.iter().find_map(|(field, shown)| match shown {
                     storage::room::Shown::Value(Some(image)) if field.is_empty() => Some(image),
                     _ => None,
                 });
-                let held = match inserted {
-                    Some(_) => None,
-                    None => stored(store, &table, &id)?,
-                };
-                if !ours(audience, &table, &id, inserted.or(held.as_ref())) {
+                if !ours(
+                    audience,
+                    &table,
+                    &state.id,
+                    inserted.or(state.image.as_ref()),
+                ) {
                     room.stream.unshown(&table, &row);
                     continue;
                 }
-                let rendered = store.rooms().show(&table, &id, &cells)?;
-                self.pending.extend(rendered.placed);
-                self.left.extend(rendered.left);
-                if rendered.moved {
-                    moved.push((table, id));
-                }
+                renders.push(storage::room::Render {
+                    table,
+                    id: state.id,
+                    cells,
+                });
             }
+            room.stream.rendered();
+            let keep = room.stream.kept();
+            if renders.is_empty() && keep.is_empty() {
+                room.stream.evict();
+                continue;
+            }
+            let (rows, rendered) = store.rooms().render(room.stream.name(), &keep, &renders)?;
+            room.stream.evict();
+            self.pending.extend(rendered.placed);
+            self.left.extend(rendered.left);
+            moved.extend(rows);
         }
-        failed.into_inner().map_or(Ok(moved), Err)
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Released: the room records the renders placed in held fields

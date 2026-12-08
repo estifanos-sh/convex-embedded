@@ -767,7 +767,11 @@ impl Txn<'_> {
         self.depth.set(0);
         let failed = match written {
             Ok(value) if lands(&value) => match self.transaction_commit() {
-                Ok(()) => return Ok(value),
+                Ok(()) => {
+                    #[cfg(feature = "counters")]
+                    crate::COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(value);
+                }
                 Err(error) => Err(error),
             },
             written => written,

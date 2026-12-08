@@ -286,7 +286,7 @@ impl Stream {
             .iter()
             .enumerate()
             .filter_map(|(op, cell)| {
-                let (at, id, field, ..) = self.cells.names.get(usize::try_from(*cell).ok()?)?;
+                let (at, id, field, ..) = self.cells.names.get(cell)?;
                 let stays = self
                     .moved
                     .motions
@@ -338,15 +338,11 @@ impl Stream {
         let body = body(&self.name, &named);
         let name = self.name.clone();
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
-        let (moved, cells, values, me) =
-            (&mut self.moved, &mut self.cells, &mut self.values, self.me);
+        let (moved, cells, me) = (&mut self.moved, &mut self.cells, self.me);
         let frame = self.room.compose(
             &mut |header| {
-                values.insert(
-                    (header.author, header.turn),
-                    named.iter().map(|write| write.value.clone()).collect(),
-                );
-                moved.admit(cells, me, header, &named)
+                let values = named.iter().map(|write| write.value.clone()).collect();
+                (moved.admit(cells, me, header, &named), values)
             },
             body,
             (principal.writer, principal.counter),
@@ -356,6 +352,17 @@ impl Stream {
                 (digest, sign(&digest))
             },
         );
+        for ((op, write), name) in frame.writes.iter().enumerate().zip(&named) {
+            if !name.own
+                && !name.field.is_empty()
+                && name.motion == Motion::Stay
+                && write.effect == Effect::Reset
+            {
+                let op = u32::try_from(op).unwrap_or(u32::MAX);
+                self.room
+                    .own(write.cell, (frame.header.author, frame.header.turn, op));
+            }
+        }
         self.owe(principal);
         self.sent(&frame);
         Some(frame)
