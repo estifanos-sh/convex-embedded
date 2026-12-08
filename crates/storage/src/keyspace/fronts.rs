@@ -59,7 +59,11 @@ impl Keys<'_> {
         key: Vec<u8>,
         value: Vec<u8>,
     ) -> Result<(), StorageError> {
-        if key < self.queue_front(queue)? {
+        let mut below = false;
+        self.kept_with(queue.front.as_slice(), &mut |front| {
+            below = key.as_slice() < front.unwrap_or(queue.prefix.as_bytes());
+        })?;
+        if below {
             self.write(queue.front.as_slice(), key.clone());
         }
         self.write(key, value);
@@ -126,6 +130,16 @@ impl Keys<'_> {
             lsm::Admit::Cache,
             visit,
         )
+    }
+
+    /// Whether `queue` holds an entry past `key`.
+    pub(crate) fn queue_past_held(&self, queue: &Queue, key: &[u8]) -> Result<bool, StorageError> {
+        let mut held = false;
+        self.queue_range(queue, Some(key), lsm::Order::Asc, 1, &mut |_, _| {
+            held = true;
+            Ok(false)
+        })?;
+        Ok(held)
     }
 
     /// Whether `queue` holds an entry.

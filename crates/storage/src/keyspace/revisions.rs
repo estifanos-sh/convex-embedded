@@ -39,16 +39,17 @@ pub(crate) struct Base {
 
 impl Dirty {
     fn encode(&self) -> Vec<u8> {
-        Record::default()
-            .flag(matches!(self.op, RowChangeOp::Delete))
-            .int(self.first_commit_seq)
-            .int(self.updated_commit_seq)
-            .int(self.created_time)
-            .int(self.updated_time)
-            .opt_packed(self.server_document_id.as_deref())
-            .opt_packed(self.base_projection_hash.as_deref())
-            .opt_int(self.committed_at)
-            .into_bytes()
+        Record::exact(&|record| {
+            record
+                .flag(matches!(self.op, RowChangeOp::Delete))
+                .int(self.first_commit_seq)
+                .int(self.updated_commit_seq)
+                .int(self.created_time)
+                .int(self.updated_time)
+                .opt_packed(self.server_document_id.as_deref())
+                .opt_packed(self.base_projection_hash.as_deref())
+                .opt_int(self.committed_at)
+        })
     }
 
     fn decode(row: RowKey, bytes: &[u8]) -> Result<Self, StorageError> {
@@ -188,21 +189,28 @@ impl Keys<'_> {
     }
 
     fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        if let Some(key) = self.dirty_commit_key(
+        self.dirty_indexed(
             identity,
             dirty.committed_at,
-            &dirty.row.table,
-            &dirty.row.document_id,
-        )? {
-            let queue = self.committed(identity)?;
-            self.queue_write(&queue, key, Vec::new())?;
-        }
-        if let Some(key) = self.dirty_seq_key(
-            identity,
             dirty.updated_commit_seq,
             &dirty.row.table,
             &dirty.row.document_id,
-        )? {
+        )
+    }
+
+    fn dirty_indexed(
+        &mut self,
+        identity: &str,
+        committed_at: Option<i64>,
+        updated_commit_seq: i64,
+        table: &str,
+        document_id: &str,
+    ) -> Result<(), StorageError> {
+        if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
+            let queue = self.committed(identity)?;
+            self.queue_write(&queue, key, Vec::new())?;
+        }
+        if let Some(key) = self.dirty_seq_key(identity, updated_commit_seq, table, document_id)? {
             self.write(key, Vec::new());
         }
         Ok(())
@@ -280,53 +288,72 @@ impl Keys<'_> {
     pub(crate) fn dirty_write(
         &mut self,
         identity: &str,
-        row: &RowKey,
+        (table, document_id): (&str, &str),
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
         committed_at: Option<i64>,
         base: Option<Base>,
     ) -> Result<(), StorageError> {
-        let held = self.dirty_read(identity, &row.table, &row.document_id)?;
-        let moved = held.as_ref().is_none_or(|held| {
-            held.committed_at != committed_at
-                || (row.table == REVISIONS && held.updated_commit_seq != commit_seq)
-        });
-        if let Some(held) = held.as_ref().filter(|_| moved) {
-            self.dirty_unindex(
-                identity,
-                held.committed_at,
-                held.updated_commit_seq,
-                &row.table,
-                &row.document_id,
-            )?;
-        }
-        let mut dirty = held.unwrap_or_else(|| Dirty {
-            row: row.clone(),
-            op,
-            first_commit_seq: commit_seq,
-            updated_commit_seq: commit_seq,
-            created_time: now_ms,
-            updated_time: now_ms,
-            server_document_id: None,
-            base_projection_hash: None,
-            committed_at,
-        });
-        dirty.op = op;
-        dirty.updated_commit_seq = commit_seq;
-        dirty.updated_time = now_ms;
-        dirty.committed_at = committed_at;
-        if let Some(base) = base {
-            dirty.server_document_id = base.server_document_id;
-            dirty.base_projection_hash = base.projection_hash;
-        }
+        let key = self.dirty_key(identity, table, document_id)?;
+        let restamped = self.decoded(key, |bytes| {
+            let mut values = Values::new(bytes);
+            values.flag()?;
+            let first_commit_seq = values.int()?;
+            let updated_commit_seq = values.int()?;
+            let created_time = values.int()?;
+            values.int()?;
+            let server_document_id = values.opt_bytes()?;
+            let base_projection_hash = values.opt_bytes()?;
+            let held_at = values.opt_int()?;
+            let head = Record::exact(&|record| {
+                let record = record
+                    .flag(matches!(op, RowChangeOp::Delete))
+                    .int(first_commit_seq)
+                    .int(commit_seq)
+                    .int(created_time)
+                    .int(now_ms);
+                match &base {
+                    Some(base) => record
+                        .opt_packed(base.server_document_id.as_deref())
+                        .opt_packed(base.projection_hash.as_deref()),
+                    None => record
+                        .opt_bytes(server_document_id)
+                        .opt_bytes(base_projection_hash),
+                }
+                .opt_int(committed_at)
+            });
+            Ok((head, held_at, updated_commit_seq))
+        })?;
+        let (bytes, moved) = if let Some((bytes, held_at, updated_commit_seq)) = restamped {
+            let moved =
+                held_at != committed_at || (table == REVISIONS && updated_commit_seq != commit_seq);
+            if moved {
+                self.dirty_unindex(identity, held_at, updated_commit_seq, table, document_id)?;
+            }
+            (bytes, moved)
+        } else {
+            let (server_document_id, projection_hash) = base.map_or((None, None), |base| {
+                (base.server_document_id, base.projection_hash)
+            });
+            let head = Record::exact(&|record| {
+                record
+                    .flag(matches!(op, RowChangeOp::Delete))
+                    .int(commit_seq)
+                    .int(commit_seq)
+                    .int(now_ms)
+                    .int(now_ms)
+                    .opt_packed(server_document_id.as_deref())
+                    .opt_packed(projection_hash.as_deref())
+                    .opt_int(committed_at)
+            });
+            (head, true)
+        };
         if moved {
-            self.dirty_index(identity, &dirty)?;
+            self.dirty_indexed(identity, committed_at, commit_seq, table, document_id)?;
         }
-        let key = self
-            .dirty_key(identity, &row.table, &row.document_id)?
-            .into_bytes();
-        self.write(key, dirty.encode());
+        let key = self.dirty_key(identity, table, document_id)?;
+        self.write(key, bytes);
         Ok(())
     }
 
@@ -335,27 +362,25 @@ impl Keys<'_> {
     pub(crate) fn dirty_minted(
         &mut self,
         identity: &str,
-        row: &RowKey,
+        (table, document_id): (&str, &str),
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        let dirty = Dirty {
-            row: row.clone(),
-            op,
-            first_commit_seq: commit_seq,
-            updated_commit_seq: commit_seq,
-            created_time: now_ms,
-            updated_time: now_ms,
-            server_document_id: None,
-            base_projection_hash: None,
-            committed_at: None,
-        };
-        self.dirty_index(identity, &dirty)?;
-        let key = self
-            .dirty_key(identity, &row.table, &row.document_id)?
-            .into_bytes();
-        self.write(key, dirty.encode());
+        self.dirty_indexed(identity, None, commit_seq, table, document_id)?;
+        let head = Record::exact(&|record| {
+            record
+                .flag(matches!(op, RowChangeOp::Delete))
+                .int(commit_seq)
+                .int(commit_seq)
+                .int(now_ms)
+                .int(now_ms)
+                .opt_packed(None)
+                .opt_packed(None)
+                .opt_int(None)
+        });
+        let key = self.dirty_key(identity, table, document_id)?;
+        self.write(key, head);
         Ok(())
     }
 

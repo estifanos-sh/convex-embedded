@@ -61,12 +61,6 @@ impl Hosted {
         (table != 0).then_some(Self { table, internal })
     }
 
-    /// Appends its table number's varint and its sixteen bytes to `out`.
-    pub(crate) fn pack(&self, out: &mut Vec<u8>) {
-        let (bytes, len) = self.packed();
-        out.extend_from_slice(&bytes[..len]);
-    }
-
     /// Its table number's varint and its sixteen bytes, with room left for their checksum, and
     /// how many of the bytes they take.
     fn packed(&self) -> ([u8; CHECKED], usize) {
@@ -103,22 +97,29 @@ impl Hosted {
     /// behind [`HOSTED`], a digest in lowercase hex as its bytes behind [`DIGEST`], any other
     /// text as itself behind [`TEXT`].
     pub(crate) fn column(text: &str) -> Vec<u8> {
-        if let Some(hosted) = Self::decode(text) {
-            let mut bytes = Vec::with_capacity(22);
-            bytes.push(HOSTED);
-            hosted.pack(&mut bytes);
-            return bytes;
-        }
-        if let Some(digest) = value::Hex::array::<32>(text) {
-            let mut bytes = Vec::with_capacity(33);
-            bytes.push(DIGEST);
-            bytes.extend_from_slice(&digest);
-            return bytes;
+        if let Some((bytes, len)) = Self::fixed(text) {
+            return bytes[..len].to_vec();
         }
         let mut bytes = Vec::with_capacity(1 + text.len());
         bytes.push(TEXT);
         bytes.extend_from_slice(text.as_bytes());
         bytes
+    }
+
+    /// [`Self::column`] of a hosted id or a digest, which fits a fixed buffer, and how many of
+    /// its bytes it takes; `None` for other text.
+    pub(crate) fn fixed(text: &str) -> Option<([u8; 33], usize)> {
+        let mut bytes = [0; 33];
+        if let Some(hosted) = Self::decode(text) {
+            let (packed, len) = hosted.packed();
+            bytes[0] = HOSTED;
+            bytes[1..=len].copy_from_slice(&packed[..len]);
+            return Some((bytes, len + 1));
+        }
+        let digest = value::Hex::array::<32>(text)?;
+        bytes[0] = DIGEST;
+        bytes[1..].copy_from_slice(&digest);
+        Some((bytes, 33))
     }
 
     /// The text a [`Self::column`] holds, or `None` for bytes it never wrote.

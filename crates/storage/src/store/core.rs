@@ -932,7 +932,7 @@ impl Txn<'_> {
             return Ok(());
         }
         // Each commit reserves a sequence past every one reserved before, from a high that starts
-        // at the mark, so a raise always rises.
+        // at the mark or the queue's last push, so a raise always rises.
         let identity = self.store().identity_key.read();
         self.driver
             .keys(&mut |keys| keys.mark_write(Mark::CommitSeq, &identity, value))
@@ -950,13 +950,13 @@ impl Txn<'_> {
         self.driver.commit_seq_note(value);
     }
 
+    /// The highest commit sequence the identity reserved: its mark, or its queue's last push
+    /// past it, which a commit that queued that push left in place of the mark.
     pub(super) fn commit_seq_high(&self) -> Result<i64, StorageError> {
-        if let Some(high) = self.commit_seq_high_read()? {
-            return Ok(high);
-        }
-        let scanned = self.max_commit_seq()?;
-        self.commit_seq_high_raise(scanned)?;
-        Ok(scanned)
+        let queued = self.max_commit_seq()?;
+        Ok(self
+            .commit_seq_high_read()?
+            .map_or(queued, |high| high.max(queued)))
     }
 
     pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
@@ -972,7 +972,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
-        let (creation_time, commit_seq) = self.driver.pending();
+        let (creation_time, commit_seq, queued) = self.driver.pending();
         // A transaction reads the clock once and steps each later insert past that reading. The
         // floor keeps the clock's reach durably, so a reopened store's clock starts past it.
         let unmarked = {
@@ -983,7 +983,9 @@ impl Txn<'_> {
         if let Some(reading) = unmarked {
             self.creation_time_floor_raise(reading)?;
         }
-        self.commit_seq_high_raise(commit_seq)?;
+        if queued != commit_seq {
+            self.commit_seq_high_raise(commit_seq)?;
+        }
         self.driver.commit()?;
         self.store().held.lock().committed();
         if let Some(reading) = unmarked {

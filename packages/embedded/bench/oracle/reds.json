@@ -13,35 +13,7 @@
     "harness": "core page keystroke",
     "gate": "S4 store commit allocations per keystroke, no page watched (floor 15, 1.6x)",
     "owner": "unassigned",
-    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
-  },
-  {
-    "side": "scale",
-    "harness": "core page keystroke",
-    "gate": "S3 store writes per keystroke online (floor 1.6x 6)",
-    "owner": "unassigned",
-    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
-  },
-  {
-    "side": "scale",
-    "harness": "core page keystroke",
-    "gate": "S3 store writes per keystroke offline (floor 1.6x 6)",
-    "owner": "unassigned",
-    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
-  },
-  {
-    "side": "scale",
-    "harness": "core page keystroke",
-    "gate": "S3 store writes per keystroke device (floor 1.6x 6)",
-    "owner": "unassigned",
-    "cause": "red since a0ced72e (12-02), not rooms: S3 7 writes a keystroke (Counts, DirtyHeads, Documents, FieldReplica, Marks, Origin, RemoteEnvelopes) against a patch's floor 4, bound 6; S4 64 store commit allocations against 24 (63 at a0ced72e). The room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke, B3 green); the layout items a0ced72e named remain: PushEnvelope into the header, Counts Envelopes held in memory, Marks CommitSeq"
-  },
-  {
-    "side": "scale",
-    "harness": "core page keystroke",
-    "gate": "B3 product allocations per keystroke device (floor 1.6x 1040)",
-    "owner": "unassigned",
-    "cause": "1,049 a keystroke against 1,040, as at a0ced72e (12-02: 'device is 9 over'), not rooms; the room costs b403238c and f233a56a added are gone (wregcost: Origin 1 write and 2 reads a keystroke). The rest is the run masks every pushing run keeps (f233a56a), which the rooms frame a record by with no store session open"
+    "cause": "red since a0ced72e (12-02), not rooms: 46 store commit allocations a keystroke against 24, at 200 and 2,000 rows alike (64 before wkeystroke 12-08, which dropped the commit-sequence mark's write, reads a dirty head in place, spells packed ids on the stack, and sizes the dirty head, count, queue header and field replica exactly, so the engine boxes no shrunk copy). By phase: rows 12 (the row and its index entries 6, CommitResult's written row keys 3 and changed tables 2, the base check 1), origin 8, images 7, dirty 4, fields 3, held 3, hold 3, outbox stage 3, outbox lay 3; within origin and dirty, a key copied and a value boxed by the engine's overlay for each write (lsm/src/engine.rs, write) is read in code, its split not measured. The floor's 10-15 (floors.md S4) stages writes into one buffer, an lsm change"
   },
   {
     "side": "scale",

@@ -190,6 +190,9 @@ struct Open {
     /// raises the store's marks to. A refused begin leaves them as the open transaction has them.
     creation_time: f64,
     commit_seq: i64,
+    /// The highest commit sequence whose push the open transaction queued: the queue's entry
+    /// keeps that sequence durably, so the commit writes no mark for it.
+    queued: i64,
 }
 
 /// A point in the open transaction a unit of its work is taken back to alone: its staged keys,
@@ -200,6 +203,7 @@ pub(crate) struct Savepoint {
     joined: usize,
     names: crate::keyspace::names::Mark,
     kept: crate::keyspace::kept::Mark,
+    queued: i64,
 }
 
 impl Driver {
@@ -422,6 +426,7 @@ impl Driver {
                 frames: Vec::new(),
                 creation_time: 0.0,
                 commit_seq: 0,
+                queued: 0,
             }),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
@@ -771,9 +776,18 @@ impl Driver {
         }
     }
 
-    pub(crate) fn pending(&self) -> (f64, i64) {
+    pub(crate) fn queued_note(&self, value: i64) {
+        let mut open = self.open.lock();
+        if value > open.queued {
+            open.queued = value;
+        }
+    }
+
+    /// The highest creation time and commit sequence the open transaction wrote, and the highest
+    /// commit sequence whose push it queued.
+    pub(crate) fn pending(&self) -> (f64, i64, i64) {
         let open = self.open.lock();
-        (open.creation_time, open.commit_seq)
+        (open.creation_time, open.commit_seq, open.queued)
     }
 
     pub(crate) fn begin(&self) -> Result<(), StorageError> {
@@ -792,6 +806,7 @@ impl Driver {
         self.kept.lock().begin();
         open.creation_time = 0.0;
         open.commit_seq = 0;
+        open.queued = 0;
         if setup {
             #[expect(
                 clippy::unused_result_ok,
@@ -883,6 +898,7 @@ impl Driver {
             joined: open.frames.last().map_or_default(Frame::joined),
             names: self.names.lock().mark(),
             kept: self.kept.lock().mark(),
+            queued: open.queued,
         })
     }
 
@@ -901,6 +917,7 @@ impl Driver {
         {
             last.unjoin(savepoint.joined);
         }
+        open.queued = savepoint.queued;
         self.names.lock().rollback_to(&savepoint.names);
         self.kept.lock().rollback_to(&savepoint.kept);
         Ok(())

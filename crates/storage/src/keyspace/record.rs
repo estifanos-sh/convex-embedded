@@ -47,6 +47,13 @@ const fn digest(generated: &str) -> u64 {
 pub(crate) struct Record(value::Writer<'static>);
 
 impl Record {
+    /// The bytes `build` writes, in a buffer of their exact size, which a store write keeps
+    /// without copying it into a smaller one.
+    pub(crate) fn exact(build: &dyn Fn(Self) -> Self) -> Vec<u8> {
+        let size = build(Self::measure()).size();
+        build(Self::with_capacity(size)).into_bytes()
+    }
+
     /// A record whose columns take about `bytes`: a record carrying a large payload is sized for
     /// it, so the columns after it never double the buffer.
     #[must_use]
@@ -106,7 +113,10 @@ impl Record {
     /// other as itself: [`Values::packed`] reads either back as the text it was.
     #[must_use]
     pub(crate) fn packed(self, value: &str) -> Self {
-        self.bytes(&Hosted::column(value))
+        match Hosted::fixed(value) {
+            Some((bytes, len)) => self.bytes(&bytes[..len]),
+            None => self.bytes(&Hosted::column(value)),
+        }
     }
 
     #[must_use]

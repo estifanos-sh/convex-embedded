@@ -59,10 +59,7 @@ impl Txn<'_> {
         let now_ms = self.store().clock.lock().reading.now_ms();
         for doc_write in &batch.doc_writes {
             self.write_dirty_head(
-                &RowKey {
-                    document_id: doc_write.id.clone(),
-                    table: doc_write.table.clone(),
-                },
+                (&doc_write.table, &doc_write.id),
                 RowChangeOp::Write,
                 commit_seq,
                 now_ms,
@@ -71,10 +68,7 @@ impl Txn<'_> {
         }
         for delete in &batch.deletes {
             self.write_dirty_head(
-                &RowKey {
-                    document_id: delete.id.clone(),
-                    table: delete.table.clone(),
-                },
+                (&delete.table, &delete.id),
                 RowChangeOp::Delete,
                 commit_seq,
                 now_ms,
@@ -86,7 +80,7 @@ impl Txn<'_> {
 
     pub(super) fn write_dirty_head(
         &self,
-        row: &RowKey,
+        (table, document_id): (&str, &str),
         op: RowChangeOp,
         commit_seq: i64,
         now_ms: i64,
@@ -94,15 +88,22 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.commit_seq_note(commit_seq);
         let identity = self.identity_key.read();
+        let row = (table, document_id);
         if fresh {
             return self
                 .driver
                 .keys(&mut |keys| keys.dirty_minted(&identity, row, op, commit_seq, now_ms));
         }
-        let head = self.remote_doc_read(&row.table, &row.document_id)?;
-        let mut base = Some(Base {
-            server_document_id: head.as_ref().map(|head| head.server_document_id.clone()),
-            projection_hash: head.and_then(|head| head.server_base),
+        let head = self.remote_doc_read(table, document_id)?;
+        let mut base = Some(match head {
+            Some(head) => Base {
+                server_document_id: Some(head.server_document_id),
+                projection_hash: head.server_base,
+            },
+            None => Base {
+                server_document_id: None,
+                projection_hash: None,
+            },
         });
         self.driver.keys(&mut |keys| {
             keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, base.take())

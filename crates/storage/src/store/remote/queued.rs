@@ -182,8 +182,10 @@ impl Txn<'_> {
             let hosted = if inserted {
                 None
             } else {
-                self.id_read(table, row_id)?
-                    .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+                let identity = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.id_mapping_content(&identity, table, row_id))?
+                    .and_then(crate::types::IdMappingContent::into_convex_id)
             };
             let walked =
                 matches!(image, Image::Value { .. }) && self.store().runtime(table)?.walk.is_some();

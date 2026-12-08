@@ -92,11 +92,12 @@ The run of a mutation is the one long-held view: `store.run().start` holds the s
 ## Commit and durability
 
 `Txn::atomic` opens one engine transaction. At commit the store raises its creation-time floor
-and commit-sequence mark inside the same transaction, and the engine's commit hands its batch to
-the outbox, which lays it in one frame with the transaction's staged records (a transaction that
-writes no key appends its records as a frame alone). A failed append cuts what it laid before the
-failure is answered, so the commit fails whole, nothing of it in the store or the outbox
-(`docs/spec/storage/outbox.md`, Withdrawn). A mutation's rows, its receipt, its push record and its
+and commit-sequence mark inside the same transaction; a commit that queued a push leaves the mark,
+since the queue's entry holds its sequence, and the mark takes that sequence when the queue's last
+push leaves. The engine's commit hands its batch to the outbox, which lays it in one frame with
+the transaction's staged records (a transaction that writes no key appends its records as a frame
+alone). A failed append cuts what it laid before the failure is answered, so the commit fails
+whole, nothing of it in the store or the outbox (`docs/spec/storage/outbox.md`, Withdrawn). A mutation's rows, its receipt, its push record and its
 envelope commit together; a settlement's id bindings, revisions and outbox records commit together.
 
 ## Opening

@@ -31,7 +31,6 @@ use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
-use crate::keyspace::remote::Header;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::session::{Cell, Clock, Did, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
@@ -909,10 +908,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 let full = n == 0;
                 keys.dirty_write(
                     IDENTITY,
-                    &RowKey {
-                        table: TABLE.to_owned(),
-                        document_id: format!("{ROW}:{n}"),
-                    },
+                    (TABLE, &format!("{ROW}:{n}")),
                     op,
                     7,
                     3,
@@ -925,10 +921,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
             keys.dirty_write(
                 IDENTITY,
-                &RowKey {
-                    table: super::REVISIONS.to_owned(),
-                    document_id: format!("{}|{ROW}", super::REVISIONS),
-                },
+                (super::REVISIONS, &format!("{}|{ROW}", super::REVISIONS)),
                 RowChangeOp::Write,
                 7,
                 3,
@@ -1060,15 +1053,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.upload_write(IDENTITY, &upload)?;
             }
         }
-        Table::RemoteEnvelopes => keys.remote_write(
-            IDENTITY,
-            7,
-            &Header {
-                mutation_id: "mutation".to_owned(),
-                updated_time: 2,
-                counter: 3,
-            },
-        )?,
+        Table::RemoteEnvelopes => keys.remote_write(IDENTITY, 7, "mutation", (2, 3))?,
         Table::RemoteHeldPages => {
             let page = |digit: char| digit.to_string().repeat(64);
             for full in BRANCHES {

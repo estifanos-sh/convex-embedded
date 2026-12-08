@@ -268,13 +268,11 @@ impl Txn<'_> {
         mutation_id: &str,
         (updated_time, counter): (i64, u64),
     ) -> Result<(), StorageError> {
-        let header = Header {
-            mutation_id: mutation_id.to_owned(),
-            updated_time,
-            counter,
-        };
-        self.driver
-            .keys(&mut |keys| keys.remote_write(identity, commit_seq, &header))
+        self.driver.keys(&mut |keys| {
+            keys.remote_write(identity, commit_seq, mutation_id, (updated_time, counter))
+        })?;
+        self.driver.queued_note(commit_seq);
+        Ok(())
     }
 
     #[inline(never)]

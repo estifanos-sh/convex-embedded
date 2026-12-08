@@ -610,8 +610,17 @@ impl Replica {
         }
     }
 
+    /// Its bytes in a buffer of their exact size: a store write keeps them without copying them
+    /// into a smaller one.
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = Bytes::new();
+        let mut measured = Bytes::measure();
+        self.write(&mut measured);
+        let mut out = Bytes::with_capacity(measured.size());
+        self.write(&mut out);
+        out.finish()
+    }
+
+    fn write(&self, out: &mut Bytes) {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.u64(self.next);
         out.u64(self.clock);
@@ -623,7 +632,6 @@ impl Replica {
         out.u64(self.landed);
         out.u64(self.draw);
         out.u64(self.drawn);
-        out.finish()
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {

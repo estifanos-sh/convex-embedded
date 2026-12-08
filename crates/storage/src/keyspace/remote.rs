@@ -24,6 +24,7 @@ use super::Keys;
 use super::counts::Count;
 use super::fronts::Queue;
 use super::key::Key;
+use super::marks::Mark;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
@@ -39,12 +40,13 @@ pub(crate) struct Header {
 }
 
 impl Header {
-    fn encode(&self) -> Vec<u8> {
-        Record::default()
-            .text(&self.mutation_id)
-            .int(self.updated_time)
-            .int(self.counter.cast_signed())
-            .into_bytes()
+    fn encode(mutation_id: &str, updated_time: i64, counter: u64) -> Vec<u8> {
+        Record::exact(&|record| {
+            record
+                .text(mutation_id)
+                .int(updated_time)
+                .int(counter.cast_signed())
+        })
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
@@ -280,11 +282,16 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         commit_seq: i64,
-        header: &Header,
+        mutation_id: &str,
+        (updated_time, counter): (i64, u64),
     ) -> Result<(), StorageError> {
         let entry = self.envelope_key(identity, commit_seq)?;
         let queue = self.envelopes(identity)?;
-        self.queue_write(&queue, entry, header.encode())?;
+        self.queue_write(
+            &queue,
+            entry,
+            Header::encode(mutation_id, updated_time, counter),
+        )?;
         self.queue_done(queue);
         self.count_add(identity, Count::Envelopes, 1)
     }
@@ -301,12 +308,21 @@ impl Keys<'_> {
             return Ok(());
         }
         let queue = self.envelopes(identity)?;
-        if self.remote_pending(identity)? > 1 {
+        let last = if self.remote_pending(identity)? > 1 {
+            let last =
+                entry > self.queue_front(&queue)? && !self.queue_past_held(&queue, &entry)?;
             self.queue_delete(&queue, entry)?;
+            last
         } else {
             self.queue_emptied(&queue, entry);
-        }
+            true
+        };
         self.queue_done(queue);
+        // The queue's last push keeps the commit sequence it took in place of the identity's
+        // mark (`commit_seq_high`), so the mark takes it once the push leaves.
+        if last && self.mark_read(Mark::CommitSeq, identity)? < Some(commit_seq.cast_unsigned()) {
+            self.mark_write(Mark::CommitSeq, identity, commit_seq.cast_unsigned())?;
+        }
         self.count_add(identity, Count::Envelopes, -1)
     }
 
@@ -368,12 +384,14 @@ impl Keys<'_> {
         commit_seq: i64,
         counter: u64,
     ) -> Result<(), StorageError> {
-        let Some(mut header) = self.remote_read(identity, commit_seq)? else {
+        let Some(header) = self.remote_read(identity, commit_seq)? else {
             return Ok(());
         };
-        header.counter = counter;
         let entry = self.envelope_key(identity, commit_seq)?;
-        self.write(entry, header.encode());
+        self.write(
+            entry,
+            Header::encode(&header.mutation_id, header.updated_time, counter),
+        );
         Ok(())
     }
 

@@ -51,6 +51,10 @@ impl Value {
         self.present.then(|| self.bytes.clone())
     }
 
+    fn view(&self) -> Option<&[u8]> {
+        self.present.then_some(self.bytes.as_slice())
+    }
+
     fn set(&mut self, value: Option<&[u8]>) {
         self.bytes.clear();
         self.present = value.is_some();
@@ -302,6 +306,32 @@ impl Keys<'_> {
         let value = self.kept_spelled(key.as_bytes());
         self.done(key);
         value
+    }
+
+    /// [`Self::kept`] handed to `visit` where memory holds it, copying nothing once it is read.
+    pub(crate) fn kept_with<'k>(
+        &self,
+        key: impl Into<Spelled<'k>>,
+        visit: &mut dyn FnMut(Option<&[u8]>),
+    ) -> Result<(), StorageError> {
+        let key = key.into();
+        let held = {
+            let kept = self.kept.lock();
+            let held = match self.reads {
+                Reads::Locked => kept.locked(key.as_bytes()),
+                Reads::Pinned(stamp) if !self.txn.staged() => kept.pinned(key.as_bytes(), stamp),
+                Reads::Pinned(_) => None,
+            };
+            held.map(|value| visit(value.view())).is_some()
+        };
+        if held {
+            self.done(key);
+            return Ok(());
+        }
+        let value = self.kept_spelled(key.as_bytes());
+        self.done(key);
+        visit(value?.as_deref());
+        Ok(())
     }
 
     fn kept_spelled(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {

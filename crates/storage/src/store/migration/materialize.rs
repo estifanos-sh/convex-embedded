@@ -4,7 +4,7 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginRecord, RowChangeOp, RowHead, RowKey, StorageError, TablePlacement, Txn,
+    OriginCursor, OriginRecord, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
     json_decode, millis, origin_disposition_decode, push_decode, record_mutation,
 };
 use crate::types::Origin;
@@ -360,10 +360,7 @@ impl Txn<'_> {
                 Image::Deleted { .. } => RowChangeOp::Delete,
             };
             self.write_dirty_head(
-                &RowKey {
-                    table: table_name.clone(),
-                    document_id: document_id.clone(),
-                },
+                (table_name, document_id),
                 op,
                 commit_seq,
                 millis(push.mutation_time),

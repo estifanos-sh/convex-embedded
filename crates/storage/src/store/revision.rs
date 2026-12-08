@@ -503,7 +503,7 @@ impl Txn<'_> {
             };
             keys.dirty_write(
                 &identity,
-                row,
+                (&row.table, &row.document_id),
                 held.op,
                 SETTLED,
                 now_ms,

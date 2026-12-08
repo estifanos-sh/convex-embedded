@@ -37,18 +37,20 @@ impl Keys<'_> {
     }
 
     fn count_held(&mut self, key: &[u8]) -> Result<usize, StorageError> {
-        let Some(bytes) = self.kept(key)? else {
-            return Ok(0);
-        };
-        let held = Values::new(&bytes).int()?;
-        Ok(usize::try_from(held).unwrap_or(0))
+        let mut held = Ok(0);
+        self.kept_with(key, &mut |bytes| {
+            if let Some(bytes) = bytes {
+                held = Values::new(bytes).int();
+            }
+        })?;
+        Ok(usize::try_from(held?).unwrap_or(0))
     }
 
     fn shift(&mut self, key: Vec<u8>, delta: i64) -> Result<(), StorageError> {
         let held = i64::try_from(self.count_held(&key)?).unwrap_or(i64::MAX);
         match held.saturating_add(delta) {
             ..=0 => self.delete(key),
-            next => self.write(key, Record::default().int(next).into_bytes()),
+            next => self.write(key, Record::exact(&|record| record.int(next))),
         }
         Ok(())
     }
