@@ -45,6 +45,12 @@ pub trait Held {
     fn reappends(&self, _from: &Anchor) -> Option<(&Op, &Digest)> {
         None
     }
+    /// Whether the log a successor succeeds holds, at a length past `after` and short of
+    /// `before`, as far as this verifier verified it, a `Remove` of a member `names` names
+    /// (docs/spec/sync/keys.yaml, Reappended).
+    fn skips(&self, _after: u64, _before: u64, _names: &dyn Fn(&Member) -> bool) -> bool {
+        false
+    }
 }
 
 /// A log's generation as its holder verified it: the key's id and public half, and the link to
@@ -938,21 +944,30 @@ impl Log {
     /// `entry` re-appends, none for an entry that re-appends nothing: only a successor's `Add`,
     /// `Remove`, `Key` or `Invite`, of an entry past the prefix its `Succeeds` states and past the
     /// one re-appended before it, which, where `held` holds that log so far, is the entry its
-    /// `from` names and carries over (`carries`).
+    /// `from` names and carries over (`carries`), and passes over no `Remove` there of a member
+    /// this log names.
     fn reappends(&self, entry: &Entry, held: &dyn Held) -> Result<Option<u64>, SealError> {
         let Some(from) = &entry.body.from else {
             return Ok(None);
         };
         let length = u64::from(from.length);
-        let past = self
-            .succeeds
-            .is_some_and(|succeeds| from.length > succeeds.length);
+        let Some(succeeds) = self.succeeds else {
+            return Err(SealError::unadmitted("a re-appended entry out of place"));
+        };
+        let cursor = u64::from(succeeds.length).max(self.reappended);
         let carried = matches!(
             entry.body.op,
             Op::Add { .. } | Op::Remove { .. } | Op::Key { .. } | Op::Invite { .. }
         );
-        if !past || !carried || length <= self.reappended {
+        if !carried || length <= cursor {
             return Err(SealError::unadmitted("a re-appended entry out of place"));
+        }
+        if held.skips(cursor, length, &|member| {
+            self.members.contains_key(&member.key)
+        }) {
+            return Err(SealError::unadmitted(
+                "a re-append past a removal of a member it names",
+            ));
         }
         if let Some((was, tip)) = held.reappends(from)
             && (*tip != from.tip || !carries(was, &entry.body.op))

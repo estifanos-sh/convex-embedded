@@ -340,13 +340,18 @@ Succeeded:
     log's reads naming its successor, and admits a successor root only where its `Succeeds` states
     a length the old log holds with the digest of its entry there as tip, one succession past the
     old root's own, and the generations the old root's `Succeeds` states plus those its log holds
-    through that length, as a device holding that log checks them; a device holding the old log adopts it only when its
+    through that length, as a device holding that log checks them, and lands its first `Key` only
+    where its `Add`s before it name accounts that log named at that length and, with its creator,
+    every account member there but those a device of which signed an entry of that log past it;
+    a device holding the old log adopts it only when its
     `Succeeds` names that log at a length this device verified it to or past, with the tip it
     verified there, states the successions and the generations that log's own and its generations
     through that length give, its creator is a member there whom this device trusts (Trusted), and
-    every account its entries before its first `Key` add is a member there, the log at that length
-    read back from the entries this device verified past it; a successor without that entry is
-    never adopted. A device that verified the old log past the stated length re-appends what it
+    the accounts its entries before its first `Key` add are the account members there, its creator
+    aside, but those a device of which signed an entry this device holds past that length or held
+    apart there (`lean/Embedded/Reappend.lean`, `omitted_refused`), the log at that length read
+    back from the entries this device verified past it; a successor without that entry is never
+    adopted. A device that verified the old log past the stated length re-appends what it
     holds there on the successor it adopted (Reappended), so a successor rooted at a true but
     shorter prefix stalls no witness and loses none of its entries. A device that first
     meets the row at a successor, holding no log of a root before it (a member added past the
@@ -375,7 +380,16 @@ Reappended:
     each only once the successor is settled (Ordered), from the entry past the newest the successor
     re-appended, so the witnesses that re-append one log carry each entry once: a re-append whose
     `from` is not past the successor's stated length and past the one re-appended before it is
-    refused, by every verifier and the deployment alike. A re-append is admitted only where the
+    refused, by every verifier and the deployment alike, and so is one that passes over a `Remove`
+    the old log holds between them of a member the successor names, so the successor's place in
+    the old log never passes a removal it still owes and a removal is never lost
+    (`lean/Embedded/Reappend.lean`, `skipping_loses`, `fixed_keeps`). A witness decides what it
+    drops by the members the successor names, so it walks the old log again from the newest
+    re-append whenever the successor moves, and the first entry it carries is always admitted
+    (`honest_admitted`, `honest_done`). Until a witness re-appends a `Remove`, the member it names
+    holds the successor's generations as a member at its stated length did: a device that did not
+    verify the old log past that length cannot tell, and what it seals then opens to that member.
+    A re-append is admitted only where the
     log it succeeds holds the entry its `from` names, at that length with that digest, and its op
     is what that entry's carries over: an `Add` of the member an `Add` or `Invited` named, a
     `Remove` of the member a `Remove` named, a `Key` for a `Key`, the same `Invite`, whose invite

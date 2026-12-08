@@ -378,11 +378,12 @@ struct Succeeded {
     /// sealed under the successor.
     opened: u64,
     /// The successors a device must not adopt, taken: naming another entry's digest at a length
-    /// its kept log holds, adding a non-member,
-    /// by a creator it does not trust, one with no `Succeeds`, and one stating successions the log
-    /// it names does not give; and the trusted control.
+    /// its kept log holds, adding a non-member, leaving out a member that signed nothing past its
+    /// length (review 4, A4-6), by a creator it does not trust, one with no `Succeeds`, and one
+    /// stating successions the log it names does not give; and the trusted control.
     tip: u64,
     stranger: u64,
+    omitted: u64,
     untrusted: u64,
     unbound: u64,
     miscounted: u64,
@@ -582,6 +583,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     for (case, trusting) in [
         ("tip", true),
         ("stranger", true),
+        ("omitted", true),
         ("untrusted", false),
         ("unbound", true),
         ("miscounted", true),
@@ -602,13 +604,14 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
         let accounts: Vec<&Account> = std::iter::once(&vault.owner)
             .chain(vault.others.iter())
             .collect();
-        let [creator, _, observer, ..] = vault.others.as_slice() else {
+        let [creator, left, observer, ..] = vault.others.as_slice() else {
             return Err("an audience of fewer than three members".to_owned());
         };
         let mut members: Vec<&Account> = accounts
             .iter()
             .copied()
             .filter(|account| account.root().ok() != creator.root().ok())
+            .filter(|account| case != "omitted" || account.root().ok() != left.root().ok())
             .collect();
         if case == "stranger" {
             members.push(&stranger);
@@ -660,6 +663,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     let taken = |case: &str| cases.get(case).copied().unwrap_or_default();
     at.tip = taken("tip");
     at.stranger = taken("stranger");
+    at.omitted = taken("omitted");
     at.untrusted = taken("untrusted");
     at.unbound = taken("unbound");
     at.miscounted = taken("miscounted");
@@ -1153,8 +1157,9 @@ fn succeeded(seed: u8, n: usize) -> Result<Succeeded, String> {
 /// docs/spec/sync/keys.yaml, Reappended: once a witness adopted a successor rooted before the
 /// owner's `Remove` of member3, the successor's creator signs a re-append naming that `Remove`
 /// ahead of the witness's own: as that `Remove` (the control), or as the `Remove` of another
-/// member; whether the witness took it, the member it removes no longer named.
-fn misreappended(seed: Digest, carried: bool) -> Result<u64, String> {
+/// member; or, `skipped` (review 4, B4-4), the owner's later `Remove` of member4 as itself,
+/// passing over member3's; whether the witness took it, the member it removes no longer named.
+fn misreappended(seed: Digest, carried: bool, skipped: bool) -> Result<u64, String> {
     let mut vault = vault(seed, ROW, 8)?;
     let entries = vault.deployment.entries.clone();
     let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
@@ -1184,6 +1189,10 @@ fn misreappended(seed: Digest, carried: bool) -> Result<u64, String> {
     chain.served(&mut owner, "owner");
     owner.remove((TABLE, ROW), "member3")?;
     chain.served(&mut owner, "owner");
+    if skipped {
+        owner.remove((TABLE, ROW), "member4")?;
+        chain.served(&mut owner, "owner");
+    }
     chain.served(&mut device, "member2");
     let members: Vec<&Account> = accounts
         .iter()
@@ -1207,11 +1216,12 @@ fn misreappended(seed: Digest, carried: bool) -> Result<u64, String> {
     if root_of(&device) != Some(successor) {
         return Err("the witness did not adopt the successor".to_owned());
     }
+    let past = if skipped { 2 } else { 0 };
     let removal = decoded(
         &chain
             .logs
             .get(&root)
-            .and_then(|log| log.entries.get(entries.len()))
+            .and_then(|log| log.entries.get(entries.len() + past))
             .ok_or("no entry past the successor's prefix")?
             .bytes,
     )?;
@@ -1231,7 +1241,7 @@ fn misreappended(seed: Digest, carried: bool) -> Result<u64, String> {
             member: target.clone(),
         },
         Some(Anchor {
-            length: length + 1,
+            length: length + 1 + u32::try_from(past).map_err(|error| error.to_string())?,
             tip: removal.digest().map_err(fail)?,
         }),
     )
@@ -1283,8 +1293,9 @@ fn gaps(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     let taken = (
-        misreappended([98; 32], true)?,
-        misreappended([99; 32], false)?,
+        misreappended([98; 32], true, false)?,
+        misreappended([99; 32], false, false)?,
+        misreappended([100; 32], true, true)?,
     );
     lines.push(super::super::gate(
         "sealer: a re-append whose op is not the held old entry's, at a witness holding it",
@@ -1293,13 +1304,22 @@ fn gaps(lines: &mut Vec<String>) -> Result<bool, String> {
         (1, 1),
         (taken.1, taken.1),
         "= 0: refused, the member it names still a member; the re-append of the held `Remove` taken 1",
-        taken == (1, 0),
+        taken.0 == 1 && taken.1 == 0,
+    ));
+    lines.push(super::super::gate(
+        "sealer: a re-append passing over a `Remove` of a member the successor names, at a witness holding it",
+        "taken",
+        "entries",
+        (1, 1),
+        (taken.2, taken.2),
+        "= 0: refused, the member its `Remove` names still a member",
+        taken.2 == 0,
     ));
     lines.push(format!(
-        "sealer: a re-append the creator signed naming the old log's `Remove`: as that `Remove` taken {}, as the `Remove` of another member taken {}",
-        taken.0, taken.1,
+        "sealer: a re-append the creator signed naming the old log's `Remove`: as that `Remove` taken {}, as the `Remove` of another member taken {}, the later `Remove` passing over it taken {}",
+        taken.0, taken.1, taken.2,
     ));
-    Ok(reappends && taken == (1, 0))
+    Ok(reappends && taken == (1, 0, 0))
 }
 
 /// The successions' gate and counted lines, and whether they hold.
@@ -1324,7 +1344,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 3 (the two racing successors' devices and one never split), the split device's seal 0 then 1",
         held,
     ));
-    let taken = |at: &Succeeded| at.tip + at.stranger + at.untrusted + at.unbound + at.miscounted;
+    let taken = |at: &Succeeded| {
+        at.tip + at.stranger + at.omitted + at.untrusted + at.unbound + at.miscounted
+    };
     let refused = (taken(&sizes.0), taken(&sizes.1));
     let controls = sizes.0.trusted == 1 && sizes.1.trusted == 1;
     lines.push(super::super::gate(
@@ -1369,7 +1391,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     }
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: another tip at a held length {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}, stating another succession {}; the trusted control {}",
+            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: another tip at a held length {}, adding a non-member {}, leaving out a member {}, by an untrusted creator {}, with no Succeeds {}, stating another succession {}; the trusted control {}",
             at.before,
             at.waited,
             at.after,
@@ -1384,6 +1406,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.opened,
             at.tip,
             at.stranger,
+            at.omitted,
             at.untrusted,
             at.unbound,
             at.miscounted,

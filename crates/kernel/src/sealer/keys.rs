@@ -502,8 +502,10 @@ struct Audience {
     next: Option<Box<Self>>,
     prior: Option<Box<Self>>,
     /// docs/spec/sync/keys.yaml, Reappended: the length of the succeeded log through which this
-    /// device found nothing left to re-append here.
-    reappending: u64,
+    /// device found nothing left to re-append here, and this log's length it found that at. What
+    /// it dropped is decided by the members this log names, so a log that moved is walked again
+    /// from the newest re-append.
+    reappending: (u64, u64),
 }
 
 impl Audience {
@@ -539,7 +541,7 @@ impl Audience {
             failed: false,
             next: None,
             prior: None,
-            reappending: 0,
+            reappending: (0, 0),
         }
     }
 

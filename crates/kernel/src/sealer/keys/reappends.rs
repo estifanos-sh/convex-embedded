@@ -2,8 +2,8 @@
 //! `Succeeds` states (docs/spec/sync/keys.yaml, Reappended).
 
 use super::{
-    Anchor, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Member, Op,
-    Proposed,
+    Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Log,
+    Member, Op, Proposed,
 };
 
 /// Why an entry held past a successor's prefix is not re-appended there
@@ -43,6 +43,15 @@ impl Dropped {
 /// for its reason, or none for the `Key` that ends a run.
 type Step = Result<(Op, Option<(Digest, [u8; 32])>), Option<Dropped>>;
 
+impl Audience {
+    /// The length of the succeeded log through which this device found nothing to re-append on
+    /// `log` as it stands.
+    fn walked(&self, log: &Log) -> u64 {
+        let (through, at) = self.reappending;
+        if at == log.length() { through } else { 0 }
+    }
+}
+
 impl Keys {
     /// docs/spec/sync/keys.yaml, Reappended: on each adopted successor this account is a member of,
     /// the entries this device verified past its stated prefix, in their order: a run of them in
@@ -65,7 +74,7 @@ impl Keys {
                     succeeds.root == *prior.root()
                         && u64::from(succeeds.length)
                             .max(log.reappended())
-                            .max(audience.reappending)
+                            .max(audience.walked(log))
                             < prior.length()
                 })
             })
@@ -129,7 +138,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("a tip"))?;
         let start = u64::from(succeeds.length)
             .max(log.reappended())
-            .max(audience.reappending);
+            .max(audience.walked(log));
         // docs/spec/sync/keys.yaml, Reappended: an account the successor's own entries removed is
         // not added back by an entry it never saw.
         let removed: BTreeSet<Digest> = audience
@@ -283,8 +292,9 @@ impl Keys {
             return Ok(rekeyed);
         }
         if run.is_empty() {
+            let length = log.length();
             if let Some(audience) = self.audiences.get_mut(name) {
-                audience.reappending = through;
+                audience.reappending = (through, length);
             }
             return Ok(false);
         }

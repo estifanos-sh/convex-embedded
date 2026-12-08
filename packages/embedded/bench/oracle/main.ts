@@ -57,7 +57,7 @@
  * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
  * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
  * deployment's half of a room ({@link Roomed}); `succeeded` the deployment's admission of a
- * successor root ({@link Successors}).
+ * successor root ({@link Successors}), `reskip` among it.
  */
 import { performance } from "node:perf_hooks";
 
@@ -725,10 +725,26 @@ const roomed = async (): Promise<boolean> => {
 };
 
 /** `succeeded`: a successor root admitted only where its `Succeeds` states the log the
- * deployment holds ({@link Successors}). */
+ * deployment holds, and keyed only naming the members that log named at its prefix
+ * ({@link Successors}). */
 const succeeded = async (): Promise<boolean> => {
   const successors = new Successors();
   const held = await successors.check();
+  for (const line of successors.lines) process.stdout.write(`${line}\n`);
+  let derived = true;
+  for (const left of ["none", "other", "third", "stranger"] as const) {
+    const successors = new Successors();
+    derived &&= await successors.derived(left);
+    for (const line of successors.lines) process.stdout.write(`${line}\n`);
+  }
+  return held && derived && (await reskip());
+};
+
+/** `reskip`: no re-append on a successor passes a `Remove` of a member it names
+ * ({@link Successors.skipped}). */
+const reskip = async (): Promise<boolean> => {
+  const successors = new Successors();
+  const held = await successors.skipped();
   for (const line of successors.lines) process.stdout.write(`${line}\n`);
   return held;
 };
@@ -1096,6 +1112,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   if (args[0] === "admitted") return (await admitted()) ? 0 : 1;
   if (args[0] === "roomed") return (await roomed()) ? 0 : 1;
   if (args[0] === "succeeded") return (await succeeded()) ? 0 : 1;
+  if (args[0] === "reskip") return (await reskip()) ? 0 : 1;
   if (args[0] === "holds") return (await holds()) ? 0 : 1;
   if (args[0] === "split") return (await split()) ? 0 : 1;
   if (args[0] === "rooms") return new Rooms(args[1] ?? "").check() ? 0 : 1;

@@ -2,8 +2,8 @@
 
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holdings, KEY_ID,
-    KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Name, Op, Recipient, Resolve, Ring,
-    Seated, eras, ordinal, room, wrap_of,
+    KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Recipient, Resolve,
+    Ring, Seated, eras, ordinal, room, wrap_of,
 };
 
 /// The holdings beside the log a successor succeeds as this device verified it, whose entries a
@@ -39,6 +39,23 @@ impl Held for Witnessed<'_> {
         let at = usize::try_from(from.length.checked_sub(1)?).ok()?;
         let tip = old.log.as_ref()?.digests().get(at)?;
         Some((&old.entries.get(at)?.body.op, tip))
+    }
+
+    fn skips(&self, after: u64, before: u64, names: &dyn Fn(&Member) -> bool) -> bool {
+        let Some((old, log)) = self.old.and_then(|old| Some((old, old.log.as_ref()?))) else {
+            return false;
+        };
+        let (Ok(from), Ok(to)) = (
+            usize::try_from(after),
+            usize::try_from(before.saturating_sub(1).min(log.length())),
+        ) else {
+            return false;
+        };
+        old.entries
+            .get(from..to)
+            .into_iter()
+            .flatten()
+            .any(|entry| matches!(&entry.body.op, Op::Remove { member } if names(member)))
     }
 }
 
@@ -752,9 +769,10 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded: adopts the audience's verified successor when its
     /// `Succeeds` names the log this device verified at a length it holds and the tip there, one
     /// succession past it and its generations past that log's through that length, its creator is a
-    /// member there whom this device trusts, and each account its entries before its first `Key`
-    /// add is a member there; the log it succeeds is kept, its values opening as before, and the
-    /// entries it holds past that length are re-appended (Reappended).
+    /// member there whom this device trusts, and the accounts its entries before its first `Key`
+    /// add are the members there, but those a device of which signed an entry past that length;
+    /// the log it succeeds is kept, its values opening as before, and the entries it holds past
+    /// that length are re-appended (Reappended).
     pub(super) fn succeed(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -823,15 +841,7 @@ impl Keys {
         {
             return;
         }
-        let added = next
-            .ring
-            .entries
-            .iter()
-            .take_while(|entry| !matches!(entry.body.op, Op::Key { .. }))
-            .all(|entry| match &entry.body.op {
-                Op::Add { member: added, .. } => member(&added.key),
-                _ => true,
-            });
+        let derived = self.derived(audience, (log, kept), &touched, next, &creator.key);
         let generations = log
             .newest()
             .map_or_default(|newest| newest.saturating_add(1))
@@ -840,7 +850,7 @@ impl Keys {
         let stated = successions
             .checked_add(1)
             .zip(base.checked_add(generations));
-        if !added || stated != Some(successor.succession()) {
+        if !derived || stated != Some(successor.succession()) {
             return;
         }
         let Some(audience) = self.audiences.get_mut(name) else {
@@ -858,6 +868,57 @@ impl Keys {
         ) {
             audience.ring.keep(root, length, &mut self.unkept);
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: whether the accounts the successor `next` adds before
+    /// its first `Key` are the account members of `log` at the length `kept`, `touched` holding
+    /// whether each account the entries past it name was a member there, but its `creator` and
+    /// those a device of which signed an entry this device holds past that length or held apart.
+    fn derived(
+        &self,
+        audience: &Audience,
+        (log, kept): (&Log, usize),
+        touched: &BTreeMap<Digest, bool>,
+        next: &Audience,
+        creator: &Digest,
+    ) -> bool {
+        let member = |key: &Digest| {
+            touched.get(key).copied().unwrap_or_else(|| {
+                log.members()
+                    .any(|member| member.kind == Kind::Account && member.key == *key)
+            })
+        };
+        let mut adds = BTreeSet::new();
+        let added = next
+            .ring
+            .entries
+            .iter()
+            .take_while(|entry| !matches!(entry.body.op, Op::Key { .. }))
+            .all(|entry| match &entry.body.op {
+                Op::Add { member: added, .. } => {
+                    adds.insert(added.key);
+                    member(&added.key)
+                }
+                _ => true,
+            });
+        let apart: BTreeSet<Digest> = audience
+            .ring
+            .entries
+            .get(kept..)
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| &entry.body.signer)
+            .chain(&audience.ring.apart)
+            .filter_map(|signer| log.signs_for(&self.holdings, signer))
+            .collect();
+        added
+            && log
+                .members()
+                .filter(|each| each.kind == Kind::Account)
+                .map(|each| each.key)
+                .chain(touched.keys().copied())
+                .filter(|key| member(key))
+                .all(|key| key == *creator || adds.contains(&key) || apart.contains(&key))
     }
 
     /// Opens the audience's newest generation under the generation of the account key it is

@@ -298,7 +298,7 @@ export class Keyrings {
         throw refused("a `Succeeds` entry that is not its keyring's second");
       if ((op.op === "add" || op.op === "remove") && op.member.kind === "sealer" && !audience)
         throw refused("a sealer in an account's log, which only an audience seats");
-      const carried = await this.#reappended(head, entry, reappended);
+      const carried = await this.#reappended(head, entry, reappended, named);
       if (carried !== undefined) reappended = carried;
       const member =
         op.op === "root" || op.op === "add" || op.op === "remove"
@@ -340,6 +340,18 @@ export class Keyrings {
       ) {
         if ((await named.seat(hex)) === "sealer")
           throw refused(`an \`Add\` of ${hex}, which keyring ${head.root} names a sealer`);
+        if (
+          op.op === "add" &&
+          head.succeeds !== undefined &&
+          key === undefined &&
+          entry.body.from === undefined
+        ) {
+          const { old, length } = await this.#prefix(head);
+          if (!(await this.#named(old, hex, length)))
+            throw refused(
+              `an \`Add\` of ${hex} to a successor of ${old.root}, which it did not name at ${length}`,
+            );
+        }
         fields = { member: hex };
         if (!deferred.delete(hex) && (await named.add(hex))) members += 1;
         known.members.set(hex, true);
@@ -364,6 +376,8 @@ export class Keyrings {
       if (generation !== undefined && audience) {
         for (const [removed, held] of deferred) await release(removed, held);
         deferred.clear();
+        if (key === undefined && head.succeeds !== undefined)
+          await this.#derived(head, named, members);
         if (key === undefined) outrun.push(...(await this.#first(ctx, head)));
         await staged.key(
           generation,
@@ -579,11 +593,16 @@ export class Keyrings {
    * {@link Reappended}: the length of the log `head` succeeds through the entry `entry`
    * re-appends, none for one that re-appends nothing. It is admitted only where that log holds the
    * entry its `from` names, past the prefix the successor's `Succeeds` states and past the one
-   * re-appended before it, `reappended`, and its op is what that entry's carries over: an `Add` of
-   * the member an `Add` or `Invited` named, a `Remove` of the member a `Remove` named, a `Key` for a
-   * `Key`, the same `Invite`.
+   * re-appended before it, `reappended`, passing over no `Remove` there of a member `named` names,
+   * and its op is what that entry's carries over: an `Add` of the member an `Add` or `Invited`
+   * named, a `Remove` of the member a `Remove` named, a `Key` for a `Key`, the same `Invite`.
    */
-  async #reappended(head: Head, entry: Entry, reappended: number): Promise<number | undefined> {
+  async #reappended(
+    head: Head,
+    entry: Entry,
+    reappended: number,
+    named: Named,
+  ): Promise<number | undefined> {
     const { from, op } = entry.body;
     if (from === undefined) return undefined;
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
@@ -592,6 +611,25 @@ export class Keyrings {
     const succeeds = stated === undefined ? undefined : Keyrings.#entry(stated.bytes).entry.body.op;
     if (succeeds?.op !== "succeeds" || from.length <= succeeds.length || from.length <= reappended)
       throw refused(`a re-append of entry ${from.length} of ${old.root} out of place`);
+    const cursor = Math.max(succeeds.length, reappended);
+    const logged = new Named(this.ctx, old._id, false);
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_removed_and_at", (q) =>
+        q
+          .eq("keyring", old._id)
+          .eq("removed", true)
+          .gte("at", cursor)
+          .lt("at", from.length - 1),
+      ))
+      if (
+        row.member !== undefined &&
+        (await logged.logged(row)) &&
+        (await named.seat(row.member)) !== undefined
+      )
+        throw refused(
+          `a re-append of entry ${from.length} of ${old.root} past its \`Remove\` of ${row.member} at ${row.at + 1}, which ${head.root} names`,
+        );
     const held = await this.#logged(old, from.length - 1);
     const original = held === undefined ? undefined : Keyrings.#entry(held.bytes);
     if (original === undefined || original.digest !== Hex.encode(from.tip))
@@ -1082,6 +1120,81 @@ export class Keyrings {
     if (op.generations !== generations + at.generations)
       throw refused(
         `a successor of ${root} stating ${op.generations} generations, not ${generations + at.generations}`,
+      );
+  }
+
+  /** {@link Succeeded}: the log the successor `head` succeeds and the length its `Succeeds` states. */
+  async #prefix(head: Head): Promise<{ old: Head; length: number }> {
+    const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
+    const stated = await this.#logged(head, 1);
+    const op = stated === undefined ? undefined : Keyrings.#entry(stated.bytes).entry.body.op;
+    if (old === null || op?.op !== "succeeds")
+      throw refused(`keyring ${head.root} states no log it succeeds`);
+    return { old, length: op.length };
+  }
+
+  /** {@link Succeeded}: whether `old`'s log named the account `member` a member at `length`. */
+  async #named(old: Head, member: string, length: number): Promise<boolean> {
+    const logged = new Named(this.ctx, old._id, false);
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_member_and_at", (q) =>
+        q.eq("keyring", old._id).eq("member", member).lt("at", length),
+      )
+      .order("desc"))
+      if (await logged.logged(row)) return row.removed !== true && row.sealer !== true;
+    return false;
+  }
+
+  /**
+   * {@link Succeeded}: a successor's first `Key` lands only where the accounts its log names,
+   * `members` of them as `named` holds it, are its creator and every account member the log it
+   * succeeds named at its stated length, but those a device of which signed an entry of that log
+   * past it. Each `Add` before it was checked a member there as it was appended, so a count closes
+   * the check: the log's members now, each account an entry past that length names counted as it
+   * stood there, less the signers' accounts left out. It reads that log's entries past the length,
+   * whatever the audience's size.
+   */
+  async #derived(head: Head, named: Named, members: number): Promise<void> {
+    const { old, length } = await this.#prefix(head);
+    const rooted = await this.#logged(head, 0);
+    const root = rooted === undefined ? undefined : Keyrings.#entry(rooted.bytes).entry.body.op;
+    if (root?.op !== "root" || !(await this.#named(old, Hex.encode(root.member.key), length)))
+      throw refused(`a successor of ${old.root} rooted by an account it did not name at ${length}`);
+    const logged = new Named(this.ctx, old._id, false);
+    const touched = new Set<string>();
+    const signers = new Set<string>();
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", old._id).gte("at", length)))
+      if (await logged.logged(row)) {
+        const { op, signer } = Keyrings.#entry(row.bytes).entry.body;
+        signers.add(Hex.encode(signer));
+        const sealer = row.sealer === true || (op.op === "remove" && op.member.kind === "sealer");
+        if (row.member !== undefined && !sealer) touched.add(row.member);
+      }
+    let count = old.members ?? 0;
+    for (const member of touched) {
+      if (await this.#named(old, member, length)) count += 1;
+      if (await logged.holds(member)) count -= 1;
+    }
+    const left = new Set<string>();
+    for (const signer of signers)
+      for await (const seat of this.ctx.db
+        .query("seats")
+        .withIndex("by_member_and_joined", (q) => q.eq("member", signer).eq("joined", true))) {
+        const account = await this.ctx.db.get("keyrings", seat.keyring);
+        if (
+          account?.user !== undefined &&
+          !left.has(account.root) &&
+          !(await named.holds(account.root)) &&
+          (await this.#named(old, account.root, length))
+        )
+          left.add(account.root);
+      }
+    if (members + left.size !== count)
+      throw refused(
+        `a successor of ${old.root} naming ${members} of the ${count} members it named at ${length}, ${left.size} of them signers past it`,
       );
   }
 
