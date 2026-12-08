@@ -47,13 +47,28 @@ impl Keys {
         anchor: Option<&Anchor>,
         ops: Vec<Op>,
     ) -> Result<Vec<Vec<u8>>, seal::SealError> {
+        self.carried(
+            entries,
+            anchor,
+            ops.into_iter().map(|op| (op, None)).collect(),
+        )
+    }
+
+    /// [`Self::signed`], each op re-appending the entry of a succeeded log its `from` names
+    /// (docs/spec/sync/keys.yaml, Reappended).
+    pub(super) fn carried(
+        &self,
+        entries: &mut Vec<Entry>,
+        anchor: Option<&Anchor>,
+        ops: Vec<(Op, Option<Anchor>)>,
+    ) -> Result<Vec<Vec<u8>>, seal::SealError> {
         let mut out = Vec::with_capacity(ops.len());
-        for op in ops {
+        for (op, from) in ops {
             let prev = match entries.last() {
                 Some(last) => last.digest()?,
                 None => [0; 32],
             };
-            let entry = Entry::signed(&self.device, prev, anchor.cloned(), op)?;
+            let entry = Entry::reappended(&self.device, prev, anchor.cloned(), op, from)?;
             out.push(encoded(&entry, Entry::encode));
             entries.push(entry);
         }

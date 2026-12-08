@@ -52,6 +52,7 @@ export interface Body {
   signer: Uint8Array;
   anchor?: Anchor;
   op: Op;
+  from?: Anchor;
 }
 export interface Entry {
   body: Body;
@@ -400,14 +401,21 @@ export function writeBody(out: Writer, value: Body): void {
     writeAnchor(out, value.anchor);
   }
   writeOp(out, value.op);
+  if (value.from === undefined || value.from === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeAnchor(out, value.from);
+  }
 }
 export function readBody(input: Reader): Body {
   const $prev = input.take(32);
   const $signer = input.take(32);
   const $anchor = input.bool() ? readAnchor(input) : undefined;
   const $op = readOp(input);
+  const $from = input.bool() ? readAnchor(input) : undefined;
   const result: Body = { prev: $prev, signer: $signer, op: $op };
   if ($anchor !== undefined) result.anchor = $anchor;
+  if ($from !== undefined) result.from = $from;
   return result;
 }
 export function writeEntry(out: Writer, value: Entry): void {

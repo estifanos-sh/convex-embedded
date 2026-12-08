@@ -1,10 +1,46 @@
 //! Verifying the logs and rings the keyring tables hold, and the audiences and eras they open.
 
 use super::{
-    Account, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Holdings, KeyringPin,
-    KeyringUnsent, KeyringWrap, Keys, Kind, Log, Name, Op, Resolve, Ring, Seated, eras, ordinal,
-    room, wrap_of,
+    Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holdings, KEY_ID,
+    KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Name, Op, Recipient, Resolve, Ring,
+    Seated, eras, ordinal, room, wrap_of,
 };
+
+/// The holdings beside the log a successor succeeds as this device verified it, whose entries a
+/// re-append is checked against (docs/spec/sync/keys.yaml, Reappended).
+struct Witnessed<'a> {
+    held: &'a Holdings,
+    old: Option<&'a Ring>,
+}
+
+impl Held for Witnessed<'_> {
+    fn account(&self, root: &Digest) -> Option<&Log> {
+        self.held.account(root)
+    }
+
+    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
+        self.held.recipients(key)
+    }
+
+    fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
+        self.held.holders(device)
+    }
+
+    fn anchored(&self, tip: &Digest) -> Option<&Log> {
+        self.held.anchored(tip)
+    }
+
+    fn read(&self, root: &Digest) -> bool {
+        self.held.read(root)
+    }
+
+    fn reappends(&self, from: &Anchor) -> Option<(&Op, &Digest)> {
+        let old = self.old?;
+        let at = usize::try_from(from.length.checked_sub(1)?).ok()?;
+        let tip = old.log.as_ref()?.digests().get(at)?;
+        Some((&old.entries.get(at)?.body.op, tip))
+    }
+}
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded: the store's logs of the row `name` from the one
@@ -576,7 +612,9 @@ impl Keys {
             .collect();
         let mut moved = false;
         for name in ready {
-            moved |= self.rekey(entropy, &name, &[], Vec::new()).unwrap_or(false);
+            moved |= self
+                .rekey(entropy, &name, &[], Vec::new(), None)
+                .unwrap_or(false);
         }
         moved
     }
@@ -586,23 +624,32 @@ impl Keys {
         reason = "one log's verification and the admissions its verified entries carry"
     )]
     pub(super) fn verify_ring(&mut self, name: &(String, String), successor: bool) {
-        let Some(audience) = self.audiences.get_mut(name).and_then(|audience| {
-            if successor {
-                audience.next.as_deref_mut()
-            } else {
-                Some(audience)
-            }
-        }) else {
+        let Some(Audience {
+            ring: outer,
+            next,
+            prior,
+            ..
+        }) = self.audiences.get_mut(name)
+        else {
             return;
         };
-        if audience.ring.entries.is_empty() || audience.ring.split {
+        // docs/spec/sync/keys.yaml, Reappended: the log a successor succeeds, held beside it.
+        let (ring, old) = if successor {
+            let Some(next) = next.as_deref_mut() else {
+                return;
+            };
+            (&mut next.ring, Some(&*outer))
+        } else {
+            (outer, prior.as_deref().map(|prior| &prior.ring))
+        };
+        if ring.entries.is_empty() || ring.split {
             return;
         }
-        for (id, recipients) in audience.ring.filed.drain(..) {
+        for (id, recipients) in ring.filed.drain(..) {
             self.holdings.recipients.insert(id, recipients);
         }
         let mut waits = false;
-        for account in &audience.ring.named {
+        for account in &ring.named {
             if !self.holdings.accounts.contains_key(account) {
                 self.waiting
                     .entry(*account)
@@ -614,11 +661,13 @@ impl Keys {
         if waits {
             return;
         }
-        let before = audience.ring.log.as_ref().map_or_default(Log::length);
-        let keyed = audience.ring.log.as_ref().and_then(Log::newest).is_some();
-        let verified = audience.ring.verify(&self.holdings);
-        self.counted.verified += audience
-            .ring
+        let before = ring.log.as_ref().map_or_default(Log::length);
+        let keyed = ring.log.as_ref().and_then(Log::newest).is_some();
+        let verified = ring.verify(&Witnessed {
+            held: &self.holdings,
+            old,
+        });
+        self.counted.verified += ring
             .log
             .as_ref()
             .map_or_default(Log::length)
@@ -627,7 +676,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Staged: a `Key` whose recipients are not yet read whole
             // waits for the read's last page, which touches the log again.
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
-            Err(seal::SealError::Split) => audience.ring.split = true,
+            Err(seal::SealError::Split) => ring.split = true,
             // docs/spec/sync/keys.yaml, Anchored: an anchor past the account log held waits for
             // that log, the entries before it verified.
             Err(seal::SealError::Behind(account)) => {
@@ -637,11 +686,11 @@ impl Keys {
                     .insert(name.clone());
             }
             Err(_) => {
-                let length = audience.ring.log.as_ref().map_or_default(Log::length);
-                let tip = audience.ring.log.as_ref().map(|log| *log.tip());
+                let length = ring.log.as_ref().map_or_default(Log::length);
+                let tip = ring.log.as_ref().map(|log| *log.tip());
                 let refused = usize::try_from(length)
                     .ok()
-                    .and_then(|at| audience.ring.entries.get(at))
+                    .and_then(|at| ring.entries.get(at))
                     .filter(|entry| Some(entry.body.prev) == tip)
                     .map(|entry| (entry.authored(), entry.body.signer));
                 // docs/spec/sync/keys.yaml, Split: an entry on the verified tip the log refuses
@@ -650,22 +699,22 @@ impl Keys {
                 match refused {
                     Some((authored, signer)) => {
                         if authored {
-                            audience.ring.apart.insert(signer);
+                            ring.apart.insert(signer);
                         }
-                        audience.ring.split = true;
+                        ring.split = true;
                     }
-                    None => audience.ring.refused(length),
+                    None => ring.refused(length),
                 }
             }
         }
-        if let (Some(root), Some(log)) = (audience.ring.root(), &audience.ring.log) {
+        if let (Some(root), Some(log)) = (ring.root(), &ring.log) {
             let length = log.length();
             // Admissions before a log's first `Key` are known only once it verifies.
             let from = if keyed { before } else { 0 };
             let own = self.account.as_ref().map(|account| account.root);
             let verified = usize::try_from(from).unwrap_or(usize::MAX)
                 ..usize::try_from(length).unwrap_or(usize::MAX);
-            for entry in audience.ring.entries.get(verified).into_iter().flatten() {
+            for entry in ring.entries.get(verified).into_iter().flatten() {
                 // docs/spec/sync/keys.yaml, Invited: an ordered `Invited` reads as its account's add.
                 let member = match &entry.body.op {
                     Op::Root { member, .. } | Op::Add { member, .. }
@@ -695,16 +744,17 @@ impl Keys {
                 }
             }
             if !successor {
-                audience.ring.keep(root, length, &mut self.unkept);
+                ring.keep(root, length, &mut self.unkept);
             }
         }
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: adopts the audience's verified successor when its
-    /// `Succeeds` names the log this device verified at its length and tip, one succession past it
-    /// and its generations past that log's, its creator is a member there whom this device trusts,
-    /// and each account its entries before its first `Key` add is a member there; the log it
-    /// succeeds is kept, its values opening as before.
+    /// `Succeeds` names the log this device verified at a length it holds and the tip there, one
+    /// succession past it and its generations past that log's through that length, its creator is a
+    /// member there whom this device trusts, and each account its entries before its first `Key`
+    /// add is a member there; the log it succeeds is kept, its values opening as before, and the
+    /// entries it holds past that length are re-appended (Reappended).
     pub(super) fn succeed(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -718,15 +768,47 @@ impl Keys {
         let Some(succeeds) = successor.succeeds() else {
             return;
         };
-        if succeeds.root != *log.root()
-            || u64::from(succeeds.length) != log.length()
-            || succeeds.tip != *log.tip()
-        {
+        let length = u64::from(succeeds.length);
+        let Some(kept) = usize::try_from(length)
+            .ok()
+            .filter(|kept| *kept >= 1 && length <= log.length())
+        else {
+            return;
+        };
+        if succeeds.root != *log.root() || log.digests().get(kept - 1) != Some(&succeeds.tip) {
             return;
         }
+        // docs/spec/sync/keys.yaml, Reappended: the log at the stated length is read back from the
+        // entries this device verified past it: each member they touch as the first of them found
+        // it, and the `Key`s among them.
+        let verified = usize::try_from(log.length()).unwrap_or(usize::MAX);
+        let mut touched: BTreeMap<Digest, bool> = BTreeMap::new();
+        let mut keys = 0_u32;
+        for entry in audience
+            .ring
+            .entries
+            .get(kept..verified)
+            .unwrap_or_default()
+        {
+            match &entry.body.op {
+                Op::Add { member, .. } if member.kind == Kind::Account => {
+                    touched.entry(member.key).or_insert(false);
+                }
+                Op::Invited { member, .. } => {
+                    touched.entry(*member).or_insert(false);
+                }
+                Op::Remove { member } if member.kind == Kind::Account => {
+                    touched.entry(member.key).or_insert(true);
+                }
+                Op::Key { .. } => keys = keys.saturating_add(1),
+                _ => {}
+            }
+        }
         let member = |key: &Digest| {
-            log.members()
-                .any(|member| member.kind == Kind::Account && member.key == *key)
+            touched.get(key).copied().unwrap_or_else(|| {
+                log.members()
+                    .any(|member| member.kind == Kind::Account && member.key == *key)
+            })
         };
         let Some(Op::Root {
             member: creator, ..
@@ -752,7 +834,8 @@ impl Keys {
             });
         let generations = log
             .newest()
-            .map_or_default(|newest| newest.saturating_add(1));
+            .map_or_default(|newest| newest.saturating_add(1))
+            .saturating_sub(keys);
         let (successions, base) = log.succession();
         let stated = successions
             .checked_add(1)

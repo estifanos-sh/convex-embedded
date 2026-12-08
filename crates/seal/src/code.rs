@@ -179,6 +179,7 @@ pub fn labelable(text: &str) -> bool {
                     nonce: [0; NONCE],
                     sealed: vec![0; sealed],
                 },
+                from: None,
             },
             signature: [0; 64],
         }

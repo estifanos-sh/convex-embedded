@@ -3,9 +3,9 @@
 
 Keyring:
   rule: >-
-    A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ anchor ‖ op` signed by a
-    member's device, an audience's entries carrying their signer's anchor and an account's none
-    (Anchored),
+    A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ anchor ‖ op ‖ from` signed by
+    a member's device, an audience's entries carrying their signer's anchor and an account's none
+    (Anchored), and only a successor's re-append a `from` (Reappended),
     over the ops `Root{name, member}`, `Add{member, recipient, via}`, `Remove`, `Key{id, recipient, members, prev}`,
     `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`,
     `Succeeds{root, length, tip}`, `Approved{member, proof}`, the add of a device a device of
@@ -341,10 +341,14 @@ Succeeded:
     a length the old log holds with the digest of its entry there as tip, one succession past the
     old root's own, and the generations the old root's `Succeeds` states plus those its log holds
     through that length, as a device holding that log checks them; a device holding the old log adopts it only when its
-    `Succeeds` names that log at the length and tip this device verified it to, states the
-    successions and generations that log's own and its generations give, its creator is a member
-    there whom this device trusts (Trusted), and every account its entries before its first `Key`
-    add is a member there; a successor without that entry is never adopted. A device that first
+    `Succeeds` names that log at a length this device verified it to or past, with the tip it
+    verified there, states the successions and the generations that log's own and its generations
+    through that length give, its creator is a member there whom this device trusts (Trusted), and
+    every account its entries before its first `Key` add is a member there, the log at that length
+    read back from the entries this device verified past it; a successor without that entry is
+    never adopted. A device that verified the old log past the stated length re-appends what it
+    holds there on the successor it adopted (Reappended), so a successor rooted at a true but
+    shorter prefix stalls no witness and loses none of its entries. A device that first
     meets the row at a successor, holding no log of a root before it (a member added past the
     split, a new device), reads the successions and the ordinal of its first generation from its
     `Succeeds`, which the device that witnessed the succession verified alike, so both state one
@@ -353,6 +357,36 @@ Succeeded:
     the successor's newest; until one is adopted, a seal to the row waits online
     and refuses `EMBEDDED_PENDING` offline (fields/sealed.yaml, Pending).
   from: [Split, Trusted, Rooted, Appended]
+
+Reappended:
+  rule: >-
+    A device that adopted a successor (Succeeded) whose stated length is short of the old log it
+    verified re-appends the entries it verified past that length on the successor, in their order,
+    each signed by this device at its own anchor and naming in its `from` the old log's length
+    through the entry it re-appends and that entry's digest. Each is re-appended only as the
+    successor's state at its place admits it, else dropped for its typed reason, never retried: an
+    `Add` of an account not a member there, which the successor's own entries did not remove, its
+    signer's account a member there (an `Invited` re-appended as the `Add` of its account under its
+    inviter's, that inviter a member there); a `Remove` of a member there, so a removal is never lost
+    and is dropped only where the successor names that member no longer; an `Invite` its signer's
+    account still holds live, which keeps the digest and token it had; and a `Key` only past a
+    removal the successor holds no generation keyed past yet, as a fresh generation of this
+    device's; every other entry is dropped. A run of them goes in one append and a `Key` in its own,
+    each only once the successor is settled (Ordered), from the entry past the newest the successor
+    re-appended, so the witnesses that re-append one log carry each entry once: a re-append whose
+    `from` is not past the successor's stated length and past the one re-appended before it is
+    refused, by every verifier and the deployment alike. A re-append is admitted only where the
+    log it succeeds holds the entry its `from` names, at that length with that digest, and its op
+    is what that entry's carries over: an `Add` of the member an `Add` or `Invited` named, a
+    `Remove` of the member a `Remove` named, a `Key` for a `Key`, the same `Invite`, whose invite
+    row moves to the successor. The deployment checks it under the rules of any append, and so
+    does every device that verified the old log as far as that entry, by the one rule
+    (`carries`), never taking the deployment's word for it; a device that holds no log past the
+    successor's stated length (a newcomer, a device that split before it) checks only that each
+    re-append is past the one before it, and takes the rest on the signer's membership. Re-appending costs the
+    entries re-appended, one wrap a re-appended `Add` and one generation's wraps a re-appended
+    `Key`, and the reads of the successor it walks once, whatever the old log's length.
+  from: [Succeeded, Split, Ordered, Appended, Invited]
 
 Codes:
   rule: >-

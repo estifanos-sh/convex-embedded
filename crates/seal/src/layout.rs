@@ -544,6 +544,7 @@ pub struct Body {
     pub signer: [u8; 32],
     pub anchor: Option<Anchor>,
     pub op: Op,
+    pub from: Option<Anchor>,
 }
 
 impl Body {
@@ -554,6 +555,9 @@ impl Body {
             v0.encode(out);
         });
         self.op.encode(out);
+        out.option(self.from.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -562,6 +566,7 @@ impl Body {
             signer: input.array::<32>()?,
             anchor: input.option(&mut |input| Anchor::decode(input))?,
             op: Op::decode(input)?,
+            from: input.option(&mut |input| Anchor::decode(input))?,
         })
     }
 }

@@ -542,6 +542,7 @@ impl Keys {
             return Ok(true);
         }
         moved |= self.heal(entropy);
+        moved |= self.reappend(entropy).unwrap_or(false);
         moved |= self.add(store, entropy);
         moved |= self.rekey_stale(entropy);
         moved |= self.rekey_behind(entropy);

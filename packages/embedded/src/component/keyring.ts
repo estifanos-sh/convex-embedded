@@ -27,6 +27,7 @@ import type {
   Invited,
   Keyring as Log,
   Paged,
+  Reappended,
   Retained,
   Sealer,
   Sender,
@@ -227,6 +228,7 @@ export class Keyrings {
     const named = new Named(ctx, head._id, rooting);
     const staged = new Staged(ctx, head, named);
     let { length, key, generations } = head;
+    let reappended = head.reappended ?? 0;
     let members = head.members ?? 0;
     let tip = head.head;
     const run =
@@ -296,6 +298,8 @@ export class Keyrings {
         throw refused("a `Succeeds` entry that is not its keyring's second");
       if ((op.op === "add" || op.op === "remove") && op.member.kind === "sealer" && !audience)
         throw refused("a sealer in an account's log, which only an audience seats");
+      const carried = await this.#reappended(head, entry, reappended);
+      if (carried !== undefined) reappended = carried;
       const member =
         op.op === "root" || op.op === "add" || op.op === "remove"
           ? op.member.key
@@ -383,7 +387,10 @@ export class Keyrings {
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
-      if (op.op === "invite") await this.#invite(ctx, head, call, { at: length, digest, op, key });
+      const moved = op.op === "invite" ? entry.body.from : undefined;
+      if (moved !== undefined) await this.#moved(ctx, head, Hex.encode(moved.tip), length);
+      else if (op.op === "invite")
+        await this.#invite(ctx, head, call, { at: length, digest, op, key });
       if (op.op === "invited") await this.#spent(ctx, head, Hex.encode(op.invite));
       key = generation ?? key;
       tip = digest;
@@ -433,6 +440,7 @@ export class Keyrings {
         generations,
         ...(key === undefined ? {} : { key }),
         ...(audience ? { members } : {}),
+        ...(reappended > (head.reappended ?? 0) ? { reappended } : {}),
       });
     const reaper = new Reaper(ctx);
     if (staged.reaping) await reaper.start(head._id);
@@ -565,6 +573,72 @@ export class Keyrings {
       throw refused(`an \`Invited\` of ${member} under no admitted join`);
     if (!(await Keyrings.#proves(invite.key, op.proof.slice().buffer, invite.invite, member)))
       throw refused(`an \`Invited\` of ${member} whose proof does not verify`);
+  }
+
+  /**
+   * {@link Reappended}: the length of the log `head` succeeds through the entry `entry`
+   * re-appends, none for one that re-appends nothing. It is admitted only where that log holds the
+   * entry its `from` names, past the prefix the successor's `Succeeds` states and past the one
+   * re-appended before it, `reappended`, and its op is what that entry's carries over: an `Add` of
+   * the member an `Add` or `Invited` named, a `Remove` of the member a `Remove` named, a `Key` for a
+   * `Key`, the same `Invite`.
+   */
+  async #reappended(head: Head, entry: Entry, reappended: number): Promise<number | undefined> {
+    const { from, op } = entry.body;
+    if (from === undefined) return undefined;
+    const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
+    if (old === null) throw refused(`a re-appended entry in ${head.root}, which succeeds no log`);
+    const stated = await this.#logged(head, 1);
+    const succeeds = stated === undefined ? undefined : Keyrings.#entry(stated.bytes).entry.body.op;
+    if (succeeds?.op !== "succeeds" || from.length <= succeeds.length || from.length <= reappended)
+      throw refused(`a re-append of entry ${from.length} of ${old.root} out of place`);
+    const held = await this.#logged(old, from.length - 1);
+    const original = held === undefined ? undefined : Keyrings.#entry(held.bytes);
+    if (original === undefined || original.digest !== Hex.encode(from.tip))
+      throw refused(`a re-append naming no entry ${from.length} of ${old.root}`);
+    const was = original.entry.body.op;
+    const same = (left: Uint8Array, right: Uint8Array) => Hex.encode(left) === Hex.encode(right);
+    const carried =
+      (op.op === "add" &&
+        ((was.op === "add" &&
+          was.member.kind === op.member.kind &&
+          same(was.member.key, op.member.key)) ||
+          (was.op === "invited" &&
+            op.member.kind === "account" &&
+            same(was.member, op.member.key)))) ||
+      (op.op === "remove" &&
+        was.op === "remove" &&
+        was.member.kind === op.member.kind &&
+        same(was.member.key, op.member.key)) ||
+      (op.op === "key" && was.op === "key") ||
+      (op.op === "invite" &&
+        was.op === "invite" &&
+        same(was.key, op.key) &&
+        same(was.recipient, op.recipient));
+    if (!carried)
+      throw refused(`a re-append of entry ${from.length} of ${old.root} as another \`${op.op}\``);
+    return from.length;
+  }
+
+  /**
+   * {@link Reappended}: a re-appended `Invite` takes the invite of the log the successor `head`
+   * succeeds, its digest and token as they were, to the successor at `at`; one spent or voided
+   * there is refused.
+   */
+  async #moved(ctx: MutationCtx, head: Head, digest: string, at: number): Promise<void> {
+    const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
+    const invite =
+      old === null
+        ? null
+        : await ctx.db
+            .query("invites")
+            .withIndex("by_keyring_and_invite", (q) =>
+              q.eq("keyring", old._id).eq("invite", digest),
+            )
+            .unique();
+    if (invite === null || invite.state === "void" || invite.state === "joined")
+      throw refused(`a re-append of invite ${digest}, which is not live`);
+    await ctx.db.patch("invites", invite._id, { keyring: head._id, at });
   }
 
   /** {@link Invited}: an `Invite` registers its token and, in a keyed audience, its escrow. */

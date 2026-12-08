@@ -284,7 +284,7 @@ impl Keys {
             }
             if log.rooted(named, &old).is_ok() {
                 moved |= self
-                    .rekey(entropy, &name, &[old], Vec::new())
+                    .rekey(entropy, &name, &[old], Vec::new(), None)
                     .unwrap_or(false);
                 continue;
             }

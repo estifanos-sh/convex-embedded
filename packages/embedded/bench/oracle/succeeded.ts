@@ -5,7 +5,10 @@
  * two `Key`s past an `Add`. A successor stating the log's length and tip, or a prefix the log holds
  * as a device that split at its verified tip does, with the successions and generations that log
  * gives, is admitted; one stating another length, a tip the log does not hold there, other
- * generations or other successions is refused and writes nothing.
+ * generations or other successions is refused and writes nothing. On a successor rooted at a
+ * shorter prefix, a re-append of the old log's `Add` past it is admitted once ({@link Reappended});
+ * one inside the stated prefix, naming another entry's digest, carrying the `Add` as a `Remove`, or
+ * re-appending the same entry again is refused and writes nothing.
  */
 import { ConvexError, v } from "convex/values";
 
@@ -16,7 +19,7 @@ import type { Anchor, Op } from "../../src/lib/sealed";
 import { Signer } from "../signer";
 import { Registry } from "./registry";
 import { Versions } from "./store";
-import type { Succeeded } from "../../../../docs/spec/sync/keys.yaml";
+import type { Reappended, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
 const PRINCIPAL = "principal";
 const TABLE = "teams";
@@ -136,6 +139,32 @@ export class Successors {
     }
   }
 
+  /** One entry `signer` appends to the successor `root` at `prev`, re-appending what `from` names. */
+  async #reappend(
+    signer: Signer,
+    root: string,
+    prev: Uint8Array,
+    op: Op,
+    from: Anchor,
+  ): Promise<string> {
+    const entry = await signer.entry(prev, op, ANCHOR, from);
+    try {
+      const head: unknown = await this.#registry.mutation("keyrings:append", {
+        principal: PRINCIPAL,
+        root,
+        entries: [entry.buffer],
+        wraps: [],
+        senders: [],
+      });
+      const moved = String(Reflect.get(Object(head), "head"));
+      return moved === Successors.digest(entry) ? "admitted" : `answered ${moved}`;
+    } catch (error) {
+      if (!(error instanceof ConvexError)) throw error;
+      const data: unknown = error.data;
+      return `refused ${String(Reflect.get(Object(data), "message"))}`;
+    }
+  }
+
   #expect(step: string, seen: string, admitted: boolean): void {
     const held = admitted ? seen === "admitted" : seen.startsWith("refused ");
     this.#held &&= held;
@@ -165,6 +194,7 @@ export class Successors {
       },
     ];
     const signers = await Promise.all(cases.map(() => Signer.open()));
+    const prefix = await Signer.open();
     const writer = await Signer.open();
     const key = (fill: number): Op => ({
       op: "key",
@@ -202,7 +232,7 @@ export class Successors {
     );
     await this.#registry.mutation("succeeded:seed", {
       account: Hex.encode(account),
-      devices: signers.map((signer) => Hex.encode(signer.key)),
+      devices: [...signers, prefix].map((signer) => Hex.encode(signer.key)),
       root,
       entries,
     });
@@ -219,6 +249,68 @@ export class Successors {
       });
       this.#expect(each.step, seen, each.admitted);
     }
+    // {@link Reappended}: a successor at the prefix of 3, before the old log's `Add` at 3.
+    const rooted = await prefix.entry(
+      new Uint8Array(32),
+      {
+        op: "root",
+        name: { kind: "audience", table: TABLE, row: ROW },
+        member: { kind: "account", key: account },
+      },
+      ANCHOR,
+    );
+    const stated = await prefix.entry(
+      Hex.decode(Successors.digest(rooted)) ?? new Uint8Array(32),
+      {
+        op: "succeeds",
+        root: Hex.decode(root) ?? new Uint8Array(32),
+        length: 3,
+        tip: tips[2] ?? new Uint8Array(32),
+        successions: STATED.successions + 1,
+        generations: STATED.generations + 1,
+      },
+      ANCHOR,
+    );
+    await this.#registry.mutation("keyrings:append", {
+      principal: PRINCIPAL,
+      entries: [rooted.buffer, stated.buffer],
+      wraps: [],
+      senders: [],
+    });
+    const successor = Successors.digest(rooted);
+    const head = Hex.decode(Successors.digest(stated)) ?? new Uint8Array(32);
+    const added: Op = { op: "add", member: { kind: "account", key: other }, via: [] };
+    const at = (length: number): Anchor => ({
+      length,
+      tip: tips[length - 1] ?? new Uint8Array(32),
+    });
+    const reappends: Array<{ step: string; op: Op; from: Anchor; admitted: boolean }> = [
+      { step: "a re-append inside the stated prefix", op: key(9), from: at(3), admitted: false },
+      {
+        step: "a re-append naming another entry's digest",
+        op: added,
+        from: { length: 4, tip: tips[4] ?? new Uint8Array(32) },
+        admitted: false,
+      },
+      {
+        step: "an `Add` re-appended as a `Remove`",
+        op: { op: "remove", member: { kind: "account", key: other } },
+        from: at(4),
+        admitted: false,
+      },
+      { step: "the held `Add` re-appended", op: added, from: at(4), admitted: true },
+    ];
+    let tail = head;
+    for (const each of reappends) {
+      const seen = await this.#reappend(prefix, successor, tail, each.op, each.from);
+      this.#expect(each.step, seen, each.admitted);
+      if (seen === "admitted")
+        tail =
+          Hex.decode(Successors.digest(await prefix.entry(tail, each.op, ANCHOR, each.from))) ??
+          tail;
+    }
+    const again = await this.#reappend(prefix, successor, tail, key(9), at(4));
+    this.#expect("the same entry re-appended again", again, false);
     this.lines.push(`succeeded: ${this.#held ? "held" : "RED"}`);
     return this.#held;
   }

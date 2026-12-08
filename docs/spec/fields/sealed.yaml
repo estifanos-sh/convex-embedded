@@ -133,7 +133,10 @@ Frozen:
     before release (2026-12-07), `Succeeds` gaining `successions` and `generations`, what the row's
     roots before it held, so a device that first meets a row past a succession reads its era and
     ordinals from the log it verifies (sync/keys.yaml, Succeeded), no store holding a `Succeeds`
-    of the earlier shape; it is frozen again from there.
+    of the earlier shape; and once more before release (2026-12-07), the entry's body gaining
+    `from` after its op, the length and digest of the succeeded log's entry it re-appends
+    (sync/keys.yaml, Reappended), every entry's bytes gaining its absent tag, no store holding an
+    entry of the earlier shape; it is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:

@@ -11,7 +11,8 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
  * version can re-seal, so a change is a new layout beside this one, never an edit of it, but
  * before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op`, `via` to
  * `Add`, `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
- * read at, and `successions` and `generations` to `succeeds`, what the row's roots before it held
+ * read at, `successions` and `generations` to `succeeds`, what the row's roots before it held,
+ * and `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends
  * ({@link Frozen}). A
  * `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is
  * refused `limitExceeded`, never cut. A wrap's keyring, key, member and recipient, and a sender
@@ -64,7 +65,9 @@ export const SEAL_DECLARATION = {
       },
     },
     Anchor: { fields: { length: "u32", tip: "b32" } },
-    Body: { fields: { prev: "b32", signer: "b32", anchor: "Anchor?", op: "Op" } },
+    Body: {
+      fields: { prev: "b32", signer: "b32", anchor: "Anchor?", op: "Op", from: "Anchor?" },
+    },
     Entry: { fields: { body: "Body", signature: "b64" } },
     Wrap: { fields: { enc: "b32", sealed: "b48" } },
     Sender: { fields: { signer: "b32", writer: "b16", wrap: "Wrap", signature: "b64" } },

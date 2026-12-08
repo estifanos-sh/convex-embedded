@@ -1,7 +1,7 @@
 //! Joining, removing and rekeying: the acts that move an audience's key.
 
 use super::{
-    Account, BTreeMap, BTreeSet, Digest, Entropy, Entry, KEY_ID, Key, KeyringEntry,
+    Account, Anchor, BTreeMap, BTreeSet, Digest, Entropy, Entry, KEY_ID, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Recipient,
     Staging, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
 };
@@ -183,7 +183,7 @@ impl Keys {
             }
             return Ok(false);
         }
-        self.rekey(entropy, name, &removed, vec![owed])
+        self.rekey(entropy, name, &removed, vec![owed], None)
     }
 
     /// docs/spec/sync/keys.yaml, Generation: a fresh generation of the audience `name`, after the
@@ -201,6 +201,7 @@ impl Keys {
         name: &(String, String),
         removed: &[Digest],
         owed: Vec<Owed>,
+        from: Option<Anchor>,
     ) -> Result<bool, seal::SealError> {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Ok(false);
@@ -370,14 +371,18 @@ impl Keys {
                 via: Vec::new(),
             });
         }
-        ops.push(Op::Key {
-            id,
-            recipient: public,
-            members: seal::committed(&recipients)?,
-            prev: Some(link),
-        });
+        let mut ops: Vec<(Op, Option<Anchor>)> = ops.into_iter().map(|op| (op, None)).collect();
+        ops.push((
+            Op::Key {
+                id,
+                recipient: public,
+                members: seal::committed(&recipients)?,
+                prev: Some(link),
+            },
+            from,
+        ));
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), ops)?;
+        let bytes = self.carried(&mut entries, Some(&anchor), ops)?;
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("a fresh generation"))?
@@ -521,7 +526,9 @@ impl Keys {
             .collect();
         let mut moved = false;
         for name in stale {
-            moved |= self.rekey(entropy, &name, &[], Vec::new()).unwrap_or(false);
+            moved |= self
+                .rekey(entropy, &name, &[], Vec::new(), None)
+                .unwrap_or(false);
         }
         moved
     }
@@ -563,7 +570,7 @@ impl Keys {
         for (name, removed) in removals {
             if !removed.is_empty() {
                 moved |= self
-                    .rekey(entropy, &name, &removed, Vec::new())
+                    .rekey(entropy, &name, &removed, Vec::new(), None)
                     .unwrap_or(false);
             }
         }

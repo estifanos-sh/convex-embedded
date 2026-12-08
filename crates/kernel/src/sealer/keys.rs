@@ -11,6 +11,7 @@ mod bench;
 mod invites;
 mod owed;
 mod reads;
+mod reappends;
 mod records;
 mod rekeys;
 mod relinks;
@@ -340,7 +341,7 @@ impl Ring {
 
     /// Verifies the log from its root once, then extends it by the entries past its tip, keeping
     /// those before one it refuses or waits on (docs/spec/sync/keys.yaml, Anchored).
-    fn verify(&mut self, held: &Holdings) -> Result<(), seal::SealError> {
+    fn verify(&mut self, held: &dyn Held) -> Result<(), seal::SealError> {
         if self.log.is_none() {
             let first = self
                 .entries
@@ -500,6 +501,9 @@ struct Audience {
     /// until this device adopts it, and the log this one succeeded, whose values keep opening.
     next: Option<Box<Self>>,
     prior: Option<Box<Self>>,
+    /// docs/spec/sync/keys.yaml, Reappended: the length of the succeeded log through which this
+    /// device found nothing left to re-append here.
+    reappending: u64,
 }
 
 impl Audience {
@@ -535,6 +539,7 @@ impl Audience {
             failed: false,
             next: None,
             prior: None,
+            reappending: 0,
         }
     }
 
@@ -913,6 +918,10 @@ pub(crate) struct Counted {
     pub(crate) restaled: u64,
     /// The owed memberships each turn looked at (docs/spec/sync/keys.yaml, Added).
     pub(crate) owing: u64,
+    /// The entries this device re-appended on a successor, and those it dropped, by why
+    /// (docs/spec/sync/keys.yaml, Reappended).
+    pub(crate) reappended: u64,
+    pub(crate) dropped: [u64; reappends::Dropped::COUNT],
 }
 
 const fn kind_byte(kind: Kind) -> u8 {

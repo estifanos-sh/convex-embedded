@@ -37,6 +37,7 @@ import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type {
   Appended,
   Invited,
+  Reappended,
   Retained,
   Sealer,
   Staged,
@@ -53,7 +54,7 @@ import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -642,7 +643,8 @@ export default defineSchema({
    * ({@link Succeeded}), and a root another's first `Key` outran is `reaped`. An audience's
    * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
    * which a `Key` checks its staged wraps against ({@link Staged}). `generations` counts the
-   * `Key`s the log holds. Digests and ids are lowercase hex.
+   * `Key`s the log holds, and a successor's `reappended` the length of the log it succeeds through
+   * the newest entry it re-appended ({@link Reappended}). Digests and ids are lowercase hex.
    */
   keyrings: defineTable({
     root: v.string(),
@@ -657,6 +659,7 @@ export default defineSchema({
     succeeds: v.optional(v.string()),
     reaped: v.optional(v.literal(true)),
     members: v.optional(v.number()),
+    reappended: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])

@@ -488,6 +488,35 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
+    /// Re-appends, on each adopted successor, the entries held past its stated prefix, as a turn
+    /// does (docs/spec/sync/keys.yaml, Reappended).
+    ///
+    /// # Errors
+    /// An entry the keys could not sign.
+    pub fn reappend(&mut self) -> Result<bool, String> {
+        self.keys
+            .reappend(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The entries the keys re-appended on a successor, and those they dropped, by why: applied
+    /// already, removed by the successor, signed for a non-member, a `Key` with nothing to rotate
+    /// past, a void invite, a kind no successor takes.
+    #[must_use]
+    pub const fn reappended(&self) -> (u64, [u64; 6]) {
+        (self.keys.counted.reappended, self.keys.counted.dropped)
+    }
+
+    /// Whether the log the keys seal to the audience row under names `account` a member, and
+    /// whether it holds a removal no generation is keyed past yet.
+    #[must_use]
+    pub fn names(&self, audience: (&str, &str), account: &[u8; 32]) -> Option<(bool, bool)> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let audience = self.keys.audiences.get(&name)?;
+        let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
+        Some((log.rooted(named, account).is_ok(), log.removing()))
+    }
+
     /// The root of the log the keys seal to the audience row `row` under, and how many successors
     /// they adopted.
     #[must_use]
@@ -802,7 +831,7 @@ impl Bench {
     pub fn rekey(&mut self, audience: (&str, &str)) -> Result<bool, String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys
-            .rekey(&mut self.entropy, &name, &[], Vec::new())
+            .rekey(&mut self.entropy, &name, &[], Vec::new(), None)
             .map_err(|error| error.to_string())
     }
 

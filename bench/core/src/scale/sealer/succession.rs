@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Wrap};
 use storage::{KeyringEntry, KeyringPin, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
@@ -377,7 +377,8 @@ struct Succeeded {
     /// The values the unsplit device opened once it adopted: one sealed before the split, one
     /// sealed under the successor.
     opened: u64,
-    /// The successors a device must not adopt, taken: not on its kept tip, adding a non-member,
+    /// The successors a device must not adopt, taken: naming another entry's digest at a length
+    /// its kept log holds, adding a non-member,
     /// by a creator it does not trust, one with no `Succeeds`, and one stating successions the log
     /// it names does not give; and the trusted control.
     tip: u64,
@@ -574,9 +575,6 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     let base = vault(seed, ROW, n)?;
     let entries = &base.deployment.entries;
     let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
-    let earlier = decoded(&entries[entries.len() - 2].bytes)?
-        .digest()
-        .map_err(fail)?;
     let tip = decoded(&entries[entries.len() - 1].bytes)?
         .digest()
         .map_err(fail)?;
@@ -624,7 +622,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
             generations,
         };
         let bound = match case {
-            "tip" => Some(succeeds(length - 1, earlier, 1)),
+            "tip" => Some(succeeds(length - 1, tip, 1)),
             "unbound" => None,
             "miscounted" => Some(succeeds(length, tip, 2)),
             _ => Some(succeeds(length, tip, 1)),
@@ -1003,11 +1001,305 @@ fn evidence(seed: Digest, n: usize) -> Result<Evidence, String> {
     })
 }
 
+/// What one gap of a successor rooted at a shorter prefix counted, at the witness that verified
+/// the old log past it (docs/spec/sync/keys.yaml, Reappended).
+#[derive(Clone, Copy, Default)]
+struct Reappended {
+    /// Whether the witness adopted the successor, sealed under it, and names each removed member
+    /// a member of it no longer, its newest generation keyed past every removal.
+    adopted: u64,
+    sealed: u64,
+    removed: u64,
+    rotated: u64,
+    /// The witness's re-appends: its appends, the entries they carried, their wraps and bytes,
+    /// and the entries it dropped.
+    appends: u64,
+    entries: u64,
+    wraps: u64,
+    bytes: u64,
+    dropped: u64,
+    /// A second witness holding the same old log: the entries it re-appended after the first.
+    again: u64,
+}
+
+/// The witness's re-appends, each answered as the deployment admits it and its reads served,
+/// counted, until a round appends nothing.
+fn rounds(
+    device: &mut Sealing,
+    chain: &mut Chain,
+    gap: usize,
+    at: &mut Reappended,
+) -> Result<(), String> {
+    for _ in 0..(4 * gap + 4) {
+        device.reappend()?;
+        let sent = appended(device);
+        if sent.is_empty() {
+            break;
+        }
+        let mut answers = Vec::with_capacity(sent.len());
+        for append in &sent {
+            at.appends += 1;
+            if let Some(Value::Array(entries)) = append.args.get("entries") {
+                at.entries += u64::try_from(entries.len()).unwrap_or(u64::MAX);
+            }
+            if let Some(Value::Array(wraps)) = append.args.get("wraps") {
+                at.wraps += u64::try_from(wraps.len()).unwrap_or(u64::MAX);
+            }
+            at.bytes += u64::try_from(Value::Object(append.args.clone()).encode().len())
+                .unwrap_or(u64::MAX);
+            answers.push(remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: chain.admitted(&append.args),
+            });
+        }
+        device.answer(answers);
+        chain.served(device, "member2");
+    }
+    Ok(())
+}
+
+/// docs/spec/sync/keys.yaml, Reappended: the owner removes `gap` members of an audience of `n`,
+/// each past a fresh generation; a member device that verified the log so far meets a successor
+/// another member rooted at the log's length before them, adopts it, re-appends each removal and
+/// its rotation, and seals under it; the owner, a second witness, re-appends nothing again.
+fn reappended(seed: Digest, n: usize, gap: usize) -> Result<Reappended, String> {
+    let mut at = Reappended::default();
+    let mut vault = vault(seed, ROW, n)?;
+    let entries = vault.deployment.entries.clone();
+    let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
+    let tip = decoded(&entries[entries.len() - 1].bytes)?
+        .digest()
+        .map_err(fail)?;
+    let generations = generations(&entries)?;
+    let mut chain = Chain::new(&mut vault)?;
+    let root = vault.deployment.root;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let [creator, _, witness, ..] = vault.others.as_slice() else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    let removed: Vec<&Account> = vault.others.iter().skip(3).take(gap).collect();
+    if removed.len() != gap {
+        return Err("an audience of too few members for its gap".to_owned());
+    }
+    let mut entropy = seal::Entropy::new(seed);
+    let held = member(
+        &mut entropy,
+        witness,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut device = Sealing::load(&witness.seed, "member2", held)?;
+    let mut owner = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    chain.served(&mut owner, "owner");
+    for each in 0..gap {
+        owner.remove((TABLE, ROW), &format!("member{}", each + 3))?;
+        chain.served(&mut owner, "owner");
+    }
+    chain.served(&mut device, "member2");
+    let members: Vec<&Account> = accounts
+        .iter()
+        .copied()
+        .filter(|account| account.root().ok() != creator.root().ok())
+        .collect();
+    let successor = forged(
+        (&mut entropy, &mut chain),
+        root,
+        (creator, &members),
+        Some(Op::Succeeds {
+            root,
+            length,
+            tip,
+            successions: 1,
+            generations,
+        }),
+        witness,
+    )?;
+    chain.served(&mut device, "member2");
+    let (before, _) = device.reappended();
+    rounds(&mut device, &mut chain, gap, &mut at)?;
+    let (after, dropped) = device.reappended();
+    at.dropped = dropped.iter().sum();
+    at.adopted = u64::from(root_of(&device) == Some(successor));
+    at.sealed = u64::from(sealed(&mut device, ROW).is_some() && at.adopted == 1);
+    for account in &removed {
+        let named = device.names((TABLE, ROW), &account.root().map_err(fail)?);
+        at.removed += u64::from(named.is_some_and(|(member, _)| !member));
+        at.rotated += u64::from(named.is_some_and(|(_, removing)| !removing));
+    }
+    let entries = at.entries;
+    if entries != after - before {
+        return Err(format!(
+            "the witness counted {} re-appends, its appends carried {entries}",
+            after - before
+        ));
+    }
+    chain.served(&mut owner, "owner");
+    owner.reappend()?;
+    at.again = u64::try_from(appended(&mut owner).len()).unwrap_or(u64::MAX);
+    Ok(at)
+}
+
 fn succeeded(seed: u8, n: usize) -> Result<Succeeded, String> {
     let mut at = Succeeded::default();
     race([seed; 32], n, &mut at)?;
     refused([seed.wrapping_add(1); 32], n, &mut at)?;
     Ok(at)
+}
+
+/// docs/spec/sync/keys.yaml, Reappended: once a witness adopted a successor rooted before the
+/// owner's `Remove` of member3, the successor's creator signs a re-append naming that `Remove`
+/// ahead of the witness's own: as that `Remove` (the control), or as the `Remove` of another
+/// member; whether the witness took it, the member it removes no longer named.
+fn misreappended(seed: Digest, carried: bool) -> Result<u64, String> {
+    let mut vault = vault(seed, ROW, 8)?;
+    let entries = vault.deployment.entries.clone();
+    let length = u32::try_from(entries.len()).map_err(|error| error.to_string())?;
+    let tip = decoded(&entries[entries.len() - 1].bytes)?
+        .digest()
+        .map_err(fail)?;
+    let generations = generations(&entries)?;
+    let mut chain = Chain::new(&mut vault)?;
+    let root = vault.deployment.root;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let [creator, _, witness, _, _, other, ..] = vault.others.as_slice() else {
+        return Err("an audience of fewer than six members".to_owned());
+    };
+    let mut entropy = seal::Entropy::new(seed);
+    let held = member(
+        &mut entropy,
+        witness,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut device = Sealing::load(&witness.seed, "member2", held)?;
+    let mut owner = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    chain.served(&mut owner, "owner");
+    owner.remove((TABLE, ROW), "member3")?;
+    chain.served(&mut owner, "owner");
+    chain.served(&mut device, "member2");
+    let members: Vec<&Account> = accounts
+        .iter()
+        .copied()
+        .filter(|account| account.root().ok() != creator.root().ok())
+        .collect();
+    let successor = forged(
+        (&mut entropy, &mut chain),
+        root,
+        (creator, &members),
+        Some(Op::Succeeds {
+            root,
+            length,
+            tip,
+            successions: 1,
+            generations,
+        }),
+        witness,
+    )?;
+    chain.served(&mut device, "member2");
+    if root_of(&device) != Some(successor) {
+        return Err("the witness did not adopt the successor".to_owned());
+    }
+    let removal = decoded(
+        &chain
+            .logs
+            .get(&root)
+            .and_then(|log| log.entries.get(entries.len()))
+            .ok_or("no entry past the successor's prefix")?
+            .bytes,
+    )?;
+    let target = match (&removal.body.op, carried) {
+        (Op::Remove { member }, true) => member.clone(),
+        (Op::Remove { .. }, false) => Member {
+            kind: Kind::Account,
+            key: other.root().map_err(fail)?,
+        },
+        _ => return Err("the entry past the prefix is no `Remove`".to_owned()),
+    };
+    let entry = Entry::reappended(
+        &creator.device,
+        chain.logs.get(&successor).ok_or("the successor")?.head()?,
+        Some(creator.anchor().map_err(fail)?),
+        Op::Remove {
+            member: target.clone(),
+        },
+        Some(Anchor {
+            length: length + 1,
+            tip: removal.digest().map_err(fail)?,
+        }),
+    )
+    .map_err(fail)?;
+    let mut args = value::Object::with_capacity(4);
+    args.insert("root", Value::String(Hex::encode(&successor)));
+    args.insert(
+        "entries",
+        Value::Array(vec![Value::Bytes(encoded(&entry, Entry::encode))]),
+    );
+    args.insert("wraps", Value::Array(Vec::new()));
+    args.insert("senders", Value::Array(Vec::new()));
+    chain.append(&args)?;
+    chain.served(&mut device, "member2");
+    Ok(u64::from(
+        device.names((TABLE, ROW), &target.key) == Some((false, true)),
+    ))
+}
+
+/// The re-appends' gate and counted lines, at a gap of 1 and 10 removals, and whether they hold.
+fn gaps(lines: &mut Vec<String>) -> Result<bool, String> {
+    let gaps = (reappended([96; 32], 16, 1)?, reappended([97; 32], 16, 10)?);
+    let carried = |at: &Reappended, gap: u64| {
+        at.adopted == 1 && at.sealed == 1 && at.removed == gap && at.rotated == gap && at.again == 0
+    };
+    let reappends = carried(&gaps.0, 1) && carried(&gaps.1, 10);
+    lines.push(super::super::gate(
+        "sealer: a successor rooted at a shorter prefix, adopted by a witness holding g entries past it",
+        "re-appended",
+        "entries",
+        (1, 10),
+        (gaps.0.entries, gaps.1.entries),
+        "the witness adopts, seals under it, every removal it held applied and keyed past, a second witness re-appends none",
+        reappends,
+    ));
+    for (label, at) in [("1", &gaps.0), ("10", &gaps.1)] {
+        lines.push(format!(
+            "sealer: re-append at a gap of {label} removals: adopted {}, sealed {}, removals applied {}, keyed past {}; appends {}, entries {}, wraps {}, bytes {}, dropped {}; a second witness's appends {}",
+            at.adopted,
+            at.sealed,
+            at.removed,
+            at.rotated,
+            at.appends,
+            at.entries,
+            at.wraps,
+            at.bytes,
+            at.dropped,
+            at.again,
+        ));
+    }
+    let taken = (
+        misreappended([98; 32], true)?,
+        misreappended([99; 32], false)?,
+    );
+    lines.push(super::super::gate(
+        "sealer: a re-append whose op is not the held old entry's, at a witness holding it",
+        "taken",
+        "entries",
+        (1, 1),
+        (taken.1, taken.1),
+        "= 0: refused, the member it names still a member; the re-append of the held `Remove` taken 1",
+        taken == (1, 0),
+    ));
+    lines.push(format!(
+        "sealer: a re-append the creator signed naming the old log's `Remove`: as that `Remove` taken {}, as the `Remove` of another member taken {}",
+        taken.0, taken.1,
+    ));
+    Ok(reappends && taken == (1, 0))
 }
 
 /// The successions' gate and counted lines, and whether they hold.
@@ -1077,7 +1369,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     }
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: not on the kept tip {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}, stating another succession {}; the trusted control {}",
+            "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: another tip at a held length {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}, stating another succession {}; the trusted control {}",
             at.before,
             at.waited,
             at.after,
@@ -1098,5 +1390,6 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.trusted,
         ));
     }
-    Ok(held && refused == (0, 0) && controls && kept)
+    let reappends = gaps(lines)?;
+    Ok(held && refused == (0, 0) && controls && kept && reappends)
 }

@@ -21,10 +21,21 @@ export class Signer {
   }
 
   /** `op` as an entry signed at `prev`, anchored at `anchor` when one is given. */
-  async entry(prev: Uint8Array, op: Op, anchor?: Anchor): Promise<Uint8Array<ArrayBuffer>> {
+  async entry(
+    prev: Uint8Array,
+    op: Op,
+    anchor?: Anchor,
+    from?: Anchor,
+  ): Promise<Uint8Array<ArrayBuffer>> {
     const out = new Writer();
     writeEntry(out, {
-      body: { prev, signer: this.key, ...(anchor === undefined ? {} : { anchor }), op },
+      body: {
+        prev,
+        signer: this.key,
+        ...(anchor === undefined ? {} : { anchor }),
+        op,
+        ...(from === undefined ? {} : { from }),
+      },
       signature: new Uint8Array(SIGNATURE),
     });
     const bytes = out.finish().slice();

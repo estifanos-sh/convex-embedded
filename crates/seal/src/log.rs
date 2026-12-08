@@ -39,6 +39,12 @@ pub trait Held {
     /// Whether `root`'s log is held as far as the deployment last answered it, so an entry it
     /// lacks is not coming (docs/spec/sync/keys.yaml, Anchored).
     fn read(&self, root: &Digest) -> bool;
+    /// The op and digest of the entry a re-append's `from` names, where this verifier holds the
+    /// log the successor succeeds verified that far; none where it does not
+    /// (docs/spec/sync/keys.yaml, Reappended).
+    fn reappends(&self, _from: &Anchor) -> Option<(&Op, &Digest)> {
+        None
+    }
 }
 
 /// A log's generation as its holder verified it: the key's id and public half, and the link to
@@ -283,6 +289,10 @@ pub struct Log {
     /// The log an audience succeeds, as its `Succeeds` states it (docs/spec/sync/keys.yaml,
     /// Succeeded).
     succeeds: Option<Succession>,
+    /// A successor's: the length of the succeeded log through the newest entry re-appended here,
+    /// each re-append past the one before it, so one entry is re-appended once
+    /// (docs/spec/sync/keys.yaml, Reappended).
+    reappended: u64,
     /// An account's current link, and each device's label of itself.
     coded: Option<Coded>,
     labels: BTreeMap<[u8; 32], Labeled>,
@@ -405,6 +415,7 @@ impl Log {
             sealers: BTreeMap::new(),
             removing: BTreeSet::new(),
             succeeds: None,
+            reappended: 0,
             coded: None,
             labels: BTreeMap::new(),
             approvals: BTreeMap::new(),
@@ -448,7 +459,7 @@ impl Log {
         let tip = entry.digest()?;
         match self.name {
             Name::Account { .. } => {
-                if entry.body.anchor.is_some() {
+                if entry.body.anchor.is_some() || entry.body.from.is_some() {
                     return Err(SealError::malformed("an account entry's anchor"));
                 }
                 self.own(entry)?;
@@ -721,6 +732,7 @@ impl Log {
             .anchor
             .as_ref()
             .ok_or_else(|| SealError::malformed("an audience entry's anchor"))?;
+        let reappended = self.reappends(entry, held)?;
         let newest = self.generations.len().checked_sub(1);
         // docs/spec/sync/keys.yaml, Invited: an `Invited` is signed by a device of the account it
         // adds, no member yet, so its signer is read from that account's own log.
@@ -788,8 +800,10 @@ impl Log {
                 if !strong(key) || !wrappable(recipient) {
                     return Err(SealError::unadmitted("an invite's keys"));
                 }
+                // docs/spec/sync/keys.yaml, Reappended: a re-appended invite keeps the digest its
+                // text names.
                 self.invites.insert(
-                    *tip,
+                    entry.body.from.as_ref().map_or(*tip, |from| from.tip),
                     Invite {
                         key: *key,
                         recipient: *recipient,
@@ -908,6 +922,9 @@ impl Log {
         if let Some(account) = account {
             self.reach(account, anchor);
         }
+        if let Some(reappended) = reappended {
+            self.reappended = reappended;
+        }
         if let Some((newest, account)) = newest.zip(account) {
             self.signed.insert((signer, newest), account);
         }
@@ -915,6 +932,36 @@ impl Log {
             self.pending.push((signer, anchor.clone()));
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Reappended: the length of the succeeded log through the entry
+    /// `entry` re-appends, none for an entry that re-appends nothing: only a successor's `Add`,
+    /// `Remove`, `Key` or `Invite`, of an entry past the prefix its `Succeeds` states and past the
+    /// one re-appended before it, which, where `held` holds that log so far, is the entry its
+    /// `from` names and carries over (`carries`).
+    fn reappends(&self, entry: &Entry, held: &dyn Held) -> Result<Option<u64>, SealError> {
+        let Some(from) = &entry.body.from else {
+            return Ok(None);
+        };
+        let length = u64::from(from.length);
+        let past = self
+            .succeeds
+            .is_some_and(|succeeds| from.length > succeeds.length);
+        let carried = matches!(
+            entry.body.op,
+            Op::Add { .. } | Op::Remove { .. } | Op::Key { .. } | Op::Invite { .. }
+        );
+        if !past || !carried || length <= self.reappended {
+            return Err(SealError::unadmitted("a re-appended entry out of place"));
+        }
+        if let Some((was, tip)) = held.reappends(from)
+            && (*tip != from.tip || !carries(was, &entry.body.op))
+        {
+            return Err(SealError::unadmitted(
+                "a re-append of no entry the succeeded log holds",
+            ));
+        }
+        Ok(Some(length))
     }
 
     /// The member account a keyless audience's entry is signed for: the account whose log holds
@@ -1527,6 +1574,13 @@ impl Log {
             .map_or_default(|succeeds| (succeeds.successions, succeeds.generations))
     }
 
+    /// docs/spec/sync/keys.yaml, Reappended: the length of the succeeded log through the newest
+    /// entry this successor re-appended, 0 for none.
+    #[must_use]
+    pub const fn reappended(&self) -> u64 {
+        self.reappended
+    }
+
     /// The member account the device `signer` signs for under the newest generation.
     #[must_use]
     pub fn signs_for(&self, held: &dyn Held, signer: &[u8; 32]) -> Option<Digest> {
@@ -1796,6 +1850,29 @@ fn anchored(
 
 /// Ends `device`'s current span of membership at `place`.
 /// Files `member`'s basis: the pin's `via` accounts without `member`, then the signer's account `by`.
+/// docs/spec/sync/keys.yaml, Reappended: whether `op` carries over the succeeded log's `was`: an
+/// `Add` of the member an `Add` or `Invited` named, a `Remove` of the member a `Remove` named, a
+/// `Key` for a `Key`, the same `Invite`; the rule the deployment's append applies alike.
+#[must_use]
+pub fn carries(was: &Op, op: &Op) -> bool {
+    match (was, op) {
+        (Op::Add { member: was, .. }, Op::Add { member, .. })
+        | (Op::Remove { member: was }, Op::Remove { member }) => was == member,
+        (Op::Invited { member: was, .. }, Op::Add { member, .. }) => {
+            member.kind == Kind::Account && member.key == *was
+        }
+        (Op::Key { .. }, Op::Key { .. }) => true,
+        (
+            Op::Invite {
+                key: was,
+                recipient: before,
+            },
+            Op::Invite { key, recipient },
+        ) => was == key && before == recipient,
+        _ => false,
+    }
+}
+
 fn based(bases: &mut BTreeMap<Digest, Vec<Digest>>, member: Digest, by: Digest, via: &[Digest]) {
     let mut pinned: Vec<Digest> = via
         .iter()
@@ -1895,12 +1972,28 @@ impl Entry {
         anchor: Option<Anchor>,
         op: Op,
     ) -> Result<Self, SealError> {
+        Self::reappended(device, prev, anchor, op, None)
+    }
+
+    /// [`Self::signed`], re-appending the entry of a succeeded log `from` names, its length there
+    /// and its digest (docs/spec/sync/keys.yaml, Reappended).
+    ///
+    /// # Errors
+    /// A name past Convex's bounds, `limitExceeded`.
+    pub fn reappended(
+        device: &Device,
+        prev: Digest,
+        anchor: Option<Anchor>,
+        op: Op,
+        from: Option<Anchor>,
+    ) -> Result<Self, SealError> {
         bounded(&op)?;
         let body = Body {
             prev,
             signer: device.key(),
             anchor,
             op,
+            from,
         };
         let signature = device.sign(&Message::new(SIGNED_ENTRY, &mut |out| body.encode(out))?);
         Ok(Self { body, signature })
