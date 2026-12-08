@@ -138,7 +138,7 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<FileMetadata>, StorageError> {
-        self.read(&self.file_key(identity, storage_id)?)?
+        self.read(self.file_key(identity, storage_id)?)?
             .map(|bytes| file_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }
@@ -204,7 +204,7 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.read(&self.upload_key(identity, storage_id)?)?
+        self.read(self.upload_key(identity, storage_id)?)?
             .map(|bytes| upload_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }
@@ -429,7 +429,7 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<PendingDownload>, StorageError> {
-        self.read(&self.download_key(identity, storage_id)?)?
+        self.read(self.download_key(identity, storage_id)?)?
             .map(|bytes| download_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }

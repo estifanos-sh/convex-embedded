@@ -445,7 +445,7 @@ impl Txn<'_> {
             }
             let local_id = self.rev_local_id(rev_id)?;
             let (_, removed) = self.remote_settle_rejected_dirty(
-                &settlement.mutation_id,
+                settlement.mutation_id,
                 (REVISIONS, &local_id, false),
                 settlement.expected_commit_seq,
                 settlement.now_ms,

@@ -241,7 +241,7 @@ fn mutate(
 fn settled(store: &EmbeddedStore, mutation: &str, seq: i64, at: usize) -> Result<(), StorageError> {
     store.remote().settlement().write(&RemoteSettlementWrite {
         rows: None,
-        mutation_id: mutation.to_owned(),
+        mutation_id: mutation,
         expected_commit_seq: seq,
         now_ms: 1,
         outcome: RemoteSettlementOutcome::Applied {

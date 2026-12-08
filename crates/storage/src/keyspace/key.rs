@@ -201,14 +201,22 @@ impl Key {
 /// Writes to `out` the first key after every key that starts with `prefix`.
 pub(crate) fn end(prefix: &[u8], out: &mut Vec<u8>) {
     out.clear();
+    end_onto(prefix, out);
+}
+
+/// Appends to `out` the first key after every key that starts with `prefix`.
+pub(crate) fn end_onto(prefix: &[u8], out: &mut Vec<u8>) {
+    let start = out.len();
     out.extend_from_slice(prefix);
-    while let Some(last) = out.pop() {
-        if last < 0xFF {
+    while out.len() > start {
+        if let Some(last) = out.pop()
+            && last < 0xFF
+        {
             out.push(last + 1);
             return;
         }
     }
-    out.resize(prefix.len() + 1, 0xFF);
+    out.resize(start + prefix.len() + 1, 0xFF);
 }
 
 /// A key a keyspace operation reads: one its [`super::Keys`] built or a key's bytes it takes,

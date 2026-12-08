@@ -21,7 +21,7 @@ impl Txn<'_> {
         if let Some(ts) = settlement.observed {
             self.commit_ts_observe(ts)?;
         }
-        let record = self.queued_record(&settlement.mutation_id)?;
+        let record = self.queued_record(settlement.mutation_id)?;
         let mut envelope = record
             .as_deref()
             .map(super::super::codec::push_view)
@@ -31,7 +31,7 @@ impl Txn<'_> {
         }
         let whole = std::cell::OnceCell::new();
         let mut settling = super::super::revision::Settling::new(
-            &settlement.mutation_id,
+            settlement.mutation_id,
             record.as_deref().zip(envelope.as_ref()),
             &whole,
         );
@@ -76,14 +76,14 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Rejected { targets, .. } => (Vec::new(), targets),
         };
         for target in gone {
-            self.refs_drop(&target.table, &target.local_document_id)?;
+            self.refs_drop(target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
         let (respelled, refused) = self.held_respelled(&settled)?;
         projection.committed.extend(respelled.committed);
         for row in &settled {
             projection.committed.extend(self.rev_refile(
-                &settlement.mutation_id,
+                settlement.mutation_id,
                 row.table,
                 row.minted,
                 row.hosted,
@@ -93,7 +93,7 @@ impl Txn<'_> {
         let mut flipped = respelled.kept;
         if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope) {
             projection.committed.extend(self.fields_settle(
-                (&settlement.mutation_id, envelope),
+                (settlement.mutation_id, envelope),
                 rows,
                 &mut flipped,
             )?);
@@ -148,7 +148,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let queues = self
             .driver
-            .keys(&mut |keys| keys.remote_queues(&identity, commit_seq, &settlement.mutation_id))?;
+            .keys(&mut |keys| keys.remote_queues(&identity, commit_seq, settlement.mutation_id))?;
         match queues {
             Some(true) => Ok(commit_seq),
             Some(false) => Err(StorageError::Unsatisfiable(format!(
@@ -181,8 +181,8 @@ impl Txn<'_> {
         let mut dropped_rows = Vec::new();
         for target in dropped {
             let (_, removed) = self.remote_settle_rejected_dirty(
-                &settlement.mutation_id,
-                (&target.table, &target.local_document_id, target.retain),
+                settlement.mutation_id,
+                (target.table, &target.local_document_id, target.retain),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -256,7 +256,7 @@ impl Txn<'_> {
             )?);
             projection.reroots.extend(retained);
         }
-        self.remote_push_complete(&settlement.mutation_id, settlement.expected_commit_seq)?;
+        self.remote_push_complete(settlement.mutation_id, settlement.expected_commit_seq)?;
         Ok(projection)
     }
 
@@ -283,7 +283,7 @@ impl Txn<'_> {
                 ))
             })
             .collect();
-        let written = self.queued_written(&settlement.mutation_id)?;
+        let written = self.queued_written(settlement.mutation_id)?;
         let wrote = written.as_ref().map(crate::types::Writes::rows);
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
@@ -331,7 +331,7 @@ impl Txn<'_> {
                 }
             }
             let (_, restored) = self.remote_settle_rejected_dirty(
-                &settlement.mutation_id,
+                settlement.mutation_id,
                 (table, row_id, false),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
@@ -457,7 +457,7 @@ impl Txn<'_> {
                     continue;
                 }
                 retained.extend(self.archive_after_image(
-                    &settlement.mutation_id,
+                    settlement.mutation_id,
                     table,
                     row_id,
                     settlement.now_ms,
@@ -494,8 +494,8 @@ impl Txn<'_> {
         let mut reroots = Vec::new();
         for target in targets {
             let (reroot, commit) = self.remote_settle_rejected_dirty(
-                &settlement.mutation_id,
-                (&target.table, &target.local_document_id, target.retain),
+                settlement.mutation_id,
+                (target.table, &target.local_document_id, target.retain),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -509,7 +509,7 @@ impl Txn<'_> {
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(&settlement.mutation_id, settlement.expected_commit_seq)?;
+        self.remote_push_complete(settlement.mutation_id, settlement.expected_commit_seq)?;
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,
@@ -527,7 +527,7 @@ impl Txn<'_> {
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         self.driver
-            .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
+            .outbox_stage(crate::outbox::Frame::Settled(op_id.to_owned()))?;
         self.header_delete(commit_seq)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;

@@ -369,7 +369,8 @@ impl Play {
             clippy::unused_result_ok,
             reason = "a commit that fails ends the driver, which the next step reads"
         )]
-        self.commit(vec![Frame::Settled(live)]).ok();
+        self.commit(live.into_iter().map(Frame::Settled).collect())
+            .ok();
     }
 
     fn due(&mut self, identity: &str) {
@@ -385,7 +386,7 @@ impl Play {
                 clippy::unused_result_ok,
                 reason = "a commit that fails ends the driver, which the next step reads"
             )]
-            self.commit(vec![Frame::Settled(vec![id])]).ok();
+            self.commit(vec![Frame::Settled(id)]).ok();
         }
     }
 
@@ -406,7 +407,7 @@ impl Play {
                     pairs: vec![(from.to_owned(), to.to_owned())],
                 });
             }
-            frames.push(Frame::Settled(vec![id]));
+            frames.push(Frame::Settled(id));
             let bound = self.commit(frames).is_ok() && round == 0;
             if bound && self.driver.fence(false).is_ok() {
                 self.mark(Mark::Bound(from.to_owned()));

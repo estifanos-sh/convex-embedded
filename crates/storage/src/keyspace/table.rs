@@ -479,7 +479,7 @@ impl Keys<'_> {
     }
 
     /// Whether any entry lies under `prefix`.
-    pub(crate) fn held(&self, prefix: &Key) -> Result<bool, StorageError> {
+    pub(crate) fn held<'k>(&self, prefix: impl Into<Spelled<'k>>) -> Result<bool, StorageError> {
         let mut held = false;
         self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
             held = true;

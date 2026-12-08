@@ -508,7 +508,7 @@ impl Note {
             .remote()
             .settlement()
             .write(&RemoteSettlementWrite {
-                mutation_id: "born".to_owned(),
+                mutation_id: "born",
                 expected_commit_seq: seq,
                 now_ms: 1,
                 outcome: RemoteSettlementOutcome::Applied {
@@ -814,12 +814,17 @@ impl Note {
         Ok((mutation, push))
     }
 
-    fn settle(&self, sent: &Sent, outcome: RemoteSettlementOutcome, rows: SettledRows) -> Out<()> {
+    fn settle(
+        &self,
+        sent: &Sent,
+        outcome: RemoteSettlementOutcome<'_>,
+        rows: SettledRows,
+    ) -> Out<()> {
         self.store
             .remote()
             .settlement()
             .write(&RemoteSettlementWrite {
-                mutation_id: sent.mutation.clone(),
+                mutation_id: &sent.mutation,
                 expected_commit_seq: sent.seq,
                 now_ms: 1,
                 outcome,
@@ -830,7 +835,7 @@ impl Note {
         Ok(())
     }
 
-    fn applied() -> RemoteSettlementOutcome {
+    fn applied() -> RemoteSettlementOutcome<'static> {
         RemoteSettlementOutcome::Applied {
             ids: Vec::new(),
             dropped: Vec::new(),
@@ -876,8 +881,8 @@ impl Note {
                 rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
                 schedules: Vec::new(),
                 targets: vec![RemoteRowTarget {
-                    table: NOTES.to_owned(),
-                    local_document_id: self.id.clone(),
+                    table: NOTES,
+                    local_document_id: self.id.as_str().into(),
                     retain: true,
                 }],
                 projections: Vec::new(),

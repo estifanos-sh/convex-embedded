@@ -110,7 +110,9 @@ impl Outbox<'_> {
                 }
                 if !cut.is_empty() {
                     txn.held_cut(&cut)?;
-                    txn.driver.outbox_stage(Frame::Settled(cut))?;
+                    for id in cut {
+                        txn.driver.outbox_stage(Frame::Settled(id))?;
+                    }
                 }
                 txn.driver.outbox_read(&mut |outbox| {
                     replays

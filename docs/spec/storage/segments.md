@@ -137,11 +137,12 @@ its value's room again when the new value fits it or ends the buffer, an encoded
 from the buffer's end. A range deletion takes the
 nodes it covers out and leaves their slots, so the buffers only grow until the commit, which
 empties them; the engine keeps them for its next transaction, so a commit's allocations do not grow
-with its writes. Each keeps twice the room the last transaction that staged anything filled, what a
-buffer doubling to fit it holds at most, so commits of one size reuse it without a copy and a large
-commit's room goes with the next smaller one; and never more than 8 KiB, a page allocator's largest
-size class: a larger buffer is a mapping of its own, which keeping would charge to the device for
-good.
+with its writes. Each keeps the room the largest transaction since the engine opened grew it to, so
+a commit no larger than one before it reuses it without a copy, up to one block of the page
+allocator's largest size class (`value::region`, 8 KiB): a larger buffer is a mapping of its own,
+which keeping would charge to the device for good, so what staging keeps is bounded whatever the
+store commits. The store's
+list of a transaction's outbox frames keeps its room by the same rule.
 
 ## Sorted
 

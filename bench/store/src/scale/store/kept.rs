@@ -161,8 +161,8 @@ pub fn keeper(
     let seq = mutate(&store, "refused", held, true)?;
     let targets = (0..held)
         .map(|at| RemoteRowTarget {
-            table: NOTES.to_owned(),
-            local_document_id: note(at),
+            table: NOTES,
+            local_document_id: note(at).into(),
             retain: true,
         })
         .collect();

@@ -101,7 +101,7 @@ pub fn settle(
 ) -> Result<(), StorageError> {
     store.remote().settlement().write(&RemoteSettlementWrite {
         rows: None,
-        mutation_id: mutation.to_owned(),
+        mutation_id: mutation,
         expected_commit_seq: commit_seq,
         now_ms: 1,
         outcome,
@@ -141,8 +141,8 @@ pub fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
     mutate(&store, "second", n, false)?;
     let targets = (0..n)
         .map(|at| RemoteRowTarget {
-            table: NOTES.to_owned(),
-            local_document_id: note(at),
+            table: NOTES,
+            local_document_id: note(at).into(),
             retain: true,
         })
         .collect();

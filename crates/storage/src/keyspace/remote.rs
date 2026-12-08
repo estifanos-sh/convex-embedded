@@ -349,7 +349,7 @@ impl Keys<'_> {
             .map(|commit_seq| self.envelope_key(identity, commit_seq))
             .transpose()?;
         let mut queued = Vec::new();
-        self.queue_range(
+        let ranged = self.queue_range(
             &queue,
             after.as_deref(),
             lsm::Order::Asc,
@@ -359,7 +359,9 @@ impl Keys<'_> {
                 queued.push((commit_seq, Header::decode(value)?.mutation_id));
                 Ok(true)
             },
-        )?;
+        );
+        self.queue_after_done(queue, after);
+        ranged?;
         Ok(queued)
     }
 
@@ -374,7 +376,7 @@ impl Keys<'_> {
             .map(|commit_seq| self.envelope_key(identity, commit_seq))
             .transpose()?;
         let mut front = None;
-        self.queue_range(
+        let ranged = self.queue_range(
             &queue,
             after.as_deref(),
             lsm::Order::Asc,
@@ -383,7 +385,9 @@ impl Keys<'_> {
                 front = Some(Header::decode(value)?.counter);
                 Ok(false)
             },
-        )?;
+        );
+        self.queue_after_done(queue, after);
+        ranged?;
         Ok(front)
     }
 
@@ -420,10 +424,12 @@ impl Keys<'_> {
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut oldest = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |_, value| {
+        let ranged = self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |_, value| {
             oldest = Some(Header::decode(value)?.updated_time);
             Ok(false)
-        })?;
+        });
+        self.queue_done(queue);
+        ranged?;
         Ok(oldest)
     }
 
@@ -436,10 +442,12 @@ impl Keys<'_> {
     pub(crate) fn remote_seq_low(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut low = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        let ranged = self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             low = Some(fields.ordinal()?.cast_signed());
             Ok(false)
-        })?;
+        });
+        self.queue_done(queue);
+        ranged?;
         Ok(low)
     }
 
@@ -447,10 +455,12 @@ impl Keys<'_> {
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut high = 0;
-        self.queue_range(&queue, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+        let ranged = self.queue_range(&queue, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.ordinal()?.cast_signed();
             Ok(false)
-        })?;
+        });
+        self.queue_done(queue);
+        ranged?;
         Ok(high)
     }
 
@@ -847,7 +857,8 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Option<RemoteHeldPage>, StorageError> {
-        let (_, record) = self.page_record(identity, subscription)?;
+        let (key, record) = self.page_record(identity, subscription)?;
+        self.spare_keep(key);
         record.map_or(Ok(None), |record| record.held(subscription))
     }
 

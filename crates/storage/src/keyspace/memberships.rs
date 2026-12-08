@@ -107,7 +107,11 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
         let withheld = self.scoped(Table::Withheld, identity)?.ordinal(page);
-        if self.held(&prefix)? || self.held(&withheld)? {
+        if self.held(prefix)? {
+            self.done(withheld.into());
+            return Ok(());
+        }
+        if self.held(withheld)? {
             return Ok(());
         }
         self.page_lead_write(identity, subscription, &mut |lead| lead.ordinal = None)?;
@@ -390,7 +394,7 @@ impl Keys<'_> {
             .tabled(Table::MembershipsByRow, identity, table)?
             .packed(server_document_id);
         let Some(live) = live else {
-            return self.held(&prefix);
+            return self.held(prefix);
         };
         let mut pages = Vec::new();
         self.range(

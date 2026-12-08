@@ -7,12 +7,5 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
-  },
-  {
-    "side": "scale",
-    "harness": "driver scale",
-    "gate": "S8 drain-fields: a settled push (floor 30, 1.6x)",
-    "owner": "wsettlerows",
-    "cause": "red since added (8ebf132b, 441 allocations); 103 after wsettle (12-08), 87 on main at bf208b29, 65 after wsettle2 at 100 and 1,000 fields alike against floor 30 (1.6x = 48). The rest, counted by allocation: the frame's parse 6 (serde_json's nesting scratch 1, the plan's containers and places 2, its open fields growing 2, the answer's one shared buffer 1) and the answers 1; the remote settle 5 (the id-allocation duplicate check 1, the dropped targets 3, the write's mutation id 1); store settle read 5 (the queued record 1, its lists and minted ids 4); the dropped row's delete 13 (its delete batch 3, the held reference digest 1, refs 1, key buffers past the pool's high-water 3, the compared keys 1, staging growth 3, the rows count 1) and its commit's row list 1; origin keys 2, the settlement's commit list 1; the Settled frame 3 (its list, its id, the transaction's frame list); the queue header delete and counts 9 (key buffers 6, kept 1, staging growth 1, mark 1); outbox lay 5 (the packed batch, pieces, records, text, the writer's buffer); the engine's commit 3; the tick 5 (its events, the ended row 2, the settlement's id and function 2); dispatch and the turn 6"
   }
 ]

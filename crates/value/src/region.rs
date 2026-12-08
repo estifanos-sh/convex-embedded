@@ -31,6 +31,9 @@ const CLASSES: [u32; 32] = [
 ];
 const LARGE: u32 = u32::MAX;
 
+/// The largest size class a span serves: a block past it is a mapping of its own.
+pub const LARGEST: usize = CLASSES[CLASSES.len() - 1] as usize;
+
 /// The one list of its region a span is on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {

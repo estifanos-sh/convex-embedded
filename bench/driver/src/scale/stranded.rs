@@ -715,7 +715,7 @@ fn unqueued(dir: &Path) -> Result<bool, String> {
             .remote()
             .settlement()
             .write(&storage::RemoteSettlementWrite {
-                mutation_id: front.push.mutation_id.clone(),
+                mutation_id: &front.push.mutation_id,
                 expected_commit_seq: front.push.commit_seq,
                 now_ms: 0,
                 outcome: storage::RemoteSettlementOutcome::Rejected {

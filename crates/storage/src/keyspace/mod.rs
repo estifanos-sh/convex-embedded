@@ -297,6 +297,8 @@ impl<'t> Keys<'t> {
     pub(crate) fn delete_held(&mut self, key: Vec<u8>) -> Result<(), StorageError> {
         if self.read_with(&key, &mut |_| {})? {
             self.delete(key);
+        } else {
+            self.spare_keep(key);
         }
         Ok(())
     }

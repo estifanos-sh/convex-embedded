@@ -1304,7 +1304,7 @@ fn settle(store: &EmbeddedStore, push: &Push, outcome: RemoteSettlementOutcome) 
         .remote()
         .settlement()
         .write(&RemoteSettlementWrite {
-            mutation_id: push.mutation_id.clone(),
+            mutation_id: &push.mutation_id,
             expected_commit_seq: push.commit_seq,
             now_ms: 1,
             outcome,
@@ -1376,8 +1376,8 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
             rejection: Rejection::Rejected,
             schedules: Vec::new(),
             targets: vec![RemoteRowTarget {
-                table: NOTES.to_owned(),
-                local_document_id: settled.clone(),
+                table: NOTES,
+                local_document_id: settled.as_str().into(),
                 retain: false,
             }],
             projections: Vec::new(),
@@ -1515,8 +1515,8 @@ fn refuse(store: &EmbeddedStore, push: &Push, id: &str, retain: bool) -> Ran<()>
             rejection: Rejection::Rejected,
             schedules: Vec::new(),
             targets: vec![RemoteRowTarget {
-                table: NOTES.to_owned(),
-                local_document_id: id.to_owned(),
+                table: NOTES,
+                local_document_id: id.into(),
                 retain,
             }],
             projections: Vec::new(),

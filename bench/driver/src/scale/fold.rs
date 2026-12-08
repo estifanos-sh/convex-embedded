@@ -422,7 +422,7 @@ impl Device {
             .remote()
             .settlement()
             .write(&RemoteSettlementWrite {
-                mutation_id: sent.mutation.clone(),
+                mutation_id: &sent.mutation,
                 expected_commit_seq: sent.seq,
                 now_ms: 1,
                 outcome: RemoteSettlementOutcome::Applied {
@@ -464,15 +464,15 @@ impl Device {
             .remote()
             .settlement()
             .write(&RemoteSettlementWrite {
-                mutation_id: sent.mutation.clone(),
+                mutation_id: &sent.mutation,
                 expected_commit_seq: sent.seq,
                 now_ms: 1,
                 outcome: RemoteSettlementOutcome::Rejected {
                     rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
                     schedules: Vec::new(),
                     targets: vec![RemoteRowTarget {
-                        table: self.table.to_owned(),
-                        local_document_id: self.id.clone(),
+                        table: self.table,
+                        local_document_id: self.id.as_str().into(),
                         retain: true,
                     }],
                     projections: Vec::new(),

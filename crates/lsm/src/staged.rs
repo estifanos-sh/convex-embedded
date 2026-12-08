@@ -18,16 +18,13 @@ use crate::range::{Bounds, Ranges};
 
 const NIL: usize = usize::MAX;
 
-/// docs/spec/storage/segments.md, Staged: the most room of each buffer an emptied layer keeps, a
-/// page allocator's largest size class (`value::region`); a buffer past it would be a mapping of
-/// its own, which keeping charges for good.
-const KEPT: usize = 8 * 1024;
-
-/// docs/spec/storage/segments.md, Staged: the room a buffer keeps for its next transaction, twice
-/// what its last one filled, as a buffer doubling to fit it holds at most, within `KEPT` bytes.
-const fn kept(filled: usize, each: usize) -> usize {
-    let most = KEPT / each;
-    if filled >= most / 2 { most } else { 2 * filled }
+/// docs/spec/storage/segments.md, Staged: empties `buffer` for its next use, keeping the room
+/// the most any use filled grew it to, up to one block of the page allocator's largest size class
+/// ([`value::region::LARGEST`]); a buffer past it is a mapping of its own, which keeping would
+/// charge for good.
+pub fn keep<T>(buffer: &mut Vec<T>) {
+    buffer.clear();
+    buffer.shrink_to(value::region::LARGEST / size_of::<T>().max(1));
 }
 
 /// Where bytes lie in the layer's buffer.
@@ -298,8 +295,6 @@ pub(crate) struct Layer {
     /// Whether an open savepoint takes back by the undo log: one opened over an empty layer, under
     /// none that notes, takes back by clearing it, so the writes staged under it note nothing.
     noting: bool,
-    /// The most entries the undo log held since the layer was last emptied.
-    noted: usize,
 }
 
 /// docs/spec/storage/durability.md, Savepoint: where a transaction stood when it was opened.
@@ -551,7 +546,6 @@ impl Layer {
     fn close(&mut self, savepoint: Savepoint) {
         self.noting = savepoint.noting;
         if !self.noting {
-            self.noted = self.noted.max(self.undo.len());
             self.undo.clear();
         }
     }
@@ -561,27 +555,14 @@ impl Layer {
     }
 
     /// docs/spec/storage/segments.md, Staged: empties the layer for the engine's next
-    /// transaction, keeping of each buffer's room what [`kept`] says of what this one filled; one
-    /// that staged nothing, as a read's, leaves the room as it was.
+    /// transaction, each buffer keeping its room as [`keep`] does.
     pub(crate) fn empty(&mut self) {
-        let filled = [
-            self.bytes.len(),
-            self.tree.nodes.len(),
-            self.noted.max(self.undo.len()),
-        ];
-        self.bytes.clear();
         self.tree.clear();
         self.ranges.clear();
-        self.undo.clear();
-        (self.noting, self.noted) = (false, 0);
-        if filled == [0; 3] {
-            return;
-        }
-        self.bytes.shrink_to(kept(filled[0], 1));
-        self.tree
-            .nodes
-            .shrink_to(kept(filled[1], size_of::<Node>()));
-        self.undo.shrink_to(kept(filled[2], size_of::<Undo>()));
+        self.noting = false;
+        keep(&mut self.bytes);
+        keep(&mut self.tree.nodes);
+        keep(&mut self.undo);
     }
 
     /// Whether it holds room worth keeping for another transaction.

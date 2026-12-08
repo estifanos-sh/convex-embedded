@@ -71,7 +71,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read(&self.meta_key(identity, key)?)
+        self.read(self.meta_key(identity, key)?)
     }
 
     /// [`Self::meta_read`] of a key read every commit and rarely written ([`Keys::kept`]).
@@ -80,7 +80,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.kept(&self.meta_key(identity, key)?)
+        self.kept(self.meta_key(identity, key)?)
     }
 
     pub(crate) fn meta_write(
@@ -111,7 +111,7 @@ impl Keys<'_> {
         owner: &str,
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
-        let Some(bytes) = self.read(&self.mutation_key(selector, owner, mutation_id)?)? else {
+        let Some(bytes) = self.read(self.mutation_key(selector, owner, mutation_id)?)? else {
             return Ok(None);
         };
         let stored = Stored::decode(&bytes)?;

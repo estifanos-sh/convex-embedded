@@ -681,6 +681,15 @@ pub(crate) struct Documents<'k, 't> {
     prefix: Option<Key>,
 }
 
+/// The partition's prefix goes back to the keys' buffers with it.
+impl Drop for Documents<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(prefix) = self.prefix.take() {
+            self.keys.done(prefix.into());
+        }
+    }
+}
+
 /// The prefix of `generation`'s documents.
 /// Whether the engine's Bloom filters hold `key`: every key but those of the documents' range
 /// keyspaces, the creation order, index entries and search postings, which reads scan and never
@@ -953,7 +962,8 @@ impl Documents<'_, '_> {
             };
             (table, identity)
         };
-        let prefix = generation_key(self.keys.generation)
+        let prefix = Key::within(self.keys.spare_take(), DOCUMENTS)
+            .ordinal(self.keys.generation.cast_unsigned())
             .ordinal(table)
             .ordinal(identity);
         let copy = self.keys.copy(&prefix);
@@ -1099,6 +1109,7 @@ impl Documents<'_, '_> {
             return Ok(false);
         };
         let key = self.row_key(&prefix, id);
+        self.keys.done(prefix.into());
         self.keys.read_with(key, &mut |_| {})
     }
 
@@ -1118,6 +1129,8 @@ impl Documents<'_, '_> {
             // A write of the bytes the row holds (a collaborative field's edit, which the row
             // does not carry) changes no entry: nothing is written.
             let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept, &mut terms)? else {
+                self.keys.done(row.into());
+                self.keys.done(prefix.into());
                 return Ok(());
             };
             old
@@ -1161,6 +1174,7 @@ impl Documents<'_, '_> {
         };
         self.search_write(&prefix, id, &written)?;
         self.keys.write(row, doc.into_row(number));
+        self.keys.done(prefix.into());
         Ok(())
     }
 

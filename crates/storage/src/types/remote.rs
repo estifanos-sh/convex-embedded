@@ -889,20 +889,20 @@ impl Filing<'_> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RemoteRowTarget {
-    pub table: String,
-    pub local_document_id: String,
+pub struct RemoteRowTarget<'a> {
+    pub table: &'a str,
+    pub local_document_id: std::borrow::Cow<'a, str>,
     /// Whether the rejected local after-image actually diverges and must remain inspectable.
     pub retain: bool,
 }
 
 /// All local state implied by one terminal hosted push verdict.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RemoteSettlementWrite {
-    pub mutation_id: String,
+pub struct RemoteSettlementWrite<'a> {
+    pub mutation_id: &'a str,
     pub expected_commit_seq: i64,
     pub now_ms: i64,
-    pub outcome: RemoteSettlementOutcome,
+    pub outcome: RemoteSettlementOutcome<'a>,
     /// How the push's answer resolved the record's rows, in the transaction that settles the
     /// mutation: a record answered and its mutation not, or the reverse, is never what a crash
     /// leaves.
@@ -933,12 +933,12 @@ pub enum SettledRows {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum RemoteSettlementOutcome {
+pub enum RemoteSettlementOutcome<'a> {
     Applied {
         ids: Vec<RemoteIdMapping>,
         /// The rows this mutation inserted that the deployment's run did not make: the device
         /// drops each in the settling transaction.
-        dropped: Vec<RemoteRowTarget>,
+        dropped: Vec<RemoteRowTarget<'a>>,
         schedules: Vec<RemoteScheduleMapping>,
         projections: Vec<AuthoritativeRow>,
         /// The revision the run made for each create and retain checkpoint: a revision this
@@ -951,7 +951,7 @@ pub enum RemoteSettlementOutcome {
     Rejected {
         rejection: Rejection,
         schedules: Vec<String>,
-        targets: Vec<RemoteRowTarget>,
+        targets: Vec<RemoteRowTarget<'a>>,
         projections: Vec<AuthoritativeRow>,
     },
 }

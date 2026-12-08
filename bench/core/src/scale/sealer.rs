@@ -1767,7 +1767,7 @@ fn created_store(
     };
     store.remote().settlement().write(&RemoteSettlementWrite {
         rows: None,
-        mutation_id: "created".to_owned(),
+        mutation_id: "created",
         expected_commit_seq: finished.commit_seq,
         now_ms: 2,
         outcome: RemoteSettlementOutcome::Applied {

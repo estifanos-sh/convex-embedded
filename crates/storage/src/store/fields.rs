@@ -4694,7 +4694,7 @@ impl Txn<'_> {
             };
             standing |= self.driver.keys(&mut |keys| {
                 let prefix = keys.place(crate::keyspace::table::Table::FieldPending, at)?;
-                keys.held(&prefix)
+                keys.held(prefix)
             })?;
         }
         if standing {
@@ -4702,17 +4702,18 @@ impl Txn<'_> {
         }
         for def in &runtime.def.merge_fields {
             let key = self.driver.keys(&mut |keys| {
-                Ok(keys
-                    .place(
-                        crate::keyspace::table::Table::FieldMeta,
-                        Place {
-                            identity: &identity,
-                            table,
-                            row,
-                            field: &def.field,
-                        },
-                    )?
-                    .into_bytes())
+                let key = keys.place(
+                    crate::keyspace::table::Table::FieldMeta,
+                    Place {
+                        identity: &identity,
+                        table,
+                        row,
+                        field: &def.field,
+                    },
+                )?;
+                let owned = key.as_bytes().to_vec();
+                keys.done(key.into());
+                Ok(owned)
             })?;
             let mut residents = self.store().fields.lock();
             residents.leave(&key);

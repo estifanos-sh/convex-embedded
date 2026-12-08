@@ -158,7 +158,7 @@ fn run(dir: &Path) -> Out<(String, Counted)> {
         .remote()
         .settlement()
         .write(&RemoteSettlementWrite {
-            mutation_id: MUTATION.to_owned(),
+            mutation_id: MUTATION,
             expected_commit_seq: seq,
             now_ms: 1,
             outcome: RemoteSettlementOutcome::Applied {

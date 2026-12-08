@@ -457,6 +457,7 @@ impl Txn<'_> {
             if doc.is_some() {
                 documents.delete(row.minted)?;
             }
+            drop(documents);
             keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
             if fielded {
                 owed = keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;

@@ -127,7 +127,7 @@ fn named(dir: &Path) -> Out<Named> {
         .remote()
         .settlement()
         .write(&RemoteSettlementWrite {
-            mutation_id: "insert".to_owned(),
+            mutation_id: "insert",
             expected_commit_seq: seq,
             now_ms: 1,
             outcome: RemoteSettlementOutcome::Applied {

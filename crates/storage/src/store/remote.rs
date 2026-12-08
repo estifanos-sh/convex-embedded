@@ -35,7 +35,7 @@ pub(super) struct PartsDisclosure {
 #[derive(Clone, Copy)]
 pub(super) struct Applied<'a> {
     ids: &'a [crate::types::RemoteIdMapping],
-    dropped: &'a [crate::types::RemoteRowTarget],
+    dropped: &'a [crate::types::RemoteRowTarget<'a>],
     schedules: &'a [crate::types::RemoteScheduleMapping],
     projections: &'a [AuthoritativeRow],
     revisions: &'a [crate::types::RemoteRevisionMapping],
@@ -69,7 +69,7 @@ impl EmbeddedStore {
                 ..
             } => {
                 for target in dropped {
-                    self.replicated_def(&target.table)?;
+                    self.replicated_def(target.table)?;
                 }
                 self.validate_remote_push_applied(ids, schedules, projections)?;
             }
@@ -146,9 +146,9 @@ impl EmbeddedStore {
         }
         let mut row_ids = FxHashSet::default();
         for target in targets {
-            self.replicated_def(&target.table)?;
+            self.replicated_def(target.table)?;
             if target.local_document_id.is_empty()
-                || !row_ids.insert((target.table.as_str(), target.local_document_id.as_str()))
+                || !row_ids.insert((target.table, &*target.local_document_id))
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote push rejection contains an invalid or duplicate row".to_owned(),

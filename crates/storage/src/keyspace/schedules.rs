@@ -154,7 +154,7 @@ impl Keys<'_> {
         identity: &str,
         job_id: &str,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.read(&self.schedule_key(identity, job_id)?)?
+        self.read(self.schedule_key(identity, job_id)?)?
             .map(|bytes| decode(job_id.to_owned(), &bytes))
             .transpose()
     }

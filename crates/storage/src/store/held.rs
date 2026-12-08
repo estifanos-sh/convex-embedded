@@ -999,7 +999,7 @@ impl Txn<'_> {
         self.held_moved(
             &mut targets
                 .iter()
-                .map(|target| (target.table.as_str(), target.local_document_id.as_str())),
+                .map(|target| (target.table, &*target.local_document_id)),
         )
     }
 

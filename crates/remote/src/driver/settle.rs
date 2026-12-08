@@ -158,11 +158,11 @@ fn settle(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     (now_ms, observed): (i64, Option<i64>),
-    (outcome, rows): (storage::RemoteSettlementOutcome, storage::SettledRows),
+    (outcome, rows): (storage::RemoteSettlementOutcome<'_>, storage::SettledRows),
     verdicts: Option<&mut dyn storage::RemoteVerdicts>,
 ) -> Result<(storage::RemoteSettlementWriteResult, storage::Written), storage::StorageError> {
     let write = storage::RemoteSettlementWrite {
-        mutation_id: queued.mutation_id.clone(),
+        mutation_id: &queued.mutation_id,
         expected_commit_seq: queued.commit_seq,
         now_ms,
         outcome,
@@ -197,12 +197,12 @@ fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) ->
 /// A refused record's outcome, each row it wrote named by the id the store files it under now:
 /// an earlier record of its batch that inserted the row settled first and filed it under its
 /// hosted id (docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected).
-fn rejected(
+fn rejected<'a>(
     store: &EmbeddedStore,
-    queued: &PushEnvelope,
+    queued: &'a PushEnvelope,
     rejection: storage::Rejection,
     projections: Vec<AuthoritativeRow>,
-) -> RemoteResult<storage::RemoteSettlementOutcome> {
+) -> RemoteResult<storage::RemoteSettlementOutcome<'a>> {
     let mut targets = BTreeSet::new();
     for (table, row_id) in &queued.local_images {
         targets.insert((table.as_str(), filed(store, table, row_id)?));
@@ -214,8 +214,8 @@ fn rejected(
             .into_iter()
             .map(|(table, local_document_id)| storage::RemoteRowTarget {
                 retain: true,
-                table: table.to_owned(),
-                local_document_id,
+                table,
+                local_document_id: Cow::Owned(local_document_id),
             })
             .collect(),
         projections,
@@ -615,10 +615,13 @@ fn described(data: &value::Value) -> Option<(&str, &str)> {
 /// The deployment's run wins on inserts: an applied answer names, by the device's ordinal and in
 /// ascending order, each insert the run made a row for, and the device binds each to its hosted
 /// id. Every insert it leaves out names a row the run did not make, which the device drops.
-fn inserts(
-    envelope: &PushEnvelope,
+fn inserts<'a>(
+    envelope: &'a PushEnvelope,
     answer: &RecordAnswer,
-) -> RemoteResult<(Vec<storage::RemoteIdMapping>, Vec<storage::RemoteRowTarget>)> {
+) -> RemoteResult<(
+    Vec<storage::RemoteIdMapping>,
+    Vec<storage::RemoteRowTarget<'a>>,
+)> {
     let mut allocated = BTreeSet::new();
     for allocation in &envelope.id_allocations {
         if allocation.is_empty() || !allocated.insert(allocation) {
@@ -668,10 +671,10 @@ fn inserts(
 }
 
 /// The row an insert the deployment's run did not make leaves by.
-fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget {
+fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget<'_> {
     storage::RemoteRowTarget {
-        table: declared.table.clone(),
-        local_document_id: declared.local_id.clone(),
+        table: &declared.table,
+        local_document_id: Cow::Borrowed(&declared.local_id),
         retain: false,
     }
 }

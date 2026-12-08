@@ -843,12 +843,14 @@ impl Driver {
         let wrote = staged.staged() || !frames.is_empty();
         self.outbox.lock().carry(frames);
         let committed = staged.commit(self.durable());
-        let alone = self.outbox.lock().uncarry();
+        let (mut frames, laid) = self.outbox.lock().uncarry();
         let committed = match committed {
-            Ok(()) if alone.is_empty() => Ok(()),
-            Ok(()) => self.outbox_write(&alone).map(|_| ()),
+            Ok(()) if laid || frames.is_empty() => Ok(()),
+            Ok(()) => self.outbox_write(&frames).map(|_| ()),
             Err(error) => Err(self.withdrawn(error)),
         };
+        lsm::keep(&mut frames);
+        open.frames = frames;
         if let Err(error) = committed {
             self.rolled_back();
             self.set_up(false);
@@ -944,7 +946,7 @@ impl Driver {
     }
 
     /// Stages `frame` for the outbox: in the open transaction, written just before it commits,
-    /// or at once outside one. A frame that settles or binds joins the one staged before it.
+    /// or at once outside one. A frame that binds joins the one staged before it.
     pub(crate) fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         if open.txn.is_none() {
@@ -952,7 +954,6 @@ impl Driver {
             return self.outbox_write(std::slice::from_ref(&frame)).map(|_| ());
         }
         match (open.frames.last_mut(), frame) {
-            (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
             (
                 Some(Frame::Bound { identity, pairs }),
                 Frame::Bound {
@@ -1456,7 +1457,9 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     failing.store(true, Ordering::Release);
     driver.begin()?;
     write("settlement");
-    driver.outbox_stage(Frame::Settled(ids.clone()))?;
+    for id in &ids {
+        driver.outbox_stage(Frame::Settled(id.clone()))?;
+    }
     if driver.commit().is_ok() {
         return Err(StorageError::Invariant(
             "the probe's failing outbox took a commit".to_owned(),

@@ -1,7 +1,6 @@
 //! The bootstrap table, which outlives every generation: `[bootstrap][key]` → the value's bytes.
 
 use super::Keys;
-use super::key::Key;
 use super::record::Record;
 use super::table::Table;
 use crate::error::StorageError;
@@ -184,10 +183,10 @@ impl Keys<'_> {
     /// Reads the bootstrap table before the whole keyspace: an unbounded seek touches every
     /// segment, and a bootstrapped store answers without one.
     pub(crate) fn layout(&mut self) -> Result<Layout, StorageError> {
-        if self.held(&self.table(Table::Bootstrap))? {
+        if self.held(self.table(Table::Bootstrap))? {
             return Ok(Layout::Bootstrapped);
         }
-        Ok(if self.held(&Key::default())? {
+        Ok(if self.held(&[][..])? {
             Layout::Foreign
         } else {
             Layout::Empty

@@ -306,8 +306,9 @@ pub(crate) enum Frame {
         identity: String,
         body: Vec<u8>,
     },
-    /// Writes the deployment answered, or that left the store unsent: none is replayed again.
-    Settled(Vec<String>),
+    /// A write the deployment answered, or that left the store unsent: it is not replayed again.
+    /// A run of them lies in one record.
+    Settled(String),
     /// Renames bound in `identity`'s partition (docs/spec/storage/outbox.md, Renames).
     Bound {
         identity: String,
@@ -330,21 +331,27 @@ pub(crate) struct Patch {
 }
 
 impl Frame {
+    /// The ids of the run of settled frames `frames` starts with.
+    fn settled(frames: &[Self]) -> impl Iterator<Item = &str> {
+        frames.iter().map_while(|frame| match frame {
+            Self::Settled(id) => Some(id.as_str()),
+            _ => None,
+        })
+    }
+
     /// How many items a frame staged after it joins it (`Driver::outbox_stage`).
     pub(crate) const fn joined(&self) -> usize {
         match self {
-            Self::Settled(ids) => ids.len(),
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => 0,
+            Self::Settled(_) | Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => 0,
         }
     }
 
     /// Takes back the items joined after the first `joined`.
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
-            Self::Settled(ids) => ids.truncate(joined),
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => {}
+            Self::Settled(_) | Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => {}
         }
     }
 
@@ -1053,16 +1060,7 @@ impl Plain<'_> {
     /// The record's JSON text in `out`.
     fn payload(&self, out: &mut String) {
         match self {
-            Self::Settled(ids) => {
-                out.push_str("{\"settled\":[");
-                for (index, id) in ids.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    json::write_text(id, out);
-                }
-                out.push_str("]}");
-            }
+            Self::Settled(ids) => settled_payload(&mut ids.iter().map(String::as_str), out),
             Self::Bound {
                 identity,
                 pairs: bound,
@@ -1086,6 +1084,18 @@ impl Plain<'_> {
             }
         }
     }
+}
+
+/// A settled record's JSON text of `ids` in `out`.
+fn settled_payload(ids: &mut dyn Iterator<Item = &str>, out: &mut String) {
+    out.push_str("{\"settled\":[");
+    for (index, id) in ids.enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        json::write_text(id, out);
+    }
+    out.push_str("]}");
 }
 
 impl Written<'_> {
@@ -2353,7 +2363,7 @@ impl Index {
                 Ok(())
             }
             Written::Plain(Plain::Settled(ids)) => {
-                self.take_settled(&ids, spot.weight);
+                self.take_settled(ids.len(), &mut ids.iter().map(String::as_str), spot.weight);
                 Ok(())
             }
             Written::Plain(Plain::Bound { identity, pairs }) => {
@@ -2376,8 +2386,8 @@ impl Index {
                 self.take_based((identity.to_owned(), table.to_owned(), key), spot);
                 Ok(())
             }
-            Taken::Settled(ids) => {
-                self.take_settled(ids, spot.weight);
+            Taken::Settled(frames) => {
+                self.take_settled(frames.len(), &mut Frame::settled(frames), spot.weight);
                 Ok(())
             }
             Taken::Bound(identity, pairs) => {
@@ -2531,10 +2541,10 @@ impl Index {
         held.bases.push(Base { spot, uses: 0 });
     }
 
-    fn take_settled(&mut self, ids: &[String], weight: u64) {
+    fn take_settled(&mut self, count: usize, ids: &mut dyn Iterator<Item = &str>, weight: u64) {
         self.dead += weight;
         let Some(held) = &mut self.rows else {
-            let settled = (ids.len() as u64).min(self.calls);
+            let settled = (count as u64).min(self.calls);
             if settled > 0 {
                 let share = if settled == self.calls {
                     self.live
@@ -2929,9 +2939,10 @@ pub(crate) struct Outbox {
     pinned: [bool; 2],
     /// docs/spec/storage/outbox.md, Index
     holding: bool,
-    /// docs/spec/storage/outbox.md, Batch: the frames the open transaction's commit carries,
-    /// and what failed the last batch.
+    /// docs/spec/storage/outbox.md, Batch: the frames the open transaction's commit carries, and
+    /// once its batch laid them, whether or not it failed; and what failed the last batch.
     carried: Vec<Frame>,
+    laid: bool,
     failure: Option<StorageError>,
     /// docs/spec/storage/outbox.md, Left: whether the other file of calls is left, which nothing
     /// writes, no compaction lays into and no move of a kept file overwrites; what the store's
@@ -3116,6 +3127,7 @@ impl Outbox {
             pinned: [true; 2],
             holding: false,
             carried: Vec::new(),
+            laid: false,
             failure: None,
             left: false,
             renew: Renew::Nothing,
@@ -3467,6 +3479,7 @@ impl Outbox {
             };
             self.lay_frames(&frames, Some(batch))
         });
+        (self.carried, self.laid) = (frames, true);
         match laid {
             Ok(_) => Ok(()),
             Err(error) => {
@@ -3499,13 +3512,17 @@ impl Outbox {
 
     /// The frames the open transaction's commit carries, written with its batch.
     pub(crate) fn carry(&mut self, frames: Vec<Frame>) {
-        self.carried = frames;
+        (self.carried, self.laid) = (frames, false);
     }
 
-    /// The frames carried that no batch took: an empty transaction's, which the store writes
-    /// alone, or those of a commit that failed before its batch, which it drops.
-    pub(crate) fn uncarry(&mut self) -> Vec<Frame> {
-        std::mem::take(&mut self.carried)
+    /// The frames carried, and whether a batch laid them: those no batch took are an empty
+    /// transaction's, which the store writes alone, or those of a commit that failed before its
+    /// batch, which it drops.
+    pub(crate) fn uncarry(&mut self) -> (Vec<Frame>, bool) {
+        (
+            std::mem::take(&mut self.carried),
+            std::mem::take(&mut self.laid),
+        )
     }
 
     /// What failed the last batch, once.
@@ -3754,7 +3771,9 @@ impl Outbox {
     /// (docs/spec/storage/outbox.md, Coded).
     fn staging(frames: &[Frame]) -> Result<Staged<'_>, StorageError> {
         let mut staged = Staged::new(frames.len() + 2);
-        for frame in frames {
+        let mut at = 0;
+        while let Some(frame) = frames.get(at) {
+            at += 1;
             match frame {
                 Frame::Call { id, identity, body } => {
                     staged.begin(CODED, Taken::Call { id, identity, body })?;
@@ -3764,12 +3783,15 @@ impl Outbox {
                     staged.begin(BASED, Taken::Based(body))?;
                     staged.piece(Piece::Bytes(body));
                 }
-                Frame::Settled(ids) => {
-                    staged.begin(SETTLED, Taken::Settled(ids))?;
-                    staged
-                        .text
-                        .reserve(SETTLED_TEXT + ids.iter().map(|id| id.len() + 3).sum::<usize>());
-                    Plain::Settled(Cow::Borrowed(ids)).payload(&mut staged.text);
+                Frame::Settled(_) => {
+                    let from = at - 1;
+                    at = from + Frame::settled(&frames[from..]).count();
+                    let run = &frames[from..at];
+                    staged.begin(SETTLED, Taken::Settled(run))?;
+                    staged.text.reserve(
+                        SETTLED_TEXT + Frame::settled(run).map(|id| id.len() + 3).sum::<usize>(),
+                    );
+                    settled_payload(&mut Frame::settled(run), &mut staged.text);
                 }
                 Frame::Bound { identity, pairs } => {
                     staged.begin(BOUND, Taken::Bound(identity, pairs))?;
@@ -5178,7 +5200,8 @@ enum Taken<'a> {
         body: &'a [u8],
     },
     Based(&'a [u8]),
-    Settled(&'a [String]),
+    /// A run of settled frames.
+    Settled(&'a [Frame]),
     Bound(&'a str, &'a [(String, String)]),
     Framed(&'a str, &'a Framing),
     Store([u8; 16]),
@@ -5427,7 +5450,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
     while !grow && outbox.index.dead + 4096 < outbox.index.live.max(RESERVE as u64) {
         let id = format!("churn{at:08}");
         let mut frames = vec![call(id.clone())];
-        frames.extend(previous.replace(id).map(|id| Frame::Settled(vec![id])));
+        frames.extend(previous.replace(id).map(Frame::Settled));
         outbox.probe(&frames)?;
         outbox.reserve()?;
         at += 1;
@@ -5447,7 +5470,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
         if grow {
             frames.push(call(format!("{id}b")));
         } else {
-            frames.extend(previous.take().map(|id| Frame::Settled(vec![id])));
+            frames.extend(previous.take().map(Frame::Settled));
         }
         match outbox.probe(&frames) {
             Ok(_) => previous = Some(id),
@@ -5528,7 +5551,7 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
                 None,
             )],
         )?;
-        append(&mut outbox, &[Frame::Settled(vec![id])])?;
+        append(&mut outbox, &[Frame::Settled(id)])?;
     }
     let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
     Ok(Grown {
@@ -5601,7 +5624,7 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
                 identity: "probe".to_owned(),
                 pairs: vec![(format!("minted{at:08}"), format!("hosted{at:08}"))],
             },
-            Frame::Settled(vec![id]),
+            Frame::Settled(id),
         ])?;
         reserved += outbox.reserve()?;
         outbox.sync()?;
@@ -5689,7 +5712,7 @@ fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
         None,
     );
     *refused += u64::from(outbox.probe(&[call]).is_err());
-    *refused += u64::from(outbox.probe(&[Frame::Settled(vec![id])]).is_err());
+    *refused += u64::from(outbox.probe(&[Frame::Settled(id)]).is_err());
 }
 
 /// docs/spec/storage/outbox.md, Compact
@@ -6122,9 +6145,7 @@ pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
         1 << (1 - outbox.current),
         std::sync::atomic::Ordering::Release,
     );
-    let failed = outbox
-        .probe(&[Frame::Settled(vec!["none".to_owned()])])
-        .is_err();
+    let failed = outbox.probe(&[Frame::Settled("none".to_owned())]).is_err();
     arming.store(0, std::sync::atomic::Ordering::Release);
     let moved = u64::from(outbox.shelves[1 - from].size().map_err(io)? > 0);
     if !failed {
@@ -6138,7 +6159,7 @@ pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
     let cut_read = readable(&cut).0;
     drop(cut);
     power_cut(&outbox, &survivor)?;
-    outbox.probe(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.probe(&[Frame::Settled("none".to_owned())])?;
     outbox.sync()?;
     Ok(Unlaid {
         moved,
@@ -6284,7 +6305,7 @@ pub fn extents(n: usize) -> Result<Extents, StorageError> {
     while !outbox.due() {
         churned(&mut outbox, &mut at, &mut refused);
     }
-    outbox.probe(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.probe(&[Frame::Settled("none".to_owned())])?;
     outbox.sync()?;
     let overlaps = |outbox: &Outbox| -> u64 {
         let mut runs: Vec<(u64, u64)> = outbox
@@ -6381,7 +6402,7 @@ pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
     while !outbox.due() {
         churned(&mut outbox, &mut at, &mut refused);
     }
-    outbox.probe(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.probe(&[Frame::Settled("none".to_owned())])?;
     outbox.sync()?;
     let rewrite = wrong(&outbox, &|_| "two")?;
     let unread = copies.saturating_sub(readable(&outbox).0);
@@ -7068,7 +7089,7 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
         report.lost += u64::from(!outbox.holds(&format!("call{at:06}"))?);
     }
     outbox.order()?;
-    outbox.probe(&[Frame::Settled(vec!["call000000".to_owned()])])?;
+    outbox.probe(&[Frame::Settled("call000000".to_owned())])?;
     outbox.sync()?;
     drop(outbox);
     unread.fail(false);
@@ -7158,9 +7179,9 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         report.missing += u64::from(!outbox.holds(&id(at))?);
     }
     let again = id(total - 2);
-    outbox.probe(&[Frame::Settled(vec![id(0)])])?;
+    outbox.probe(&[Frame::Settled(id(0))])?;
     outbox.probe(&[marked(total - 2)])?;
-    outbox.probe(&[Frame::Settled(vec![again.clone()])])?;
+    outbox.probe(&[Frame::Settled(again.clone())])?;
     outbox.sync()?;
     drop(outbox);
     let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
@@ -7182,7 +7203,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     report.revived = u64::from(outbox.holds(&id(0))?);
     report.twice = u64::from(outbox.holds(&again)?);
     let live = outbox.ids("probe")?;
-    outbox.probe(&[Frame::Settled(live)])?;
+    outbox.probe(&live.into_iter().map(Frame::Settled).collect::<Vec<_>>())?;
     outbox.sync()?;
     drop(outbox);
     let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
@@ -7313,7 +7334,7 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
     power_cut(&outbox, &durable)?;
     drop(outbox);
     let mut outbox = Outbox::open(files()?, keyed())?;
-    outbox.probe(&[Frame::Settled(vec!["callb".to_owned()]), call("calld")])?;
+    outbox.probe(&[Frame::Settled("callb".to_owned()), call("calld")])?;
     outbox.sync()?;
     outbox.rows()?;
     outbox.compact(true)?;
