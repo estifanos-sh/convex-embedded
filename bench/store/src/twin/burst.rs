@@ -6,9 +6,13 @@
 //! Every store call must hold, a refused record's archive included (docs/spec/mutations/revisions.yaml,
 //! Shown), and the note must read as the deployment's once everything is answered and fed.
 //!
-//! `BURST_STEPS`, `BURST_OWN`, `BURST_THEIRS`, `BURST_ANSWERS`, `BURST_REFUSED`, `BURST_HEAD` and
-//! `BURST_EARLY` override the draws, to isolate one interleaving: `BURST_EARLY` feeds a record's
-//! row before its answer lands, which a driver does when the two race.
+//! `BURST_STEPS`, `BURST_OWN`, `BURST_THEIRS`, `BURST_ANSWERS`, `BURST_REFUSED`, `BURST_HEAD`,
+//! `BURST_EARLY` and `BURST_MORE` override the draws, to isolate one interleaving: `BURST_EARLY`
+//! (0.3) feeds a record's row before its answer lands, which a driver does when the two race, so a
+//! page stops at an own row whose answer has not landed; `BURST_MORE` (0 until the fold keeps an
+//! own row's held version while its row waits unrendered) ends a page short of the log with more
+//! to come, so the row waits unrendered across the answer's pages while the device types
+//! (docs/spec/fields/log.yaml, Unrendered).
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -41,6 +45,7 @@ pub(super) struct Burst {
     pub(super) refused: u64,
     pub(super) theirs: u64,
     pub(super) early: u64,
+    pub(super) more: u64,
 }
 
 /// The chance of each step and answer a case draws.
@@ -52,6 +57,7 @@ struct Draws {
     refused: f64,
     head: f64,
     early: f64,
+    more: f64,
 }
 
 impl Draws {
@@ -72,7 +78,8 @@ impl Draws {
             answers: knob("BURST_ANSWERS", 0.25),
             refused: knob("BURST_REFUSED", 0.2),
             head: knob("BURST_HEAD", 0.35),
-            early: knob("BURST_EARLY", 0.0),
+            early: knob("BURST_EARLY", 0.3),
+            more: knob("BURST_MORE", 0.0),
         }
     }
 }
@@ -96,16 +103,16 @@ struct Case {
 }
 
 impl Case {
-    /// The next `count` rows of the log as one feed page, taken as fed once the store applied it
-    /// whole.
-    fn feed(&mut self, count: usize) -> Out<()> {
+    /// The next `count` rows of the log as one feed page, the last of its answer unless `more`,
+    /// taken as fed once the store applied it whole.
+    fn feed(&mut self, count: usize, more: bool) -> Out<()> {
         let end = (self.fed + count).min(self.log.len());
         if end == self.fed {
             return Ok(());
         }
         let page = self.log[self.fed..end].to_vec();
         let marked: Vec<(&Row, bool)> = page.iter().map(|(row, refused)| (row, *refused)).collect();
-        match self.note.feed_answered(&marked)? {
+        match self.note.feed_answered(&marked, more)? {
             Fed::Applied { stalled: false, .. } => self.fed = end,
             Fed::Applied { stalled: true, .. } => {
                 return Err("burst: the store stalled a page".to_owned());
@@ -188,7 +195,7 @@ impl Case {
             return Ok(());
         }
         counted.early += 1;
-        self.feed(self.log.len() - self.fed)
+        self.feed(self.log.len() - self.fed, false)
     }
 
     /// The front record's answer: refused, logged empty and refused; merged, its queued row
@@ -271,7 +278,9 @@ impl Case {
             self.answer(counted)
         } else {
             let count = 1 + self.random.below(3);
-            self.feed(count)
+            let more = self.random.next() < self.draws.more && self.fed + count < self.log.len();
+            counted.more += u64::from(more);
+            self.feed(count, more)
         }
     }
 }
@@ -319,7 +328,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
         writer,
         draws: Draws::new(),
     };
-    case.feed(1)?;
+    case.feed(1, false)?;
     for step in 0..case.draws.steps {
         case.step(counted)
             .map_err(|error| format!("burst seed {seed} step {step}: {error}"))?;
@@ -329,7 +338,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Burst) -> Out<()> {
             .map_err(|error| format!("burst seed {seed} answering: {error}"))?;
     }
     for _ in 0..2 {
-        case.feed(case.log.len() - case.fed)
+        case.feed(case.log.len() - case.fed, false)
             .map_err(|error| format!("burst seed {seed} last feed: {error}"))?;
     }
     if case.fed < case.log.len() {
@@ -374,18 +383,20 @@ impl Burst {
         self.refused += other.refused;
         self.theirs += other.theirs;
         self.early += other.early;
+        self.more += other.more;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers",
+            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come",
             self.cases,
             self.records,
             self.merged,
             self.replaced,
             self.refused,
             self.early,
-            self.theirs
+            self.theirs,
+            self.more
         )
     }
 }

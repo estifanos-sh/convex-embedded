@@ -2256,7 +2256,12 @@ Unrendered:
     fields/feeds.yaml, Tail) until each has ended there, a tail stopping short of it (a page of
     `more`, a stop at an own row whose answer has not landed, a row naming a counter the field
     lacks) or read past it leaving the field short, and the row renders every field at once with
-    the page that brings the last one to it, then reads past it again. A page before that renders
+    the page that brings the last one to it, then reads past it again. A page that stops at an own
+    row whose answer has not landed files none of its rows, those before that row included, and
+    is asked again from the same cursor once the answer lands: a row it filed could replace an own
+    row the deployment ran at head (fields/merge.yaml, Answered) under a document still showing
+    the row as the device wrote it, so a write made meanwhile, positioned at that document, would
+    name items the fold no longer holds and be refused (principles.NoLoss). A page before that renders
     nothing, nor does an answer to a push of a field with rows the round holds back meanwhile, nor
     another member's row filed in any field of the row (sync/peers.yaml, Placed), which waits
     unrendered as a page's rows do and renders with the row's last page. A record that leaves the

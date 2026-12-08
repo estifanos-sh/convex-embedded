@@ -819,9 +819,10 @@ impl Note {
         fed
     }
 
-    /// The last feed page of an answer, each of `rows` with its refused flag, and what the store
-    /// answered of it: a driver asks the page again from its cursor unless it applied whole.
-    pub(super) fn feed_answered(&mut self, rows: &[(&Row, bool)]) -> Out<Fed> {
+    /// A feed page, each of `rows` with its refused flag, the last of its answer unless `more`,
+    /// and what the store answered of it: a driver asks the page again from its cursor unless it
+    /// applied whole.
+    pub(super) fn feed_answered(&mut self, rows: &[(&Row, bool)], more: bool) -> Out<Fed> {
         self.cursor += 1;
         let mut bases = self.bases.clone();
         let tail = Tail {
@@ -837,7 +838,7 @@ impl Note {
                 ts: self.cursor,
                 seq: 0,
             }),
-            more: false,
+            more,
         };
         let (fed, ..) = self
             .store

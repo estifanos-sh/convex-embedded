@@ -284,6 +284,10 @@ pub(super) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
 }
 
+/// An own row's entry: its ordinal and the answer its record holds, or none where no record of
+/// it is held.
+type Owned = Option<(u64, Option<Deferred>)>;
+
 /// Whose queued record a field is owed the answer to: the current writer's, at its counter, or a
 /// retired writer's.
 enum Owing {
@@ -384,17 +388,12 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead
-    fn fields_ahead(&self, at: Place<'_>, row: &Row) -> Result<bool, StorageError> {
+    /// docs/spec/sync/reclaim.yaml, Ahead: `row` is the replica writer's, and no record of that
+    /// writer is held, as the page's stop search found ([`Txn::fields_stop`]).
+    fn fields_ahead(&self, row: &Row) -> Result<(), StorageError> {
         let replica = self.fields_replica()?;
         if row.counter <= replica.next {
-            return Ok(false);
-        }
-        let held = self
-            .driver
-            .keys(&mut |keys| keys.field_own_after(at, &row.writer, 0, 1))?;
-        if !held.is_empty() {
-            return Ok(true);
+            return Ok(());
         }
         let clock = row
             .ops
@@ -403,7 +402,7 @@ impl Txn<'_> {
             .map(|(_, last)| last.clock + 1)
             .fold(0, u64::max);
         self.fields_past(replica, row.counter, clock)?;
-        Ok(false)
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead: a counter of the replica's writer the deployment holds
@@ -2825,23 +2824,82 @@ impl Txn<'_> {
         Ok((fed, committed))
     }
 
-    /// The tail stops at a queued record of a writer this device owns whose answer has not landed: the meta stands as the rows before it left it.
-    fn fields_wait(
+    /// docs/spec/fields/log.yaml, Unrendered: the own row `page` stops at, found before any of
+    /// its rows files, so a page that stops files none and the document keeps the rows it shows:
+    /// a queued record whose answer has not landed, a retired writer's as the current writer's
+    /// (docs/spec/sync/reclaim.yaml, Wait, Fresh), or a row past the replica's last while one is
+    /// queued (docs/spec/sync/reclaim.yaml, Ahead). Filing reaches no row past the one this
+    /// search stops at: its `known` never runs behind the filing's, so it ends no later. Answers that row's counter, and each own row's entry read on
+    /// the way, by its index in `page`. `known` follows the page as it would file, so the rows
+    /// it answers settle the queued records `fields_ahead` waits on; a row the page would stall
+    /// at ends the search, as filing ends there. A page holding no row of the device's writers
+    /// reads and keeps nothing here.
+    fn fields_stop(
         &self,
-        place: &FieldPlace,
-        (before, moved): (&Frontier, bool),
-        meta: &mut Meta,
-        (committed, placed): (&mut Vec<CommitResult>, &mut Vec<super::PlacedHeld>),
-    ) -> Result<(), StorageError> {
-        if meta.landed && moved {
-            meta.rendered.get_or_insert_with(|| before.clone());
+        at: Place<'_>,
+        page: &[(Row, bool)],
+        meta: &Meta,
+        (writer, writers): (Option<Writer>, &[Writer]),
+    ) -> Result<(Option<u64>, Vec<Option<Owned>>), StorageError> {
+        let ours = |by: &Writer| Some(*by) == writer || writers.contains(by);
+        if !page.iter().any(|(row, _)| ours(&row.writer)) {
+            return Ok((None, Vec::new()));
         }
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        self.driver
-            .keys(&mut |keys| keys.field_meta_write(at, meta))?;
-        self.fields_risen(place, before, meta, false, (committed, placed))?;
-        Ok(())
+        let next = self.fields_replica()?.next;
+        let mut known = meta.known.clone();
+        let mut answered = Vec::new();
+        let mut owned = Vec::with_capacity(page.len());
+        for (row, refused) in page {
+            if !ours(&row.writer) {
+                owned.push(None);
+                if known.get(&row.writer) >= row.counter {
+                    continue;
+                }
+                if !refused && !known_covers(&known, row) {
+                    break;
+                }
+                known.raise(row.writer, row.counter);
+                continue;
+            }
+            let entry = self.driver.keys(&mut |keys| {
+                let Some(ordinal) = keys.field_own_read(at, &row.writer, row.counter)? else {
+                    return Ok(None);
+                };
+                let deferred = keys.field_deferred_read(at, &row.writer, row.counter)?;
+                Ok(Some((ordinal, deferred)))
+            })?;
+            let queued = entry.as_ref().map(|(_, deferred)| deferred.is_none());
+            owned.push(Some(entry));
+            match queued {
+                Some(true) => return Ok((Some(row.counter), owned)),
+                Some(false) => {
+                    if !refused && !known_covers(&known, row) {
+                        break;
+                    }
+                    if Some(row.writer) == writer {
+                        answered.push(row.counter);
+                    }
+                }
+                None => {
+                    if Some(row.writer) == writer && row.counter > next {
+                        let held = self.driver.keys(&mut |keys| {
+                            keys.field_own_after(at, &row.writer, 0, answered.len() + 1)
+                        })?;
+                        if held.iter().any(|(counter, _)| !answered.contains(counter)) {
+                            return Ok((Some(row.counter), owned));
+                        }
+                    }
+                    if known.get(&row.writer) >= row.counter {
+                        continue;
+                    }
+                    if !refused && !known_covers(&known, row) {
+                        break;
+                    }
+                    known.raise(row.writer, row.counter);
+                }
+            }
+        }
+        Ok((None, owned))
     }
 
     #[expect(
@@ -2891,10 +2949,8 @@ impl Txn<'_> {
         drop(bases);
         #[cfg(feature = "counters")]
         let rows = crate::Phase::enter("feed: rows filed");
+        let mut page = Vec::with_capacity(tail.rows.len());
         for held in &tail.rows {
-            if let Some((by, counter)) = passing.take() {
-                meta.pass(writer, by, counter);
-            }
             let Some(row) = reading
                 .read(&held.row)
                 .map_err(|_| corrupt("a feed's row"))?
@@ -2902,36 +2958,50 @@ impl Txn<'_> {
                 stalled = true;
                 break;
             };
+            page.push((row.clone(), held.refused));
+        }
+        let (stop, mut owned) = self.fields_stop(at, &page, &meta, (writer, &writers))?;
+        if let Some(counter) = stop {
+            self.fields_risen(place, &before, &meta, false, (&mut committed, placed))?;
+            return Ok((Fed::Wait(counter), committed));
+        }
+        let mut refiled: Vec<Writer> = Vec::new();
+        for (index, (taken, refused)) in page.into_iter().enumerate() {
+            let row = &taken;
+            if let Some((by, counter)) = passing.take() {
+                meta.pass(writer, by, counter);
+            }
             passing = Some((row.writer, row.counter));
-            let ordinal = self
-                .driver
-                .keys(&mut |keys| keys.field_own_read(at, &row.writer, row.counter))?;
-            if let Some(ordinal) = ordinal {
-                let deferred = self
-                    .driver
-                    .keys(&mut |keys| keys.field_deferred_read(at, &row.writer, row.counter))?;
-                // docs/spec/sync/reclaim.yaml, Wait, Fresh: a retired writer's queued record is
-                // the store's own as the current writer's is, waited for until its answer lands.
-                if (Some(row.writer) == writer || writers.contains(&row.writer))
-                    && deferred.is_none()
-                {
-                    self.fields_wait(place, (&before, moved), &mut meta, (&mut committed, placed))?;
-                    return Ok((Fed::Wait(row.counter), committed));
-                }
-                if !held.refused && !known_covers(&meta.known, row) {
+            let read = owned
+                .get_mut(index)
+                .and_then(Option::take)
+                .filter(|_| !refiled.contains(&row.writer));
+            let entry = match read {
+                Some(entry) => entry,
+                None => self.driver.keys(&mut |keys| {
+                    let Some(ordinal) = keys.field_own_read(at, &row.writer, row.counter)? else {
+                        return Ok(None);
+                    };
+                    let deferred = keys.field_deferred_read(at, &row.writer, row.counter)?;
+                    Ok(Some((ordinal, deferred)))
+                })?,
+            };
+            if let Some((ordinal, deferred)) = entry {
+                if !refused && !known_covers(&meta.known, row) {
                     stalled = true;
                     break;
                 }
                 let after = meta.after(writer, row);
+                let (by, counter) = (row.writer, row.counter);
                 let (listed, kept) = self.fields_answered(
                     place,
                     &kind,
                     ordinal,
-                    (row, after),
-                    held.refused.then_some(crate::types::Rejection::Rejected),
+                    (taken, after),
+                    refused.then_some(crate::types::Rejection::Rejected),
                     deferred.as_ref(),
                 )?;
-                self.fields_unstood(at, &mut meta, (&row.writer, row.counter))?;
+                self.fields_unstood(at, &mut meta, (&by, counter))?;
                 self.fields_unretire(at, writer, &mut meta)?;
                 committed.extend(listed);
                 flipped.extend(kept);
@@ -2957,36 +3027,30 @@ impl Txn<'_> {
             }
             let own = Some(row.writer) == writer;
             if meta.known.get(&row.writer) >= row.counter {
-                if !(own || held.refused) {
+                if !(own || refused) {
                     continue;
                 }
                 let holds = self.fields_fold(place, &kind, &mut |fold| {
                     Ok(fold.holds(&row.writer, row.counter))
                 })?;
-                if held.refused && holds {
+                if refused && holds {
                     return Err(refused_settled());
                 }
-                if holds || held.refused {
+                if holds || refused {
                     continue;
                 }
             }
-            if !held.refused && !known_covers(&meta.known, row) {
+            if !refused && !known_covers(&meta.known, row) {
                 stalled = true;
                 break;
             }
             if own {
-                if self.fields_ahead(at, row)? {
-                    self.fields_wait(place, (&before, moved), &mut meta, (&mut committed, placed))?;
-                    return Ok((Fed::Wait(row.counter), committed));
-                }
-                let logged = if held.refused {
-                    Logged::Spent(row.writer, row.counter)
-                } else {
-                    Logged::Settled(row.clone(), Frontier::default())
-                };
-                self.fields_below(place, &kind, &mut meta, &logged, row.writer, row.counter)?;
-            } else {
-                self.fields_take(place, &kind, &mut meta, row, held.refused)?;
+                self.fields_ahead(row)?;
+            }
+            let by = row.writer;
+            self.fields_take(place, &kind, &mut meta, taken, refused)?;
+            if Some(by) == writer || writers.contains(&by) {
+                refiled.push(by);
             }
             moved = true;
         }
@@ -3084,15 +3148,16 @@ impl Txn<'_> {
         place: &FieldPlace,
         kind: &Kind,
         meta: &mut Meta,
-        row: &Row,
+        row: Row,
         refused: bool,
     ) -> Result<(), StorageError> {
+        let (writer, counter) = (row.writer, row.counter);
         let logged = if refused {
-            Logged::Spent(row.writer, row.counter)
+            Logged::Spent(writer, counter)
         } else {
-            Logged::Settled(row.clone(), Frontier::default())
+            Logged::Settled(row, Frontier::default())
         };
-        self.fields_below(place, kind, meta, &logged, row.writer, row.counter)
+        self.fields_below(place, kind, meta, &logged, writer, counter)
     }
 
     fn fields_file(
@@ -3258,7 +3323,7 @@ impl Txn<'_> {
                 place,
                 &kind,
                 ordinal,
-                (&mine, Frontier::default()),
+                (mine, Frontier::default()),
                 Some(*rejection),
                 Some(&deferred),
             )?;
@@ -3281,7 +3346,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         kind: &Kind,
         ordinal: u64,
-        (row, after): (&Row, Frontier),
+        (row, after): (Row, Frontier),
         refusal: Option<crate::types::Rejection>,
         deferred: Option<&Deferred>,
     ) -> Result<(Option<CommitResult>, Vec<RetainedRevision>), StorageError> {
@@ -3318,7 +3383,7 @@ impl Txn<'_> {
         let logged = if refused {
             Logged::Spent(writer, counter)
         } else {
-            Logged::Settled(row.clone(), after)
+            Logged::Settled(row, after)
         };
         let changed = self.driver.keys(&mut |keys| {
             keys.field_row_write(at, ordinal, &logged)?;
@@ -3335,10 +3400,10 @@ impl Txn<'_> {
         }
         if self.fields_resident(at)? {
             self.fields_fold(place, kind, &mut |fold| {
-                if refused {
+                let Logged::Settled(row, _) = &logged else {
                     fold.replace(&writer, counter, None).map_err(engine)?;
                     return fold.spend(&writer, counter).map_err(engine);
-                }
+                };
                 if !same {
                     fold.replace(&writer, counter, Some(row)).map_err(engine)?;
                 }

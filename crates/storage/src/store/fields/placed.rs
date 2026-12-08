@@ -845,17 +845,18 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_deferred_read(at, &asked.dot, asked.counter))?;
             let after = meta.after(own, &mine);
+            let below = mine.frontier.get(&asked.dot);
             let (listed, kept) = self.fields_answered(
                 &asked.place,
                 &kind,
                 ordinal,
-                (&mine, after),
+                (mine, after),
                 Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
             // docs/spec/fields/log.yaml, Spent: the log never holds the row, so the field falls
             // below it as a dropped frame's does (docs/spec/sync/peers.yaml, Closed).
-            meta.unlog(asked.dot, asked.counter, mine.frontier.get(&asked.dot));
+            meta.unlog(asked.dot, asked.counter, below);
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
             self.driver
