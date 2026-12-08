@@ -373,6 +373,12 @@ const NARROWED: usize = 1;
 /// reads more of them, which each row's [`Hold`] term, past the replay's by 2.7 a row at 87, holds.
 const TRIAL: usize = 4;
 
+/// docs/spec/runtime/limits/transactions.yaml, Replay: what a call's hold and log of its held fields
+/// read of the writer once, past what their rows and fields read: its markers and admission row,
+/// the state's stamp, the receipt its verdicts are kept on and the capability secret the hold opens
+/// (`Call.#WRITER`, `server/call.ts`).
+const WRITER: usize = 5;
+
 /// docs/spec/runtime/limits/transactions.yaml, Viewed: what a held field's check reads in the
 /// transaction past the contexts of the settle module's `checking` and the `chunks` module's view
 /// it calls, as the deployment holds it back (`Folds.CHECKED`, which `Folds.#field` adds,
@@ -418,9 +424,12 @@ const _: () = assert!(
 );
 
 impl Hold {
-    /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's check, log and hold of
-    /// the field spend (`Meter.chunks`).
-    fn cost(&self) -> [(Metric, usize); 7] {
+    /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's log and hold of the field
+    /// spend (`Meter.chunks`), the once term as the calls that spend it (`Call.#held`): the hold and
+    /// the log, each a call of the `chunks` module costing `chunks`, its context as the build
+    /// counted it (Guarded), and what they read of the writer, [`WRITER`]. The check and the trial
+    /// the record's judging holds ([`Meter::judge`]).
+    fn cost(&self, chunks: usize) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
         let bare = woke * usize::from(self.born);
@@ -438,7 +447,7 @@ impl Hold {
             ),
             (
                 Metric::DatabaseQueries,
-                once * Limits::HELD_INDEX_RANGES
+                once * (2 * chunks + WRITER)
                     + read
                         * (LOGGED
                             + RESUMED_FIELD
@@ -1118,7 +1127,7 @@ impl Meter {
                     keyed: usize::from(*keyed),
                     row: size,
                 };
-                let cost = hold.cost();
+                let cost = hold.cost(Self::reserved(self.chunks));
                 replay.tried += usize::from(!hold.born);
                 replay.holds.push(hold);
                 self.predict(&cost)?;
@@ -1715,7 +1724,7 @@ impl Meter {
             let kept = mark.holds.min(replay.holds.len());
             for hold in replay.holds.drain(kept..) {
                 replay.tried -= usize::from(!hold.born);
-                for (metric, cost) in hold.cost() {
+                for (metric, cost) in hold.cost(Self::reserved(self.chunks)) {
                     let predicted = &mut self.predicted[metric.at()];
                     *predicted = predicted.saturating_sub(cost as u64);
                 }

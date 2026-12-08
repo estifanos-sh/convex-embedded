@@ -73,6 +73,8 @@ pub(crate) struct Watches {
     #[cfg(feature = "counters")]
     kept_visits: u64,
     #[cfg(feature = "counters")]
+    kept_rows: u64,
+    #[cfg(feature = "counters")]
     why: BTreeMap<Watch, Queued>,
     #[cfg(feature = "counters")]
     causes: Vec<(Watch, Queued)>,
@@ -113,6 +115,8 @@ impl Watches {
             runs: 0,
             #[cfg(feature = "counters")]
             kept_visits: 0,
+            #[cfg(feature = "counters")]
+            kept_rows: 0,
             #[cfg(feature = "counters")]
             why: BTreeMap::new(),
             #[cfg(feature = "counters")]
@@ -236,6 +240,11 @@ impl Watches {
     #[cfg(feature = "counters")]
     pub(crate) const fn kept_visits(&self) -> u64 {
         self.kept_visits
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) const fn kept_rows(&self) -> u64 {
+        self.kept_rows
     }
 
     #[cfg(feature = "counters")]
@@ -535,6 +544,10 @@ impl Watches {
             .collect();
         if rows.is_empty() {
             return;
+        }
+        #[cfg(feature = "counters")]
+        {
+            self.kept_rows += rows.len() as u64;
         }
         let mut hit = self.deliver(
             rows.iter()

@@ -206,6 +206,14 @@ impl Core {
         self.watches.kept_visits()
     }
 
+    /// The rows release ticks let go unchanged, which reach the watches kept rather than written:
+    /// the scale gates count them.
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn watch_kept_rows(&self) -> u64 {
+        self.watches.kept_rows()
+    }
+
     /// The sessions the supervisor has started, which the scale gates count.
     #[cfg(feature = "counters")]
     #[must_use]

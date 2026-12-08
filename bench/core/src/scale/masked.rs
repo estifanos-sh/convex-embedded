@@ -832,6 +832,8 @@ fn bumped(driven: &mut Driven, deployment: &mut Deployment, rows: usize) -> Resu
 struct Released {
     runs: u64,
     visits: u64,
+    /// The rows the release let go unchanged, which reach the watches kept: a row the documents
+    /// already hold as answered commits nothing.
     rows: u64,
     refusal: Answer,
 }
@@ -884,25 +886,16 @@ fn released_runs(
     let commit = deployment.version + 10;
     let runs = driven.core.watch_runs();
     let visited = driven.core.watch_kept_visits();
-    driven.heard = Some(Vec::new());
+    let kept = driven.core.watch_kept_rows();
     deployment.relisted(&mut driven, commit)?;
     deployment.opened(&mut driven)?;
     for _ in 0..rows / 256 + 3 {
         deployment.turn(&mut driven, None, false)?;
     }
-    let released = driven
-        .heard
-        .iter()
-        .flatten()
-        .map(|effect| match effect {
-            CoreEffect::Tick { tick } => u64::from(tick.rows_applied),
-            _ => 0,
-        })
-        .sum();
     Ok(Released {
         runs: driven.core.watch_runs() - runs,
         visits: driven.core.watch_kept_visits() - visited,
-        rows: released,
+        rows: driven.core.watch_kept_rows() - kept,
         refusal: answered(&driven),
     })
 }
