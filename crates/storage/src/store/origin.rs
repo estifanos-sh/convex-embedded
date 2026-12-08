@@ -1,5 +1,6 @@
 use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
 use crate::keyspace::counts::Count;
+use crate::keyspace::record::Record;
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord, Standing};
 use value::{Object, Value};
@@ -37,20 +38,18 @@ impl Txn<'_> {
         record_key: &[u8],
         payload: &[u8],
     ) -> Result<(), StorageError> {
-        self.origin_put_for(
-            generation,
-            (identity_key, kind, record_key),
-            crate::keyspace::origin::origin_value(ORIGIN_FLAGS_NONE, payload),
-        )
+        self.origin_put_for(generation, (identity_key, kind, record_key), &|value| {
+            value.int(ORIGIN_FLAGS_NONE).bytes(payload)
+        })
     }
 
-    /// Writes the record of `kind` and `record_key` whose stored bytes `value` already frames
-    /// (`crate::keyspace::origin::origin_value`), as a queued push's are written once.
+    /// Writes the record of `kind` and `record_key` whose stored bytes `value` writes: its flags,
+    /// then its payload as one bytes column, as a queued push's are written once.
     pub(super) fn origin_put(
         &self,
         kind: OriginKind,
         record_key: &[u8],
-        value: Vec<u8>,
+        value: &dyn Fn(Record) -> Record,
     ) -> Result<(), StorageError> {
         self.origin_put_for(
             self.driver.generation(),
@@ -63,15 +62,10 @@ impl Txn<'_> {
         &self,
         generation: i64,
         (identity, kind, record_key): (&str, OriginKind, &[u8]),
-        value: Vec<u8>,
+        value: &dyn Fn(Record) -> Record,
     ) -> Result<(), StorageError> {
-        let mut value = Some(value);
         self.driver.keys(&mut |keys| {
-            keys.origin_put(
-                generation,
-                (identity, kind as i64, record_key),
-                value.take().unwrap_or_default(),
-            )
+            keys.origin_put(generation, (identity, kind as i64, record_key), value)
         })
     }
 
@@ -115,7 +109,11 @@ impl Txn<'_> {
         record_key: &[u8],
         origin: &Origin,
     ) -> Result<(), StorageError> {
-        self.origin_write(origin.kind(), record_key, &origin.encode())
+        self.origin_put(origin.kind(), record_key, &|value| {
+            value
+                .int(ORIGIN_FLAGS_NONE)
+                .nested(&|payload| origin.columns(payload))
+        })
     }
 
     /// Keeps the row the deployment accepted for `head`'s row while a pending local write or a

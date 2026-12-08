@@ -40,13 +40,11 @@ pub(crate) struct Header {
 }
 
 impl Header {
-    fn encode(mutation_id: &str, updated_time: i64, counter: u64) -> Vec<u8> {
-        Record::exact(&|record| {
-            record
-                .text(mutation_id)
-                .int(updated_time)
-                .int(counter.cast_signed())
-        })
+    fn columns(record: Record, mutation_id: &str, updated_time: i64, counter: u64) -> Record {
+        record
+            .text(mutation_id)
+            .int(updated_time)
+            .int(counter.cast_signed())
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
@@ -287,11 +285,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let entry = self.envelope_key(identity, commit_seq)?;
         let queue = self.envelopes(identity)?;
-        self.queue_write(
-            &queue,
-            entry,
-            Header::encode(mutation_id, updated_time, counter),
-        )?;
+        self.queue_write(&queue, entry, &|record| {
+            Header::columns(record, mutation_id, updated_time, counter)
+        })?;
         self.queue_done(queue);
         self.count_add(identity, Count::Envelopes, 1)
     }
@@ -388,10 +384,9 @@ impl Keys<'_> {
             return Ok(());
         };
         let entry = self.envelope_key(identity, commit_seq)?;
-        self.write(
-            entry,
-            Header::encode(&header.mutation_id, header.updated_time, counter),
-        );
+        self.write_record(entry, &|record| {
+            Header::columns(record, &header.mutation_id, header.updated_time, counter)
+        });
         Ok(())
     }
 
@@ -949,7 +944,7 @@ impl Keys<'_> {
         self.write(indexed, Vec::new());
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         let queue = self.settled(identity)?;
-        self.queue_write(&queue, key, Vec::new())
+        self.queue_write(&queue, key, &|record| record)
     }
 
     pub(crate) fn settled_delete(

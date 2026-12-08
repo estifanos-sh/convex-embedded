@@ -97,7 +97,11 @@ pub(crate) enum CommitSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitChanges {
+    /// Each row's change and the rows written.
     Include,
+    /// The rows written alone, which a caller reads back from its result.
+    Rows,
+    /// Neither: the caller reads no row from its result.
     Omit,
 }
 
@@ -177,8 +181,7 @@ pub struct CommitResult {
     pub commit_seq: i64,
     /// Allocated only for a transaction which requested `commit_ts`.
     pub commit_ts: Option<i64>,
-    pub changed_tables: Vec<String>,
-    /// Every row the batch wrote or deleted.
+    /// Every row the batch wrote or deleted, unless its options omit them.
     pub rows: Vec<super::doc::RowKey>,
     pub changes: Vec<RowChange>,
     /// The engine's maintenance machine's answer to this commit: the budget in frames of one

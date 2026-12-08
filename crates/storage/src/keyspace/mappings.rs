@@ -486,11 +486,14 @@ impl Keys<'_> {
     ) -> Result<Option<RowHead>, StorageError> {
         let key = self.mapping_key(identity, table, local_document_id)?;
         Ok(self
-            .decoded(key, |bytes| {
-                match Self::mapped(table, local_document_id, bytes)? {
-                    Some((mapping, Some(head))) => head_decode(mapping, head).map(Some),
-                    _ => Ok(None),
-                }
+            .decoded(key, |bytes| match decode(local_document_id, bytes)? {
+                Found::Mapping(stored) => match stored.head {
+                    Some(head) => {
+                        head_decode(stored.named(table, local_document_id), head).map(Some)
+                    }
+                    None => Ok(None),
+                },
+                Found::Held(_) => Ok(None),
             })?
             .flatten())
     }

@@ -961,6 +961,16 @@ impl Transaction {
         self.staged_write(key.as_ref(), Some(value.as_ref()));
     }
 
+    /// Stages under `key` the value `encode` appends to the transaction's buffer, which it
+    /// writes there rather than into a buffer of its own the engine copies (docs/spec/storage/segments.md,
+    /// Staged); answers the value. `encode` only appends: the bytes before it are the
+    /// transaction's.
+    pub fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
+        #[cfg(feature = "counters")]
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, key);
+        self.overlay.write_with(key, encode)
+    }
+
     pub fn delete(&mut self, key: impl AsRef<[u8]>) {
         self.staged_write(key.as_ref(), None);
     }

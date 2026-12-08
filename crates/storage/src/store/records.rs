@@ -916,7 +916,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     full.then(|| Base {
                         server_document_id: Some("hosted".to_owned()),
                         projection_hash: Some("projection".to_owned()),
-                    }),
+                    })
+                    .as_ref(),
                 )?;
             }
             keys.dirty_write(

@@ -1873,7 +1873,7 @@ impl<'f> Writer<'f> {
         let length = u32::try_from(size).map_err(|_| oversized())?;
         let mut head = [frame.kind(), 0, 0, 0, 0];
         head[1..].copy_from_slice(&length.to_be_bytes());
-        let laid = self.laid(text.as_bytes(), &[(0, &head)]);
+        let laid = self.laid(text.as_bytes(), &[(0, Piece::Head(head))]);
         self.text = text;
         let (at, length) = laid?;
         Ok(Spot {
@@ -1890,7 +1890,7 @@ impl<'f> Writer<'f> {
         let length = u32::try_from(body.len()).map_err(|_| oversized())?;
         let mut head = [kind, 0, 0, 0, 0];
         head[1..].copy_from_slice(&length.to_be_bytes());
-        let (at, length) = self.laid(&[], &[(0, &head), (0, body)])?;
+        let (at, length) = self.laid(&[], &[(0, Piece::Head(head)), (0, Piece::Bytes(body))])?;
         Ok(Spot {
             at,
             length,
@@ -1914,9 +1914,9 @@ impl<'f> Writer<'f> {
     fn laid(
         &mut self,
         text: &[u8],
-        splices: &[(usize, &[u8])],
+        splices: &[(usize, Piece<'_>)],
     ) -> Result<(u64, u64), StorageError> {
-        let long: usize = splices.iter().map(|(_, text)| text.len()).sum();
+        let long: usize = splices.iter().map(|(_, piece)| piece.bytes().len()).sum();
         let size = text.len() + long;
         let length = u32::try_from(size).map_err(|_| oversized())?;
         let at = self.end();
@@ -1941,8 +1941,9 @@ impl<'f> Writer<'f> {
             sum.feed(&head);
         }
         let mut from = 0;
-        for &(place, spliced) in splices {
-            for part in [&text[from..place], spliced] {
+        for (place, spliced) in splices {
+            let place = *place;
+            for part in [&text[from..place], spliced.bytes()] {
                 pieces.seal(part, &mut stream, cipher, sum).map_err(io)?;
             }
             from = place;
@@ -3651,9 +3652,10 @@ impl Outbox {
         if let (Some(kept), Some(spot)) = (&naming, named) {
             self.index.take_kept(kept.clone(), spot.weight);
         }
-        let (spots, taken, rest) = laid;
-        for (taken, spot) in taken.into_iter().zip(spots) {
-            self.index.taken(taken, spot)?;
+        let rest = laid.rest();
+        let Lay { records, taken, .. } = &laid;
+        for (&record, &taken) in records.iter().zip(taken) {
+            self.index.taken(taken, laid.spot(record))?;
         }
         self.index.dead += rest;
         self.end = end;
@@ -5117,45 +5119,60 @@ impl<'a> Staged<'a> {
         Ok(())
     }
 
-    /// Lays the staged records through `writer` as one frame: where each lies, what each takes
-    /// into the index, and the frame's bytes no record weighs. Nothing staged lays nothing.
+    /// Lays the staged records through `writer` as one frame: where it lies, and each record with
+    /// what it takes into the index. Nothing staged lays nothing.
     fn lay(mut self, writer: &mut Writer<'_>) -> Result<Lay<'a>, StorageError> {
         self.end()?;
-        if self.records.is_empty() {
-            return Ok((Vec::new(), Vec::new(), 0));
-        }
-        let splices: Vec<(usize, &[u8])> = self
-            .pieces
-            .iter()
-            .map(|(at, piece)| (*at, piece.bytes()))
-            .collect();
-        let (at, length) = writer.laid(self.text.as_bytes(), &splices)?;
-        let whole = self.records.len() == 1;
-        let mut weights = 0;
-        let spots = self
-            .records
-            .iter()
-            .map(|&(from, size)| {
-                let weight = if whole {
-                    length
-                } else {
-                    (RECORD + size) as u64
-                };
-                weights += weight;
-                Spot {
-                    at,
-                    length,
-                    from,
-                    size,
-                    weight,
-                }
-            })
-            .collect();
-        Ok((spots, self.taken, length.saturating_sub(weights)))
+        let (at, length) = if self.records.is_empty() {
+            (0, 0)
+        } else {
+            writer.laid(self.text.as_bytes(), &self.pieces)?
+        };
+        Ok(Lay {
+            at,
+            length,
+            records: self.records,
+            taken: self.taken,
+        })
     }
 }
 
-type Lay<'a> = (Vec<Spot>, Vec<Taken<'a>>, u64);
+/// One append's frame: where it lies and its length, and its records, where each one's body
+/// begins and its length, with what each takes into the index.
+struct Lay<'a> {
+    at: u64,
+    length: u64,
+    records: Vec<(usize, usize)>,
+    taken: Vec<Taken<'a>>,
+}
+
+impl Lay<'_> {
+    /// Where record `(from, size)` lies: a frame's lone record weighs the whole frame.
+    const fn spot(&self, (from, size): (usize, usize)) -> Spot {
+        let weight = if self.records.len() == 1 {
+            self.length
+        } else {
+            (RECORD + size) as u64
+        };
+        Spot {
+            at: self.at,
+            length: self.length,
+            from,
+            size,
+            weight,
+        }
+    }
+
+    /// The frame's bytes no record weighs.
+    fn rest(&self) -> u64 {
+        let weights: u64 = self
+            .records
+            .iter()
+            .map(|&record| self.spot(record).weight)
+            .sum();
+        self.length.saturating_sub(weights)
+    }
+}
 
 /// What an append takes into the index for one record it wrote.
 #[derive(Clone, Copy)]

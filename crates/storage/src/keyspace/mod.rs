@@ -254,6 +254,34 @@ impl<'t> Keys<'t> {
         self.done(key);
     }
 
+    /// Stages under `key` the value `encode` appends, encoded straight into the transaction's
+    /// staging buffer (docs/spec/storage/segments.md, Staged) rather than into a buffer of its own
+    /// the engine copies.
+    pub(crate) fn write_with<'k>(
+        &mut self,
+        key: impl Into<Spelled<'k>>,
+        encode: &mut dyn FnMut(&mut Vec<u8>),
+    ) {
+        let key = key.into();
+        let (kept, reads) = (self.kept, self.reads);
+        let value = self.txn.write_with(key.as_bytes(), encode);
+        if matches!(reads, kept::Reads::Locked) {
+            kept.lock().write(key.as_bytes(), Some(value));
+        }
+        self.done(key);
+    }
+
+    /// Stages under `key` the record `build` writes, as [`Self::write_with`] stages a value.
+    pub(crate) fn write_record<'k>(
+        &mut self,
+        key: impl Into<Spelled<'k>>,
+        build: &dyn Fn(record::Record) -> record::Record,
+    ) {
+        self.write_with(key, &mut |out| {
+            *out = build(record::Record::extending(std::mem::take(out))).into_bytes();
+        });
+    }
+
     /// Stages the deletion of `key`, copied as [`Self::write`] copies it.
     pub(crate) fn delete<'k>(&mut self, key: impl Into<Spelled<'k>>) {
         self.delete_spelled(key.into());

@@ -859,7 +859,7 @@ impl Txn<'_> {
                 },
                 &CommitOptions {
                     source: CommitSource::Remote,
-                    changes: CommitChanges::Omit,
+                    changes: CommitChanges::Rows,
                     ..CommitOptions::default()
                 },
             )?);

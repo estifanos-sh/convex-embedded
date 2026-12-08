@@ -208,7 +208,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
             let queue = self.committed(identity)?;
-            self.queue_write(&queue, key, Vec::new())?;
+            self.queue_write(&queue, key, &|record| record)?;
         }
         if let Some(key) = self.dirty_seq_key(identity, updated_commit_seq, table, document_id)? {
             self.write(key, Vec::new());
@@ -293,7 +293,7 @@ impl Keys<'_> {
         commit_seq: i64,
         now_ms: i64,
         committed_at: Option<i64>,
-        base: Option<Base>,
+        base: Option<&Base>,
     ) -> Result<(), StorageError> {
         let key = self.dirty_key(identity, table, document_id)?;
         let restamped = self.decoded(key, |bytes| {
@@ -306,54 +306,65 @@ impl Keys<'_> {
             let server_document_id = values.opt_bytes()?;
             let base_projection_hash = values.opt_bytes()?;
             let held_at = values.opt_int()?;
-            let head = Record::exact(&|record| {
-                let record = record
-                    .flag(matches!(op, RowChangeOp::Delete))
-                    .int(first_commit_seq)
-                    .int(commit_seq)
-                    .int(created_time)
-                    .int(now_ms);
-                match &base {
-                    Some(base) => record
-                        .opt_packed(base.server_document_id.as_deref())
-                        .opt_packed(base.projection_hash.as_deref()),
-                    None => record
+            // Without a base, the head keeps the old one's columns as they are written, which
+            // it borrows from the read: those alone are copied out.
+            let kept = base.is_none().then(|| {
+                Record::exact(&|record| {
+                    record
+                        .flag(matches!(op, RowChangeOp::Delete))
+                        .int(first_commit_seq)
+                        .int(commit_seq)
+                        .int(created_time)
+                        .int(now_ms)
                         .opt_bytes(server_document_id)
-                        .opt_bytes(base_projection_hash),
-                }
-                .opt_int(committed_at)
+                        .opt_bytes(base_projection_hash)
+                        .opt_int(committed_at)
+                })
             });
-            Ok((head, held_at, updated_commit_seq))
+            Ok((
+                (first_commit_seq, created_time),
+                kept,
+                held_at,
+                updated_commit_seq,
+            ))
         })?;
-        let (bytes, moved) = if let Some((bytes, held_at, updated_commit_seq)) = restamped {
-            let moved =
-                held_at != committed_at || (table == REVISIONS && updated_commit_seq != commit_seq);
-            if moved {
-                self.dirty_unindex(identity, held_at, updated_commit_seq, table, document_id)?;
+        let (stamps, kept, moved) = match restamped {
+            Some((stamps, kept, held_at, updated_commit_seq)) => {
+                let moved = held_at != committed_at
+                    || (table == REVISIONS && updated_commit_seq != commit_seq);
+                if moved {
+                    self.dirty_unindex(identity, held_at, updated_commit_seq, table, document_id)?;
+                }
+                (stamps, kept, moved)
             }
-            (bytes, moved)
-        } else {
-            let (server_document_id, projection_hash) = base.map_or((None, None), |base| {
-                (base.server_document_id, base.projection_hash)
-            });
-            let head = Record::exact(&|record| {
-                record
-                    .flag(matches!(op, RowChangeOp::Delete))
-                    .int(commit_seq)
-                    .int(commit_seq)
-                    .int(now_ms)
-                    .int(now_ms)
-                    .opt_packed(server_document_id.as_deref())
-                    .opt_packed(projection_hash.as_deref())
-                    .opt_int(committed_at)
-            });
-            (head, true)
+            None => ((commit_seq, now_ms), None, true),
         };
         if moved {
             self.dirty_indexed(identity, committed_at, commit_seq, table, document_id)?;
         }
         let key = self.dirty_key(identity, table, document_id)?;
-        self.write(key, bytes);
+        if let Some(kept) = kept {
+            self.write(key, kept);
+            return Ok(());
+        }
+        let (server_document_id, projection_hash) = base.map_or((None, None), |base| {
+            (
+                base.server_document_id.as_deref(),
+                base.projection_hash.as_deref(),
+            )
+        });
+        let (first_commit_seq, created_time) = stamps;
+        self.write_record(key, &|record| {
+            record
+                .flag(matches!(op, RowChangeOp::Delete))
+                .int(first_commit_seq)
+                .int(commit_seq)
+                .int(created_time)
+                .int(now_ms)
+                .opt_packed(server_document_id)
+                .opt_packed(projection_hash)
+                .opt_int(committed_at)
+        });
         Ok(())
     }
 
@@ -368,7 +379,8 @@ impl Keys<'_> {
         now_ms: i64,
     ) -> Result<(), StorageError> {
         self.dirty_indexed(identity, None, commit_seq, table, document_id)?;
-        let head = Record::exact(&|record| {
+        let key = self.dirty_key(identity, table, document_id)?;
+        self.write_record(key, &|record| {
             record
                 .flag(matches!(op, RowChangeOp::Delete))
                 .int(commit_seq)
@@ -379,8 +391,6 @@ impl Keys<'_> {
                 .opt_packed(None)
                 .opt_int(None)
         });
-        let key = self.dirty_key(identity, table, document_id)?;
-        self.write(key, head);
         Ok(())
     }
 

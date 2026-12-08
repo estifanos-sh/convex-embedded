@@ -8,7 +8,6 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn write_commit(
         &self,
-        changed_tables: Vec<String>,
         rows: Vec<RowKey>,
         changes: Vec<RowChange>,
         options: &CommitOptions,
@@ -38,7 +37,6 @@ impl Txn<'_> {
         Ok(CommitResult {
             commit_seq,
             commit_ts: None,
-            changed_tables,
             rows,
             changes,
             maintenance: 0,

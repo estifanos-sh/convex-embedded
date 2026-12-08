@@ -127,12 +127,14 @@ is, so no count of a commit's work moves with where the sorts fall.
 ## Staged
 
 A transaction stages its writes, deletions and range deletions over the engine, and its reads see
-them first. Its keys and values are copied one after another into one buffer, and its keys are the
-nodes of one vector, a treap ordered by key (Seidel and Aragon, "Randomized Search Trees",
+them first. Its keys and values lie one after another in one buffer, each key copied in and each
+value copied in or encoded there by its writer, which then builds no buffer of its own; its keys
+are the nodes of one vector, a treap ordered by key (Seidel and Aragon, "Randomized Search Trees",
 Algorithmica 16, 1996) whose priorities are a bijective hash of each node's place, each node linked
 to its neighbours in key order: a write is a search and a copy, a scan steps from entry to entry by
 one link, and the commit reads them in key order. A key rewritten where no savepoint notes it takes
-its value's room again when the new value fits it or ends the buffer. A range deletion takes the
+its value's room again when the new value fits it or ends the buffer, an encoded value moved there
+from the buffer's end. A range deletion takes the
 nodes it covers out and leaves their slots, so the buffers only grow until the commit, which
 empties them; the engine keeps them for its next transaction, so a commit's allocations do not grow
 with its writes. Each keeps twice the room the last transaction that staged anything filled, what a

@@ -123,7 +123,7 @@ impl Keys<'_> {
                 .text(&job.job_id)
                 .into_bytes();
             if write {
-                self.queue_write(&queue, key, Vec::new())?;
+                self.queue_write(&queue, key, &|record| record)?;
             } else {
                 self.queue_delete(&queue, key)?;
             }
@@ -141,7 +141,7 @@ impl Keys<'_> {
                 .text(&job.job_id)
                 .into_bytes();
             if write {
-                self.queue_write(&queue, key, Vec::new())?;
+                self.queue_write(&queue, key, &|record| record)?;
             } else {
                 self.queue_delete(&queue, key)?;
             }

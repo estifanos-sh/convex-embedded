@@ -95,7 +95,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.dirty_minted(&identity, row, op, commit_seq, now_ms));
         }
         let head = self.remote_doc_read(table, document_id)?;
-        let mut base = Some(match head {
+        let base = match head {
             Some(head) => Base {
                 server_document_id: Some(head.server_document_id),
                 projection_hash: head.server_base,
@@ -104,9 +104,9 @@ impl Txn<'_> {
                 server_document_id: None,
                 projection_hash: None,
             },
-        });
+        };
         self.driver.keys(&mut |keys| {
-            keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, base.take())
+            keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, Some(&base))
         })
     }
 

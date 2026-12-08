@@ -11,6 +11,7 @@ use std::ops::{Bound, ControlFlow};
 
 use super::Keys;
 use super::key::Key;
+use super::record::Record;
 use super::table::{Table, Visit};
 use crate::error::StorageError;
 
@@ -57,16 +58,16 @@ impl Keys<'_> {
         &mut self,
         queue: &Queue,
         key: Vec<u8>,
-        value: Vec<u8>,
+        value: &dyn Fn(Record) -> Record,
     ) -> Result<(), StorageError> {
         let mut below = false;
         self.kept_with(queue.front.as_slice(), &mut |front| {
             below = key.as_slice() < front.unwrap_or(queue.prefix.as_bytes());
         })?;
         if below {
-            self.write(queue.front.as_slice(), key.clone());
+            self.write_record(queue.front.as_slice(), &|front| front.raw(&key));
         }
-        self.write(key, value);
+        self.write_record(key, value);
         Ok(())
     }
 

@@ -45,11 +45,7 @@ impl Txn<'_> {
             }
         }
         if !written.is_empty() {
-            let mut tables: Vec<String> = written.iter().map(|row| row.table.clone()).collect();
-            tables.sort_unstable();
-            tables.dedup();
             self.write_commit(
-                tables,
                 written,
                 Vec::new(),
                 &CommitOptions {

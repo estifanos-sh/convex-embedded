@@ -6,7 +6,7 @@
 //! materialization recounts them as it writes the rows.
 
 use super::Keys;
-use super::record::{Record, Values};
+use super::record::Values;
 use super::table::Table;
 use crate::error::StorageError;
 
@@ -50,7 +50,7 @@ impl Keys<'_> {
         let held = i64::try_from(self.count_held(&key)?).unwrap_or(i64::MAX);
         match held.saturating_add(delta) {
             ..=0 => self.delete(key),
-            next => self.write(key, Record::exact(&|record| record.int(next))),
+            next => self.write_record(key, &|record| record.int(next)),
         }
         Ok(())
     }
@@ -120,7 +120,7 @@ impl Keys<'_> {
             last
         };
         let rows = held.saturating_add(delta).max(0);
-        self.write(key, Record::default().int(rows).int(last).into_bytes());
+        self.write_record(key, &|record| record.int(rows).int(last));
         Ok(last.cast_unsigned())
     }
 
@@ -132,7 +132,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.rows_key(identity, table)?;
         let (_, last) = self.rows_held(&key)?;
-        self.write(key, Record::default().int(0).int(last).into_bytes());
+        self.write_record(key, &|record| record.int(0).int(last));
         Ok(())
     }
 }

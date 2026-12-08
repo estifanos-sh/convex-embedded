@@ -41,6 +41,16 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A writer that writes after the bytes `bytes` holds, which [`Self::finish`] hands back with
+    /// what it wrote: a caller's buffer, as a store transaction's, is encoded into in place.
+    #[must_use]
+    pub fn extending(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            ..Self::default()
+        }
+    }
+
     /// Room for at least `additional` more bytes, and no more: a payload that dwarfs what the
     /// writer holds is not doubled into.
     pub fn reserve_exact(&mut self, additional: usize) {

@@ -110,25 +110,23 @@ pub(super) fn json_decode(got: &str) -> StorageError {
     }
 }
 
-/// A queued push's origin record as the store keeps it, written once into a buffer of its size:
+/// A queued push's origin record as the store keeps it, written where the transaction stages it:
 /// its flags, then its `PushEnvelope` payload, which holds the push's bytes as
 /// `Origin::encode` frames them.
-pub(super) fn push_value(push: &crate::push::Push) -> Vec<u8> {
+pub(super) fn push_record(
+    record: crate::keyspace::record::Record,
+    push: &crate::push::Push,
+) -> crate::keyspace::record::Record {
     let mut measured = value::Writer::measure();
     push.encode(&mut measured);
     let inner = measured.size();
     let outer = value::Writer::width(inner as u64) + inner;
-    let head = |out: &mut value::Writer<'_>| {
+    record.written(&|out| {
         out.i64(ORIGIN_FLAGS_NONE);
         out.count(outer);
         out.count(inner);
-    };
-    let mut sized = value::Writer::measure();
-    head(&mut sized);
-    let mut out = value::Writer::with_capacity(sized.size() + inner);
-    head(&mut out);
-    push.encode(&mut out);
-    out.finish()
+        push.encode(out);
+    })
 }
 
 /// The queued push record `bytes` hold under `mutation_id`, which the record leaves unnamed.

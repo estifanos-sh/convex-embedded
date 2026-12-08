@@ -1054,7 +1054,6 @@ impl Txn<'_> {
     /// (docs/spec/sync/peers.yaml, Stamp).
     fn session_commit(&self, rows: Rows) -> Result<Option<CommitResult>, StorageError> {
         let mut written = Vec::new();
-        let mut tables: Vec<String> = Vec::new();
         for ((table, id), staged) in rows.0 {
             if !staged.changed {
                 continue;
@@ -1071,9 +1070,6 @@ impl Txn<'_> {
             } else {
                 continue;
             }
-            if !tables.contains(&table) {
-                tables.push(table.clone());
-            }
             written.push(RowKey {
                 table,
                 document_id: id,
@@ -1086,7 +1082,6 @@ impl Txn<'_> {
             (&left.table, &left.document_id).cmp(&(&right.table, &right.document_id))
         });
         self.write_commit(
-            tables,
             written,
             Vec::new(),
             &CommitOptions {

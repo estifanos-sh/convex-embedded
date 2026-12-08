@@ -401,11 +401,7 @@ impl Txn<'_> {
     }
 
     fn refs_commit(&self, rows: Vec<RowKey>) -> Result<CommitResult, StorageError> {
-        let mut tables: Vec<String> = rows.iter().map(|row| row.table.clone()).collect();
-        tables.sort_unstable();
-        tables.dedup();
         self.write_commit(
-            tables,
             rows,
             Vec::new(),
             &CommitOptions {

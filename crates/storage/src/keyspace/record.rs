@@ -182,6 +182,36 @@ impl Record {
         }
     }
 
+    /// The columns `build` writes, as one bytes column: their length, then them, written in
+    /// place rather than built apart and copied.
+    #[must_use]
+    pub(crate) fn nested(mut self, build: &dyn Fn(Self) -> Self) -> Self {
+        let size = build(Self::measure()).size();
+        self.0.count(size);
+        build(self)
+    }
+
+    /// What `write` writes through the record's writer, as a value's own encoder writes it.
+    #[must_use]
+    pub(crate) fn written(mut self, write: &dyn Fn(&mut value::Writer<'static>)) -> Self {
+        write(&mut self.0);
+        self
+    }
+
+    /// `bytes` as they are, no length before them.
+    #[must_use]
+    pub(crate) fn raw(mut self, bytes: &[u8]) -> Self {
+        self.0.raw(bytes);
+        self
+    }
+
+    /// A record written after the bytes `bytes` holds, which [`Self::into_bytes`] hands back
+    /// with its columns.
+    #[must_use]
+    pub(crate) fn extending(bytes: Vec<u8>) -> Self {
+        Self(value::Writer::extending(bytes))
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.0.finish()
     }

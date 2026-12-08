@@ -162,7 +162,7 @@ impl Kept {
     }
 
     /// Stages what the transaction in flight wrote to `key`, once memory holds it.
-    fn write(&mut self, key: &[u8], value: Option<&[u8]>) {
+    pub(super) fn write(&mut self, key: &[u8], value: Option<&[u8]>) {
         if let Some(&at) = self.at.get(key) {
             self.stage_at(at, value);
         }

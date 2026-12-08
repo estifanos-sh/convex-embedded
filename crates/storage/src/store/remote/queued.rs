@@ -1,7 +1,8 @@
 //! A queued push: its projection head, envelope and held writes.
 
 use super::super::{
-    AuthoritativeRow, CommitResult, OriginKind, RowHead, StorageError, Txn, push_decode, push_value,
+    AuthoritativeRow, CommitResult, OriginKind, RowHead, StorageError, Txn, push_decode,
+    push_record,
 };
 use crate::push::{Image, Push};
 
@@ -86,9 +87,7 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         drop(images);
         record.mutation_id.clear();
-        let value = push_value(&record);
         let counter = record.counter;
-        drop(record);
         self.header_write(
             &self.identity_key.read(),
             result.commit_seq,
@@ -122,7 +121,7 @@ impl Txn<'_> {
         self.origin_put(
             crate::types::OriginKind::PushEnvelope,
             mutation_id.as_bytes(),
-            value,
+            &|value| push_record(value, &record),
         )
     }
 
@@ -286,7 +285,7 @@ impl Txn<'_> {
         self.origin_put(
             crate::types::OriginKind::PushEnvelope,
             mutation_id.as_bytes(),
-            push_value(&held),
+            &|value| push_record(value, &held),
         )
     }
 

@@ -358,23 +358,75 @@ impl Layer {
                     Some(value) => Entry::Written(self.append(value)),
                     None => Entry::Deleted,
                 };
-                let span = self.append(key);
-                let at = self.tree.nodes.len();
-                self.tree.nodes.push(Node {
-                    key: span,
-                    entry,
-                    left: NIL,
-                    right: NIL,
-                    prev: NIL,
-                    next: NIL,
-                    linked: false,
-                });
-                self.tree
-                    .link(&self.bytes, at, &self.bytes[span.0..span.1], near);
-                if self.noting {
-                    self.undo.push(Undo::Absent(at));
-                }
+                self.link(key, entry, near);
             }
+        }
+    }
+
+    /// Stages under `key` the value `encode` appends to the buffer, encoded where it lies rather
+    /// than copied in, and answers it. `encode` only appends.
+    pub(crate) fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
+        let start = self.bytes.len();
+        encode(&mut self.bytes);
+        let (from, to) = match self.tree.find(&self.bytes, key) {
+            Ok(at) => {
+                let held = self.tree.nodes[at].entry;
+                let span = match held {
+                    Entry::Written(span) if !self.noting => self.settle(Some(span), start),
+                    _ => self.settle(None, start),
+                };
+                self.tree.nodes[at].entry = Entry::Written(span);
+                if self.noting {
+                    self.undo.push(Undo::Point(at, held));
+                }
+                span
+            }
+            Err(near) => {
+                let span = self.settle(None, start);
+                self.link(key, Entry::Written(span), near);
+                span
+            }
+        };
+        &self.bytes[from..to]
+    }
+
+    /// Where the value encoded from `start` to the buffer's end lies: over `held`, a value no undo
+    /// log names, where it fits or ends the buffer before it, as [`Self::overwrite`] places one
+    /// copied in.
+    fn settle(&mut self, held: Option<Span>, start: usize) -> Span {
+        let end = self.bytes.len();
+        let length = end - start;
+        if length == 0 {
+            return (0, 0);
+        }
+        match held {
+            Some((from, to)) if to == start || length <= to - from => {
+                self.bytes.copy_within(start..end, from);
+                self.bytes
+                    .truncate(if to == start { from + length } else { start });
+                (from, from + length)
+            }
+            _ => (start, end),
+        }
+    }
+
+    /// Links a node for `key`, which no linked node holds, between its neighbours `near`.
+    fn link(&mut self, key: &[u8], entry: Entry, near: (usize, usize)) {
+        let span = self.append(key);
+        let at = self.tree.nodes.len();
+        self.tree.nodes.push(Node {
+            key: span,
+            entry,
+            left: NIL,
+            right: NIL,
+            prev: NIL,
+            next: NIL,
+            linked: false,
+        });
+        self.tree
+            .link(&self.bytes, at, &self.bytes[span.0..span.1], near);
+        if self.noting {
+            self.undo.push(Undo::Absent(at));
         }
     }
 

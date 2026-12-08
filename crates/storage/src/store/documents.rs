@@ -765,6 +765,7 @@ impl Txn<'_> {
             None => (0, true),
         };
         let held = match &options.push {
+            _ if held.is_empty() => Vec::new(),
             Some(push) => self.held_commit(
                 &mut batch,
                 held,
@@ -776,7 +777,6 @@ impl Txn<'_> {
                 &push.record.args,
                 &push.declared,
             )?,
-            None if held.is_empty() => Vec::new(),
             None => {
                 self.held_commit(&mut batch, held, None, (None, 0), &value::Value::Null, &[])?
             }
@@ -904,7 +904,6 @@ impl Txn<'_> {
         self.store().validate_batch_placement(batch, options)?;
         self.held_fell(&batch.deletes)?;
         self.refs_note(batch)?;
-        let changed_tables = batch.tables();
         let changes = if options.changes == CommitChanges::Include {
             batch.changes()?
         } else {
@@ -945,22 +944,26 @@ impl Txn<'_> {
         for storage_id in &batch.file_deletes {
             self.file_delete(storage_id)?;
         }
-        let written = batch
-            .doc_writes
-            .iter()
-            .map(|write| (&write.table, &write.id))
-            .chain(
-                batch
-                    .deletes
-                    .iter()
-                    .map(|delete| (&delete.table, &delete.id)),
-            )
-            .map(|(table, id)| RowKey {
-                table: table.clone(),
-                document_id: id.clone(),
-            })
-            .collect();
-        let result = self.write_commit(changed_tables, written, changes, options)?;
+        let written = if options.changes == CommitChanges::Omit {
+            Vec::new()
+        } else {
+            batch
+                .doc_writes
+                .iter()
+                .map(|write| (&write.table, &write.id))
+                .chain(
+                    batch
+                        .deletes
+                        .iter()
+                        .map(|delete| (&delete.table, &delete.id)),
+                )
+                .map(|(table, id)| RowKey {
+                    table: table.clone(),
+                    document_id: id.clone(),
+                })
+                .collect()
+        };
+        let result = self.write_commit(written, changes, options)?;
         #[cfg(feature = "counters")]
         let _dirty = crate::Phase::enter("dirty");
         if options.source == CommitSource::Local {

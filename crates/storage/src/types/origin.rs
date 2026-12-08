@@ -143,7 +143,26 @@ impl Origin {
 
     #[must_use]
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let record = Record::default();
+        match self {
+            Self::RemoteProjection {
+                head: Some(head),
+                row,
+                applied,
+                standing,
+            } => Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing),
+            Self::RemoteProjection {
+                head: None,
+                standing,
+                ..
+            } => Self::projection_unheaded(*standing),
+            columns => columns.columns(Record::default()).into_bytes(),
+        }
+    }
+
+    /// Its payload written after `record`'s columns, so a store write encodes it where the
+    /// transaction stages it.
+    #[must_use]
+    pub(crate) fn columns(&self, record: Record) -> Record {
         match self {
             Self::PushEnvelope(envelope) => record.bytes(envelope),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
@@ -203,21 +222,8 @@ impl Origin {
                             .text(&runtime.contract_id)
                     })
             }
-            Self::RemoteProjection {
-                head: Some(head),
-                row,
-                applied,
-                standing,
-            } => {
-                return Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing);
-            }
-            Self::RemoteProjection {
-                head: None,
-                standing,
-                ..
-            } => return Self::projection_unheaded(*standing),
+            Self::RemoteProjection { .. } => record.raw(&self.encode()),
         }
-        .into_bytes()
     }
 
     /// The payload of a row's projection record, written from the head and row as they are.

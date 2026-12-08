@@ -91,16 +91,15 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
     })
 }
 
-fn download_encode(download: &PendingDownload) -> Vec<u8> {
+fn download_columns(record: Record, download: &PendingDownload) -> Record {
     let file = &download.file;
-    Record::default()
+    record
         .text(&download.storage_id)
         .text(&file.sha256)
         .int(file.size)
         .opt_text(file.content_type.as_deref())
         .int(file.created_time)
         .text(&file.url)
-        .into_bytes()
 }
 
 fn download_decode(
@@ -262,7 +261,7 @@ impl Keys<'_> {
             &upload.local_storage_id,
         )?;
         let queue = self.uploads_by_claim(identity)?;
-        self.queue_write(&queue, entry, Vec::new())?;
+        self.queue_write(&queue, entry, &|record| record)?;
         let key = self.upload_key(identity, &upload.local_storage_id)?;
         self.write(key, upload_encode(upload));
         self.count_add(identity, Count::Uploads, 1)
@@ -442,7 +441,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.download_key(identity, &download.local_storage_id)?;
         let queue = self.downloads(identity)?;
-        self.queue_write(&queue, key, download_encode(download))
+        self.queue_write(&queue, key, &|record| download_columns(record, download))
     }
 
     pub(crate) fn download_delete(
