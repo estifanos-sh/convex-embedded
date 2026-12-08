@@ -89,26 +89,23 @@ impl Chars {
         let Some(handle) = after else {
             return Ok(Anchor::Start);
         };
-        let (piece, item) = self.view.piece(handle)?;
-        Ok(match self.view.cell(piece)? {
-            Cell::Keyed { run, off } => Anchor::Key(run, off + i64::from(item)),
-            Cell::Local { record, index } => Anchor::Local(record, index + item),
+        Ok(match self.cell(handle)?.0 {
+            Cell::Keyed { run, off } => Anchor::Key(run, off),
+            Cell::Local { record, index } => Anchor::Local(record, index),
         })
     }
 
     /// The cells a delete names as they stand; a cell the head no longer holds is none.
-    fn targets(&self, delete: &Delete, out: &mut Vec<Target>) {
+    fn targets(&self, delete: &Delete, out: &mut Vec<Target>) -> Result<(), StorageError> {
         for k in 0..delete.len {
-            let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
+            let handle = delete.handle + k;
+            let Ok((piece, _)) = self.view.piece(handle) else {
                 continue;
             };
-            let Ok(cell) = self.view.cell(piece) else {
-                continue;
-            };
-            match cell {
-                Cell::Keyed { .. } if piece.state() == State::Gap => {}
+            let gap = piece.state() == State::Gap;
+            match self.cell(handle)?.0 {
+                Cell::Keyed { .. } if gap => {}
                 Cell::Keyed { run, off } => {
-                    let off = off + i64::from(item);
                     if let Some(Target::Key(last, from, len)) = out.last_mut()
                         && *last == run
                         && *from + i64::try_from(*len).unwrap_or(0) == off
@@ -119,10 +116,11 @@ impl Chars {
                     out.push(Target::Key(run, off, 1));
                 }
                 Cell::Local { record, index } => {
-                    out.push(Target::Local(record, index + item, 1));
+                    out.push(Target::Local(record, index, 1));
                 }
             }
         }
+        Ok(())
     }
 
     /// A pending record's row.
@@ -152,7 +150,7 @@ impl Chars {
         }
         let mut deletes = Vec::new();
         for delete in &record.deletes {
-            self.targets(delete, &mut deletes);
+            self.targets(delete, &mut deletes)?;
         }
         Ok(Kept {
             counter: record.counter,
@@ -252,7 +250,7 @@ impl Chars {
                         let mut buffer = [0; 4];
                         let shown: &str = char.encode_utf8(&mut buffer);
                         self.view.change(handle, 1, &mut |cell| {
-                            cell.text = shown.into();
+                            cell.set_text(shown);
                             cell.hidden = cell.hidden.max(1);
                         })?;
                         self.dead
@@ -325,7 +323,7 @@ impl Chars {
                 continue;
             };
             let inc = inc_of(run)?;
-            let seg = Seg::new(Run::clone(run), off, String::from(&*piece.text));
+            let seg = Seg::new(Run::clone(run), off, piece.text().to_owned());
             match chunks.last_mut() {
                 Some(chunk) if chunk.inc == inc => chunk.text.segs.push(seg),
                 _ => chunks.push(Chunk::new(inc, Text::new(vec![seg]))),
@@ -405,8 +403,7 @@ impl Chars {
                             None => 0,
                             Some(handle) => field.view.locate(handle)? + 1,
                         };
-                        let index = record.chars();
-                        let handle = field.view.place_local(items, record.counter, index, text)?;
+                        let handle = field.view.place_local(items, text)?;
                         record.inserts.push(Insert::new(
                             after,
                             u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,

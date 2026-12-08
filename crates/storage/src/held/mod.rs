@@ -57,7 +57,9 @@ pub use records::Records;
 pub use runs::Runs;
 pub use saved::{Kept, Landing, Saved};
 pub use session::{Member, Members, ROOMED, reindexed};
-pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
+#[cfg(feature = "counters")]
+pub use view::WALKED;
+pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 /// The client a held field's acknowledgement of the sequence its document shows is kept under
 /// while a pass decides whether it files its view, apart from the core's clients' (client 0)
@@ -298,12 +300,11 @@ impl Chars {
             None => 0,
             Some(left) => self.view.locate(left)? + 1,
         };
-        let index = record.chars();
         #[cfg(feature = "counters")]
         drop(locating);
         #[cfg(feature = "counters")]
         let placing = crate::Phase::enter("insert pieces");
-        let handle = self.view.place_local(items, record.counter, index, text)?;
+        let handle = self.view.place_local(items, text)?;
         #[cfg(feature = "counters")]
         drop(placing);
         #[cfg(feature = "counters")]
@@ -330,11 +331,11 @@ impl Chars {
         let mut left = len;
         while left > 0 {
             let handle = self.view.shown(at).ok_or_else(|| lost("shown char"))?;
-            let (piece, item) = self.view.piece(handle)?;
-            let n = u64::from(piece.len - item).min(left);
-            let target = match self.view.cell(piece)? {
-                Cell::Keyed { run, off } => Target::Key(run, off + i64::from(item), n),
-                Cell::Local { record, index } => Target::Local(record, index + item, n),
+            let (cell, run) = self.cell(handle)?;
+            let n = u64::from(run).min(left);
+            let target = match cell {
+                Cell::Keyed { run, off } => Target::Key(run, off, n),
+                Cell::Local { record, index } => Target::Local(record, index, n),
             };
             let n = usize::try_from(n).map_err(|_| lost("length"))?;
             self.view
@@ -348,6 +349,24 @@ impl Chars {
             left -= n as u64;
         }
         Ok(())
+    }
+
+    /// The cell at `handle` as it stands, and the cells from it its identity runs on through: the
+    /// rest of its piece for a key, the rest of its record's insert as well for a local char.
+    pub fn cell(&self, handle: Handle) -> Result<(Cell, u32), StorageError> {
+        let (piece, item) = self.view.piece(handle)?;
+        let rest = piece.len - item;
+        if !piece.keyed() {
+            let (record, index, left) = self.records.local(handle)?;
+            return Ok((Cell::Local { record, index }, rest.min(left)));
+        }
+        let (run, off) = self
+            .view
+            .key(piece)
+            .ok_or_else(|| lost("origin of a keyed cell"))?;
+        let off = off + i64::from(item);
+        let run = Run::clone(run);
+        Ok((Cell::Keyed { run, off }, rest))
     }
 
     /// The handle of a local cell, by its record and index.
@@ -1188,8 +1207,10 @@ impl Chars {
     }
 
     /// A record the deployment refused (after the wire, never logged) leaves the view: its
-    /// deletes show their targets again, and its chars go, each kept as a gap's key while a local
-    /// follows it. Its revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
+    /// deletes show their targets again, and its chars go, each key kept as a gap's while a local
+    /// follows it. A local char goes whole, for no local cell outlives its record: an unsent
+    /// insert that followed one follows the nearest cell before it that is no later record's. Its
+    /// revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
     pub fn refuse(&mut self, counter: i64) -> Result<Option<Record>, StorageError> {
         if self.records.get(&counter).is_none() {
             return Ok(None);
@@ -1202,6 +1223,7 @@ impl Chars {
         self.unarrive();
         self.unsaved.left(counter);
         self.unhide(&record)?;
+        let mut gone = FxHashSet::default();
         for insert in &record.inserts {
             let end = insert.handle + insert.len;
             let mut handle = insert.handle;
@@ -1210,19 +1232,18 @@ impl Chars {
                     handle += 1;
                     continue;
                 };
-                let keyed = piece.keyed();
-                let last = handle + (piece.len - item).min(end - handle) - 1;
+                let run = (piece.len - item).min(end - handle);
+                if !piece.keyed() {
+                    self.view.remove(handle, cells(run)?)?;
+                    self.work.removed += u64::from(run);
+                    gone.extend(handle..handle + run);
+                    handle += run;
+                    continue;
+                }
+                let last = handle + run - 1;
                 if last > handle {
-                    let inner = cells(last - handle)?;
-                    if keyed {
-                        self.view.remove(handle, inner)?;
-                        self.work.removed += u64::from(last - handle);
-                    } else {
-                        self.view.change(handle, inner, &mut |piece| {
-                            piece.set_state(State::Gap);
-                            piece.hidden += 1;
-                        })?;
-                    }
+                    self.view.remove(handle, cells(last - handle)?)?;
+                    self.work.removed += u64::from(last - handle);
                 }
                 if self.view.local_follows(last)? {
                     self.view.change(last, 1, &mut |piece| {
@@ -1236,7 +1257,49 @@ impl Chars {
                 handle = last + 1;
             }
         }
+        if !gone.is_empty() {
+            self.follow(&gone)?;
+        }
         Ok(Some(record))
+    }
+
+    /// Each unsent insert whose first char followed one of the cells `gone`, which left the view,
+    /// follows the nearest cell before it that is no record's from its own on, as its record saw
+    /// it.
+    fn follow(&mut self, gone: &FxHashSet<Handle>) -> Result<(), StorageError> {
+        let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
+        for record in self.records.values() {
+            if record.phase != Phase::Local {
+                continue;
+            }
+            for (at, insert) in record.inserts.iter().enumerate() {
+                if insert.after().is_some_and(|after| gone.contains(&after)) {
+                    anchored.push((record.counter, at, insert.handle));
+                }
+            }
+        }
+        for (counter, at, handle) in anchored {
+            let mut items = self.view.locate(handle)?;
+            let mut after = None;
+            while let Some(before) = items.checked_sub(1) {
+                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
+                let later =
+                    matches!(self.cell(cell)?.0, Cell::Local { record, .. } if record >= counter);
+                if !later {
+                    after = Some(cell);
+                    break;
+                }
+                items = before;
+            }
+            if let Some(insert) = self
+                .records
+                .get_mut(&counter)
+                .and_then(|record| record.inserts.iter_mut().nth(at))
+            {
+                insert.follow(after);
+            }
+        }
+        Ok(())
     }
 
     /// Re-keys every keyed cell of an incarnation a map retired into the incarnations that stand

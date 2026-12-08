@@ -43,8 +43,10 @@
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed: its
 //!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (floors.md
 //!   E1). `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
-//!   elements it weighs at most 1.6x the floor of 4, and its page steps. `chunk laws keystroke`
-//!   runs these rows alone.
+//!   elements it weighs at most 1.6x the floor of 4, and its page steps. `typed at the end`:
+//!   keystrokes at the end of the device's own text, one local piece `n` chars long, each read
+//!   back as its store keeps it (`Chars::kept`): the chars walked to find a byte offset in a
+//!   piece's text, flat from `n` to `10n`. `chunk laws keystroke` runs these rows alone.
 //! - `scatter` (S1) and `paged` (S3): `n` remote inserts scattered over a 100,000- and a
 //!   3,000,000-char text, folded in one call and landing on the device as one jump: per insert,
 //!   the view's steps and the allocations.
@@ -760,6 +762,26 @@ fn keystrokes(long: usize, seeded: bool) -> Out<KeystrokeCosts> {
     })
 }
 
+/// The chars walked (`storage::held::WALKED`) a keystroke at the end of the device's own text,
+/// typed to `long` chars as one local piece, each keystroke's record read as its store keeps it.
+fn typed_at_end(long: usize) -> Out<u64> {
+    let mut field = Chars::seed("").map_err(held)?;
+    for at in 0..long {
+        field.insert(wide(at), "x").map_err(held)?;
+    }
+    let walked = || storage::held::WALKED.load(std::sync::atomic::Ordering::Relaxed);
+    let before = walked();
+    for k in 0..100 {
+        let counter = field.insert(wide(long + k), "y").map_err(held)?;
+        let record = field
+            .records
+            .get(&counter)
+            .ok_or_else(|| "a typed record".to_owned())?;
+        field.kept(record).map_err(held)?;
+    }
+    Ok((walked() - before).div_ceil(100))
+}
+
 /// A text `long` chars long the deployment holds in chunks under the bound: the mean elements
 /// weighed (`pages::weighed`) and page steps of 20 folds of one keystroke each, at random places.
 fn keystroke_folds(long: usize) -> Out<[u64; 2]> {
@@ -841,6 +863,16 @@ fn keystroke_lines() -> Out<Vec<String>> {
         out.push(within(name, "bytes allocated", (small[1], large[1]), 80));
         out.push(within(name, "elements weighed", (small[2], large[2]), 4));
     }
+    let (small, large) = (typed_at_end(1_000)?, typed_at_end(10_000)?);
+    out.push(gate(
+        "20",
+        "typed at the end",
+        "chars walked",
+        (1_000, 10_000),
+        (small, large),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    ));
     let (small, large) = (keystroke_folds(100_000)?, keystroke_folds(1_000_000)?);
     out.push(within(
         "keystroke fold",

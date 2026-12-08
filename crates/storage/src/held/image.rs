@@ -128,11 +128,11 @@ impl Chars {
                 && later.hides.range(cells).next().is_none()
             {
                 if piece.hidden == 0 {
-                    out.push_str(&piece.text);
+                    out.push_str(piece.text());
                 }
                 continue;
             }
-            for (handle, c) in (piece.first..).zip(piece.text.chars()) {
+            for (handle, c) in (piece.first..).zip(piece.text().chars()) {
                 let unhidden = later.hides.get(&handle).copied().unwrap_or(0);
                 if !later.placed(handle..handle + 1)
                     && !later.chars.contains(&handle)

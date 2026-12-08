@@ -372,7 +372,7 @@ fn cells(field: &Chars) -> Vec<Shown> {
         .pieces()
         .filter(|piece| piece.state() != State::Gap)
     {
-        for (k, c) in piece.text.chars().enumerate() {
+        for (k, c) in piece.text().chars().enumerate() {
             let key = field
                 .view
                 .key(piece)

@@ -348,17 +348,17 @@ impl Chars {
         if record.phase == Phase::Local {
             return Ok(());
         }
-        let inserts: Vec<(Handle, u32, u32)> = record
+        let inserts: Vec<(Handle, u32)> = record
             .inserts
-            .indexed()
-            .map(|(index, insert)| (insert.handle, index, insert.len))
+            .iter()
+            .map(|insert| (insert.handle, insert.len))
             .collect();
         let mut anchors = Vec::with_capacity(inserts.len());
         let own: Vec<(Handle, Handle)> = inserts
             .iter()
-            .map(|(handle, _, len)| (*handle, handle + len))
+            .map(|(handle, len)| (*handle, handle + len))
             .collect();
-        for (handle, _, _) in &inserts {
+        for (handle, _) in &inserts {
             let mut items = self.view.locate(*handle)?;
             let mut after = None;
             while let Some(before) = items.checked_sub(1) {
@@ -390,9 +390,9 @@ impl Chars {
         }
         self.unsaved
             .records_from(self.records.range(counter..).map(|(counter, _)| *counter));
-        for (handle, index, len) in inserts {
+        for (handle, len) in inserts {
             let len = usize::try_from(len).map_err(|_| lost("length"))?;
-            self.view.unkey(handle, len, counter, index)?;
+            self.view.unkey(handle, len)?;
             self.view
                 .change(handle, len, &mut |piece| piece.set_state(State::Own))?;
         }

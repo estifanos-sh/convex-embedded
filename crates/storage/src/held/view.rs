@@ -54,189 +54,180 @@ impl State {
     }
 }
 
-/// The bytes a slice holds in its own footprint: the bytes beside a shared text's pointer, less
-/// the one that counts them.
-const INLINE: usize = 2 * size_of::<u32>() - 1;
-
-/// A piece's chars: in the slice itself while they fit (a typed char always does), else a byte
-/// range of a text its pieces share, so a cut copies neither side. A text no other piece holds
-/// grows in place when a join lands at its end, so a piece that grows by joins never copies
-/// itself at each.
-#[derive(Clone, Debug)]
-pub enum Slice {
-    Inline {
-        len: u8,
-        bytes: [u8; INLINE],
-    },
-    Shared {
-        text: Rc<String>,
-        from: u32,
-        to: u32,
-    },
-}
-
-impl Default for Slice {
-    fn default() -> Self {
-        Self::Inline {
-            len: 0,
-            bytes: [0; INLINE],
-        }
-    }
-}
-
-impl From<&str> for Slice {
-    fn from(text: &str) -> Self {
-        let mut bytes = [0; INLINE];
-        match (bytes.get_mut(..text.len()), u8::try_from(text.len())) {
-            (Some(into), Ok(len)) => {
-                into.copy_from_slice(text.as_bytes());
-                Self::Inline { len, bytes }
-            }
-            _ => Self::own(text.to_owned()),
-        }
-    }
-}
-
-impl std::ops::Deref for Slice {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        match self {
-            Self::Inline { len, bytes } => bytes
-                .get(..usize::from(*len))
-                .and_then(|held| std::str::from_utf8(held).ok())
-                .unwrap_or_default(),
-            Self::Shared { text, from, to } => {
-                text.get(*from as usize..*to as usize).unwrap_or_default()
-            }
-        }
-    }
-}
-
-impl Slice {
-    fn own(text: String) -> Self {
-        let to = u32::try_from(text.len()).unwrap_or(u32::MAX);
-        Self::Shared {
-            text: Rc::new(text),
-            from: 0,
-            to,
-        }
-    }
-
-    /// Cuts it before scalar `at`, answering the rest.
-    fn split(&mut self, at: usize) -> Self {
-        let cut = byte(self, at);
-        let (text, from, to) = match std::mem::take(self) {
-            inline @ Self::Inline { .. } => {
-                *self = Self::from(inline.get(..cut).unwrap_or_default());
-                return Self::from(inline.get(cut..).unwrap_or_default());
-            }
-            Self::Shared { text, from, to } => (text, from, to),
-        };
-        let cut = from.saturating_add(u32::try_from(cut).unwrap_or(u32::MAX));
-        *self = Self::Shared {
-            text: Rc::clone(&text),
-            from,
-            to: cut,
-        };
-        Self::Shared {
-            text,
-            from: cut,
-            to,
-        }
-    }
-
-    fn join(&mut self, next: &Self) {
-        match (&mut *self, next) {
-            (Self::Inline { len, bytes }, _) if usize::from(*len) + next.len() <= INLINE => {
-                let at = usize::from(*len);
-                if let Some(into) = bytes.get_mut(at..at + next.len()) {
-                    into.copy_from_slice(next.as_bytes());
-                    *len += u8::try_from(next.len()).unwrap_or(0);
-                }
-                return;
-            }
-            (
-                Self::Shared { text, to, .. },
-                Self::Shared {
-                    text: after,
-                    from,
-                    to: end,
-                },
-            ) if Rc::ptr_eq(text, after) && to == from => {
-                *to = *end;
-                return;
-            }
-            (Self::Shared { text, from, to }, _) if *from == 0 => {
-                if let Some(own) = Rc::get_mut(text).filter(|own| own.len() == *to as usize) {
-                    own.push_str(next);
-                    *to = u32::try_from(own.len()).unwrap_or(u32::MAX);
-                    return;
-                }
-            }
-            _ => {}
-        }
-        let mut own = String::with_capacity(self.len() + next.len());
-        own.push_str(self);
-        own.push_str(next);
-        *self = Self::own(own);
-    }
-}
-
-/// A run of the view's cells, 40 bytes: its key is a run the view's `Origins` hold and an offset
-/// past theirs, or its record and index, so no piece holds a run's pointer of its own.
+/// A run of the view's cells, 32 bytes. A keyed piece's key is a run the view's `Origins` hold and
+/// an offset past theirs, so no piece holds a run's pointer of its own; a local piece names nothing
+/// but its handles, by which `Records` finds the record and index of each of its cells, so one
+/// piece can hold the chars of several records typed one after another.
+///
+/// Its chars lie in its own footprint while they take at most four bytes (a typed char always
+/// does), else in a text its pieces share, ending where `tail` says: a cut copies neither side,
+/// and a text no other piece holds grows in place when a join lands at its end. A local piece
+/// keeps where its chars start in that text, so typing at the end of the device's own text reads
+/// its piece's chars without walking them; a keyed piece, at most a chunk's chars where a fold
+/// cut it, finds its start by walking back from its end.
 #[derive(Clone, Debug)]
 pub struct Piece {
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a text no other piece holds grows in place, which a shared `str` cannot"
+    )]
+    shared: Option<Rc<String>>,
     pub first: Handle,
     pub len: u32,
     /// The pending records deleting it, and one more for a gap.
     pub hidden: u32,
-    /// Its state in the low two bits, whether it is keyed in the next, and a local's index of its
-    /// first cell above those.
+    /// A keyed piece's origin; a local's start in its shared text.
+    origin: u32,
+    /// Its state in the low two bits, whether it is keyed in the next, and a keyed piece's first
+    /// cell's offset past its origin's above them.
     word: u32,
-    /// A keyed piece's origin above its first cell's offset past the origin's; a local's record.
-    at: u64,
-    pub text: Slice,
+    /// Its chars while they lie here, else the end of its chars in the shared text.
+    tail: [u8; 4],
 }
 
-/// A keyed piece's origin above its offset past the origin's, which is negative for cells of the
-/// run below the origin's first.
-fn pack(origin: u32, past: i32) -> u64 {
-    (u64::from(origin) << 32) | u64::from(u32::from_ne_bytes(past.to_ne_bytes()))
-}
+const _: () = assert!(size_of::<Piece>() <= 32);
 
-/// The bits of a piece's word below a local's index.
-const SHIFT: u32 = 3;
 const KEYED: u32 = 4;
 
+/// Chars stepped over to find a byte offset in a piece's text, which the bench reads.
+#[cfg(feature = "counters")]
+pub static WALKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "counters")]
+fn walked(chars: u32) {
+    WALKED.fetch_add(u64::from(chars), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "counters"))]
+const fn walked(_: u32) {}
+
+/// The bytes of the `len` chars `bytes` starts with.
+fn width(bytes: &[u8], len: u32) -> usize {
+    let mut at = 0;
+    for _ in 0..len {
+        at += match bytes.get(at) {
+            Some(lead) if *lead < 0x80 => 1,
+            Some(lead) if *lead >> 5 == 0b110 => 2,
+            Some(lead) if *lead >> 4 == 0b1110 => 3,
+            Some(_) => 4,
+            None => return at,
+        };
+    }
+    at
+}
+
+/// The byte offset of char `at` of `text`, which holds `len` chars, walked from its nearer end.
+fn offset(text: &str, len: u32, at: u32) -> usize {
+    let back = len.saturating_sub(at);
+    walked(at.min(back));
+    if at <= back {
+        return byte(text, at as usize);
+    }
+    match back.checked_sub(1) {
+        None => text.len(),
+        Some(last) => text
+            .char_indices()
+            .rev()
+            .nth(last as usize)
+            .map_or_default(|(index, _)| index),
+    }
+}
+
 impl Piece {
+    fn new(first: Handle, len: u32, origin: u32, word: u32, text: &str) -> Self {
+        let mut piece = Self {
+            shared: None,
+            first,
+            len,
+            hidden: 0,
+            origin,
+            word,
+            tail: [0; 4],
+        };
+        piece.set_text(text);
+        piece
+    }
+
     fn new_keyed(
         first: Handle,
         len: u32,
         state: State,
         origin: u32,
         past: i32,
-        text: Slice,
+        text: &str,
     ) -> Self {
-        Self {
-            first,
-            len,
-            hidden: 0,
-            word: state.bits() | KEYED,
-            at: pack(origin, past),
-            text,
+        Self::new(first, len, origin, pack(past, state), text)
+    }
+
+    fn new_local(first: Handle, len: u32, text: &str) -> Self {
+        Self::new(first, len, 0, State::Own.bits(), text)
+    }
+
+    /// Its chars.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match &self.shared {
+            None => {
+                let bytes = self
+                    .tail
+                    .get(..width(&self.tail, self.len))
+                    .unwrap_or_default();
+                std::str::from_utf8(bytes).unwrap_or_default()
+            }
+            Some(text) => text.get(self.start(text)..self.end()).unwrap_or_default(),
         }
     }
 
-    fn new_local(first: Handle, len: u32, record: i64, index: u32, text: Slice) -> Self {
-        Self {
-            first,
-            len,
-            hidden: 0,
-            word: State::Own.bits() | (index << SHIFT),
-            at: u64::from_ne_bytes(record.to_ne_bytes()),
-            text,
+    /// The `n` chars from its char `from`, each end walked from the nearer end of its chars.
+    #[must_use]
+    pub fn chars(&self, from: u32, n: u32) -> &str {
+        let text = self.text();
+        let (at, to) = (
+            offset(text, self.len, from),
+            offset(text, self.len, from + n),
+        );
+        text.get(at..to).unwrap_or_default()
+    }
+
+    /// Where its chars start in its shared `text`.
+    fn start(&self, text: &str) -> usize {
+        if !self.keyed() {
+            return self.origin as usize;
         }
+        let head = text.get(..self.end()).unwrap_or_default();
+        walked(self.len);
+        match self.len.checked_sub(1) {
+            None => head.len(),
+            Some(last) => head
+                .char_indices()
+                .rev()
+                .nth(last as usize)
+                .map_or_default(|(at, _)| at),
+        }
+    }
+
+    /// Its chars become `text`, which holds `len` of them.
+    pub fn set_text(&mut self, text: &str) {
+        match inline(text) {
+            Some(tail) => {
+                self.shared = None;
+                self.tail = tail;
+            }
+            None => self.own(text.to_owned()),
+        }
+    }
+
+    fn own(&mut self, text: String) {
+        self.tail = u32::try_from(text.len()).unwrap_or(u32::MAX).to_ne_bytes();
+        self.shared = Some(Rc::new(text));
+        if !self.keyed() {
+            self.origin = 0;
+        }
+    }
+
+    /// The end of its chars in its shared text.
+    fn end(&self) -> usize {
+        u32::from_ne_bytes(self.tail) as usize
     }
 
     #[must_use]
@@ -256,58 +247,118 @@ impl Piece {
     /// A keyed piece's origin and its first cell's offset past the origin's.
     const fn origin(&self) -> Option<(u32, i32)> {
         if self.keyed() {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the two halves of the word it was packed from"
-            )]
             Some((
-                (self.at >> 32) as u32,
-                i32::from_ne_bytes((self.at as u32).to_ne_bytes()),
+                self.origin,
+                i32::from_ne_bytes(self.word.to_ne_bytes()) >> 3,
             ))
         } else {
             None
-        }
-    }
-
-    /// A local piece's record and its first cell's index there.
-    const fn local(&self) -> Option<(i64, u32)> {
-        if self.keyed() {
-            None
-        } else {
-            Some((
-                i64::from_ne_bytes(self.at.to_ne_bytes()),
-                self.word >> SHIFT,
-            ))
         }
     }
 
     /// Keyed by `origin`, its first cell `past` that origin's offset.
-    fn key_to(&mut self, origin: u32, past: i32) {
-        self.word = (self.word & 3) | KEYED;
-        self.at = pack(origin, past);
+    const fn key_to(&mut self, origin: u32, past: i32) {
+        self.origin = origin;
+        self.word = pack(past, self.state());
     }
 
-    /// Local, its first cell `index` of `record`.
-    fn unkey_to(&mut self, record: i64, index: u32) {
-        self.word = (self.word & 3) | (index << SHIFT);
-        self.at = u64::from_ne_bytes(record.to_ne_bytes());
+    /// Local: its cells name their records by their handles.
+    fn unkey_to(&mut self) {
+        let start = self.shared.as_ref().map_or_default(|text| self.start(text));
+        self.word = self.state().bits();
+        self.origin = u32::try_from(start).unwrap_or(u32::MAX);
+    }
+
+    /// Cuts its chars before char `at`, answering the rest's as a piece holds them and, for a
+    /// local, where they start in the shared text: a shared text's two sides share it.
+    #[expect(clippy::rc_buffer, reason = "the shared text a piece holds")]
+    fn split_text(&mut self, at: u32) -> (Option<Rc<String>>, [u8; 4], u32) {
+        let text = self.text();
+        let cut = offset(text, self.len, at);
+        let rest = text.len() - cut;
+        match &self.shared {
+            None => {
+                let (head, tail) = text.split_at(cut);
+                let (head, tail) = (
+                    inline(head).unwrap_or_default(),
+                    inline(tail).unwrap_or_default(),
+                );
+                self.tail = head;
+                (None, tail, 0)
+            }
+            Some(shared) => {
+                let (shared, tail) = (Rc::clone(shared), self.tail);
+                let end = self.end() - rest;
+                self.tail = u32::try_from(end).unwrap_or(u32::MAX).to_ne_bytes();
+                (Some(shared), tail, u32::try_from(end).unwrap_or(u32::MAX))
+            }
+        }
+    }
+
+    /// `next`'s chars, which follow its own, joined onto them.
+    fn join(&mut self, next: &Self) {
+        let after = next.text();
+        if self.shared.is_none() {
+            let own = width(&self.tail, self.len);
+            if let Some(into) = self.tail.get_mut(own..own + after.len()) {
+                into.copy_from_slice(after.as_bytes());
+                return;
+            }
+        }
+        if let (Some(text), Some(other)) = (&self.shared, &next.shared)
+            && Rc::ptr_eq(text, other)
+            && self.end() + after.len() == next.end()
+        {
+            self.tail = next.tail;
+            return;
+        }
+        let end = self.end();
+        if let Some(text) = self.shared.as_mut().and_then(Rc::get_mut)
+            && text.len() == end
+        {
+            text.push_str(after);
+            self.tail = u32::try_from(text.len()).unwrap_or(u32::MAX).to_ne_bytes();
+            return;
+        }
+        let mut joined = String::with_capacity(self.text().len() + after.len());
+        joined.push_str(self.text());
+        joined.push_str(after);
+        self.own(joined);
     }
 }
 
-/// Whether a record may hold `chars` chars: past `INDEXES` a write is refused whole, before it
+/// A keyed piece's word: its offset past its origin's, which is negative for cells of the run
+/// below the origin's first, above its state.
+const fn pack(past: i32, state: State) -> u32 {
+    u32::from_ne_bytes(past.wrapping_shl(3).to_ne_bytes()) | KEYED | state.bits()
+}
+
+/// `text` as a piece's footprint holds it, when it fits there.
+fn inline(text: &str) -> Option<[u8; 4]> {
+    let mut tail = [0; 4];
+    tail.get_mut(..text.len())?.copy_from_slice(text.as_bytes());
+    Some(tail)
+}
+
+/// Whether a record may hold `chars` chars: past `PAST` a write is refused whole, before it
 /// places or hides a cell (docs/spec/runtime/limits/documents.yaml, Document).
 pub(super) fn fits(chars: usize) -> Result<(), StorageError> {
-    if u32::try_from(chars).is_ok_and(|chars| chars <= INDEXES) {
+    if u32::try_from(chars).is_ok_and(|chars| chars < PAST) {
         Ok(())
     } else {
         Err(StorageError::chars())
     }
 }
 
-/// The greatest index of a record's chars a local piece holds: the index is packed above a
-/// piece's state, and a record's chars are bounded far below it by the value a write carries
-/// (docs/spec/runtime/limits/documents.yaml, Document).
-const INDEXES: u32 = u32::MAX >> SHIFT;
+/// The bound on a keyed piece's offset past its origin's either way, packed in the 29 bits above
+/// its state and its keyed bit: a run's cells the view keys at once are bounded far below it by
+/// the value a write carries (docs/spec/runtime/limits/documents.yaml, Document).
+const PAST: u32 = 1 << 28;
+
+/// Whether `past` lies within [`PAST`] either way.
+fn packs(past: i64) -> bool {
+    past.unsigned_abs() < u64::from(PAST)
+}
 
 /// A run the view's keyed pieces name, and the offset they count theirs from.
 #[derive(Clone, Debug)]
@@ -417,18 +468,18 @@ impl Unit for Piece {
     }
 
     fn split(&mut self, at: u32) -> Self {
-        let text = self.text.split(at as usize);
+        let (shared, text, start) = self.split_text(at);
         let mut tail = Self {
+            shared,
             first: self.first + at,
             len: self.len - at,
             hidden: self.hidden,
+            origin: if self.keyed() { self.origin } else { start },
             word: self.word,
-            at: self.at,
-            text,
+            tail: text,
         };
-        match self.origin() {
-            Some((origin, past)) => tail.key_to(origin, past.saturating_add_unsigned(at)),
-            None => tail.word += at << SHIFT,
+        if let Some((origin, past)) = self.origin() {
+            tail.key_to(origin, past.saturating_add_unsigned(at));
         }
         self.len = at;
         tail
@@ -437,21 +488,19 @@ impl Unit for Piece {
     fn continues(&self, next: &Self) -> bool {
         next.first == self.first + self.len
             && next.hidden == self.hidden
-            && next.word & 3 == self.word & 3
+            && next.state() == self.state()
             && match (self.origin(), next.origin()) {
                 (Some((origin, past)), Some((after, from))) => {
                     origin == after && i64::from(past) + i64::from(self.len) == i64::from(from)
                 }
-                (None, None) => {
-                    next.at == self.at && next.word >> SHIFT == (self.word >> SHIFT) + self.len
-                }
+                (None, None) => true,
                 _ => false,
             }
     }
 
     fn absorb(&mut self, next: &Self) {
+        self.join(next);
         self.len += next.len;
-        self.text.join(&next.text);
     }
 
     fn sum(&self) -> Count {
@@ -538,7 +587,7 @@ impl View {
         let mut out = String::new();
         for piece in self.tree.spans() {
             if piece.hidden == 0 {
-                out.push_str(&piece.text);
+                out.push_str(piece.text());
             }
         }
         out
@@ -689,7 +738,7 @@ impl View {
                 let raise = state == State::Head
                     && equal
                     && (piece.state() != State::Head
-                        || scalars(&piece.text, item as usize, n) != scalars(&rest.text, 0, n));
+                        || scalars(piece.text(), item as usize, n) != scalars(&rest.text, 0, n));
                 let key = self
                     .key(piece)
                     .map(|(run, off)| (Run::clone(run), off + i64::from(item)));
@@ -705,7 +754,7 @@ impl View {
                     self.change(start, n, &mut |piece| {
                         piece.set_state(State::Head);
                         let from = (piece.first - start) as usize;
-                        piece.text = Slice::from(scalars(chars, from, piece.len as usize));
+                        piece.set_text(scalars(chars, from, piece.len as usize));
                     })?;
                 }
                 cells.push((start, u32::try_from(n).map_err(|_| lost("length"))?));
@@ -736,7 +785,7 @@ impl View {
                     state,
                     origin,
                     past,
-                    Slice::from(rest.text.get(..byte(&rest.text, n)).unwrap_or_default()),
+                    rest.text.get(..byte(&rest.text, n)).unwrap_or_default(),
                 ),
             );
             done += n;
@@ -779,26 +828,15 @@ impl View {
         }
     }
 
-    /// Places local cells of `record` from `index` at position `items`, answering the first
-    /// one's handle.
-    pub fn place_local(
-        &mut self,
-        items: u64,
-        record: i64,
-        index: u32,
-        text: &str,
-    ) -> Result<Handle, StorageError> {
+    /// Places local cells of `text` at position `items`, answering the first one's handle: a
+    /// record's chars, which `Records` finds by it. Placed right after the local cells placed
+    /// before them, they join their piece.
+    pub fn place_local(&mut self, items: u64, text: &str) -> Result<Handle, StorageError> {
         let len = u32::try_from(text.chars().count()).map_err(|_| lost("length"))?;
-        if index.checked_add(len).is_none_or(|end| end > INDEXES) {
-            return Err(StorageError::chars());
-        }
         let first = self.alloc(len);
         let at = self.at_items(items);
         self.stale();
-        self.tree.insert(
-            at,
-            Piece::new_local(first, len, record, index, Slice::from(text)),
-        );
+        self.tree.insert(at, Piece::new_local(first, len, text));
         Ok(first)
     }
 
@@ -814,9 +852,10 @@ impl View {
                 let (origin, _) = self.tree.span(found.at).origin()?;
                 let held = self.origins.get(origin)?;
                 let same = Rc::ptr_eq(&held.run, run) || held.run == *run;
-                let past = i32::try_from(off.checked_sub(held.off)?).ok()?;
-                let end = i64::from(past).checked_add(i64::try_from(cells).ok()?)?;
-                (same && i32::try_from(end).is_ok()).then_some((origin, past))
+                let past = off.checked_sub(held.off)?;
+                let end = past.checked_add(i64::try_from(cells).ok()?)?;
+                let past = i32::try_from(past).ok()?;
+                (same && packs(i64::from(past)) && packs(end)).then_some((origin, past))
             });
         if let Some((origin, past)) = shared {
             self.origins.hold(origin, cells);
@@ -850,20 +889,6 @@ impl View {
         Some((&held.run, held.off + i64::from(past)))
     }
 
-    /// The cell `piece` starts at.
-    pub fn cell(&self, piece: &Piece) -> Result<Cell, StorageError> {
-        match piece.local() {
-            Some((record, index)) => Ok(Cell::Local { record, index }),
-            None => self
-                .key(piece)
-                .map(|(run, off)| Cell::Keyed {
-                    run: Run::clone(run),
-                    off,
-                })
-                .ok_or_else(|| lost("origin of a keyed cell")),
-        }
-    }
-
     /// Applies `change` to the `len` cells from `handle`, piece by piece. A piece it shows or
     /// hides, or whose shown chars it changes, leaves the view moved ([`View::moved`]).
     pub fn change(
@@ -877,9 +902,9 @@ impl View {
             handle,
             len,
             &mut Write::Change(&mut |piece: &mut Piece| {
-                let before = (piece.hidden == 0).then(|| digest(&piece.text));
+                let before = (piece.hidden == 0).then(|| digest(piece.text()));
                 change(piece);
-                let after = (piece.hidden == 0).then(|| digest(&piece.text));
+                let after = (piece.hidden == 0).then(|| digest(piece.text()));
                 shifted |= before != after;
             }),
         )?;
@@ -946,9 +971,7 @@ impl View {
             };
             let piece = self.tree.span(found);
             let n = (piece.len - found.item).min(handle + len - at);
-            let from = byte(&piece.text, found.item as usize);
-            let to = byte(&piece.text, (found.item + n) as usize);
-            out.push_str(piece.text.get(from..to).unwrap_or_default());
+            out.push_str(piece.chars(found.item, n));
             at += n;
         }
         out
@@ -1005,7 +1028,7 @@ impl View {
         run: &Run,
         off: i64,
     ) -> Result<(), StorageError> {
-        if i32::try_from(len).is_err() {
+        if !i64::try_from(len).is_ok_and(packs) {
             return Err(StorageError::chars());
         }
         self.release(handle, len);
@@ -1026,25 +1049,13 @@ impl View {
         )
     }
 
-    /// The `len` cells from `handle` local again: chars `index..` of `record`.
-    pub fn unkey(
-        &mut self,
-        handle: Handle,
-        len: usize,
-        record: i64,
-        index: u32,
-    ) -> Result<(), StorageError> {
-        let cells = u32::try_from(len).map_err(|_| lost("length"))?;
-        if index.checked_add(cells).is_none_or(|end| end > INDEXES) {
-            return Err(StorageError::chars());
-        }
+    /// The `len` cells from `handle` local again: chars of the record whose inserts hold them.
+    pub fn unkey(&mut self, handle: Handle, len: usize) -> Result<(), StorageError> {
         self.release(handle, len);
         self.each(
             handle,
             len,
-            &mut Write::Change(&mut |piece: &mut Piece| {
-                piece.unkey_to(record, index + (piece.first - handle));
-            }),
+            &mut Write::Change(&mut |piece: &mut Piece| piece.unkey_to()),
         )
     }
 }

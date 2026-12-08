@@ -292,10 +292,11 @@ pub mod phases {
         });
     }
 
-    /// The totals since the last `take`, in the order phases were first entered.
+    /// The totals since the last `take`, in the order phases were first entered. The totals kept
+    /// on hold the room they started with, so no measure after sees their table grow.
     #[must_use]
     pub fn take() -> Totals {
-        TOTALS.with(|totals| std::mem::take(&mut *totals.borrow_mut()))
+        TOTALS.with(|totals| std::mem::replace(&mut *totals.borrow_mut(), Vec::with_capacity(ROOM)))
     }
 
     /// Forgets the totals so far.

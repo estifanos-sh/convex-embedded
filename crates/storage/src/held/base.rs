@@ -42,6 +42,7 @@ impl Unseen {
 /// nothing, read without a char's lookup.
 struct Runs<'a> {
     piece: &'a Piece,
+    text: &'a str,
     unseen: &'a Unseen,
     own: bool,
     back: bool,
@@ -55,13 +56,15 @@ struct Runs<'a> {
 impl<'a> Runs<'a> {
     fn new(piece: &'a Piece, unseen: &'a Unseen, own: bool, back: bool) -> Self {
         let none = unseen.none() && piece.hidden != 0;
+        let text = piece.text();
         Self {
             piece,
+            text,
             unseen,
             own,
             back,
             from: 0,
-            to: if none { 0 } else { piece.text.len() },
+            to: if none { 0 } else { text.len() },
             first: piece.first,
             last: piece.first + piece.len,
         }
@@ -79,7 +82,6 @@ impl<'a> Runs<'a> {
     /// The char before the bytes still to walk, from the back: its byte offset.
     fn before(&self) -> Option<usize> {
         let (at, _) = self
-            .piece
             .text
             .get(self.from..self.to)?
             .char_indices()
@@ -89,7 +91,7 @@ impl<'a> Runs<'a> {
 
     /// The char at the front of the bytes still to walk: its length in bytes.
     fn ahead(&self) -> Option<usize> {
-        let char = self.piece.text.get(self.from..self.to)?.chars().next()?;
+        let char = self.text.get(self.from..self.to)?.chars().next()?;
         Some(char.len_utf8())
     }
 }
@@ -98,7 +100,7 @@ impl<'a> Iterator for Runs<'a> {
     type Item = (&'a str, Handle);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let text: &'a str = &self.piece.text;
+        let text = self.text;
         if self.unseen.none() {
             let run = text.get(self.from..self.to).filter(|run| !run.is_empty())?;
             self.from = self.to;
@@ -354,10 +356,7 @@ impl Chars {
                 None => 0,
                 Some(handle) => self.view.locate(handle)? + 1,
             };
-            let index = record.chars();
-            let handle = self
-                .view
-                .place_local(items, record.counter, index, &edit.text)?;
+            let handle = self.view.place_local(items, &edit.text)?;
             record.inserts.push(Insert::new(
                 after,
                 u32::try_from(edit.text.chars().count()).map_err(|_| lost("length"))?,
@@ -369,36 +368,44 @@ impl Chars {
         Ok(Some(counter))
     }
 
-    /// The `len` cells of B from `handle`, all of one piece, the write deletes. One the head no
-    /// longer holds is hidden all the same, so the client's later bases lack it; its row names it
-    /// not (no work at the deployment).
+    /// The `len` cells of B from `handle`, all of one piece, the write deletes, a run of one
+    /// identity at a time. One the head no longer holds is hidden all the same, so the client's
+    /// later bases lack it; its row names it not (no work at the deployment).
     fn strike_cells(
         &mut self,
         record: &mut Record,
         handle: Handle,
         len: u32,
     ) -> Result<(), StorageError> {
-        let (piece, item) = self.view.piece(handle)?;
-        let target = match self.view.cell(piece)? {
-            Cell::Keyed { run, off } => Target::Key(run, off + i64::from(item), u64::from(len)),
-            Cell::Local { record, index } => Target::Local(record, index + item, u64::from(len)),
-        };
-        self.view.change(
-            handle,
-            usize::try_from(len).map_err(|_| lost("length"))?,
-            &mut |piece| piece.hidden += 1,
-        )?;
-        self.work.hidden += u64::from(len);
-        match record.deletes.last_mut() {
-            Some(last) if last.handle + last.len == handle && continues(&last.target, &target) => {
-                last.len += len;
-                grow(&mut last.target, u64::from(len));
-            }
-            _ => record.deletes.push(Delete {
+        let end = handle + len;
+        let mut handle = handle;
+        while handle < end {
+            let (cell, run) = self.cell(handle)?;
+            let len = run.min(end - handle);
+            let target = match cell {
+                Cell::Keyed { run, off } => Target::Key(run, off, u64::from(len)),
+                Cell::Local { record, index } => Target::Local(record, index, u64::from(len)),
+            };
+            self.view.change(
                 handle,
-                len,
-                target,
-            }),
+                usize::try_from(len).map_err(|_| lost("length"))?,
+                &mut |piece| piece.hidden += 1,
+            )?;
+            self.work.hidden += u64::from(len);
+            match record.deletes.last_mut() {
+                Some(last)
+                    if last.handle + last.len == handle && continues(&last.target, &target) =>
+                {
+                    last.len += len;
+                    grow(&mut last.target, u64::from(len));
+                }
+                _ => record.deletes.push(Delete {
+                    handle,
+                    len,
+                    target,
+                }),
+            }
+            handle += len;
         }
         Ok(())
     }

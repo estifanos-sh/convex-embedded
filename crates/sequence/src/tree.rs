@@ -205,14 +205,16 @@ struct Left {
     nodes: Vec<u32>,
 }
 
-/// Room for one more run in a leaf: grown as one vector does, but never past the one run more
-/// than [`Unit::CAP`] that splits the leaf, so a doubling never leaves a leaf holding room no leaf
-/// reaches, and a run placed in a leaf with room allocates nothing (a page's `own` alike).
+/// Room for one more run in a leaf: grown as one vector does while a doubling stays below half of
+/// [`Unit::CAP`], then straight to the one run more than it that splits the leaf, so a doubling
+/// never leaves a leaf holding room no leaf reaches, a leaf is never copied to reach its cap and
+/// once more to pass it, and a run placed in a leaf with room allocates nothing (a page's `own`
+/// alike).
 fn room<U: Unit>(units: &mut Vec<U>) {
     if units.len() < units.capacity() {
         return;
     }
-    if units.capacity() * 2 <= U::CAP + 1 {
+    if units.capacity() * 4 <= U::CAP {
         units.reserve(1);
     } else {
         units.reserve_exact((U::CAP + 1).max(units.len() + 1) - units.len());

@@ -279,17 +279,9 @@ fn cells(field: &Chars) -> Vec<(Cell, u32)> {
         if piece.state() == State::Gap {
             continue;
         }
-        for k in 0..piece.len {
-            let cell = match field.view.cell(piece) {
-                Ok(Cell::Keyed { run, off }) => Cell::Keyed {
-                    run,
-                    off: off + i64::from(k),
-                },
-                Ok(Cell::Local { record, index }) => Cell::Local {
-                    record,
-                    index: index + k,
-                },
-                Err(_) => continue,
+        for handle in piece.first..piece.first + piece.len {
+            let Ok((cell, _)) = field.cell(handle) else {
+                continue;
             };
             out.push((cell, piece.hidden));
         }

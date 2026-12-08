@@ -11,7 +11,7 @@ use sequence::chunk::text::count;
 
 use super::Chars;
 use super::record::{Delete, Phase, Target};
-use super::view::{Cell, Handle, State, lost};
+use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
 /// The fewest symbols' deletes and inserts that take one sequence to another, by Myers'
@@ -233,7 +233,7 @@ impl Chars {
                 gaps.extend(piece.first..piece.first + piece.len);
                 continue;
             }
-            for (k, c) in (0..piece.len).zip(piece.text.chars()) {
+            for (k, c) in (0..piece.len).zip(piece.text().chars()) {
                 cells.push(piece.first + k);
                 ours.push(u32::from(c));
             }
@@ -311,22 +311,18 @@ impl Chars {
     /// The chars of the record `counter`, on the wire keyed on the seed, local again where they
     /// stand: its row goes as it was sent, for the push to judge, and names no key the view holds.
     fn unkey(&mut self, counter: i64) -> Result<(), StorageError> {
-        let inserts: Vec<(Handle, u32, u32)> = self
+        let inserts: Vec<(Handle, u32)> = self
             .records
             .get(&counter)
             .ok_or_else(|| lost("record"))?
             .inserts
-            .indexed()
-            .map(|(index, insert)| (insert.handle, index, insert.len))
+            .iter()
+            .map(|insert| (insert.handle, insert.len))
             .collect();
         self.unsaved.record(counter);
-        for (handle, index, len) in inserts {
-            self.view.unkey(
-                handle,
-                usize::try_from(len).map_err(|_| lost("length"))?,
-                counter,
-                index,
-            )?;
+        for (handle, len) in inserts {
+            self.view
+                .unkey(handle, usize::try_from(len).map_err(|_| lost("length"))?)?;
         }
         Ok(())
     }
@@ -343,9 +339,9 @@ impl Chars {
         };
         let local = record.phase == Phase::Sent
             && record.inserts.iter().any(|insert| {
-                self.view.piece(insert.handle).is_ok_and(|(piece, _)| {
-                    matches!(self.view.cell(piece), Ok(Cell::Local { record, .. }) if record == counter)
-                })
+                self.view
+                    .piece(insert.handle)
+                    .is_ok_and(|(piece, _)| !piece.keyed())
             });
         if local {
             self.refuse(counter)?;
@@ -378,7 +374,6 @@ impl Chars {
                 .inserted
                 .retain(|(cell, len)| !(*cell..*cell + *len).any(|cell| gone.contains(&cell)));
         }
-        let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
         for record in self.records.values_mut() {
             let mut kept = Vec::with_capacity(record.deletes.len());
             for delete in &record.deletes {
@@ -398,36 +393,8 @@ impl Chars {
                 }
             }
             record.deletes = kept.into();
-            if record.phase == Phase::Local {
-                for (at, insert) in record.inserts.iter().enumerate() {
-                    if insert.after().is_some_and(|after| gone.contains(&after)) {
-                        anchored.push((record.counter, at, insert.handle));
-                    }
-                }
-            }
         }
-        for (counter, at, handle) in anchored {
-            let mut items = self.view.locate(handle)?;
-            let mut after = None;
-            while let Some(before) = items.checked_sub(1) {
-                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
-                let (piece, _) = self.view.piece(cell)?;
-                let later = matches!(self.view.cell(piece)?, Cell::Local { record, .. } if record >= counter);
-                if !later {
-                    after = Some(cell);
-                    break;
-                }
-                items = before;
-            }
-            if let Some(insert) = self
-                .records
-                .get_mut(&counter)
-                .and_then(|record| record.inserts.iter_mut().nth(at))
-            {
-                insert.follow(after);
-            }
-        }
-        Ok(())
+        self.follow(gone)
     }
 }
 

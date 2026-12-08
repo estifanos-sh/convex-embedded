@@ -418,6 +418,16 @@ impl Record {
         self.inserts.iter().map(|insert| insert.len).sum()
     }
 
+    /// The index of the char its insert holds at `handle`, and the cells from it to that insert's
+    /// end.
+    #[must_use]
+    pub fn index(&self, handle: Handle) -> Option<(u32, u32)> {
+        self.inserts.indexed().find_map(|(at, insert)| {
+            let past = handle.checked_sub(insert.handle)?;
+            (past < insert.len).then(|| (at + past, insert.len - past))
+        })
+    }
+
     /// The handle of its char `index`.
     #[must_use]
     pub fn handle(&self, index: u32) -> Option<Handle> {

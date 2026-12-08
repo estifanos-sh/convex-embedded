@@ -10,8 +10,8 @@ use super::view::{Handle, lost};
 use crate::error::StorageError;
 
 /// Slots a page holds. A page is allocated whole and never grown, so a record costs its slot and
-/// no copy of the records before it.
-const PAGE: usize = 8;
+/// no copy of the records before it; a small page leaves few slots unheld past the last record.
+const PAGE: usize = 4;
 
 /// No record: below every counter.
 const NONE: i64 = i64::MIN;
@@ -35,7 +35,9 @@ struct Slot {
 pub struct Records {
     /// The counter of the first page's first slot.
     base: i64,
-    pages: VecDeque<Vec<Slot>>,
+    /// The counter past the last slot.
+    end: i64,
+    pages: VecDeque<Box<[Slot; PAGE]>>,
     held: usize,
 }
 
@@ -51,18 +53,22 @@ impl Records {
     }
 
     /// The counter past the last slot.
-    fn end(&self) -> i64 {
-        let full = self.pages.len().saturating_sub(1) * PAGE;
-        let last = self.pages.back().map_or_default(Vec::len);
-        self.base + i64::try_from(full + last).unwrap_or(i64::MAX)
+    const fn end(&self) -> i64 {
+        self.end
     }
 
     fn slot(&self, counter: i64) -> Option<&Slot> {
+        if counter >= self.end {
+            return None;
+        }
         let at = usize::try_from(counter.checked_sub(self.base)?).ok()?;
         self.pages.get(at / PAGE)?.get(at % PAGE)
     }
 
     fn slot_mut(&mut self, counter: i64) -> Option<&mut Slot> {
+        if counter >= self.end {
+            return None;
+        }
         let at = usize::try_from(counter.checked_sub(self.base)?).ok()?;
         self.pages.get_mut(at / PAGE)?.get_mut(at % PAGE)
     }
@@ -80,7 +86,7 @@ impl Records {
     pub fn push(&mut self, record: Record) -> Result<(), StorageError> {
         let counter = record.counter;
         if self.pages.is_empty() {
-            self.base = counter;
+            (self.base, self.end) = (counter, counter);
         }
         let end = self.end();
         if counter < end {
@@ -105,14 +111,17 @@ impl Records {
     }
 
     fn append(&mut self, slot: Slot) {
-        match self.pages.back_mut() {
-            Some(page) if page.len() < PAGE => page.push(slot),
-            _ => {
-                let mut page = Vec::with_capacity(PAGE);
-                page.push(slot);
-                self.pages.push_back(page);
-            }
+        let at = usize::try_from(self.end - self.base).unwrap_or(usize::MAX) % PAGE;
+        if at == 0 {
+            self.pages.push_back(Box::new(std::array::from_fn(|_| Slot {
+                record: None,
+                last: Cell::new(NONE),
+            })));
         }
+        if let Some(into) = self.pages.back_mut().and_then(|page| page.get_mut(at)) {
+            *into = slot;
+        }
+        self.end += 1;
     }
 
     /// Takes the record `counter` out; a first page none of whose slots holds a record goes.
@@ -124,13 +133,18 @@ impl Records {
             slot.last.set(before);
         }
         self.held -= 1;
-        while self
-            .pages
-            .front()
-            .is_some_and(|page| page.iter().all(|slot| slot.record.is_none()))
+        while self.base + i64::try_from(PAGE).unwrap_or(i64::MAX) <= self.end
+            && self
+                .pages
+                .front()
+                .is_some_and(|page| page.iter().all(|slot| slot.record.is_none()))
         {
             self.pages.pop_front();
             self.base += i64::try_from(PAGE).unwrap_or(i64::MAX);
+        }
+        if self.held == 0 && self.pages.len() == 1 {
+            self.pages.clear();
+            self.base = self.end;
         }
         Some(record)
     }
@@ -187,6 +201,18 @@ impl Records {
         }
         let at = self.find(low - 1);
         (at != NONE).then_some(at)
+    }
+
+    /// The record whose insert holds the local cell `handle`, the index of its char there, and
+    /// the cells from it to that insert's end. A local cell outlives no record: one whose record
+    /// left is an invariant fault, never the char of the record before it.
+    pub fn local(&self, handle: Handle) -> Result<(i64, u32, u32), StorageError> {
+        self.owner(handle)
+            .and_then(|counter| {
+                let (index, rest) = self.get(&counter)?.index(handle)?;
+                Some((counter, index, rest))
+            })
+            .ok_or_else(|| lost("record of a local cell"))
     }
 
     fn slots(&self, from: i64) -> impl DoubleEndedIterator<Item = &Slot> {

@@ -191,7 +191,7 @@ impl StorageError {
     pub(crate) fn chars() -> Self {
         Self::Inadmissible(
             crate::types::Refusal::LimitExceeded,
-            "a record holds more than 536870911 chars".to_owned(),
+            "a record holds more than 268435455 chars".to_owned(),
         )
     }
 
