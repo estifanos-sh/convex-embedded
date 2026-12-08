@@ -439,12 +439,22 @@ fn fit(
 /// `name`'s record `counter` refused with `code`: it leaves the view, which shows it until then;
 /// none when the field holds it no more.
 fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
+    let settled = refusal(fields, name, counter, code)?;
+    if settled.is_some() {
+        field(fields, name)?.refuse(&[counter])?;
+    }
+    Ok(settled)
+}
+
+/// What [`refused`] settles, the record still in the view: its image is the view as it showed once
+/// the record was written, which refusing the records before it keeps, so a call's refusals read
+/// their images first and leave in one batch per field.
+fn refusal(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let held = field(fields, name)?;
     let Some(mutation) = held.record(counter).map(|record| record.mutation.clone()) else {
         return Ok(None);
     };
     let shown = held.image(counter)?;
-    held.refuse(&[counter])?;
     Ok(Some(Settled::Refused {
         field: name.to_owned(),
         counter,
@@ -1715,8 +1725,12 @@ impl Held {
             return Err(broken("a verdict a record"));
         }
         let mut verdicted = Verdicted::default();
+        let mut leaving: BTreeMap<String, Vec<i64>> = BTreeMap::new();
         for (record, verdict) in records.iter().zip(verdicts) {
-            self.verdict(fields, ts, record, verdict, &mut verdicted)?;
+            self.verdict(fields, ts, record, verdict, &mut verdicted, &mut leaving)?;
+        }
+        for (name, counters) in leaving {
+            field(fields, &name)?.refuse(&counters)?;
         }
         if let Some(flight) = &mut self.flight {
             flight.verdicted += records.len();
@@ -1732,6 +1746,7 @@ impl Held {
         (seq, name, counter): &(u64, String, i64),
         verdict: Verdict,
         verdicted: &mut Verdicted,
+        leaving: &mut BTreeMap<String, Vec<i64>>,
     ) -> Out<()> {
         let writer = self.flown;
         match verdict {
@@ -1739,7 +1754,7 @@ impl Held {
             verdict @ (Verdict::Applied | Verdict::Replaced) => {
                 self.order.remove(seq);
                 if let Some(code) = self.flip(name, *counter) {
-                    verdicted.refused(name, refused(fields, name, *counter, code)?);
+                    Self::refuse(fields, verdicted, leaving, (name, *counter), code)?;
                     return Ok(());
                 }
                 if verdict == Verdict::Replaced {
@@ -1771,12 +1786,29 @@ impl Held {
             Verdict::Refused(code) => {
                 self.order.remove(seq);
                 self.flip(name, *counter);
-                verdicted.refused(name, refused(fields, name, *counter, code)?);
+                Self::refuse(fields, verdicted, leaving, (name, *counter), code)?;
                 if code == Code::Rejected {
                     self.holding(name)?.ask = true;
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The record `(name, counter)` of a call's verdicts refused with `code`: settled now, and it
+    /// leaves its field with the call's other refusals of it.
+    fn refuse(
+        fields: &mut Fields,
+        verdicted: &mut Verdicted,
+        leaving: &mut BTreeMap<String, Vec<i64>>,
+        (name, counter): (&str, i64),
+        code: Code,
+    ) -> Out<()> {
+        let settled = refusal(fields, name, counter, code)?;
+        if settled.is_some() {
+            leaving.entry(name.to_owned()).or_default().push(counter);
+        }
+        verdicted.refused(name, settled);
         Ok(())
     }
 

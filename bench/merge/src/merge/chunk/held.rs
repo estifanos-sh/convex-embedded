@@ -18,6 +18,7 @@
 //! Memory is reported, never gated: resident bytes are the counting allocator's live bytes the
 //! held state adds, peak its high-water above them.
 
+use remote::held::{Code, Fields, Held, Verdict};
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::{Author, Key, Who, levels};
 use sequence::chunk::mint::mint;
@@ -289,6 +290,8 @@ enum Leave {
     /// `Field::unkey`: a retaken writer's records, each with the image it showed.
     Unkeyed,
     Each,
+    /// `Held::verdicts`: every record of one call answered refused.
+    Verdicts,
 }
 
 impl Leave {
@@ -298,8 +301,40 @@ impl Leave {
             Self::Refused => "refused",
             Self::Unkeyed => "unkeyed",
             Self::Each => "each",
+            Self::Verdicts => "verdicts",
         }
     }
+}
+
+/// The call on the wire of every unsent record of `field`, minted as the push lane mints them.
+fn fly(flown: &mut Held, field: Chars) -> Out<Chars> {
+    let entries: Vec<(String, i64)> = field
+        .records
+        .iter()
+        .map(|(counter, _)| (VERDICTED.to_owned(), counter))
+        .collect();
+    flown.hold(VERDICTED);
+    for (_, counter) in &entries {
+        flown.author(VERDICTED, *counter, 1);
+    }
+    let mut fields = Fields::new();
+    fields.insert(
+        VERDICTED.to_owned(),
+        storage::held::Field::Text(Box::new(field)),
+    );
+    let mut cursor = None;
+    for (name, counter) in &entries {
+        flown
+            .minted(&mut fields, name, *counter, &mut cursor)
+            .map_err(|error| error.to_string())?;
+    }
+    flown
+        .fly(&mut fields, &entries, false)
+        .map_err(|error| error.to_string())?;
+    let Some(storage::held::Field::Text(flying)) = fields.remove(VERDICTED) else {
+        return Err("a text field".to_owned());
+    };
+    Ok(*flying)
 }
 
 /// `records` one-char inserts over a 2,000-char seed, minted and sent, then a started answer
@@ -320,9 +355,14 @@ fn followed(records: usize, leave: Leave) -> Out<(Value, Vec<String>)> {
         Ok(())
     };
     typed(&mut field, &mut random, "y")?;
-    while !field.mint(64, None).map_err(held)?.minted.is_empty() {
-        let count = field.size(ROW_BOUND).map_err(held)?;
-        field.send(count);
+    let mut flown = Held::new(writer(0));
+    if matches!(leave, Leave::Verdicts) {
+        field = fly(&mut flown, field)?;
+    } else {
+        while !field.mint(64, None).map_err(held)?.minted.is_empty() {
+            let count = field.size(ROW_BOUND).map_err(held)?;
+            field.send(count);
+        }
     }
     let sent: Vec<i64> = field.records.iter().map(|(counter, _)| counter).collect();
     let (router, chunks, _) =
@@ -351,6 +391,18 @@ fn followed(records: usize, leave: Leave) -> Out<(Value, Vec<String>)> {
                 state.push(format!("{counter}:{shown:?}"));
                 field.refuse(&[*counter]).map_err(held)?;
             }
+        }
+        Leave::Verdicts => {
+            let mut fields = Fields::new();
+            fields.insert(VERDICTED.to_owned(), field);
+            let verdicts = vec![Verdict::Refused(Code::Rejected); sent.len()];
+            flown
+                .verdicts(&mut fields, 1, verdicts)
+                .map_err(|error| error.to_string())?;
+            let Some(left) = fields.remove(VERDICTED) else {
+                return Err("a text field".to_owned());
+            };
+            field = left;
         }
     }
     let storage::held::Field::Text(field) = field else {
@@ -381,9 +433,16 @@ fn followed(records: usize, leave: Leave) -> Out<(Value, Vec<String>)> {
 /// The [`followed`] gate: at 1,000 and 10,000 records, each refusal of a batch, by each path,
 /// walks within 3x of its count at 1,000, and at 1,000 each batch leaves the field as refusing
 /// them one by one does (the unkeyed batch with the images refusing each kept).
+const VERDICTED: &str = "body";
+
 fn follow() -> Out<()> {
     let mut red = Vec::new();
-    for leave in [Leave::Unlanded, Leave::Refused, Leave::Unkeyed] {
+    for leave in [
+        Leave::Unlanded,
+        Leave::Refused,
+        Leave::Unkeyed,
+        Leave::Verdicts,
+    ] {
         let mut first = None;
         for records in [1000, 10_000] {
             let (line, state) = followed(records, leave)?;
