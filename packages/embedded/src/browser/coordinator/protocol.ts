@@ -82,7 +82,7 @@ export type BroadcastChannelLike = {
 export type LockManagerLike = {
   request<T>(
     name: string,
-    options: { signal?: AbortSignal },
+    options: { signal: AbortSignal },
     callback: () => T | Promise<T>,
   ): Promise<T>;
 };

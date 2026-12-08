@@ -8,6 +8,7 @@ import type {
   LockManagerLike,
 } from "../../src/browser/coordinator/protocol";
 import { Carrier } from "../../src/browser/carrier";
+import { Inline } from "../../src/browser/inline";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
@@ -149,7 +150,11 @@ interface Grant {
 class Locks {
   private readonly holders = new Map<string, { owner: string; release: () => void }>();
   private readonly queues = new Map<string, Grant[]>();
-  private readonly stalled = new Map<string, { owner: string; waiting: Array<() => void> }>();
+  /** Requests whose name holds a prefix, of one owner or of any (`undefined`), wait for `let`. */
+  private readonly stalled = new Map<
+    string,
+    { owner: string | undefined; waiting: Array<() => void> }
+  >();
   private readonly unheard = new Map<string, Array<() => void>>();
 
   constructor(private readonly tasks: Tasks) {}
@@ -211,12 +216,13 @@ class Locks {
       });
       const prefix = [...this.stalled.keys()].find((held) => name.includes(held));
       const stall = prefix === undefined ? undefined : this.stalled.get(prefix);
-      if (stall?.owner === owner) stall.waiting.push(() => this.enter(name, grant));
+      if (stall !== undefined && (stall.owner === undefined || stall.owner === owner))
+        stall.waiting.push(() => this.enter(name, grant));
       else this.tasks.later(() => this.enter(name, grant));
     });
   }
 
-  stall(prefix: string, owner: string): void {
+  stall(prefix: string, owner?: string): void {
     this.stalled.set(prefix, { owner, waiting: [] });
   }
 
@@ -234,6 +240,11 @@ class Locks {
     const waiting = this.unheard.get(part) ?? [];
     this.unheard.delete(part);
     for (const hand of waiting) hand();
+  }
+
+  holding(owner: string): boolean {
+    for (const holder of this.holders.values()) if (holder.owner === owner) return true;
+    return false;
   }
 
   kill(owner: string): void {
@@ -544,13 +555,113 @@ class Thread {
   }
 }
 
+/**
+ * A following page's coordinator: the product's own `Inline`, run in its page
+ * (docs/spec/runtime/tabs.yaml, Leader), its locks and channels owned by its runner id so a test
+ * can hold or kill this generation's alone, as a worker's are.
+ */
+class Follower {
+  id = "";
+  carries = false;
+  private killed = false;
+  private readonly inline: Inline;
+  private readonly listeners = new Map<
+    (event: { data: WorkerResponse }) => void,
+    (event: { data: WorkerResponse }) => void
+  >();
+  private inbox: WorkerRequest[] | undefined;
+  private outbox: Array<() => void> | undefined;
+
+  constructor(private readonly world: World) {
+    this.inline = new Inline(
+      BUNDLE,
+      {
+        request: (name, options, callback) =>
+          world.locks.request(this.id, name, options, () => callback()),
+      },
+      { open: (name) => world.channels.handle(name, this.id) },
+    );
+  }
+
+  /** A coordinator holds its own lock until it ends. */
+  get alive(): boolean {
+    return !this.killed && this.world.locks.holding(this.id);
+  }
+
+  addEventListener(type: string, callback: (event: never) => void): void {
+    if (type !== "message") return;
+    const listener = callback as (event: { data: WorkerResponse }) => void;
+    const wrapped = (event: { data: WorkerResponse }) => {
+      if (this.killed) return;
+      if (this.outbox !== undefined) this.outbox.push(() => listener(event));
+      else listener(event);
+    };
+    this.listeners.set(listener, wrapped);
+    this.inline.addEventListener("message", wrapped);
+  }
+
+  removeEventListener(type: string, callback: (event: never) => void): void {
+    if (type !== "message") return;
+    const listener = callback as (event: { data: WorkerResponse }) => void;
+    const wrapped = this.listeners.get(listener);
+    if (wrapped === undefined) return;
+    this.listeners.delete(listener);
+    this.inline.removeEventListener("message", wrapped);
+  }
+
+  start(): void {
+    this.inline.start();
+  }
+
+  terminate(): void {
+    this.inline.terminate();
+  }
+
+  /** Its page died: nothing more of it is heard, and its locks pass on. */
+  kill(): void {
+    this.killed = true;
+    this.world.channels.kill(this.id);
+    this.world.locks.kill(this.id);
+  }
+
+  postMessage(message: WorkerRequest): void {
+    if (this.killed) return;
+    if (message.op === "init") {
+      this.id = message.runnerId;
+      this.carries = message.generation === Carrier.GENERATION;
+    }
+    if (this.inbox !== undefined) this.inbox.push(message);
+    else this.inline.postMessage(message);
+  }
+
+  freeze(): void {
+    this.inbox = [];
+  }
+
+  thaw(): void {
+    const frames = this.inbox ?? [];
+    this.inbox = undefined;
+    for (const frame of frames) this.inline.postMessage(frame);
+  }
+
+  mute(): void {
+    this.outbox = [];
+  }
+
+  flow(): void {
+    const frames = this.outbox ?? [];
+    this.outbox = undefined;
+    for (const frame of frames) frame();
+  }
+}
+
 interface Write {
   readonly name: string;
   outcome: "pending" | "answered" | "indeterminate" | "refused";
 }
 
 class Tab {
-  readonly threads: Thread[] = [];
+  readonly threads: Array<Thread | Follower> = [];
   readonly writes: Write[] = [];
   readonly runner: WorkerRunner;
   readonly client: EmbeddedClient;
@@ -567,7 +678,6 @@ class Tab {
   ) {
     this.owner = `page:${name}`;
     if (stalled) world.locks.stall("client", this.owner);
-    world.spawning = this;
     this.runner = new WorkerRunner({ bundle: BUNDLE, functions: FUNCTIONS });
     const { channels } = world;
     const { owner } = this;
@@ -584,6 +694,8 @@ class Tab {
       navigator: { locks: world.locks.page(this.owner), onLine: true },
     };
     Reflect.set(this.runner, "global", global);
+    Reflect.set(this.runner, "worker", () => this.adopt(new Thread(world)));
+    Reflect.set(this.runner, "inline", () => this.adopt(new Follower(world)));
     Reflect.set(globalThis, "window", {
       addEventListener: (_: string, warn: (event: { preventDefault(): void }) => void) => {
         this.warn = warn;
@@ -593,6 +705,11 @@ class Tab {
     this.client = new EmbeddedClient({ runner: this.runner });
     Reflect.deleteProperty(globalThis, "window");
     this.opened = this.client.open();
+  }
+
+  private adopt<T extends Thread | Follower>(thread: T): T {
+    this.threads.push(thread);
+    return thread;
   }
 
   warned(): boolean {
@@ -615,7 +732,6 @@ class Tab {
   }
 
   reset(): Promise<void> {
-    this.world.spawning = this;
     return this.client.reset();
   }
 
@@ -625,14 +741,13 @@ class Tab {
     await this.runner.identity.set({ token: async () => token, change: () => undefined });
   }
 
-  get thread(): Thread {
+  get thread(): Thread | Follower {
     const thread = this.threads.at(-1);
     if (thread === undefined) throw new IndeterminateMutationError("the tab has no worker");
     return thread;
   }
 
   post(count: number): void {
-    this.world.spawning = this;
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
       const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
@@ -649,7 +764,6 @@ class Tab {
   }
 
   call(count: number): void {
-    this.world.spawning = this;
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
       const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
@@ -666,7 +780,6 @@ class Tab {
   }
 
   fire(type: string): void {
-    this.world.spawning = this;
     this.listeners.get(type)?.();
   }
 
@@ -676,14 +789,6 @@ class Tab {
     this.writes.length = 0;
   }
 }
-
-const workers = (world: World) =>
-  class extends Thread {
-    constructor() {
-      super(world);
-      world.spawning?.threads.push(this);
-    }
-  };
 
 /** The origin's localStorage, which every tab of the world shares, as the stage reads it. */
 class Origin {
@@ -735,13 +840,11 @@ class World {
   readonly disk = new Disk();
   readonly origin = new Origin();
   readonly threads = new Map<string, Thread>();
-  spawning: Tab | undefined;
   erasing: Promise<void> = Promise.resolve();
   readonly tabs: Tab[] = [];
   readonly left = { unwarned: 0 };
 
   constructor() {
-    Reflect.set(globalThis, "Worker", workers(this));
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: this.origin });
     Object.defineProperty(navigator, "storage", {
       configurable: true,
@@ -1326,8 +1429,9 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       const leader = await world.tab("a");
       world.locks.stall("storage-owner", "page:page");
       const page = await world.tab("page");
-      const next = await world.tab("c");
-      world.locks.stall(":store", next.thread.id);
+      await world.tab("c");
+      // The worker the next page starts once it holds storage, whose id no test knows before.
+      world.locks.stall(":store");
       leader.die();
       await world.tasks.quiet();
       page.post(n);

@@ -92,11 +92,5 @@
     "gate": "S8 drain-fields: a settled push (floor 30, 1.6x)",
     "owner": "wsettlerows",
     "cause": "red since added (8ebf132b, 441 allocations); 125 at 395536d2 (12-05), 144 at 12-07, 128 after wregcost (a settle reads and decodes no write set for a room-less push: settle apply 45 -> 31, store settle 15 -> 13); the rest: settle read 26, rows 20, settle apply 31, store settle 13, outbox 8, settle 7, dispatch 4 against floor 30; flat from 100 to 1,000 fields"
-  },
-  {
-    "side": "scale",
-    "harness": "walker carry",
-    "owner": "wthintabs",
-    "cause": "another tab's store, none committed: the page's lease watch fires 'worker died' after the follower's pagehide and pageshow, and the scenario never settles; crashes alike at 7cb6fac4 (12-02) and 03ec73dd; suspects 9b9a0e0e (thin tabs), 809a8298, not bisected; lane wregdevice: Node exits on the unhandled 'worker died' EmbeddedError the page's leased() lock callback raises (browser coordinator, its fail/release rejecting link promises), still red"
   }
 ]

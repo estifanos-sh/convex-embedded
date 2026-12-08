@@ -20,6 +20,7 @@ import {
   type Message,
 } from "./coordinator/protocol";
 import { Peer } from "./coordinator/peer";
+import { requiredChannels, requiredLockManager } from "./coordinator/runtime";
 import { runtimeScope, type BundleIdentity } from "../worker/identity";
 import type { Functions } from "../client/described";
 import { Opfs } from "./opfs";
@@ -374,7 +375,7 @@ export class WorkerRunner extends PortRunner<Link> {
         remote: this.remote(runtime),
         stage,
         staged,
-        start: () => new Inline(this.init.bundle),
+        start: () => this.inline(),
         storagePath: browserStoragePath(runtime.storageId),
       });
       const answers = carrier.carry(this.leaving.signal);
@@ -679,7 +680,7 @@ export class WorkerRunner extends PortRunner<Link> {
     link.ready = Promise.all([link.claim.promise, this.hold(identity)]).then(
       async ([storageOwner]) => {
         if (link.ended !== undefined) throw link.ended;
-        this.connect(link, storageOwner ? WorkerRunner.source() : new Inline(this.init.bundle));
+        this.connect(link, storageOwner ? this.worker() : this.inline());
         link.owner = storageOwner;
         const compiling = storageOwner ? this.program() : undefined;
         const answered = this.request(link, {
@@ -833,7 +834,7 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
-  private static source(): EmbeddedWorker {
+  private worker(): EmbeddedWorker {
     if (typeof Worker === "undefined") {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
@@ -844,6 +845,15 @@ export class WorkerRunner extends PortRunner<Link> {
       name: "convex-embedded",
       type: "module",
     });
+  }
+
+  /** A following coordinator in this page, over the locks and channels the page itself holds. */
+  private inline(): Inline {
+    return new Inline(
+      this.init.bundle,
+      requiredLockManager(this.global.navigator?.locks),
+      requiredChannels(this.global.BroadcastChannel),
+    );
   }
 
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */

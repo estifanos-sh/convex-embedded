@@ -6,20 +6,22 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../worker/protocol";
-import { Coordinator, requiredChannels, requiredLockManager } from "./coordinator/runtime";
-import type { Failover, Leader } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { LockManagerLike } from "./coordinator/protocol";
+import { Coordinator, type Channels } from "./coordinator/runtime";
+import type { Failover, Leader, Leave } from "../../../../docs/spec/runtime/tabs.yaml";
 
 /**
  * A following page's coordinator, run in the page over a channel of its own: a page that does not
  * hold storage starts no worker ({@link Leader}), and its frames cross the channel as they would
- * cross a worker's, in order and cloned. It opens no store; the page that comes to hold storage
- * lets go of it and starts its worker ({@link Failover}).
+ * cross a worker's, in order and cloned. Its locks and channels are its page's, so the page's
+ * death ends them ({@link Leave}). It opens no store; the page that comes to hold storage lets go
+ * of it and starts its worker ({@link Failover}).
  */
 export class Inline implements EmbeddedWorker {
   private readonly channel = new MessageChannel();
   private coordinator: Coordinator | undefined;
 
-  constructor(bundle: BundleIdentity) {
+  constructor(bundle: BundleIdentity, locks: LockManagerLike, channels: Channels) {
     const { port1 } = this.channel;
     const global = {
       close: () => port1.close(),
@@ -32,15 +34,7 @@ export class Inline implements EmbeddedWorker {
           data,
           global,
           (init) =>
-            new Coordinator(
-              init,
-              bundle,
-              global,
-              requiredLockManager(),
-              requiredChannels(),
-              Inline.refuse,
-              Inline.refuse,
-            ),
+            new Coordinator(init, bundle, global, locks, channels, Inline.refuse, Inline.refuse),
         );
       } catch (error) {
         const typed =

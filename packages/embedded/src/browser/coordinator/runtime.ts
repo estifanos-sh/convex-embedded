@@ -882,8 +882,11 @@ export class Coordinator {
   }
 }
 
-export function requiredLockManager(): LockManagerLike {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+export function requiredLockManager(
+  locks: LockManagerLike | undefined = typeof navigator === "undefined"
+    ? undefined
+    : navigator.locks,
+): LockManagerLike {
   if (!locks || typeof locks.request !== "function") {
     throw new EmbeddedError(
       "EMBEDDED_RUNTIME",
@@ -908,14 +911,19 @@ function assertRuntimeCapabilities(): void {
   }
 }
 
-export function requiredChannels(): Channels {
-  if (typeof globalValue("BroadcastChannel") !== "function") {
+export function requiredChannels(
+  Channel: (new (name: string) => BroadcastChannelLike) | undefined = typeof BroadcastChannel ===
+  "undefined"
+    ? undefined
+    : BroadcastChannel,
+): Channels {
+  if (typeof Channel !== "function") {
     throw new EmbeddedError(
       "EMBEDDED_RUNTIME",
       "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
     );
   }
-  return { open: (name) => new BroadcastChannel(name) };
+  return { open: (name) => new Channel(name) };
 }
 
 function globalValue(name: string): unknown {
