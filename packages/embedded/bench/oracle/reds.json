@@ -52,41 +52,6 @@
   },
   {
     "side": "scale",
-    "harness": "core sealed pages",
-    "gate": "Refused rows missed, 2 pages held, then offline ending on a refused insert, online",
-    "owner": "unassigned",
-    "cause": "all 0 on main 11-23; now rows missed 17 -> 222 at 40 -> 400 rows, 5 refused rows listed, each Unreturned page 1. Counted in lane wregdevice (Refused, 2 pages held): pages 3 and 4, asked offline, publish once (the offline answer with the refused insert's 5 rows, page 4 isDone) and nothing after the device goes online, so the refused push's answer never lands and the list ends early; not a framing fault (unchanged with heavy.rs's ordered frames). No scale log between 11-23 and 12-07 to bisect from; titles:edit still fails 'not disclosed locally'"
-  },
-  {
-    "side": "scale",
-    "harness": "core sealed pages",
-    "gate": "Refused refused rows listed, 2 pages held, then offline ending on a refused insert, online",
-    "owner": "unassigned",
-    "cause": "all 0 on main 11-23; now rows missed 17 -> 222 at 40 -> 400 rows, 5 refused rows listed, each Unreturned page 1. Counted in lane wregdevice (Refused, 2 pages held): pages 3 and 4, asked offline, publish once (the offline answer with the refused insert's 5 rows, page 4 isDone) and nothing after the device goes online, so the refused push's answer never lands and the list ends early; not a framing fault (unchanged with heavy.rs's ordered frames). No scale log between 11-23 and 12-07 to bisect from; titles:edit still fails 'not disclosed locally'"
-  },
-  {
-    "side": "scale",
-    "harness": "core sealed pages",
-    "gate": "Unreturned pages not showing a row this device edited, the first row of a list whose pages end on a withheld row, once its push is answered",
-    "owner": "unassigned",
-    "cause": "all 0 on main 11-23; now rows missed 17 -> 222 at 40 -> 400 rows, 5 refused rows listed, each Unreturned page 1. Counted in lane wregdevice (Refused, 2 pages held): pages 3 and 4, asked offline, publish once (the offline answer with the refused insert's 5 rows, page 4 isDone) and nothing after the device goes online, so the refused push's answer never lands and the list ends early; not a framing fault (unchanged with heavy.rs's ordered frames). No scale log between 11-23 and 12-07 to bisect from; titles:edit still fails 'not disclosed locally'"
-  },
-  {
-    "side": "scale",
-    "harness": "core sealed pages",
-    "gate": "Unreturned pages not showing a row this device edited, the middle row of a list whose pages end on a withheld row, once its push is answered",
-    "owner": "unassigned",
-    "cause": "all 0 on main 11-23; now rows missed 17 -> 222 at 40 -> 400 rows, 5 refused rows listed, each Unreturned page 1. Counted in lane wregdevice (Refused, 2 pages held): pages 3 and 4, asked offline, publish once (the offline answer with the refused insert's 5 rows, page 4 isDone) and nothing after the device goes online, so the refused push's answer never lands and the list ends early; not a framing fault (unchanged with heavy.rs's ordered frames). No scale log between 11-23 and 12-07 to bisect from; titles:edit still fails 'not disclosed locally'"
-  },
-  {
-    "side": "scale",
-    "harness": "core sealed pages",
-    "gate": "Unreturned pages still holding the middle row's old content, a list whose pages end on a withheld row, the device goes offline while its push is unanswered, then online with the push answered and the copy landed",
-    "owner": "unassigned",
-    "cause": "all 0 on main 11-23; now rows missed 17 -> 222 at 40 -> 400 rows, 5 refused rows listed, each Unreturned page 1. Counted in lane wregdevice (Refused, 2 pages held): pages 3 and 4, asked offline, publish once (the offline answer with the refused insert's 5 rows, page 4 isDone) and nothing after the device goes online, so the refused push's answer never lands and the list ends early; not a framing fault (unchanged with heavy.rs's ordered frames). No scale log between 11-23 and 12-07 to bisect from; titles:edit still fails 'not disclosed locally'"
-  },
-  {
-    "side": "scale",
     "item": "bounded",
     "gate": "regions mapped and malloc in use, 10 watches, by stored rows",
     "growth": 1.8,

@@ -296,10 +296,11 @@ Pending:
     write settles and when the release of its applied rows lets the row go (sync/pages.yaml,
     Applied), whatever value each leaves it: a watch waiting on the write (OwnWrites, Unreturned)
     runs again on each, though the deployment's row equals the document the device shows
-    (fields/base.yaml, Device). A watch waits on it while its last answer is no value, or its run
-    answers over a refusal; one whose last answer is a value of its own run does not run again
-    when a release keeps the row unchanged, since nothing it read moved.
-  from: [OwnWrites, fields/base.Device, principles.Convex]
+    (fields/base.yaml, Device). A watch waits on it while its last answer is no value, it keeps its
+    last answer while its last run loads (Holds), or its run answers over a refusal; one whose last
+    answer is a value of its own run does not run again when a release keeps the row unchanged,
+    since nothing it read moved.
+  from: [OwnWrites, Holds, fields/base.Device, principles.Convex]
 
 Overlay:
   rule: >-

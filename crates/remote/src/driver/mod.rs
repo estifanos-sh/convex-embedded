@@ -702,6 +702,12 @@ impl RemoteDriver {
         self.rows.awake(key)
     }
 
+    /// docs/spec/queries/pagination.yaml, Sent
+    #[must_use]
+    pub fn sent(&self, subscription: &RemoteSubscription) -> bool {
+        self.rows.sent(subscription)
+    }
+
     /// Whether the driver has granted `socket` a frame that no frame has taken yet.
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {

@@ -65,6 +65,15 @@ enum Last {
     Error(Digest),
 }
 
+/// docs/spec/queries/watches.yaml, Holds: how a watch's last run ended, `Held` when it loaded
+/// while the watch kept its last answer, so a write it waits on runs it again though that answer
+/// is a value (Pending).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    Answered,
+    Held,
+}
+
 /// The subscription a watch formed under one identity partition: `None` for a function of the
 /// device alone, which the deployment holds no copy of. `whole` when it names everything the
 /// watch pinned; one whose pinned end's row has no hosted twin yet is held without the end and
@@ -113,6 +122,7 @@ pub(super) struct View {
     /// The last answer was given while connected (docs/spec/queries/watches.yaml, Reconnected
     /// and Holds).
     connected: bool,
+    ran: Ran,
     /// The end each paginated read's first answer that was not done fixed, by read: Convex's
     /// query journal. Every later run reads to it, so a row written into a page grows the page
     /// rather than pushing its last row past the cursor the next page starts at.
@@ -186,6 +196,7 @@ impl View {
             healing: false,
             last: Last::None,
             connected: false,
+            ran: Ran::Answered,
             ends: BTreeMap::new(),
             seam,
             half,

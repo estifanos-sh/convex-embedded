@@ -136,7 +136,9 @@ Halves:
 Position:
   rule: >-
     The deployment counts a pinned page to the end's position, not its row, so a copy formed with an
-    asked `endCursor` answers it as `continueCursor` even once the end's row is deleted or moved.
+    asked `endCursor`, or with the pin the device sent once its pages opened there answered, answers
+    it as `continueCursor` even once the end's row is deleted or moved, filtered from what the page
+    returns, or a row the deployment never held (Refused).
   from: [Sent]
   checked: [watch]
 

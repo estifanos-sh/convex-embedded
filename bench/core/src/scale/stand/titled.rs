@@ -157,7 +157,7 @@ impl Titled {
             Self::id(absent)
         ));
         let mut changes: Vec<String> = (0..self.present)
-            .map(|at| format!(r#"{{"table":"titles","rowId":"{}"}}"#, Self::id(at)))
+            .map(|at| format!(r#""titles|{}""#, Self::id(at)))
             .collect();
         changes.push(self.row(absent));
         let ns: Vec<String> = (0..self.present).map(|at| at.to_string()).collect();

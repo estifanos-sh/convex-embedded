@@ -1216,7 +1216,6 @@ pub(super) fn rekeys(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass && few.shown == "se" && many.shown == "se")
 }
 
-#[expect(clippy::too_many_lines, reason = "one gate after another")]
 pub(super) fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     for lists in [1, 3, 10] {
@@ -1283,6 +1282,31 @@ pub(super) fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         few_done,
         many_done,
     );
+    pass &= refusals(pack, dir, n)?;
+    pass &= positions(pack, dir, n)?;
+    pass &= bumped(pack, dir, n)?;
+    pass &= shared(pack, dir, n)?;
+    pass &= copies(pack, dir, 50)?;
+    pass &= rekeys(pack, dir, 50)?;
+    pass &= rejects(pack, dir, 50)?;
+    pass &= clears(pack, dir, 50)?;
+    pass &= flights(pack, dir, 50)?;
+    pass &= schedules(pack, dir, 5)?;
+    pass &= kinds_scheduled(pack, dir, 5)?;
+    pass &= listing(
+        "Taken",
+        "pages reloaded offline over a split's half",
+        n,
+        taken(pack, &dir.join("taken-n"), n)?,
+        taken(pack, &dir.join("taken-10n"), 10 * n)?,
+    );
+    pass &= rereads(pack, dir, n)?;
+    Ok(pass)
+}
+
+/// docs/spec/queries/pagination.yaml, Refused
+pub(super) fn refusals(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
     for (held, withheld) in [(0, false), (2, false), (0, true), (2, true)] {
         let few = refused(
             pack,
@@ -1307,23 +1331,5 @@ pub(super) fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
             format!("{held} pages held{ends}, then offline ending on a refused insert, online");
         pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
-    pass &= positions(pack, dir, n)?;
-    pass &= bumped(pack, dir, n)?;
-    pass &= shared(pack, dir, n)?;
-    pass &= copies(pack, dir, 50)?;
-    pass &= rekeys(pack, dir, 50)?;
-    pass &= rejects(pack, dir, 50)?;
-    pass &= clears(pack, dir, 50)?;
-    pass &= flights(pack, dir, 50)?;
-    pass &= schedules(pack, dir, 5)?;
-    pass &= kinds_scheduled(pack, dir, 5)?;
-    pass &= listing(
-        "Taken",
-        "pages reloaded offline over a split's half",
-        n,
-        taken(pack, &dir.join("taken-n"), n)?,
-        taken(pack, &dir.join("taken-10n"), 10 * n)?,
-    );
-    pass &= rereads(pack, dir, n)?;
     Ok(pass)
 }

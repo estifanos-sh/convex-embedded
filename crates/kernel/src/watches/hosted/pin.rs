@@ -3,8 +3,10 @@
 use super::super::Watches;
 use super::super::retained::{Cache, Reading, Retained, Spliced};
 use super::super::scope::Watch;
+use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
+use crate::handlers::tracker::Paged;
 use crate::handlers::{Pins, Reads};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -55,7 +57,13 @@ impl Watches {
             Ok(Some(mut spliced)) => {
                 entry.view.unresolved = None;
                 entry.view.copied = retained.copied;
-                let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);
+                let ended = self.end(
+                    watch,
+                    reads,
+                    &mut spliced,
+                    (kept.turn.is_some(), lens.client),
+                    past,
+                );
                 Ok(ended.map(|()| spliced.cache()))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's
@@ -88,7 +96,7 @@ impl Watches {
         watch: Watch,
         reads: &Reads,
         fields: &mut Spliced<'_>,
-        taken: bool,
+        (taken, client): (bool, Option<&Client>),
         past: Vec<String>,
     ) -> Option<()> {
         let [read] = reads.pages.as_slice() else {
@@ -161,7 +169,7 @@ impl Watches {
             return Some(());
         }
         let pinned = Cursor::decode(&read.continue_cursor)?;
-        if !same(&at, &pinned, "_creationTime") {
+        if !same(&at, &pinned, "_creationTime") && !self.sent(watch, read, client) {
             return None;
         }
         fields.set(
@@ -169,6 +177,27 @@ impl Watches {
             Value::String(read.continue_cursor.clone()),
         );
         Some(())
+    }
+
+    /// docs/spec/queries/pagination.yaml, Sent: whether the copy of `watch`'s page is the one its
+    /// subscription asked at the end `read` pinned, which the deployment's page ends at whatever
+    /// row it last returns before it, as one pinned on a row it does not hold (Refused).
+    fn sent(&self, watch: Watch, read: &Paged, client: Option<&Client>) -> bool {
+        let Some((entry, client)) = self.watched.get(&watch).zip(client) else {
+            return false;
+        };
+        let view = &entry.view;
+        view.end.is_none()
+            && view.ends.len() == 1
+            && view.ends.get(&read.key) == Some(&read.continue_cursor)
+            && view
+                .described
+                .as_ref()
+                .filter(|described| described.whole)
+                .and_then(|described| described.held.as_ref())
+                .is_some_and(|held| {
+                    held.subscription().end.is_some() && client.sent(held.subscription())
+                })
     }
 
     /// Keeps the ends of the paginated reads the answered run made, as Convex's journal holds

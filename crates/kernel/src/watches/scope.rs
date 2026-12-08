@@ -51,6 +51,10 @@ impl Held {
         }
     }
 
+    pub(super) fn subscription(&self) -> &RemoteSubscription {
+        &self.subscription
+    }
+
     /// Whether `other` is this subscription, formed again.
     pub(super) fn same(&self, other: &Self) -> bool {
         self.canonical == other.canonical

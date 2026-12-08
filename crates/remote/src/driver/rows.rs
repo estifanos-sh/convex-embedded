@@ -1196,6 +1196,13 @@ impl RowsLane {
         })
     }
 
+    /// docs/spec/queries/pagination.yaml, Sent: whether the entry `subscription` holds opened its
+    /// pages at the end it carries and their open was answered, so its copy ends there.
+    pub(crate) fn sent(&self, subscription: &RemoteSubscription) -> bool {
+        let key = Key::of(subscription);
+        !self.asked.contains(&key) && self.pins.get(&key) == Some(&Self::pin(subscription))
+    }
+
     /// The scope's own key for the entry `key`, which every set of entries shares.
     /// Sets one of an entry's marks, keeping the counts; whether it changed.
     fn mark(&mut self, key: &Key, mark: Mark, on: bool) -> bool {

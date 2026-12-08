@@ -383,7 +383,9 @@ impl Watches {
             entry.reads = reads;
         }
         entry.view.hear(watch, &mut self.heard, &self.store);
-        if !(awaits && self.holds(watch, &shown)) {
+        let holds = awaits && self.holds(watch, &shown);
+        self.hold(watch, holds);
+        if !holds {
             let publication = self.publication(watch, signed(self.version), shown);
             outbox.answer(watch, publication);
         }

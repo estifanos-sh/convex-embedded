@@ -14,7 +14,7 @@ use std::sync::Arc;
 use storage::StorageError;
 use value::Value;
 
-use super::{Last, Lens, keyed, retained};
+use super::{Last, Lens, Ran, keyed, retained};
 
 impl Watches {
     /// docs/spec/queries/watches.yaml, Kept
@@ -175,10 +175,12 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, Pending: whether `watch` waits on a write of this device,
-    /// its last answer not a value or its run answering over a refusal.
+    /// its last answer not a value, kept over a run that loaded, or its run answering over a
+    /// refusal.
     pub(in super::super) fn waits(&self, watch: Watch) -> bool {
         self.watched.get(&watch).is_some_and(|entry| {
             !matches!(entry.view.last, Last::Value(_))
+                || entry.view.ran == Ran::Held
                 || entry
                     .view
                     .described
@@ -186,6 +188,14 @@ impl Watches {
                     .and_then(|described| described.held.as_ref())
                     .is_some_and(|held| self.hosts.refusals.contains_key(held.key()))
         })
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds: whether `watch`'s last run loaded while it kept its
+    /// last answer.
+    pub(in super::super) fn hold(&mut self, watch: Watch, holds: bool) {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.ran = if holds { Ran::Held } else { Ran::Answered };
+        }
     }
 
     /// Whether a run of `watch` that answers `undefined` now is kept.

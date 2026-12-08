@@ -1274,7 +1274,15 @@ impl Served {
             .flatten()
             .filter(|(name, _)| {
                 ![
-                    "dirty", "kind", "runtime", "owed", "known", "result", "since", "follows",
+                    "dirty",
+                    "kind",
+                    "runtime",
+                    "owed",
+                    "known",
+                    "result",
+                    "since",
+                    "follows",
+                    "withholds",
                 ]
                 .contains(&name.as_str())
             })

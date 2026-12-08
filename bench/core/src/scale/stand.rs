@@ -19,7 +19,7 @@ mod lists;
 mod pages;
 mod titled;
 mod venues;
-use flights::{copies, flights, gates, kinds_scheduled, rekeys, schedules};
+use flights::{copies, flights, gates, kinds_scheduled, refusals, rekeys, schedules};
 use lists::{
     Edit, Ends, Push, crowded, edited, emptied, lists, moved, paged, pair, seam, shifted, shown,
     siblings, through, upgraded, withheld,
@@ -742,7 +742,7 @@ impl Deployment {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!(
-            "usage: bench-core scale stand <pack> [dir] [copied|cleared|rejected|flight|scheduled]"
+            "usage: bench-core scale stand <pack> [dir] [copied|cleared|rejected|flight|refused|bumped|scheduled]"
         );
         return ExitCode::FAILURE;
     };
@@ -763,6 +763,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => clears(pack, dir.as_path(), 50),
         Some("rejected") => rejects(pack, dir.as_path(), 50),
         Some("flight") => flights(pack, dir.as_path(), 50),
+        Some("refused") => refusals(pack, dir.as_path(), 40),
+        Some("bumped") => bumped(pack, dir.as_path(), 40),
         Some("scheduled") => schedules(pack, dir.as_path(), 5)
             .and_then(|pass| Ok(pass & kinds_scheduled(pack, dir.as_path(), 5)?)),
         _ => gates(pack, &dir),
