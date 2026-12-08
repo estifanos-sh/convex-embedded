@@ -359,7 +359,8 @@ impl Socket {
     pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
         let socket = self.current;
         let frames = self.exchange(r#"{"moved":true}"#)?;
-        driven.drive(
+        self.deliver(
+            driven,
             frames
                 .into_iter()
                 .map(|text| CoreInput::Frame {
@@ -368,6 +369,21 @@ impl Socket {
                 })
                 .collect(),
         )
+    }
+
+    /// Hands the core `inputs` behind every frame [`Self::framed`] holds back, as one socket
+    /// delivers its messages in the order the deployment sent them.
+    fn deliver(
+        &mut self,
+        driven: &mut Driven,
+        inputs: Vec<CoreInput<'static>>,
+    ) -> Result<(), String> {
+        if self.queued.is_empty() {
+            driven.drive(inputs)
+        } else {
+            self.queued.extend(inputs);
+            Ok(())
+        }
     }
 
     /// Replaces every table of the deployment with what `{"snapshot": true}` kept, as `convex
@@ -512,7 +528,7 @@ impl Socket {
         let mut replies = Vec::new();
         self.reply(effect, &|_| false, None, &mut replies)?;
         if !replies.is_empty() {
-            driven.drive(replies)?;
+            self.deliver(driven, replies)?;
         }
         Ok(true)
     }

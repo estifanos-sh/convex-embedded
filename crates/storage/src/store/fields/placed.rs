@@ -249,7 +249,9 @@ impl Txn<'_> {
 
     /// One frame's row of `place`: it files as its writer's pending row, as an own pending row
     /// is (docs/spec/fields/merge.yaml, Pending), once every entry of its frontier is known, its
-    /// own writer's among them (Ready); else it waits on the first it lacks. A field the member
+    /// own writer's among them (Ready); else it waits on the first it lacks, or, where that is a
+    /// row the log never holds (docs/spec/fields/log.yaml, Spent), on its own row, which only the
+    /// feed brings. A field the member
     /// has not landed waits for its landing, unless the frame inserts its row or the member's row
     /// holds none of it (docs/spec/fields/disclosure.yaml, Absent); one it does not follow it
     /// follows from here on, as a write waiting on it does.
@@ -284,6 +286,9 @@ impl Txn<'_> {
             return Ok(Judged::Known);
         }
         Ok(match lacked(&meta.known, row) {
+            Some((by, at_counter)) if meta.unlogs(&by, at_counter) => {
+                Judged::Waits(Wait::Dot(writer, dot))
+            }
             Some((by, at_counter)) => Judged::Waits(Wait::Dot(by, at_counter)),
             None => Judged::Files(Box::new(meta), started),
         })
@@ -890,11 +895,49 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             committed.extend(listed);
             flipped.extend(kept);
+            self.fields_respent(&asked.place, (asked.dot, asked.counter), &mut committed)?;
             if meta.landed {
                 committed.extend(self.fields_render(&asked.place, &kind)?);
             }
         }
         Ok(committed)
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: the frames whose row of `place` waits on the row `spent`,
+    /// which the log never holds, tried again, so each waits on its own row's answer instead
+    /// ([`Txn::fields_judge`]).
+    fn fields_respent(
+        &self,
+        place: &FieldPlace,
+        spent: Dot,
+        committed: &mut Vec<CommitResult>,
+    ) -> Result<(), StorageError> {
+        if self.session_member()?.is_none() {
+            return Ok(());
+        }
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let frames = self
+            .driver
+            .keys(&mut |keys| keys.session_wake(at, Some(spent)))?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let mut woken = Woken::default();
+        woken.parts.extend(
+            frames
+                .into_iter()
+                .map(|frame| (frame, (place.0.clone(), place.1.clone()))),
+        );
+        self.fields_woken(&mut woken)?;
+        self.fields_handed(&mut woken);
+        committed.append(&mut woken.commits);
+        for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
+            for (_, mut rendered) in self.fields_row((&row.0, &row.1), Vec::new())? {
+                committed.append(&mut rendered);
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the

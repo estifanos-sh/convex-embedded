@@ -144,25 +144,6 @@ pub(super) fn written(
     .map_err(|error| error.to_string())
 }
 
-/// The held fields a push request's records write, each once: the push answers each one's chunks
-/// at its commit, whether or not the device holds its read open (docs/spec/fields/log.yaml,
-/// Holding).
-pub(super) fn carried_fields(request: &serde_json::Value) -> std::collections::BTreeSet<String> {
-    request["records"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|record| {
-            record["h"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|page| page.as_array().into_iter().flatten())
-        })
-        .filter_map(|held| held["field"].as_str().map(str::to_owned))
-        .collect()
-}
-
 /// Answers every push until none is on the wire: each record applied, and each field the call
 /// carries folded in its write, its chunks the device's own with every record folded.
 fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), String> {
@@ -184,23 +165,20 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
             })
             .collect::<Vec<_>>()
             .join(",");
-        let mut chunks = Vec::new();
-        for field in carried_fields(&request) {
-            let router = router(deployment, &field)?;
-            chunks.push(format!(
-                r#"{{"field":"{field}","chunks":{}}}"#,
-                started(&router, 1, None, "x")
-            ));
-        }
         *at += 1;
         for id in ids {
             deployment.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[[{}]]}},"ts":"{}"}}"#,
-                chunks.join(","),
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
                 timestamp(*at)
             ));
         }
         deployment.drain()?;
+        let reads = answered(deployment, 1)?;
+        if !reads.is_empty() {
+            *at += 1;
+            deployment.transition_to(deployment.version.0, &reads, *at);
+            deployment.drain()?;
+        }
     }
     Err(format!("{n} held fields: the pushes did not end"))
 }

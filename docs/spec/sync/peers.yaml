@@ -88,7 +88,8 @@ Placed:
     own pending row is (fields/merge.yaml, Pending), once the member knows every row its frontier
     names, its writer's last row in the field among them (fields/merge.yaml, Ready); until then it
     waits on the first it lacks, and that row's arrival, by a frame or the feed, wakes it alone, so
-    frames in any order cost what they file. A field the member has not landed waits for its
+    frames in any order cost what they file; where the first it lacks is a row the log never holds
+    (fields/log.yaml, Spent), it waits on its own row, whose arrival by the feed finds it fed. A field the member has not landed waits for its
     landing, unless the frame inserts its row or the member's row holds none of it
     (fields/disclosure.yaml, Absent); a dot the member holds placed, fed, settled or spent is
     skipped, and the feed's later rows of it settle, replace or refuse it as they do an own pending

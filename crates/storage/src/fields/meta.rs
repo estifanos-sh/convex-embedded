@@ -54,9 +54,9 @@ pub(crate) struct Meta {
     pub(crate) passed: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
     pub(crate) spent: Vec<(Writer, u64, u64)>,
-    /// docs/spec/fields/log.yaml, Spent: each row the log never holds, refused while a later row
-    /// of its writer stood in the field, with the writer's row before it, which a fall passes it
-    /// to ([`Meta::fall`]).
+    /// docs/spec/fields/log.yaml, Spent: each row the log never holds, with the writer's row
+    /// before it, which a fall passes it to ([`Meta::fall`]), kept until the feed passes a later
+    /// row of its writer.
     pub(crate) unlogged: Vec<(Writer, u64, u64)>,
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) retired: Option<Retired>,
@@ -151,8 +151,6 @@ impl Meta {
     /// row's round (`meet_readmits_nothing`).
     pub(crate) fn fall(&mut self, writer: Writer, below: u64) {
         let below = self.below(&writer, below);
-        self.unlogged
-            .retain(|(by, counter, _)| *by != writer || *counter < below);
         if self.known.get(&writer) > below {
             self.known = Frontier::new(
                 self.known
@@ -192,15 +190,23 @@ impl Meta {
 
     /// docs/spec/fields/log.yaml, Spent: `writer`'s row `counter`, whose row before it is `below`,
     /// left the fold and the log never holds it: where it is the writer's last row the field
-    /// knows, the field falls below it ([`Meta::fall`]); else it is kept for that row's fall to
-    /// pass. A row before it is below it, whatever a malformed frontier names.
+    /// knows, the field falls below it ([`Meta::fall`]); either way it is kept, for a later row's
+    /// fall to pass and for a placed row standing on it to wait on its own row's answer. A row
+    /// before it is below it, whatever a malformed frontier names.
     pub(crate) fn unlog(&mut self, writer: Writer, counter: u64, below: u64) {
         let below = below.min(counter.saturating_sub(1));
         if self.known.get(&writer) == counter {
             self.fall(writer, below);
-        } else {
-            self.unlogged.push((writer, counter, below));
         }
+        self.unlogged.push((writer, counter, below));
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: whether `writer`'s row `counter` is one the log never
+    /// holds, kept since it left.
+    pub(crate) fn unlogs(&self, writer: &Writer, counter: u64) -> bool {
+        self.unlogged
+            .iter()
+            .any(|(by, at, _)| by == writer && *at == counter)
     }
 
     /// docs/spec/sync/reclaim.yaml, Filed

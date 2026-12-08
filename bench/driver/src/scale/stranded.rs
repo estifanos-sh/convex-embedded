@@ -373,6 +373,13 @@ fn answered(
                     .filter(|(_, read)| read["kind"] == "markers")
                     .map(|(query, _)| Ok((*query, admitted(0)))),
             )
+            .chain(
+                deployment
+                    .held
+                    .iter()
+                    .filter(|(_, read)| read["kind"] == "status")
+                    .map(|(query, _)| Ok((*query, r#"{"status":null}"#.to_owned()))),
+            )
             .collect::<Result<Vec<_>, String>>()?;
         at += 1;
         deployment.transition_to(deployment.version.0, &answers, at);
