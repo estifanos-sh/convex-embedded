@@ -4,7 +4,7 @@ use crate::Error;
 use crate::frame;
 use crate::log::Log;
 use crate::maintenance::Phase;
-use crate::range::Layer;
+use crate::staged::Layer;
 use std::sync::{Arc, PoisonError};
 
 use super::{
@@ -18,11 +18,20 @@ impl Engine {
     pub fn transaction(self: &Arc<Self>) -> Transaction {
         Transaction {
             engine: Arc::clone(self),
-            overlay: Layer::default(),
+            overlay: std::mem::take(
+                &mut *self.staging.lock().unwrap_or_else(PoisonError::into_inner),
+            ),
             pinned: None,
             scratch: std::cell::Cell::default(),
             admit: Admit::Cache,
         }
+    }
+
+    /// docs/spec/storage/segments.md, Staged: keeps `layer`'s buffers, emptied, for the next
+    /// transaction.
+    pub(super) fn restage(&self, mut layer: Layer) {
+        layer.empty();
+        *self.staging.lock().unwrap_or_else(PoisonError::into_inner) = layer;
     }
 
     /// A transaction a write runs in: as [`Self::transaction`], but the blocks its reads decode
@@ -30,10 +39,9 @@ impl Engine {
     /// (docs/spec/storage/segments.md, Admission).
     #[must_use]
     pub fn writing(self: &Arc<Self>) -> Transaction {
-        Transaction {
-            admit: Admit::Index,
-            ..self.transaction()
-        }
+        let mut transaction = self.transaction();
+        transaction.admit = Admit::Index;
+        transaction
     }
 
     /// A transaction whose every read answers from the engine's current version, whatever
@@ -53,7 +61,9 @@ impl Engine {
     /// the step that freezes it is still owed: then it pays at once its share of that fold against
     /// the room left before the logs an open replays reach `REPLAYED` backlogs.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
-        let Some(budget) = self.append(batch, durable)? else {
+        let appended = self.append(&batch, durable);
+        self.restage(batch.ops);
+        let Some(budget) = appended? else {
             return Ok(());
         };
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
@@ -82,7 +92,7 @@ impl Engine {
     /// `tigerbeetle/src/lsm/compaction.zig` paces compaction (values remaining over beats
     /// remaining), so the work owed is accrued by the time the log reaches its backlog and no
     /// commit owes the late rest at once. Answers the budget the commit pays at once, if any.
-    pub(super) fn append(&self, batch: Batch, durable: bool) -> Result<Option<usize>, Error> {
+    pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<usize>, Error> {
         let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
         if state.phase != Phase::Open {
@@ -99,19 +109,19 @@ impl Engine {
             self.publish(&mut state);
             return Err(error);
         }
-        for (lower, upper) in batch.ops.ranges.into_inner() {
+        for (lower, upper) in batch.ops.ranges.iter() {
             state.stamp += 1;
             let stamp = state.stamp;
-            state.live.delete_range(&lower, &upper, stamp);
+            state.live.delete_range(lower, upper, stamp);
         }
         let mut along = state
             .live
-            .shelve(batch.ops.points.values().flatten().map(|value| &**value));
-        for (key, value) in batch.ops.points {
+            .shelve(batch.ops.points().filter_map(|(_, value)| value));
+        for (key, value) in batch.ops.points() {
             state.stamp += 1;
             let stamp = state.stamp;
             let placed = value.map(|value| along.place(value.len()));
-            state.live.write(&key, placed, stamp);
+            state.live.write(key, placed, stamp);
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         let stamp = state.stamp;

@@ -8,13 +8,13 @@ use std::sync::Arc;
 use crate::Error;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
-use crate::frame::{Item, Overlay, Source};
+use crate::frame::{Item, Source};
 use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
-use crate::range::Layer;
 use crate::ranged::Ranged;
 use crate::segment::{Lane, Near, RESTART, Reach, Segment};
 use crate::sorted::{Kept, Sorted};
+use crate::staged::{Layer, Staged};
 
 /// One log's writes: the memtable the latest commits landed in, every version of each key, over
 /// the run its earlier commits were sorted into, one entry a key, and the log's range deletions
@@ -373,12 +373,12 @@ impl Version {
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
         'keys: for (at, &key) in keys.iter().enumerate() {
-            match overlay.points.get(key) {
-                Some(Some(value)) => {
+            match overlay.get(key) {
+                Some(Staged::Value(value)) => {
                     visit(at, value);
                     continue;
                 }
-                Some(None) => continue,
+                Some(Staged::Deleted) => continue,
                 None if overlay.ranges.covers(key) => continue,
                 None => {}
             }
@@ -521,7 +521,7 @@ impl Version {
     }
 }
 
-/// Whether no key lies within the bounds, which `BTreeMap::range` refuses by panicking.
+/// Whether no key lies within the bounds.
 fn crossed(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> bool {
     match (lower, upper) {
         (Bound::Included(low), Bound::Included(high)) => low > high,
@@ -539,10 +539,7 @@ fn ordered<'a>(
     upper: Bound<&'a [u8]>,
     descending: bool,
 ) -> Source<'a> {
-    Source::Overlay(Overlay {
-        range: overlay.points.range::<[u8], _>((lower, upper)),
-        descending,
-    })
+    Source::Overlay(overlay.within(lower, upper, descending))
 }
 
 /// What a transaction's scans keep from one to the next, which its owner lends it and takes back

@@ -242,8 +242,8 @@ impl<'t> Keys<'t> {
         Ok(())
     }
 
-    /// Stages `value` under `key`, copied to a block of its length, so the key's buffer serves
-    /// the next key.
+    /// Stages `value` under `key`, both copied into the transaction's staging buffer
+    /// (docs/spec/storage/segments.md, Staged), so the key's buffer serves the next key.
     pub(crate) fn write<'k>(&mut self, key: impl Into<Spelled<'k>>, value: Vec<u8>) {
         self.write_spelled(key.into(), value);
     }

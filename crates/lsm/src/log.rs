@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::Error;
 use crate::cipher::TAG;
 use crate::frame::{self, HEADER};
-use crate::range::Layer;
+use crate::staged::Layer;
 
 /// Where an engine's commits lie when a file the engine does not own holds them: the store's
 /// outbox, whose frames each carry one commit's batch beside the calls it committed

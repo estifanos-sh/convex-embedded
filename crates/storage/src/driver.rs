@@ -1224,7 +1224,7 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let driver = Driver::open(path, &lsm::bench_key())?;
     driver.begin_setup()?;
     if let Some(txn) = driver.open.lock().txn.as_mut() {
-        txn.write(b"fenced".to_vec(), vec![1]);
+        txn.write(b"fenced", vec![1]);
     }
     driver.outbox_stage(Frame::call(
         "fenced".to_owned(),
@@ -1423,7 +1423,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     )?;
     let write = |key: &str| {
         if let Some(txn) = driver.open.lock().txn.as_mut() {
-            txn.write(key.as_bytes().to_vec(), vec![1]);
+            txn.write(key.as_bytes(), vec![1]);
         }
     };
     driver.begin_setup()?;
@@ -1520,7 +1520,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
         driver.begin()?;
         if let Some(txn) = driver.open.lock().txn.as_mut() {
-            txn.write(id.as_bytes().to_vec(), noise(id, bytes));
+            txn.write(id.as_bytes(), noise(id, bytes));
         }
         driver.outbox_stage(Frame::call(
             id.to_owned(),
@@ -1536,7 +1536,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let driver = open()?;
     driver.begin_setup()?;
     if let Some(txn) = driver.open.lock().txn.as_mut() {
-        txn.write(b"setup".to_vec(), vec![1]);
+        txn.write(b"setup", vec![1]);
     }
     driver.commit()?;
     let mut answers: Vec<(String, Option<&'static str>)> = Vec::new();

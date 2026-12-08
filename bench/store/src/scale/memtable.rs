@@ -111,10 +111,7 @@ fn inserts() -> Vec<Batch> {
             logged += 140;
             for index in 0..11u8 {
                 let field = ids.next().to_be_bytes();
-                batch.write(
-                    key(&[b"\x03idx\x00\x11", &[index], &field[..4], &id]),
-                    id.to_vec(),
-                );
+                batch.write(key(&[b"\x03idx\x00\x11", &[index], &field[..4], &id]), id);
                 logged += 36;
             }
         }

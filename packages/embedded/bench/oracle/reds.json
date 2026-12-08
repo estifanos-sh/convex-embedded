@@ -13,7 +13,7 @@
     "harness": "core page keystroke",
     "gate": "S4 store commit allocations per keystroke, no page watched (floor 15, 1.6x)",
     "owner": "unassigned",
-    "cause": "red since a0ced72e (12-02), not rooms: 46 store commit allocations a keystroke against 24, at 200 and 2,000 rows alike (64 before wkeystroke 12-08, which dropped the commit-sequence mark's write, reads a dirty head in place, spells packed ids on the stack, and sizes the dirty head, count, queue header and field replica exactly, so the engine boxes no shrunk copy). By phase: rows 12 (the row and its index entries 6, CommitResult's written row keys 3 and changed tables 2, the base check 1), origin 8, images 7, dirty 4, fields 3, held 3, hold 3, outbox stage 3, outbox lay 3; within origin and dirty, a key copied and a value boxed by the engine's overlay for each write (lsm/src/engine.rs, write) is read in code, its split not measured. The floor's 10-15 (floors.md S4) stages writes into one buffer, an lsm change"
+    "cause": "red since a0ced72e (12-02), not rooms: 39 store commit allocations a keystroke against 24, at 200 and 2,000 rows alike (64 before wkeystroke 12-08, 46 before wlsmstage 12-08, which stages a transaction's keys and values in one buffer the engine keeps across commits, so a staged write allocates no key copy and no tree node). By phase: rows 11 (12 before: one fewer, its split within the phase not measured), images 7, origin 5 (8), outbox stage 3, outbox lay 3, held 3, hold 3, dirty 3 (4), fields 1 (3); what is left is the store's own encodes and vectors (each write's value is still a Vec its caller builds and the engine copies), not the engine's staging"
   },
   {
     "side": "scale",

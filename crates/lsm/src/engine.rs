@@ -8,8 +8,9 @@ use crate::frame::Framed;
 use crate::log::{Journal, Log};
 use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
-use crate::range::{Layer, Ranges, Savepoint};
+use crate::range::Ranges;
 use crate::segment::{self, Builder, Lane, Segment};
+use crate::staged::{Layer, Savepoint, Staged};
 use crate::version::{Mem, Scratch, Version};
 use crate::{Error, Io};
 
@@ -91,11 +92,8 @@ impl Batch {
         Self::default()
     }
 
-    pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.ops.write(
-            key.into().into_boxed_slice(),
-            value.into().into_boxed_slice(),
-        );
+    pub fn write(&mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) {
+        self.ops.write(key.as_ref(), value.as_ref());
     }
 }
 
@@ -133,6 +131,9 @@ pub struct Engine {
     /// publish, so a commit or a wake waits on a publish, never a slice. `work` is always taken
     /// before `state`.
     work: Mutex<Work>,
+    /// docs/spec/storage/segments.md, Staged: the buffers the last commit emptied, which the next
+    /// transaction stages in.
+    staging: Mutex<Layer>,
     /// The version readers pin: the lock is held only to clone or swap the `Arc`, never across
     /// a read, a commit, a maintenance step or the drop of the version a swap replaced.
     current: Mutex<Arc<Version>>,
@@ -403,6 +404,7 @@ impl Engine {
             cipher,
             state: Mutex::new(state),
             work: Mutex::new(Work::default()),
+            staging: Mutex::default(),
             current,
             ended: AtomicBool::new(false),
             steps: AtomicU64::new(0),
@@ -836,8 +838,9 @@ impl Transaction {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
-        match self.overlay.points.get(key) {
-            Some(value) => Ok(value.as_deref().map(<[u8]>::to_vec)),
+        match self.overlay.get(key) {
+            Some(Staged::Value(value)) => Ok(Some(value.to_vec())),
+            Some(Staged::Deleted) => Ok(None),
             None if self.overlay.ranges.covers(key) => Ok(None),
             None => Engine::owned(&*self.version()?, key, self.admit),
         }
@@ -860,12 +863,12 @@ impl Transaction {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
-        match self.overlay.points.get(key) {
-            Some(Some(value)) => {
+        match self.overlay.get(key) {
+            Some(Staged::Value(value)) => {
                 visit(value);
                 Ok(true)
             }
-            Some(None) => Ok(false),
+            Some(Staged::Deleted) => Ok(false),
             None if self.overlay.ranges.covers(key) => Ok(false),
             None => self.version()?.read_with(key, self.admitted(admit), visit),
         }
@@ -953,27 +956,27 @@ impl Transaction {
         self.engine.mark(walk)
     }
 
-    pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        let key = key.into();
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
-        self.overlay
-            .write(key.into_boxed_slice(), value.into().into_boxed_slice());
+    /// Stages `value` under `key`, both copied into the transaction's buffer.
+    pub fn write(&mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) {
+        self.staged_write(key.as_ref(), Some(value.as_ref()));
     }
 
-    pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        let key = key.into();
+    pub fn delete(&mut self, key: impl AsRef<[u8]>) {
+        self.staged_write(key.as_ref(), None);
+    }
+
+    fn staged_write(&mut self, key: &[u8], value: Option<&[u8]>) {
         #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
-        self.overlay.delete(key.into_boxed_slice());
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, key);
+        match value {
+            Some(value) => self.overlay.write(key, value),
+            None => self.overlay.delete(key),
+        }
     }
 
     /// Deletes every key in `[lower, upper)`, including what the transaction staged there.
-    pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
-        self.overlay.delete_range(
-            lower.into().into_boxed_slice(),
-            upper.into().into_boxed_slice(),
-        );
+    pub fn delete_range(&mut self, lower: impl AsRef<[u8]>, upper: impl AsRef<[u8]>) {
+        self.overlay.delete_range(lower.as_ref(), upper.as_ref());
     }
 
     /// Opens a savepoint over what the transaction stages next (docs/spec/storage/durability.md,
@@ -1012,7 +1015,7 @@ impl Transaction {
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.
-    pub fn commit(self, durable: bool) -> Result<(), Error> {
+    pub fn commit(mut self, durable: bool) -> Result<(), Error> {
         if self.overlay.is_empty() {
             return if durable {
                 self.engine.flush(false)
@@ -1020,7 +1023,16 @@ impl Transaction {
                 Ok(())
             };
         }
-        self.engine.commit(Batch { ops: self.overlay }, durable)
+        let ops = std::mem::take(&mut self.overlay);
+        self.engine.commit(Batch { ops }, durable)
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if self.overlay.roomy() {
+            self.engine.restage(std::mem::take(&mut self.overlay));
+        }
     }
 }
 
@@ -1069,10 +1081,10 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
     let mut stamp = 0u64;
     let mut out = Sorts::default();
     for batch in batches {
-        let mut along = mem.shelve(batch.ops.points.values().flatten().map(|value| &**value));
-        for (key, value) in &batch.ops.points {
+        let mut along = mem.shelve(batch.ops.points().filter_map(|(_, value)| value));
+        for (key, value) in batch.ops.points() {
             stamp += 1;
-            let placed = value.as_ref().map(|value| along.place(value.len()));
+            let placed = value.map(|value| along.place(value.len()));
             mem.write(key, placed, stamp);
         }
         let before = held(&mem);
@@ -1110,11 +1122,11 @@ pub fn probe(
     let mut logged = 0u64;
     for batch in batches {
         logged += crate::frame::size(batch.ops.ops())? as u64;
-        let mut along = mem.shelve(batch.ops.points.values().flatten().map(|value| &**value));
-        for (key, value) in batch.ops.points {
+        let mut along = mem.shelve(batch.ops.points().filter_map(|(_, value)| value));
+        for (key, value) in batch.ops.points() {
             stamp += 1;
             let placed = value.map(|value| along.place(value.len()));
-            mem.write(&key, placed, stamp);
+            mem.write(key, placed, stamp);
         }
     }
     let sorted = crate::sorted::Sorted::new(&mem.memtable, None, &mem.ranges, stamp)?;

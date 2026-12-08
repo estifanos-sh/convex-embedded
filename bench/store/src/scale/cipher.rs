@@ -157,7 +157,7 @@ fn frozen(freezes: u64) -> Result<Frozen, lsm::Error> {
     };
     while look(&engine)? < freezes {
         let mut txn = engine.transaction();
-        txn.write(at.to_be_bytes().to_vec(), vec![(at % 251) as u8; 512]);
+        txn.write(at.to_be_bytes(), vec![(at % 251) as u8; 512]);
         txn.commit(false)?;
         at += 1;
         look(&engine)?;

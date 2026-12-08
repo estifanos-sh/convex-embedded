@@ -622,7 +622,7 @@ fn sought(n: u32, fill: Fill) -> Result<(u64, u64, u64), Error> {
         txn.delete_range(lower, upper);
         at += length + draw(2) + 1;
     }
-    txn.delete_range(b"y".to_vec(), b"z".to_vec());
+    txn.delete_range(b"y", b"z");
     txn.commit(false)?;
     engine.close()?;
     drop(engine);
@@ -1311,7 +1311,7 @@ fn cut_once(made: &Script, ops: &[Taped], seed: u64, tally: &mut CutTally) -> Re
         }
     }
     let mut txn = engine.transaction();
-    txn.write(b"after".to_vec(), vec![1]);
+    txn.write(b"after", vec![1]);
     txn.commit(false)?;
     engine.close()?;
     drop(engine);

@@ -124,6 +124,23 @@ under twice what it has taken and its first entry costs one: a memtable a sort h
 costs its first chunk, and the commit that first touches it what it stores, whichever commit that
 is, so no count of a commit's work moves with where the sorts fall.
 
+## Staged
+
+A transaction stages its writes, deletions and range deletions over the engine, and its reads see
+them first. Its keys and values are copied one after another into one buffer, and its keys are the
+nodes of one vector, a treap ordered by key (Seidel and Aragon, "Randomized Search Trees",
+Algorithmica 16, 1996) whose priorities are a bijective hash of each node's place, each node linked
+to its neighbours in key order: a write is a search and a copy, a scan steps from entry to entry by
+one link, and the commit reads them in key order. A key rewritten where no savepoint notes it takes
+its value's room again when the new value fits it or ends the buffer. A range deletion takes the
+nodes it covers out and leaves their slots, so the buffers only grow until the commit, which
+empties them; the engine keeps them for its next transaction, so a commit's allocations do not grow
+with its writes. Each keeps twice the room the last transaction that staged anything filled, what a
+buffer doubling to fit it holds at most, so commits of one size reuse it without a copy and a large
+commit's room goes with the next smaller one; and never more than 8 KiB, a page allocator's largest
+size class: a larger buffer is a mapping of its own, which keeping would charge to the device for
+good.
+
 ## Sorted
 
 A log's writes are one memtable over one sorted run: the run holds each key's newest version once,

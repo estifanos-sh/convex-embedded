@@ -89,7 +89,7 @@ impl Item<'_> {
 pub(crate) enum Source<'a> {
     Empty,
     /// The transaction's own writes and deletions, borrowed.
-    Overlay(Overlay<'a>),
+    Overlay(crate::staged::Overlay<'a>),
     Mem(Copies<'a>),
     Segment(Entries<'a>),
 }
@@ -113,25 +113,6 @@ impl<'a> Iterator for Source<'a> {
             Self::Mem(copies) => copies.next(),
             Self::Segment(entries) => entries.next(),
         }
-    }
-}
-
-/// A transaction's own entries within a scan's bounds, in its order.
-pub(crate) struct Overlay<'a> {
-    pub(crate) range: std::collections::btree_map::Range<'a, Box<[u8]>, Option<Box<[u8]>>>,
-    pub(crate) descending: bool,
-}
-
-impl<'a> Iterator for Overlay<'a> {
-    type Item = Result<Item<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (key, value) = if self.descending {
-            self.range.next_back()?
-        } else {
-            self.range.next()?
-        };
-        Some(Ok(Item::Borrowed(key, value.as_deref())))
     }
 }
 

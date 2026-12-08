@@ -100,7 +100,9 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 
 ## How it works
 
-**Commit.** A transaction buffers its writes in an overlay. `commit` hands them to the journal as
+**Commit.** A transaction stages its writes in an overlay: its keys and values end to end in one
+buffer, ordered by a treap whose nodes lie in one vector, which the engine keeps for its next
+transaction once the commit empties them. `commit` hands them to the journal as
 one batch (its sequence, the first sequence no completed sync covered, and its operations), which
 the outbox lays as a record of the commit's one sealed frame, and
 inserts them into the memtable, a skip list whose readers take no lock; once it holds as many
