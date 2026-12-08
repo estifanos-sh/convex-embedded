@@ -451,8 +451,9 @@ impl Txn<'_> {
 }
 
 /// Whether an entry of `table`, keyed `rest` past the table's prefix, is one a candidate carries:
-/// every entry of a carried table, but of `Counts` only a partition's upload count (its
-/// envelope count comes back with the envelopes its origin records rebuild), and of `Meta` only
+/// every entry of a carried table, but of `Counts` only a partition's upload count and its count
+/// of rows a room's render stands on (its envelope count comes back with the envelopes its origin
+/// records rebuild), and of `Meta` only
 /// the identity state and its results' confirmation (the candidate writes its own schema).
 fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
     let name = |rest: &[u8]| -> Result<String, StorageError> {
@@ -461,7 +462,10 @@ fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
         fields.text()
     };
     Ok(match table {
-        Table::Counts => name(rest)? == Count::Uploads.name(),
+        Table::Counts => {
+            let name = name(rest)?;
+            name == Count::Uploads.name() || name == Count::Standing.name()
+        }
         Table::Meta => {
             let name = name(rest)?;
             name == IDENTITY_STATE_META || name == crate::keyspace::results::CONFIRMED_META

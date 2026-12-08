@@ -1,7 +1,17 @@
 use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
+use crate::keyspace::counts::Count;
 use crate::push::{Image, Push, Runtime, Unset};
-use crate::types::{Origin, OriginRecord};
+use crate::types::{Origin, OriginRecord, Standing};
 use value::{Object, Value};
+
+/// A row's projection record: its head and landed copy where it keeps one, and what a room's
+/// render left on it.
+pub(super) struct Projection {
+    pub(super) head: Option<RowHead>,
+    pub(super) row: Option<Value>,
+    pub(super) applied: Option<Value>,
+    pub(super) standing: Standing,
+}
 
 impl Txn<'_> {
     pub(super) fn origin_write(
@@ -116,9 +126,8 @@ impl Txn<'_> {
         head: &RowHead,
         row: Option<&value::Shared>,
     ) -> Result<(), StorageError> {
-        if self.row_has_pending_edit(&head.table, &head.local_document_id)?
-            || self.room_rowed(&head.table, &head.local_document_id)?
-        {
+        let standing = self.origin_standing(&head.table, &head.local_document_id)?;
+        if self.row_has_pending_edit(&head.table, &head.local_document_id)? || standing.stands() {
             let id = value::Value::String(head.server_document_id.clone()).encode();
             let row = row
                 .map(|row| row.patched(&mut [("_id", Some(&id))]))
@@ -127,7 +136,7 @@ impl Txn<'_> {
             self.origin_write(
                 OriginKind::RemoteProjection,
                 &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-                &Origin::projection_payload_encoded(head, row.as_deref()),
+                &Origin::projection_payload_encoded(head, row.as_deref(), standing),
             )
         } else {
             self.origin_base_forget(&head.table, &head.local_document_id)
@@ -144,27 +153,36 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        if self.row_has_pending_edit(table, local_id)?
-            || (self.rooms_rowed()? && self.origin_landed_held(table, local_id)?)
-        {
+        if self.row_has_pending_edit(table, local_id)? {
             return Ok(());
         }
+        let standing = if self.rooms_rowed()? {
+            match self.origin_projection(table, local_id)? {
+                Some(Projection { head: Some(_), .. }) => return Ok(()),
+                Some(projection) => projection.standing,
+                None => Standing::default(),
+            }
+        } else {
+            Standing::default()
+        };
         let Some(head) = self
             .remote_doc_read(table, local_id)?
             .filter(|head| head.held)
         else {
             return Ok(());
         };
-        self.origin_landed_keep(table, local_id, &head)
+        self.origin_landed_keep(table, local_id, &head, standing)
     }
 
     /// docs/spec/sync/peers.yaml, Released: keeps the row the documents hold for `head`'s row as
-    /// its landed copy; the caller knows they hold the deployment's copy.
+    /// its landed copy, beside what a render left on it (`standing`); the caller knows they hold
+    /// the deployment's copy.
     pub(super) fn origin_landed_keep(
         &self,
         table: &str,
         local_id: &str,
         head: &RowHead,
+        standing: Standing,
     ) -> Result<(), StorageError> {
         let table_runtime = self.store().runtime(table)?;
         let row = self
@@ -181,33 +199,20 @@ impl Txn<'_> {
         self.origin_write(
             OriginKind::RemoteProjection,
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            &Origin::projection_payload_encoded(head, row.as_ref().map(|(row, _)| row.as_slice())),
+            &Origin::projection_payload_encoded(
+                head,
+                row.as_ref().map(|(row, _)| row.as_slice()),
+                standing,
+            ),
         )
     }
 
-    /// Whether `table`'s row `local_id` keeps a landed copy.
-    fn origin_landed_held(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            )
-        })?;
-        Ok(record.is_some())
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the landed copy `table`'s row `local_id` keeps in its
-    /// record, the deployment's last answer advanced by the applied records it did not carry
-    /// (docs/spec/sync/pages.yaml, Applied); none where the row keeps no record, `Null` where the
-    /// deployment holds no row.
-    pub(super) fn origin_landed(
+    /// `table`'s row `local_id`'s projection record, decoded; none where it keeps none.
+    pub(super) fn origin_projection(
         &self,
         table: &str,
         local_id: &str,
-    ) -> Result<Option<Value>, StorageError> {
+    ) -> Result<Option<Projection>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
@@ -221,12 +226,115 @@ impl Txn<'_> {
         let Some(record) = record else {
             return Ok(None);
         };
-        let Origin::RemoteProjection { row, applied, .. } =
-            Origin::decode(record.kind, &record.payload)?
+        let Origin::RemoteProjection {
+            head,
+            row,
+            applied,
+            standing,
+        } = Origin::decode(record.kind, &record.payload)?
         else {
             return Ok(None);
         };
-        let Some(mut row) = applied.or(row) else {
+        Ok(Some(Projection {
+            head,
+            row,
+            applied,
+            standing,
+        }))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: what a room's render left on `table`'s row
+    /// `local_id`, read only where a render stands on some row of the partition.
+    pub(super) fn origin_standing(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Standing, StorageError> {
+        if !self.rooms_rowed()? {
+            return Ok(Standing::default());
+        }
+        Ok(self
+            .origin_projection(table, local_id)?
+            .map_or_else(Standing::default, |projection| projection.standing))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: `table`'s row `local_id` holds what a render left as
+    /// `standing` where `projection` held `before`, its landed copy kept as `projection` keeps it;
+    /// a row that keeps neither keeps no record. The partition's count of rows a render stands on
+    /// moves with it.
+    pub(super) fn origin_standing_write(
+        &self,
+        (table, local_id): (&str, &str),
+        projection: Option<&Projection>,
+        standing: Standing,
+    ) -> Result<(), StorageError> {
+        let before = projection.map_or_else(Standing::default, |projection| projection.standing);
+        if before == standing {
+            return Ok(());
+        }
+        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        match projection {
+            Some(Projection {
+                head: Some(head),
+                row,
+                applied,
+                ..
+            }) => self.origin_write(
+                OriginKind::RemoteProjection,
+                &key,
+                &Origin::projection_payload(head, row.as_ref(), applied.as_ref(), standing),
+            )?,
+            _ if standing.stands() => self.origin_write(
+                OriginKind::RemoteProjection,
+                &key,
+                &Origin::projection_unheaded(standing),
+            )?,
+            Some(_) => self.origin_delete(OriginKind::RemoteProjection, &key)?,
+            None => {}
+        }
+        self.origin_standing_count(before, standing)
+    }
+
+    /// The partition's count of rows a render stands on, moved as one row's `before` became
+    /// `after`.
+    pub(super) fn origin_standing_count(
+        &self,
+        before: Standing,
+        after: Standing,
+    ) -> Result<(), StorageError> {
+        let delta = match (before.stands(), after.stands()) {
+            (false, true) => 1,
+            (true, false) => -1,
+            _ => return Ok(()),
+        };
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.count_add(&identity, Count::Standing, delta))?;
+        drop(identity);
+        if delta > 0 {
+            self.store().rowed.write(Some(true));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the landed copy `table`'s row `local_id` keeps in its
+    /// record, the deployment's last answer advanced by the applied records it did not carry
+    /// (docs/spec/sync/pages.yaml, Applied); none where the row keeps no landed copy, `Null`
+    /// where the deployment holds no row.
+    pub(super) fn origin_landed(
+        &self,
+        projection: Option<&Projection>,
+    ) -> Result<Option<Value>, StorageError> {
+        let Some(Projection {
+            head: Some(_),
+            row,
+            applied,
+            ..
+        }) = projection
+        else {
+            return Ok(None);
+        };
+        let Some(mut row) = applied.clone().or_else(|| row.clone()) else {
             return Ok(Some(Value::Null));
         };
         self.refs_named(&mut row)?;
@@ -266,8 +374,12 @@ impl Txn<'_> {
         let Some(record) = record else {
             return Ok(());
         };
-        let Origin::RemoteProjection { head, row, applied } =
-            Origin::decode(record.kind, &record.payload)?
+        let Origin::RemoteProjection {
+            head: Some(head),
+            row,
+            applied,
+            standing,
+        } = Origin::decode(record.kind, &record.payload)?
         else {
             return Ok(());
         };
@@ -310,26 +422,39 @@ impl Txn<'_> {
         self.origin_write(
             OriginKind::RemoteProjection,
             &key,
-            &Origin::projection_payload(&head, row.as_ref(), Some(&Value::Object(accepted))),
+            &Origin::projection_payload(
+                &head,
+                row.as_ref(),
+                Some(&Value::Object(accepted)),
+                standing,
+            ),
         )
     }
 
-    /// Forgets the accepted row of `table`'s row `local_id` once no pending write stands on it.
+    /// Forgets the accepted row of `table`'s row `local_id` once no pending write stands on it;
+    /// what a room's render left on the row stays (docs/spec/sync/peers.yaml, Released).
     pub(super) fn origin_base_forget(
         &self,
         table: &str,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        self.driver.keys(&mut |keys| {
-            keys.origin_delete_held(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
+        let Some(projection) = self.origin_projection(table, local_id)? else {
+            return Ok(());
+        };
+        match projection {
+            Projection {
+                head: Some(_),
+                standing,
+                ..
+            } if standing.stands() => self.origin_write(
+                OriginKind::RemoteProjection,
                 &key,
-            )
-        })
+                &Origin::projection_unheaded(standing),
+            ),
+            Projection { head: None, .. } => Ok(()),
+            Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key),
+        }
     }
 
     /// The row the documents hold for a synced row no pending write stands on, as the deployment
@@ -395,15 +520,15 @@ impl Txn<'_> {
             )
         })?;
         drop(identity);
-        if let Some(record) = record {
-            let Origin::RemoteProjection {
-                row,
-                applied: written,
-                ..
-            } = Origin::decode(record.kind, &record.payload)?
-            else {
-                return Ok(None);
-            };
+        if let Some(Origin::RemoteProjection {
+            head: Some(_),
+            row,
+            applied: written,
+            ..
+        }) = record
+            .map(|record| Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
             let Some(mut row) = (if applied { written.or(row) } else { row }) else {
                 return Ok(None);
             };

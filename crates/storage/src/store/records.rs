@@ -180,7 +180,8 @@ fn placements() -> impl Iterator<Item = TablePlacement> {
 fn counts() -> impl Iterator<Item = Count> {
     successors(Some(Count::Envelopes), |count| match count {
         Count::Envelopes => Some(Count::Uploads),
-        Count::Uploads => None,
+        Count::Uploads => Some(Count::Standing),
+        Count::Standing => None,
     })
 }
 
@@ -317,11 +318,25 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
         OriginKind::RemoteProjection => BRANCHES
             .map(|full| Origin::RemoteProjection {
-                head: head(full),
+                head: Some(head(full)),
                 row: full.then(value),
                 applied: full.then(value),
+                standing: crate::types::Standing {
+                    rowed: full.then_some(crate::types::Rowed::Withheld),
+                    switched: full,
+                },
             })
-            .to_vec(),
+            .into_iter()
+            .chain([Origin::RemoteProjection {
+                head: None,
+                row: None,
+                applied: None,
+                standing: crate::types::Standing {
+                    rowed: Some(crate::types::Rowed::Shown),
+                    switched: false,
+                },
+            }])
+            .collect(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
         OriginKind::PushFrames => vec![
@@ -1241,11 +1256,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
         Table::Rooms => keys.rooms_keep(ROW, &[(0, vec![1, 2, 3])], &[]),
-        Table::RoomRows => keys.room_row_write(
-            IDENTITY,
-            (TABLE, ROW),
-            Some(crate::keyspace::rooms::Rowed::Withheld),
-        )?,
         Table::SessionRows => {
             keys.session_row_wait_write(IDENTITY, 3, (TABLE, ROW), crate::Turn::new(1, 41))?;
         }

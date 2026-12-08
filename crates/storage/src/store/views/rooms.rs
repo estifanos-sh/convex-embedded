@@ -93,19 +93,31 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| txn.room_show(table, id, cells)))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed; whether a
-    /// room's render stands on it, which renders it again over that answer.
-    pub fn landed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.room_rowed(table, id))
+    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed; where a
+    /// room's render stands on it, or a room holds a frame of it (`holds`), it shows this
+    /// device's own writes alone over that answer until the device is offline again, rendered
+    /// again over it; answers whether it does.
+    pub fn landed(&self, table: &str, id: &str, holds: bool) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.room_landed(table, id, holds)))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: whether the row shows this device's own writes alone
+    /// over its landed answer.
+    pub fn switched(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.room_switched(table, id))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the device went offline: every row that showed its own
+    /// writes alone over its answer shows its room's frames again; answers those rows.
+    pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.room_rows(true)))
     }
 
     /// docs/spec/sync/peers.yaml, Released: every row a room's render stands on, by table and the
     /// id the store files it under, which an open renders again from its room's frames.
     pub fn rows(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.room_rows(&identity))
-        })
+        self.store.read(|txn| txn.room_rows(false))
     }
 
     /// The device left `room`: its frames go.

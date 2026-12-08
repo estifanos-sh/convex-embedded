@@ -164,11 +164,12 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Ranked: the units answers carried for rows no held room took
     /// yet, by row and unit name, each the latest answer's.
     unlanded: BTreeMap<(String, String), BTreeMap<String, Unit>>,
-    /// docs/spec/sync/peers.yaml, Released: whether the lane was up at the last render, and the
-    /// rows, by table and the id the store files them under, whose answer landed since: they show
-    /// this device's own writes alone over that answer until the device is offline again.
-    online: bool,
-    switched: BTreeSet<(String, String)>,
+    /// docs/spec/sync/peers.yaml, Released: whether the lane was down at the last render. A row
+    /// whose answer landed since shows this device's own writes alone over that answer until the
+    /// device is offline again, which its projection record keeps (`storage::types::Standing`):
+    /// the first render of a process finds the lane down since its last, so every row a crash
+    /// left so shows its frames again once the device is offline.
+    offline: bool,
     /// The rows that render again over their landed copy at the next render: those a landing wrote
     /// the deployment's copy of since the last, and, once a room opened from its kept frames, every
     /// row a render stood on (docs/spec/sync/peers.yaml, Released).

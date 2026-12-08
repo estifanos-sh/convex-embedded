@@ -538,12 +538,16 @@ impl Txn<'_> {
                 mut head,
                 row: kept,
                 applied,
+                standing,
             } => {
-                row.hosted.clone_into(&mut head.local_document_id);
+                if let Some(head) = &mut head {
+                    row.hosted.clone_into(&mut head.local_document_id);
+                }
                 Origin::RemoteProjection {
                     head,
                     row: kept,
                     applied,
+                    standing,
                 }
             }
             held => held,

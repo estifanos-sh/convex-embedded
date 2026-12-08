@@ -37,6 +37,56 @@ impl IdentityState {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Released: how a room's render left a row a write stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rowed {
+    Shown,
+    Deleted,
+    Withheld,
+}
+
+/// docs/spec/sync/peers.yaml, Released: what a room's render left on a row: how it left it while a
+/// write stands (`rowed`), and whether the row's answer landed since the device was last offline
+/// (`switched`), so it shows this device's own writes alone over that answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub rowed: Option<Rowed>,
+    pub switched: bool,
+}
+
+impl Standing {
+    /// Whether a render left anything on the row, which then keeps its record.
+    pub(crate) const fn stands(self) -> bool {
+        self.rowed.is_some() || self.switched
+    }
+
+    const fn byte(self) -> i64 {
+        let rowed = match self.rowed {
+            None => 0,
+            Some(Rowed::Shown) => 1,
+            Some(Rowed::Deleted) => 2,
+            Some(Rowed::Withheld) => 3,
+        };
+        rowed | if self.switched { 4 } else { 0 }
+    }
+
+    fn decode(byte: i64) -> Result<Self, StorageError> {
+        let rowed = match byte & 3 {
+            0 => None,
+            1 => Some(Rowed::Shown),
+            2 => Some(Rowed::Deleted),
+            _ => Some(Rowed::Withheld),
+        };
+        if byte & !7 != 0 {
+            return Err(unframed());
+        }
+        Ok(Self {
+            rowed,
+            switched: byte & 4 != 0,
+        })
+    }
+}
+
 /// One originated record's payload, by kind.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
@@ -47,13 +97,17 @@ pub(crate) enum Origin {
     /// A candidate queue policy's mark on a record its rejected queue depends on.
     Marker,
     /// A row's head and the row the server last accepted, kept while a pending local write
-    /// stands on the row or an applied one waits for its release: `row` as a page or settlement
-    /// last answered it, `applied` the row with the plain fields of the writes applied since that
-    /// their answers did not carry (docs/spec/sync/pages.yaml, Rejected).
+    /// stands on the row, an applied one waits for its release or a room's render stands on it:
+    /// `row` as a page or settlement last answered it, `applied` the row with the plain fields of
+    /// the writes applied since that their answers did not carry (docs/spec/sync/pages.yaml,
+    /// Rejected), and how a room's render left the row (`standing`,
+    /// docs/spec/sync/peers.yaml, Released). A row a render stands on that keeps no landed copy
+    /// (another account's insert, or a row whose copy went) has no head.
     RemoteProjection {
-        head: RowHead,
+        head: Option<RowHead>,
         row: Option<value::Value>,
         applied: Option<value::Value>,
+        standing: Standing,
     },
     /// A row's queued base image.
     QueuedBase(value::Value),
@@ -149,9 +203,19 @@ impl Origin {
                             .text(&runtime.contract_id)
                     })
             }
-            Self::RemoteProjection { head, row, applied } => {
-                return Self::projection_payload(head, row.as_ref(), applied.as_ref());
+            Self::RemoteProjection {
+                head: Some(head),
+                row,
+                applied,
+                standing,
+            } => {
+                return Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing);
             }
+            Self::RemoteProjection {
+                head: None,
+                standing,
+                ..
+            } => return Self::projection_unheaded(*standing),
         }
         .into_bytes()
     }
@@ -162,13 +226,18 @@ impl Origin {
         head: &RowHead,
         row: Option<&value::Value>,
         applied: Option<&value::Value>,
+        standing: Standing,
     ) -> Vec<u8> {
-        Self::projection_record(head, |record| record.opt_value(row), applied)
+        Self::projection_record(head, |record| record.opt_value(row), applied, standing)
     }
 
     /// [`Self::projection_payload`] of a row already encoded as the value encoding writes it.
     #[must_use]
-    pub(crate) fn projection_payload_encoded(head: &RowHead, row: Option<&[u8]>) -> Vec<u8> {
+    pub(crate) fn projection_payload_encoded(
+        head: &RowHead,
+        row: Option<&[u8]>,
+        standing: Standing,
+    ) -> Vec<u8> {
         Self::projection_record(
             head,
             |record| match row {
@@ -176,16 +245,29 @@ impl Origin {
                 None => record.flag(false),
             },
             None,
+            standing,
         )
+    }
+
+    /// The payload of a projection record that keeps no landed copy, only what a render left.
+    #[must_use]
+    pub(crate) fn projection_unheaded(standing: Standing) -> Vec<u8> {
+        Record::default()
+            .int(standing.byte())
+            .flag(false)
+            .into_bytes()
     }
 
     fn projection_record(
         head: &RowHead,
         row: impl Fn(Record) -> Record,
         applied: Option<&value::Value>,
+        standing: Standing,
     ) -> Vec<u8> {
         let write = |record: Record| {
             row(record
+                .int(standing.byte())
+                .flag(true)
                 .text(&head.table)
                 .text(&head.local_document_id)
                 .text(&head.current_rev_id)
@@ -296,6 +378,15 @@ impl Origin {
     }
 
     fn projection(values: &mut Values<'_>) -> Result<Self, StorageError> {
+        let standing = Standing::decode(values.int()?)?;
+        if !values.flag()? {
+            return Ok(Self::RemoteProjection {
+                head: None,
+                row: None,
+                applied: None,
+                standing,
+            });
+        }
         let table = values.text()?;
         let local_document_id = values.text()?;
         let current_rev_id = values.text()?;
@@ -306,7 +397,7 @@ impl Origin {
         let logical_clock = values.int()?;
         let updated_time = values.int()?;
         Ok(Self::RemoteProjection {
-            head: RowHead {
+            head: Some(RowHead {
                 table,
                 local_document_id,
                 current_rev_id,
@@ -315,9 +406,10 @@ impl Origin {
                 server_base,
                 logical_clock,
                 updated_time,
-            },
+            }),
             row,
             applied: values.opt_value()?,
+            standing,
         })
     }
 }

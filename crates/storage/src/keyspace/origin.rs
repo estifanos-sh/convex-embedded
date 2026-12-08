@@ -194,20 +194,6 @@ impl Keys<'_> {
         })
     }
 
-    /// Whether a record is held, read without copying its payload.
-    pub(crate) fn origin_held(
-        &mut self,
-        generation: i64,
-        identity: &str,
-        kind: i64,
-        record_key: &[u8],
-    ) -> Result<bool, StorageError> {
-        let key = self.origin_key(generation, identity, kind, record_key);
-        let mut held = false;
-        self.read_with(key?, &mut |_| held = true)?;
-        Ok(held)
-    }
-
     /// The payload of a record whose payload is one byte string (a push envelope's), read from
     /// its stored bytes with one copy.
     pub(crate) fn origin_bytes_read(
@@ -244,6 +230,35 @@ impl Keys<'_> {
                 .and_then(|payload| visit(payload).map(|()| true));
         })?;
         visited
+    }
+
+    /// Every record of `kind` `identity` holds in `generation`, in key order.
+    pub(crate) fn origin_records(
+        &self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+    ) -> Result<Vec<OriginRecord>, StorageError> {
+        let prefix = self
+            .origin_identity(generation, identity)?
+            .ordinal(kind.cast_unsigned());
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                out.push(record_decode(
+                    identity.to_owned(),
+                    kind,
+                    record_key(&mut fields)?,
+                    value,
+                )?);
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     /// Up to `limit` of `generation`'s records strictly after `after`, in key order, ending once

@@ -10,10 +10,12 @@
 use value::{Object, Value};
 
 use super::fields::Roomed;
-use super::{CommitOptions, CommitSource, Rendered, RowKey, StorageError, Txn};
-use crate::keyspace::rooms::Rowed;
+use super::origin::Projection;
+use super::{CommitOptions, CommitSource, OriginKind, Rendered, RowKey, StorageError, Txn};
+use crate::keyspace::counts::Count;
 use crate::room::Shown;
-use crate::types::MergeFieldKind;
+use crate::types::Origin;
+use crate::types::{MergeFieldKind, Rowed, Standing};
 
 /// The system field an insert's image carries its creation time in.
 const CREATED: &str = "_creationTime";
@@ -52,9 +54,16 @@ impl Txn<'_> {
                 Shown::Summed(sum) => *sum != 0,
                 Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
             });
-        let rowed = self.room_row(table, id)?;
+        let projection = if layered || self.rooms_rowed()? {
+            self.origin_projection(table, id)?
+        } else {
+            None
+        };
+        let rowed = projection
+            .as_ref()
+            .and_then(|projection| projection.standing.rowed);
         let (present, inserted, moved) = if layered || rowed.is_some() {
-            self.room_render((table, id), own, &plain, (layered, rowed))?
+            self.room_render((table, id), own, &plain, (layered, projection.as_ref()))?
         } else {
             (self.doc_has(table, id)?, false, false)
         };
@@ -90,15 +99,15 @@ impl Txn<'_> {
     }
 
     /// The row as `own` (its own cell) and `plain` fold over its landed copy, written in one commit
-    /// where it moved, its state kept while a write stands; answers whether it is present, whether
-    /// a standing insert alone brings it, and whether it moved. Its collaborative fields keep what
-    /// the field log renders of them, but for a count's sums.
+    /// where it moved, its state kept in its projection record while a write stands; answers
+    /// whether it is present, whether a standing insert alone brings it, and whether it moved. Its
+    /// collaborative fields keep what the field log renders of them, but for a count's sums.
     fn room_render(
         &self,
         (table, id): (&str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
-        (layered, rowed): (bool, Option<Rowed>),
+        (layered, projection): (bool, Option<&Projection>),
     ) -> Result<(bool, bool, bool), StorageError> {
         let runtime = self.store().runtime(table)?;
         let stored = self.documents(&runtime, |documents| documents.read(id))?;
@@ -115,9 +124,15 @@ impl Txn<'_> {
             Shown::Withheld => Some(Rowed::Withheld),
             _ => None,
         };
-        let landed = self.room_landed_copy(
+        let before = projection.map_or_else(Standing::default, |projection| projection.standing);
+        let standing = Standing {
+            rowed: layered.then(|| hidden.unwrap_or(Rowed::Shown)),
+            ..before
+        };
+        let (landed, kept) = self.room_landed_copy(
             (table, id),
-            (layered, rowed.is_some() || image.is_some()),
+            (layered, before.rowed.is_some() || image.is_some()),
+            (projection, standing),
             held.as_ref(),
         )?;
         let inserted = landed.is_none() && image.is_some();
@@ -185,14 +200,10 @@ impl Txn<'_> {
                 },
             )?;
         }
-        let now = layered.then(|| hidden.unwrap_or(Rowed::Shown));
-        if now != rowed {
-            let identity = self.identity_key.read();
-            self.driver
-                .keys(&mut |keys| keys.room_row_write(&identity, (table, id), now))?;
-            if now.is_some() {
-                self.store().rowed.write(Some(true));
-            }
+        if kept {
+            self.origin_standing_count(before, standing)?;
+        } else {
+            self.origin_standing_write((table, id), projection, standing)?;
         }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
@@ -203,17 +214,19 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released: the row's landed copy. Its record's where it keeps
     /// one; else, for a row the deployment answered that no pending write stands on, the row the
     /// documents hold, which is then the deployment's copy, kept as the record where a write now
-    /// stands (`layered`). A row no answer brought holds none once a render stood on it or an insert
-    /// stands (`brought`): another account's insert, or this device's own; one it never stood on
-    /// is the row the documents hold.
+    /// stands (`layered`), beside what the render leaves on the row (`standing`). A row no answer
+    /// brought holds none once a render stood on it or an insert stands (`brought`): another
+    /// account's insert, or this device's own; one it never stood on is the row the documents
+    /// hold. Answers whether it kept the record.
     fn room_landed_copy(
         &self,
         (table, id): (&str, &str),
         (layered, brought): (bool, bool),
+        (projection, standing): (Option<&Projection>, Standing),
         document: Option<&(Object, f64)>,
-    ) -> Result<Landed, StorageError> {
-        if let Some(row) = self.origin_landed(table, id)? {
-            return Ok(match row {
+    ) -> Result<(Landed, bool), StorageError> {
+        if let Some(row) = self.origin_landed(projection)? {
+            let landed = match row {
                 Value::Object(mut fields) => {
                     fields.remove("_id");
                     let created = match fields.remove(CREATED) {
@@ -223,33 +236,38 @@ impl Txn<'_> {
                     Some((fields, created))
                 }
                 _ => None,
-            });
+            };
+            return Ok((landed, false));
         }
         let Some(head) = self.remote_doc_read(table, id)? else {
-            return Ok(if brought { None } else { document.cloned() });
+            return Ok((if brought { None } else { document.cloned() }, false));
         };
         if layered && !self.row_has_pending_edit(table, id)? {
-            self.origin_landed_keep(table, id, &head)?;
+            self.origin_landed_keep(table, id, &head, standing)?;
+            return Ok((document.cloned(), true));
         }
-        Ok(document.cloned())
+        Ok((document.cloned(), false))
     }
 
     /// docs/spec/sync/peers.yaml, Released: whether a room's render left a write standing on the
     /// row, which then differs from the deployment's copy its hash names: a page carrying that copy
     /// is not held, but lands, and the row keeps its landed copy past every own write.
     pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        Ok(self.room_row(table, id)?.is_some())
+        Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
 
-    /// Whether a room's render stands on any row of the partition: read once a stay, then set by
-    /// the first render that stands on one. A rolled back render leaves it set, which costs only
-    /// the reads it spares.
+    /// Whether a room's render stands on any row of the partition: the partition's count of them
+    /// read once a stay, then set by the first render that stands on one. A rolled back render
+    /// leaves it set, which costs only the reads it spares.
     pub(super) fn rooms_rowed(&self) -> Result<bool, StorageError> {
         if let Some(rowed) = self.store().rowed.read() {
             return Ok(rowed);
         }
         let identity = self.identity_key.read();
-        let rowed = self.driver.keys(&mut |keys| keys.rooms_rowed(&identity))?;
+        let rowed = self
+            .driver
+            .keys(&mut |keys| keys.count_read(&identity, Count::Standing))?
+            > 0;
         drop(identity);
         self.store().rowed.write(Some(rowed));
         Ok(rowed)
@@ -257,17 +275,108 @@ impl Txn<'_> {
 
     /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.
     pub(super) fn room_withheld(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        Ok(self.room_row(table, id)? == Some(Rowed::Withheld))
+        Ok(self.origin_standing(table, id)?.rowed == Some(Rowed::Withheld))
     }
 
-    fn room_row(&self, table: &str, id: &str) -> Result<Option<Rowed>, StorageError> {
+    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `id` of `table`
+    /// landed: where a room's render stands on it, or `holds` (a room holds a frame of it), it
+    /// shows this device's own writes alone over that answer until the device is offline again;
+    /// answers whether it does.
+    pub(super) fn room_landed(
+        &self,
+        table: &str,
+        id: &str,
+        holds: bool,
+    ) -> Result<bool, StorageError> {
+        let projection = if self.rooms_rowed()? {
+            self.origin_projection(table, id)?
+        } else {
+            None
+        };
+        let before = projection
+            .as_ref()
+            .map_or_else(Standing::default, |projection| projection.standing);
+        if before.rowed.is_none() && !holds {
+            return Ok(false);
+        }
+        self.origin_standing_write(
+            (table, id),
+            projection.as_ref(),
+            Standing {
+                switched: true,
+                ..before
+            },
+        )?;
+        Ok(true)
+    }
+
+    /// Whether the row `id` of `table` shows this device's own writes alone over its answer.
+    pub(super) fn room_switched(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        Ok(self.origin_standing(table, id)?.switched)
+    }
+
+    /// The rows a render stands on, by table and the id the store files them under, each that
+    /// showed its own writes alone over its answer (`unswitch`) showing its room's frames again.
+    pub(super) fn room_rows(&self, unswitch: bool) -> Result<Vec<(String, String)>, StorageError> {
         if !self.rooms_rowed()? {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.room_row(&identity, table, id))
+        let records = self.driver.keys(&mut |keys| {
+            keys.origin_records(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+            )
+        })?;
+        drop(identity);
+        let mut rows = Vec::new();
+        for record in records {
+            let Origin::RemoteProjection {
+                head,
+                row,
+                applied,
+                standing,
+            } = Origin::decode(record.kind, &record.payload)?
+            else {
+                continue;
+            };
+            let Some((table, id)) = origin_row(&record.record_key) else {
+                continue;
+            };
+            if unswitch {
+                if !standing.switched {
+                    continue;
+                }
+                let projection = Projection {
+                    head,
+                    row,
+                    applied,
+                    standing,
+                };
+                self.origin_standing_write(
+                    (&table, &id),
+                    Some(&projection),
+                    Standing {
+                        switched: false,
+                        ..standing
+                    },
+                )?;
+            } else if standing.rowed.is_none() {
+                continue;
+            }
+            rows.push((table, id));
+        }
+        Ok(rows)
     }
+}
+
+/// The row a projection record's key names, by table and the id the store files it under.
+fn origin_row(key: &[u8]) -> Option<(String, String)> {
+    let mut reader = value::Reader::new(key);
+    let table = reader.str().ok()?;
+    let id = reader.str().ok()?;
+    Some((table, id))
 }
 
 /// An insert's image as a row: its fields but the system ones, and the creation time it carries,

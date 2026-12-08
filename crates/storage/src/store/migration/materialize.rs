@@ -4,9 +4,8 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginKind, OriginRecord, RowChangeOp, RowHead, RowKey, StorageError,
-    TablePlacement, Txn, json_decode, millis, origin_disposition_decode, origin_key, push_decode,
-    record_mutation,
+    OriginCursor, OriginRecord, RowChangeOp, RowHead, RowKey, StorageError, TablePlacement, Txn,
+    json_decode, millis, origin_disposition_decode, push_decode, record_mutation,
 };
 use crate::types::Origin;
 use value::Value;
@@ -143,10 +142,14 @@ impl Txn<'_> {
             | Origin::PushReads(_)
             | Origin::PushFrames(_)
             | Origin::PushWritten(_)
-            | Origin::PushSwaps(_) => Ok(()),
-            Origin::RemoteProjection { head, row, applied } => {
-                self.materialize_remote_projection(&head, applied.or(row))
-            }
+            | Origin::PushSwaps(_)
+            | Origin::RemoteProjection { head: None, .. } => Ok(()),
+            Origin::RemoteProjection {
+                head: Some(head),
+                row,
+                applied,
+                ..
+            } => self.materialize_remote_projection(&head, applied.or(row)),
             Origin::Threshold(_) | Origin::Marker => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
@@ -298,16 +301,9 @@ impl Txn<'_> {
         if self.read_dirty_head(table, id)?.is_some() {
             return Ok(false);
         }
-        let identity = self.identity_key.read();
-        let accepted = self.driver.keys(&mut |keys| {
-            keys.origin_held(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-                &origin_key(&[table.as_bytes(), id.as_bytes()]),
-            )
-        })?;
-        drop(identity);
+        let accepted = self
+            .origin_projection(table, id)?
+            .is_some_and(|projection| projection.head.is_some());
         Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
     }
 

@@ -228,7 +228,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
         OriginKind::PushEnvelope => "push-envelope-record",
         OriginKind::CandidatePolicy => "candidate-policy-record",
-        OriginKind::RemoteProjection => "remote-projection-record",
+        OriginKind::RemoteProjection => "remote-projection-standing-record",
         OriginKind::QueuedBase => "queued-base-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
         OriginKind::PushAuthor => "push-author-record",

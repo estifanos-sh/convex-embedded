@@ -193,12 +193,10 @@ impl Rooms {
         let Some(id) = filed(store, table, row) else {
             return Ok(());
         };
-        if store.rooms().landed(table, &id)?
-            || self.held.values().any(|room| room.stream.holds(table, row))
-        {
+        let holds = self.held.values().any(|room| room.stream.holds(table, row));
+        if store.rooms().landed(table, &id, holds)? {
             self.landing.insert((table.to_owned(), row.to_owned()));
-            self.landing.insert((table.to_owned(), id.clone()));
-            self.switched.insert((table.to_owned(), id));
+            self.landing.insert((table.to_owned(), id));
         }
         Ok(())
     }
@@ -218,17 +216,26 @@ impl Rooms {
         online: bool,
         ours: Ours<'_>,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let mut again = if self.online && !online {
-            std::mem::take(&mut self.switched)
+        if self.held.is_empty() {
+            self.landing.clear();
+            return Ok(std::mem::take(&mut self.ranked));
+        }
+        let mut again: BTreeSet<(String, String)> = if !self.offline && !online {
+            store.rooms().unswitch()?.into_iter().collect()
         } else {
             BTreeSet::new()
         };
         again.append(&mut self.landing);
-        self.online = online;
+        self.offline = !online;
         let mut moved = std::mem::take(&mut self.ranked);
-        let switched = &self.switched;
+        let failed = std::cell::RefCell::new(None);
         let mine = |table: &str, row: &str| {
-            filed(store, table, row).is_some_and(|id| switched.contains(&(table.to_owned(), id)))
+            filed(store, table, row).is_some_and(|id| {
+                store.rooms().switched(table, &id).unwrap_or_else(|error| {
+                    failed.borrow_mut().get_or_insert(error);
+                    false
+                })
+            })
         };
         for (audience, room) in &mut self.held {
             let rows: BTreeSet<(String, String)> = again
@@ -261,7 +268,7 @@ impl Rooms {
                 }
             }
         }
-        Ok(moved)
+        failed.into_inner().map_or(Ok(moved), Err)
     }
 
     /// docs/spec/sync/peers.yaml, Released: the room records the renders placed in held fields

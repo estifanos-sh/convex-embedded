@@ -213,7 +213,7 @@ fn image(title: &str) -> Value {
 fn land(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
     page(store, rows, clock)?;
     for (id, _) in rows {
-        store.rooms().landed(NOTES, id).map_err(held)?;
+        store.rooms().landed(NOTES, id, false).map_err(held)?;
     }
     Ok(())
 }
@@ -718,7 +718,7 @@ fn audience(dir: &Path) -> Ran<Vec<String>> {
     let (none, switched) = (BTreeSet::new(), BTreeSet::new());
     let space = bench_trace::fixture::minted(SPACES, 0);
     page_of(store, SPACES, &[(&space, "s0")], 1)?;
-    store.rooms().landed(SPACES, &space).map_err(held)?;
+    store.rooms().landed(SPACES, &space, false).map_err(held)?;
     room.write(1, vec![edit_of(SPACES, &space, "s1")]);
     room.show(store, &none, &switched)?;
     expect(
@@ -2955,7 +2955,7 @@ fn held_store(dir: &Path, file: &str) -> Ran<(EmbeddedStore, String)> {
             tails: Vec::new(),
         })
         .map_err(held)?;
-    store.rooms().landed(NOTES, &x).map_err(held)?;
+    store.rooms().landed(NOTES, &x, false).map_err(held)?;
     Ok((store, x))
 }
 
@@ -3453,7 +3453,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
             tails: Vec::new(),
         })
         .map_err(held)?;
-    store.rooms().landed(NOTES, &x).map_err(held)?;
+    store.rooms().landed(NOTES, &x, false).map_err(held)?;
     let mut room = Room::new(2);
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let reference = storage::reference(NOTES, &x, "pages");

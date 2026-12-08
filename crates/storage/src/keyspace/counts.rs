@@ -15,6 +15,8 @@ use crate::error::StorageError;
 pub(crate) enum Count {
     Envelopes,
     Uploads,
+    /// docs/spec/sync/peers.yaml, Released: the rows a room's render left standing on.
+    Standing,
 }
 
 impl Count {
@@ -22,6 +24,7 @@ impl Count {
         match self {
             Self::Envelopes => "envelopes",
             Self::Uploads => "uploads",
+            Self::Standing => "standing",
         }
     }
 }
