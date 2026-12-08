@@ -28,7 +28,7 @@ import type { Decoder } from "./decoder";
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
  * the lexicon's storage verbs.
  */
-export interface StoreBinding {
+export interface StorePort {
   /** Deletes the active partition's data. */
   clear(): Promise<void>;
   /** Answers once every commit before it is synced. */

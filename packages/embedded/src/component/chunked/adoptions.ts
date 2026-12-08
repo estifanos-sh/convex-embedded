@@ -12,7 +12,7 @@ import type { Store } from "./store";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
 
 /** An adoption a view derived past the log it read, as its row's transaction logs it. */
-export interface Logging {
+export interface Adoption {
   readonly index: number;
   readonly writer: string;
   readonly digest: string;
@@ -31,7 +31,7 @@ export class Adoptions {
     { field, rowId }: { readonly field: string; readonly rowId: string },
     counter: number,
     logged: number,
-    adoption: Logging,
+    adoption: Adoption,
   ): Promise<boolean> {
     const named = await this.store.named(field, adoption.index);
     if (named !== null) return named.writer === adoption.writer;

@@ -1,7 +1,7 @@
 import { Row } from "../../../src/sequence/fold/row";
 import { View } from "../../../src/component/sequenced/view";
 
-interface Absorbing {
+interface Absorption {
   tails: number;
 }
 
@@ -50,7 +50,7 @@ export class Calls {
     "1.0/remove",
     "1.0/getUserIdentity",
   ]);
-  static #absorbing: Absorbing | undefined;
+  static #absorbing: Absorption | undefined;
   static #pulling: { depth: number } | undefined;
   static #raw: unknown;
   static #syscalls: unknown;

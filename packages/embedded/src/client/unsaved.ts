@@ -23,7 +23,7 @@ const CONFIRMATION = "Are you sure you want to leave? Your changes may not be sa
  * page has a `window`, it asks the browser to confirm leaving while `unsaved` says a mutation has no
  * answer, or one the device committed has not settled with the deployment ({@link Stranded}).
  */
-export class UnsavedWarning {
+export class UnsavedPrompt {
   private readonly page: Partial<Page> | undefined;
 
   constructor(

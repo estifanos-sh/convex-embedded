@@ -27,11 +27,11 @@ const HANG: Duration = Duration::from_secs(20);
 const WATCHED: &str = "notes:whole";
 
 /// The application's end of the loop: each turn's application reply, as the loop posted it.
-struct Posting {
+struct Post {
     posted: Sender<Vec<u8>>,
 }
 
-impl Performer for Posting {
+impl Performer for Post {
     fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
         if let (_, Some(app)) = turn.split() {
             self.posted.send(app).ok();
@@ -235,7 +235,7 @@ fn opened(pack: &str, dir: &Path) -> Result<(Host, Receiver<Vec<u8>>, String), S
         None,
         Some(SIGNED_OUT.to_owned()),
         crate::KEY,
-        Box::new(Posting { posted }),
+        Box::new(Post { posted }),
         Once::new(
             Box::new(move |host| {
                 opened.send(host).ok();

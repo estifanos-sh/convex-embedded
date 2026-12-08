@@ -29,7 +29,7 @@ export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 
 /** What a container's document holds: a chunk, a list's or tree's index chunk, or a chunk its
  * directory shelves, a keyed container's entry chunk or a rich text's value chunk. */
-export type Holding = "chunk" | "ids" | "slots";
+export type Payload = "chunk" | "ids" | "slots";
 
 const listed = (content: Content): boolean => content === "list" || content === "tree";
 
@@ -59,7 +59,7 @@ export class Container {
   reads = 0;
   /** The documents a fold asked {@link reader} for that this reader had not read: the field reads
    * them and runs the fold's record again. */
-  readonly missing = new Map<Inc, Holding>();
+  readonly missing = new Map<Inc, Payload>();
 
   constructor(
     readonly kind: Kind,
@@ -190,14 +190,14 @@ export class Container {
     };
   }
 
-  #reached<T>(from: Map<Inc, T>, number: Inc, part: Holding): T {
+  #reached<T>(from: Map<Inc, T>, number: Inc, part: Payload): T {
     const held = from.get(number);
     if (held !== undefined) return held;
     this.missing.set(number, part);
     throw new EmbeddedInvariantError(`chunked: ${part} ${number} read before it was loaded`);
   }
 
-  holds(number: Inc, part: Holding): boolean {
+  holds(number: Inc, part: Payload): boolean {
     switch (part) {
       case "chunk":
         return this.#chunks.has(number);
@@ -209,7 +209,7 @@ export class Container {
   }
 
   /** Reads each document `wanted` names that it does not hold, together. */
-  async load(wanted: ReadonlyMap<Inc, Holding>): Promise<void> {
+  async load(wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
     const unread = [...wanted].filter(([number, part]) => !this.holds(number, part));
     const docs = await this.store.parts(
       this.field,
@@ -224,7 +224,7 @@ export class Container {
   }
 
   /** A document read past the reader's own reads. */
-  hold(number: Inc, part: Holding, bytes: Uint8Array): void {
+  hold(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (this.holds(number, part)) return;
     this.reads += 1;
     this.#stored.set(number, bytes);
@@ -233,16 +233,16 @@ export class Container {
 
   /** A held document standing as `bytes` spell it, its bytes as stored kept: what a splice of the
    * row's value reads as the document stood when the field opened. */
-  stand(number: Inc, part: Holding, bytes: Uint8Array): void {
+  stand(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (!this.holds(number, part))
       throw new EmbeddedInvariantError(`chunked: document ${number} stood before it was read`);
     this.#decode(number, part, bytes);
   }
 
   /** Each held document whose state is not its bytes as stored, spelled as it stands. */
-  moved(): { readonly inc: Inc; readonly holding: Holding; readonly bytes: Uint8Array }[] {
-    const out: { inc: Inc; holding: Holding; bytes: Uint8Array }[] = [];
-    const each = (number: Inc, holding: Holding, bytes: Uint8Array): void => {
+  moved(): { readonly inc: Inc; readonly holding: Payload; readonly bytes: Uint8Array }[] {
+    const out: { inc: Inc; holding: Payload; bytes: Uint8Array }[] = [];
+    const each = (number: Inc, holding: Payload, bytes: Uint8Array): void => {
       if (!Container.#same(bytes, this.#stored.get(number)))
         out.push({ inc: number, holding, bytes });
     };
@@ -259,7 +259,7 @@ export class Container {
     return true;
   }
 
-  #decode(number: Inc, part: Holding, bytes: Uint8Array): void {
+  #decode(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (part === "ids") this.#ids.set(number, Ids.decode(bytes, number));
     else if (part === "slots" && this.content === "marks")
       this.#values.set(number, MarkValues.decode(bytes, number));
@@ -273,7 +273,7 @@ export class Container {
 
   /** Every document of the container: its chunks, index chunks and entry chunks. */
   async all(): Promise<void> {
-    const wanted = new Map<Inc, Holding>();
+    const wanted = new Map<Inc, Payload>();
     for (const entry of this.router.entries) wanted.set(entry.inc, "chunk");
     for (const shelf of this.index.shelves) wanted.set(shelf.number, "ids");
     for (const shelf of this.directory.shelves) wanted.set(shelf.number, "slots");
@@ -282,7 +282,7 @@ export class Container {
   }
 
   /** A document's bytes as stored, read once. */
-  async document(number: Inc, holding: Holding): Promise<Uint8Array> {
+  async document(number: Inc, holding: Payload): Promise<Uint8Array> {
     await this.load(new Map([[number, holding]]));
     return this.bytes(number);
   }

@@ -40,7 +40,7 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
 import { Lines, type Logs } from "./sequenced/lines";
-import { Folding, ROWS } from "./chunked/fold";
+import { Folder, ROWS } from "./chunked/fold";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { ConvexStore } from "./chunked/store";
 import { versionValidator } from "./chunked/version";
@@ -69,7 +69,7 @@ import { type Rendered, Room as Rooms, roomClaimValidator } from "./room";
 import { Reader } from "../lib/reader";
 import { Reference } from "../sequence/room/reference";
 import { Secret } from "./sequenced/secret";
-import { Showing } from "./sequenced/showing";
+import { Display } from "./sequenced/display";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
 import {
   ownerValidator,
@@ -79,7 +79,7 @@ import {
   tailsValidator,
 } from "./pushed";
 import { View } from "./sequenced/view";
-import { type Compiled, stamp, Writing } from "./sequenced/author";
+import { type Compiled, stamp, Author } from "./sequenced/author";
 import type {
   Adopted,
   Answered,
@@ -274,7 +274,7 @@ export const viewed = async (
         );
   const adopted =
     differs && holds !== undefined
-      ? await Writing.adoption(opened, carried, holds.digest, stamp(snapshot))
+      ? await Author.adoption(opened, carried, holds.digest, stamp(snapshot))
       : undefined;
   const held =
     adopted === undefined
@@ -400,7 +400,7 @@ export const walk = query({
       record.rows.map(({ row }) =>
         row === undefined
           ? undefined
-          : Writing.admit(row, author, record.counter + 1, record.clock, record.minted, stamp(at)),
+          : Author.admit(row, author, record.counter + 1, record.clock, record.minted, stamp(at)),
       ),
     );
     const spans = new Map<number, { first: Row; last: number; at: number }>();
@@ -888,7 +888,7 @@ const logged = async (
   );
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
-  const writing = new Writing(ctx.db, snapshot);
+  const writing = new Author(ctx.db, snapshot);
   const writer = new Writer(Bytes.of(args.writer));
   const committed: Committed[] = [];
   const rendered: {
@@ -927,7 +927,7 @@ const logged = async (
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a record's write names a row it does not carry",
       });
-    return Writing.admit(bytes, writer, dot, args.clock, args.minted, now);
+    return Author.admit(bytes, writer, dot, args.clock, args.minted, now);
   };
   const closed = async (at: number, field: string): Promise<Row> => {
     const row = admitted(at);
@@ -1139,7 +1139,7 @@ export const push = mutation({
     const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
     const spent = new Spent(marked === true);
     const snapshot = ctx.meta.getSnapshotTs();
-    const tails = await Writing.handed(ctx.db, snapshot, handed);
+    const tails = await Author.handed(ctx.db, snapshot, handed);
     const admissions = new Admissions(ctx, admission);
     const insertions = new Insertions(ctx.db);
     const fences = new Fences(ctx);
@@ -1239,7 +1239,7 @@ const compiling = async (
 ): Promise<Infer<ReturnType<typeof compiledValidator>>> => {
   const compiled = [];
   for (const write of writes) {
-    const step = await Writing.compile(db, snapshot, write, new Tail(), entered);
+    const step = await Author.compile(db, snapshot, write, new Tail(), entered);
     if (step !== undefined) compiled.push({ field: write.field, ...step });
   }
   return { compiled, at: snapshot };
@@ -1319,7 +1319,7 @@ export const hosted = mutation({
     const based = new Map(
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
     );
-    const writing = new Writing(ctx.db, snapshot);
+    const writing = new Author(ctx.db, snapshot);
     const fences = new Fences(ctx);
     await fences.bump(await fences.unfenced(bump));
     await fences.close();
@@ -1403,7 +1403,7 @@ export const seed = mutation({
     }
     const capabilities = new Capabilities(minted);
     const snapshot = ctx.meta.getSnapshotTs();
-    const writing = new Writing(ctx.db, snapshot);
+    const writing = new Author(ctx.db, snapshot);
     const out = [];
     for (const { field, owner, cap, upTo, named, proof: handed } of writes) {
       const held = capabilities.check(identity, field, upTo, cap);
@@ -1463,7 +1463,7 @@ export const rendered = mutation({
     return v.null();
   },
   handler: async (ctx, { writes }) => {
-    const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
+    const writing = new Author(ctx.db, ctx.meta.getSnapshotTs());
     for (const { log, digest, raises } of writes) {
       const id = ctx.db.normalizeId("fieldLog", log);
       if (id === null) continue;
@@ -1710,7 +1710,7 @@ const opening = async (
   if ((opened.digest ?? NOTHING) === seen) return { ref, name, field: opened, adopted: false };
   await Secret.open(ctx.db);
   const tail = new Tail();
-  await new Writing(ctx.db, snapshot).adopt(
+  await new Author(ctx.db, snapshot).adopt(
     { field: ref, owner: { table, rowId, name }, kind, started: false },
     await lineaged(ctx.db, opened, held.value, Lineage.placed(held.value, held.heads), seen),
     seen,
@@ -1721,7 +1721,7 @@ const opening = async (
 };
 
 /** {@link Slice}: the fields of one row a fold opens, each once, by the name its control gives. */
-class Opening {
+class Opener {
   readonly #opened = new Map<string, Opened | undefined>();
   readonly #declared: ReadonlyMap<string, Declared>;
 
@@ -1759,7 +1759,7 @@ const same = (a: Key, b: Key): boolean =>
  * the lines the row's fold walked, which the narrowed slice halves; any other failure as it was. */
 const tried = (error: unknown, rows: number): unknown => {
   const code =
-    error instanceof EmbeddedInvariantError ? "EMBEDDED_INVARIANT" : Folding.flipped(error);
+    error instanceof EmbeddedInvariantError ? "EMBEDDED_INVARIANT" : Folder.flipped(error);
   return code === undefined ? error : new ConvexError({ code, embeddedFlip: true, rows });
 };
 
@@ -1777,7 +1777,7 @@ const holding = async (
   refused?: string,
   rooms?: Rooms,
 ): Promise<Kept> => {
-  const folding = new Folding(
+  const folding = new Folder(
     store,
     rooms === undefined || room === undefined ? undefined : { order: rooms, room },
   );
@@ -1795,7 +1795,7 @@ const holding = async (
       ...(slice === undefined ? {} : { slice }),
     },
     undefined,
-    Folding.flip(refused),
+    Folder.flip(refused),
   );
   if (rooms !== undefined && room !== undefined)
     await rooms.folded({ table, rowId, name }, folding.taken, room);
@@ -1828,7 +1828,7 @@ const settled = async (
       : snapshot;
   const holds = new Map((args.holds ?? []).map((each) => [each.name, each]));
   const logs: Logs = { logged: args.fields.length > 0, held: holds.size > 0 };
-  const fields = new Opening(ctx, new Controls(ctx.db), args, snapshot);
+  const fields = new Opener(ctx, new Controls(ctx.db), args, snapshot);
   for (const { field, name } of control.moved ?? []) await fields.open(field, name);
   const lineage = new Lineage(ctx.db);
   const held = new Map<string, string>();
@@ -2059,7 +2059,7 @@ export const hand = mutation({
     const link = { term, job, bound: ctx.db.vars.commitTs, narrowed };
     if (held !== null) await ctx.db.patch("rowControls", held._id, link);
     else if (narrowed !== undefined) await ctx.db.insert("rowControls", { table, rowId, ...link });
-    const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
+    const writing = new Author(ctx.db, ctx.meta.getSnapshotTs());
     for (const { field, digest } of digests) await writing.shown(field, digest);
     return null;
   },
@@ -2234,7 +2234,7 @@ export const tails = query({
         out.push({ field, rows: [], prefix: 0, cursor, more: true, named: [], upTo });
         continue;
       }
-      const showing = new Showing(ctx.db, field);
+      const showing = new Display(ctx.db, field);
       const fed = await Log.feed(ctx.db, field, cursor, upTo, showing, left);
       left = fed.left;
       stopped = fed.more;
@@ -2409,7 +2409,7 @@ export const owed = query({
     });
   },
   handler: async (ctx, { identity, rows }) => {
-    const showing = new Map<string, Showing>();
+    const showing = new Map<string, Display>();
     const ours = new Map<string, boolean>();
     const owed: number[] = [];
     const meter = new Meter(ctx);
@@ -2434,7 +2434,7 @@ export const owed = query({
         .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", hex).eq("counter", counter))
         .first();
       if (doc === null) continue;
-      const shows = showing.get(field) ?? new Showing(ctx.db, field);
+      const shows = showing.get(field) ?? new Display(ctx.db, field);
       showing.set(field, shows);
       if (!(await shows.knows(doc))) owed.push(at);
     }

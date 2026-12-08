@@ -2,7 +2,7 @@
 // the core's `CoreInput` writer and `CoreEffect` reader, and the receiver table as `Calls` over a
 // `Transport`. It is `kotlin.ts` for a host that holds its values as Swift types, each nested in
 // the `Wire` namespace so a declared name never shadows one of Foundation's or Combine's.
-import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
+import type { Exchange, Expression, Fields, Operation, Shape } from "./binding.ts";
 import { pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {
@@ -131,10 +131,10 @@ const indented = (text: string): string => {
 };
 
 export class Swift {
-  readonly binding: Binding;
+  readonly binding: Exchange;
   readonly header: string;
 
-  constructor(binding: Binding, header: string) {
+  constructor(binding: Exchange, header: string) {
     this.binding = binding;
     this.header = header;
   }

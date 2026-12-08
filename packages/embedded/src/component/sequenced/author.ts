@@ -57,7 +57,7 @@ export interface Named {
 }
 
 /** {@link Adopted} */
-export interface Compiling {
+export interface Draft {
   readonly head?: Value | undefined;
   readonly digest?: string | undefined;
   readonly written?: Value | undefined;
@@ -65,7 +65,7 @@ export interface Compiling {
   readonly ids?: readonly Positions[] | undefined;
 }
 
-export interface Hosting {
+export interface Berth {
   readonly field: string;
   readonly kind: Kind;
   readonly head?: Value | undefined;
@@ -94,7 +94,7 @@ export interface Compiled {
 /** {@link Stamped} */
 export const stamp = (snapshot: bigint): number => Number(snapshot / 1000n);
 
-export class Writing {
+export class Author {
   private readonly now: number;
   /** {@link Born} */
   readonly born = new Set<string>();
@@ -284,14 +284,14 @@ export class Writing {
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
   async head(
     named: Named,
-    { digest: seen = NOTHING, ...hosted }: Compiling,
+    { digest: seen = NOTHING, ...hosted }: Draft,
     dot: readonly [Writer, number],
     seq: number,
     tail: Tail,
     pushed?: Row,
   ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog">; passed: boolean }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    const { head, written } = await Writing.#lineaged(
+    const { head, written } = await Author.#lineaged(
       this.db,
       opened,
       seen === (opened.digest ?? NOTHING) && Lineage.aligned(named.kind),
@@ -336,7 +336,7 @@ export class Writing {
     this: void,
     db: QueryCtx["db"],
     snapshot: bigint,
-    hosting: Hosting,
+    hosting: Berth,
     tail = new Tail(),
     entered = false,
   ): Promise<Compiled | undefined> {
@@ -346,13 +346,13 @@ export class Writing {
     const now = stamp(snapshot);
     const seen = headDigest ?? NOTHING;
     const current = seen === (opened.digest ?? NOTHING);
-    const { head, written, named } = await Writing.#lineaged(
+    const { head, written, named } = await Author.#lineaged(
       db,
       opened,
       current && Lineage.aligned(kind),
       hosting,
     );
-    const adopted = current ? undefined : await Writing.adoption(opened, head, seen, now);
+    const adopted = current ? undefined : await Author.adoption(opened, head, seen, now);
     const field =
       adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, entered);
     const stepped = {
@@ -382,7 +382,7 @@ export class Writing {
     db: QueryCtx["db"],
     field: Field,
     aligned: boolean,
-    { head, heads = [], written, ids = [] }: Pick<Compiling, "head" | "heads" | "written" | "ids">,
+    { head, heads = [], written, ids = [] }: Pick<Draft, "head" | "heads" | "written" | "ids">,
   ): Promise<{ head: Value | undefined; written: Value | undefined; named: Pair[] }> {
     const held = Lineage.placed(head, heads);
     const placed = Lineage.placed(written, ids);
@@ -404,12 +404,12 @@ export class Writing {
   }
 
   /** {@link Hosted}, {@link Seeded} */
-  async start(named: Named, hosting: Hosting): Promise<Compiled | undefined> {
+  async start(named: Named, hosting: Berth): Promise<Compiled | undefined> {
     const tail = new Tail();
     const empty = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    const { head } = await Writing.#lineaged(this.db, empty, false, hosting);
+    const { head } = await Author.#lineaged(this.db, empty, false, hosting);
     await this.adopt(named, head, hosting.headDigest ?? NOTHING, tail);
-    return await Writing.compile(this.db, this.snapshot, hosting, tail, true);
+    return await Author.compile(this.db, this.snapshot, hosting, tail, true);
   }
 
   /** {@link Adopted}, {@link Snapshot} */

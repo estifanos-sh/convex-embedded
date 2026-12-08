@@ -8,7 +8,7 @@ import type { GenericId } from "convex/values";
 import { EmbeddedError } from "../src/lib/error";
 import * as files from "./linear/local/files";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Hosted, Settled, Unlanded } from "../../../docs/spec/fields/log.yaml";
@@ -73,7 +73,7 @@ const REWRITES = 3;
  * It writes `PREFIX.backend.SCALE.unread.json` and exits 1 when red.
  */
 export class UnreadCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

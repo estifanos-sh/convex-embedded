@@ -82,7 +82,7 @@ impl Envelope {
 }
 
 /// A sealed file a URL reads, opened: its plaintext's size and content type, and its envelope.
-pub(crate) struct Opening {
+pub(crate) struct Plain {
     stream: Stream,
     envelope: Envelope,
     chunks: u32,
@@ -91,7 +91,7 @@ pub(crate) struct Opening {
     sealed: Vec<u8>,
 }
 
-impl Opening {
+impl Plain {
     pub(crate) const fn size(&self) -> u64 {
         self.size
     }
@@ -198,7 +198,7 @@ impl Sealer {
             .map(|row| store.id().resolve("_storage", row))
             .transpose()
             .map_err(Failure::from)?
-            .map_or_else(|| id.to_owned(), storage::Filing::into_id);
+            .map_or_else(|| id.to_owned(), storage::Locus::into_id);
         let Some(metadata) = store.file().read(&local).map_err(Failure::from)? else {
             if store
                 .download()
@@ -393,7 +393,7 @@ impl Sealer {
         &mut self,
         store: &EmbeddedStore,
         metadata: &FileMetadata,
-    ) -> Result<Option<Opening>, Unread> {
+    ) -> Result<Option<Plain>, Unread> {
         if metadata.content_type.as_deref() != Some(SEALED) || !self.filing() {
             return Ok(None);
         }
@@ -422,7 +422,7 @@ impl Sealer {
         store: &EmbeddedStore,
         metadata: &FileMetadata,
         (audience, place): ((&str, &str), (&str, &str)),
-    ) -> Result<Option<Opening>, Unread> {
+    ) -> Result<Option<Plain>, Unread> {
         if metadata.content_type.as_deref() != Some(SEALED) {
             return Ok(None);
         }
@@ -525,7 +525,7 @@ impl Sealer {
             .map_err(failed)?
             .map_or_else(
                 || holder.server_document_id.clone(),
-                storage::Filing::into_id,
+                storage::Locus::into_id,
             );
         let Some(Value::Object(doc)) = store.doc().image(&holder.table, &row).map_err(failed)?
         else {
@@ -565,7 +565,7 @@ impl Sealer {
         prefix: &[u8],
         (at, handle): (u32, [u8; HANDLE]),
         audiences: &Audiences,
-    ) -> Result<Option<Opening>, Unread> {
+    ) -> Result<Option<Plain>, Unread> {
         let online = self.online;
         let Some(keys) = self.keys.as_mut() else {
             return Err(if self.keying {
@@ -612,7 +612,7 @@ impl Sealer {
                         }
                     }
                     if let Ok((size, content_type)) = stream.described(chunks, &last) {
-                        opened = Some(Opening {
+                        opened = Some(Plain {
                             stream,
                             envelope: Envelope {
                                 content: envelope.content,

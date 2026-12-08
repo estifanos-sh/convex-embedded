@@ -12,7 +12,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
 import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
@@ -81,7 +81,7 @@ type Kinds = { run: string; text: string };
  *    refused `EMBEDDED_PROTOCOL_MISMATCH` ({@link Pushed}), which `bench-core scale epochs` holds.
  */
 export class EpochsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

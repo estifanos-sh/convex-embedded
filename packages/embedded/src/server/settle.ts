@@ -112,14 +112,14 @@ const drivingArgs = () => ({
 });
 /** What a settle's stale read decided: an exit, or the term its fold runs at and the row it
  * judged. */
-type Driving = {
+type Verdict = {
   exit: boolean;
   term?: number;
   row?: GenericDocument;
 };
-type Asking = ObjectType<ReturnType<typeof drivingArgs>>;
+type Ask = ObjectType<ReturnType<typeof drivingArgs>>;
 type Asked = ObjectType<ReturnType<typeof foldArgs>>;
-type Settling = ObjectType<ReturnType<typeof settleArgs>>;
+type SettleArgs = ObjectType<ReturnType<typeof settleArgs>>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
 /** {@link Wedged} */
@@ -162,14 +162,14 @@ export class Settle {
   }
 
   /** {@link Exit}, {@link Unmoved} */
-  readonly driving: RegisteredQuery<"internal", Asking, Promise<Driving>>;
+  readonly driving: RegisteredQuery<"internal", Ask, Promise<Verdict>>;
 
   /** {@link Adopted}, {@link Control}, {@link Unmoved} */
   readonly fold: RegisteredMutation<"internal", Asked, Promise<Folded>>;
 
   /** {@link Exit}, {@link Wedged}, {@link Woken}: one settle of a row's collaborative fields, or
    * the hand-on of a wake's many rows. */
-  readonly run: RegisteredMutation<"internal", Settling, Promise<null>>;
+  readonly run: RegisteredMutation<"internal", SettleArgs, Promise<null>>;
 
   /** A push's reads of the fields held as chunks. */
   readonly folds: Folds;
@@ -204,7 +204,7 @@ export class Settle {
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
         { table, rowId, at, job: self, term, entered, flip },
-      ): Promise<Driving> => {
+      ): Promise<Verdict> => {
         const control = await ctx.runQuery(component.fields.driving, {
           table,
           rowId,
@@ -254,7 +254,7 @@ export class Settle {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) throw hostedError("EMBEDDED_INVARIANT", "a settle runs only as a job");
         const view = await ctx.runQuery(
-          makeFunctionReference<"query", Asking, Driving>(`${MODULE}:driving`),
+          makeFunctionReference<"query", Ask, Verdict>(`${MODULE}:driving`),
           {
             table,
             rowId,
@@ -432,7 +432,7 @@ export class Settle {
         ): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
-            makeFunctionReference<"mutation", Settling>(`${MODULE}:run`),
+            makeFunctionReference<"mutation", SettleArgs>(`${MODULE}:run`),
             {
               table,
               rowId,

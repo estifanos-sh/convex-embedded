@@ -47,9 +47,9 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
-type Viewing = Installation["component"]["fields"]["view"];
-export type Seen = FunctionReturnType<Viewing>["fields"][number] & { readonly unseeded?: true };
-type Ask = FunctionArgs<Viewing>["fields"][number];
+type Viewer = Installation["component"]["fields"]["view"];
+export type Seen = FunctionReturnType<Viewer>["fields"][number] & { readonly unseeded?: true };
+type Ask = FunctionArgs<Viewer>["fields"][number];
 
 /** {@link Walk}: a walked view, and the render the walk answered a later record of its field as
  * if the records before it rendered, which its run takes once one of them rendered it ({@link
@@ -447,7 +447,7 @@ export class Bases {
   }
 
   /** {@link Snapshot} */
-  async #read(entered: boolean, fields: FunctionArgs<Viewing>["fields"]): Promise<Seen[]> {
+  async #read(entered: boolean, fields: FunctionArgs<Viewer>["fields"]): Promise<Seen[]> {
     if (fields.length === 0) return [];
     const { view } = this.installation.component.fields;
     const args = { entered, fields, inserting: this.inserting };

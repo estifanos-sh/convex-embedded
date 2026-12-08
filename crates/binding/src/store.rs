@@ -4,7 +4,7 @@
 use storage::{EmbeddedStore, StorageError};
 
 use crate::{
-    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState, Page,
+    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMap, IdentityState, Page,
     PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
@@ -111,10 +111,10 @@ impl TryFrom<ReadSpec> for storage::ReadSpec {
     }
 }
 
-impl TryFrom<IdMapping> for storage::IdMapping {
+impl TryFrom<IdMap> for storage::IdMap {
     type Error = Failure;
 
-    fn try_from(mapping: IdMapping) -> Result<Self, Failure> {
+    fn try_from(mapping: IdMap) -> Result<Self, Failure> {
         Ok(Self {
             mapping: storage::IdMappingContent::decode(mapping.state.text(), mapping.convex_id)
                 .ok_or_else(|| {
@@ -131,8 +131,8 @@ impl TryFrom<IdMapping> for storage::IdMapping {
     }
 }
 
-impl From<storage::IdMapping> for IdMapping {
-    fn from(mapping: storage::IdMapping) -> Self {
+impl From<storage::IdMap> for IdMap {
+    fn from(mapping: storage::IdMap) -> Self {
         let convex_id = mapping.convex_id().map(str::to_owned);
         let state = match mapping.mapping.as_str() {
             "local" => crate::IdState::Local,
@@ -401,7 +401,7 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure> {
+    fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMap>, Failure> {
         let Some(id) = value::RowId::decode(&local_id) else {
             return Ok(None);
         };
@@ -421,7 +421,7 @@ impl Handler for EmbeddedStore {
         table: String,
         after: Option<String>,
         limit: u32,
-    ) -> Result<Vec<IdMapping>, Failure> {
+    ) -> Result<Vec<IdMap>, Failure> {
         Ok(self
             .id()
             .page(&table, after.as_deref(), limit as usize)?

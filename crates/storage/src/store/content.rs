@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{StorageError, Txn};
-use crate::arena::{Arenas, CHUNK, Cleaning, Moving, Phase, Runs};
+use crate::arena::{Arenas, CHUNK, Cleaner, Phase, Relocation, Runs};
 use crate::keyspace::content::{Body, Content, Tally};
 
 /// A content a write is streaming in: the hash and size of the pieces so far, the arena its
@@ -304,7 +304,7 @@ impl Txn<'_> {
 
     /// [`Self::arenas_step`] on `state`, taken out of the arenas so no commit it makes wakes the
     /// machine into it.
-    fn clean(&self, state: &mut Cleaning, budget: u64) -> Result<u64, StorageError> {
+    fn clean(&self, state: &mut Cleaner, budget: u64) -> Result<u64, StorageError> {
         let mut work = 0u64;
         loop {
             let tally = self.driver.keys(&mut |keys| keys.tally_read())?;
@@ -327,14 +327,14 @@ impl Txn<'_> {
     /// the copies in place of the body they had, or hands them to their stage.
     fn clean_copy(
         &self,
-        state: &mut Cleaning,
+        state: &mut Cleaner,
         tally: Tally,
         work: &mut u64,
     ) -> Result<bool, StorageError> {
         let Phase::Sealed { after, moving } = &mut state.phase else {
             return Ok(false);
         };
-        let Some(Moving {
+        let Some(Relocation {
             stage,
             content,
             body,
@@ -418,7 +418,7 @@ impl Txn<'_> {
     /// naming its records durable.
     fn clean_next(
         &self,
-        state: &mut Cleaning,
+        state: &mut Cleaner,
         tally: Tally,
         budget: u64,
         work: &mut u64,
@@ -433,7 +433,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.body_next(sealed, *after, left))?;
         *after = last;
         if let Some(body) = found {
-            *moving = Some(Moving {
+            *moving = Some(Relocation {
                 stage: None,
                 content: last,
                 body,
@@ -447,7 +447,7 @@ impl Txn<'_> {
         }
         let stages = self.store().stages.lock();
         if let Some((handle, open)) = stages.open.iter().find(|(_, open)| open.arena == sealed) {
-            *moving = Some(Moving {
+            *moving = Some(Relocation {
                 stage: Some(*handle),
                 content: 0,
                 body: Body {
@@ -473,7 +473,7 @@ impl Txn<'_> {
     /// stages hold, all of which cleaning copies, seals it and makes the other active. A sealed arena
     /// that still holds bytes, as an open finds one whose cleaning a crash cut short, is cleaned
     /// first.
-    fn clean_look(&self, state: &mut Cleaning, tally: Tally) -> Result<bool, StorageError> {
+    fn clean_look(&self, state: &mut Cleaner, tally: Tally) -> Result<bool, StorageError> {
         let arenas = self.driver.arenas();
         let (active, sealed) = (tally.active, 1 - tally.active);
         if arenas.end(sealed) == 0 {

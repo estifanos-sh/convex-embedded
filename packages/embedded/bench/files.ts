@@ -9,7 +9,7 @@ import type { GenericId } from "convex/values";
 
 import * as files from "./linear/local/files";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Device } from "./device";
 import { Verdict, type Row } from "./verdict";
 import type { Rows } from "../../../docs/spec/files/hosted.yaml";
@@ -98,7 +98,7 @@ type Report =
  * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.files.json` and exits 1 when red.
  */
 export class FilesCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   /** One device's process: the first stores and names files on its orders; every one reads. */
   async device(index: number, run: string): Promise<void> {

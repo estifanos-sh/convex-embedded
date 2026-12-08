@@ -24,7 +24,7 @@ use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{IdMapping, IdMappingContent, RowHead};
+use crate::types::{IdMap, IdMappingContent, RowHead};
 
 /// A record's state, its first column. A mapping of a row filed under its hosted id holds that id
 /// as its key alone; a record `HELD` names the local id whose live mapping holds its key's hosted
@@ -56,8 +56,8 @@ struct Stored<'a> {
 
 impl Stored<'_> {
     /// The mapping, kept under `table`'s id `local_id`.
-    fn named(self, table: &str, local_id: &str) -> IdMapping {
-        IdMapping {
+    fn named(self, table: &str, local_id: &str) -> IdMap {
+        IdMap {
             table: table.to_owned(),
             local_id: local_id.to_owned(),
             mapping: self.mapping,
@@ -112,14 +112,14 @@ fn decode<'b>(id: &str, bytes: &'b [u8]) -> Result<Found<'b>, StorageError> {
 type Held<'c> = (Cow<'c, str>, Vec<u8>);
 
 /// A mapping, and its head's bytes when it holds one.
-type Mapped<'b> = (IdMapping, Option<&'b [u8]>);
+type Mapped<'b> = (IdMap, Option<&'b [u8]>);
 
 /// Whether `mapping` is of a row filed under the hosted id it holds.
-fn own(mapping: &IdMapping) -> bool {
+fn own(mapping: &IdMap) -> bool {
     mapping.convex_id() == Some(mapping.local_id.as_str())
 }
 
-fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
+fn encode(mapping: &IdMap, head: Option<&[u8]>) -> Vec<u8> {
     record(
         &mapping.mapping,
         &mapping.local_id,
@@ -170,7 +170,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
         .into_bytes()
 }
 
-fn head_decode(mapping: IdMapping, bytes: &[u8]) -> Result<RowHead, StorageError> {
+fn head_decode(mapping: IdMap, bytes: &[u8]) -> Result<RowHead, StorageError> {
     let server_document_id = mapping.mapping.into_convex_id().ok_or_else(unmapped)?;
     let mut values = Values::new(bytes);
     Ok(RowHead {
@@ -221,7 +221,7 @@ impl Keys<'_> {
     fn deleted_key(
         &self,
         identity: &str,
-        mapping: &IdMapping,
+        mapping: &IdMap,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let IdMappingContent::Deleted {
             convex_id: Some(convex_id),
@@ -243,7 +243,7 @@ impl Keys<'_> {
 
     /// Drops what finds `mapping` by its hosted id: its deleted index entry, or the record under
     /// a hosted id it holds live.
-    fn unfind(&mut self, identity: &str, mapping: &IdMapping) -> Result<(), StorageError> {
+    fn unfind(&mut self, identity: &str, mapping: &IdMap) -> Result<(), StorageError> {
         if let Some(entry) = self.deleted_key(identity, mapping)? {
             self.delete(entry);
             return Ok(());
@@ -284,7 +284,7 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
         local_id: &str,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         let key = self.mapping_key(identity, table, local_id)?;
         Ok(self
             .decoded(key, |bytes| {
@@ -367,7 +367,7 @@ impl Keys<'_> {
     pub(crate) fn id_mapping_write(
         &mut self,
         identity: &str,
-        mapping: &IdMapping,
+        mapping: &IdMap,
     ) -> Result<(), StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut head = None;
@@ -422,7 +422,7 @@ impl Keys<'_> {
     pub(crate) fn id_mapping_minted(
         &mut self,
         identity: &str,
-        mapping: &IdMapping,
+        mapping: &IdMap,
     ) -> Result<(), StorageError> {
         let key = self
             .mapping_key(identity, &mapping.table, &mapping.local_id)?
@@ -467,7 +467,7 @@ impl Keys<'_> {
         self.unfind(identity, &mapping)?;
         let key = self.mapping_key(identity, table, minted)?.into_bytes();
         self.delete(key);
-        let own = IdMapping {
+        let own = IdMap {
             local_id: hosted.to_owned(),
             ..mapping
         };
@@ -575,7 +575,7 @@ impl Keys<'_> {
         table: &str,
         after: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<IdMapping>, StorageError> {
+    ) -> Result<Vec<IdMap>, StorageError> {
         let prefix = self.tabled(Table::IdMappings, identity, table)?;
         let after = after
             .map(|local_id| {
@@ -609,7 +609,7 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
         convex_id: &str,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         let Some((local_id, bytes)) = self.by_hosted(identity, table, convex_id)? else {
             return Ok(None);
         };
@@ -625,7 +625,7 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
         convex_id: &str,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         let found = match self.by_hosted(identity, table, convex_id)? {
             Some((local_id, bytes)) => {
                 Self::mapped(table, &local_id, &bytes)?.map(|(mapping, _)| mapping)

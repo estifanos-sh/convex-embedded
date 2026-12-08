@@ -89,7 +89,7 @@ impl Runs {
 /// Records cleaning is copying out of the sealed arena: a content's (its id and the body it had)
 /// or an open stage's (its handle, and its records as a body of whole chunks), and the records
 /// copied so far.
-pub(crate) struct Moving {
+pub(crate) struct Relocation {
     pub(crate) stage: Option<u64>,
     pub(crate) content: u64,
     pub(crate) body: crate::keyspace::content::Body,
@@ -104,12 +104,15 @@ pub(crate) enum Phase {
     Rest,
     /// The sealed arena still holds bytes: cleaning copies each content it holds past `after`,
     /// then the records of each stage still appending to it.
-    Sealed { after: u64, moving: Option<Moving> },
+    Sealed {
+        after: u64,
+        moving: Option<Relocation>,
+    },
 }
 
 /// Cleaning's state machine, and what wakes it.
 #[derive(Default)]
-pub(crate) struct Cleaning {
+pub(crate) struct Cleaner {
     /// Whether the active arena may have dead bytes to weigh: something was let go or dropped
     /// since the last look.
     pub(crate) check: bool,
@@ -118,7 +121,7 @@ pub(crate) struct Cleaning {
     pub(crate) phase: Phase,
 }
 
-impl Cleaning {
+impl Cleaner {
     /// Whether a step has work: a look to take, or cleaning under way.
     pub(crate) const fn due(&self) -> bool {
         self.check || matches!(self.phase, Phase::Sealed { .. })
@@ -133,7 +136,7 @@ pub(crate) struct Arenas {
     scratch: Guarded<Vec<u8>>,
     piece: Guarded<Vec<u8>>,
     cipher: Arc<Cipher>,
-    pub(crate) cleaning: Guarded<Cleaning>,
+    pub(crate) cleaning: Guarded<Cleaner>,
 }
 
 impl Arenas {
@@ -155,9 +158,9 @@ impl Arenas {
             scratch: Guarded::new(Vec::new()),
             piece: Guarded::new(Vec::new()),
             cipher: Arc::clone(cipher),
-            cleaning: Guarded::new(Cleaning {
+            cleaning: Guarded::new(Cleaner {
                 check: true,
-                ..Cleaning::default()
+                ..Cleaner::default()
             }),
         })
     }

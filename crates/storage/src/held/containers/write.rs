@@ -1,7 +1,7 @@
 //! A client's write and jump, and the re-key of records a seed held.
 
 use crate::error::StorageError;
-use crate::held::fine::Reading;
+use crate::held::fine::Lookup;
 use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
@@ -83,7 +83,7 @@ impl Containers {
                 traced
                     .docs
                     .into_iter()
-                    .filter(|(_, _, doc)| Reading::decode(doc).is_none())
+                    .filter(|(_, _, doc)| Lookup::decode(doc).is_none())
                     .map(|(_, at, doc)| (at, doc)),
             );
             return Ok(Some(refused));

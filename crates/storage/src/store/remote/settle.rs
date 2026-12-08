@@ -30,7 +30,7 @@ impl Txn<'_> {
             self.envelope_named(envelope)?;
         }
         let whole = std::cell::OnceCell::new();
-        let mut settling = super::super::revision::Settling::new(
+        let mut settling = super::super::revision::Subject::new(
             settlement.mutation_id,
             record.as_deref().zip(envelope.as_ref()),
             &whole,
@@ -109,7 +109,7 @@ impl Txn<'_> {
     fn remote_push_outcome(
         &self,
         settlement: &RemoteSettlementWrite,
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
@@ -166,7 +166,7 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         applied: &Applied<'_>,
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let Applied {
             ids,
@@ -265,7 +265,7 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         projections: &[AuthoritativeRow],
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(envelope) = settling.envelope else {
             return Ok(Vec::new());
@@ -421,7 +421,7 @@ impl Txn<'_> {
     pub(super) fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
         let envelope = settling.envelope.ok_or_else(|| {
             StorageError::Invariant("settled push envelope is missing".to_owned())
@@ -475,7 +475,7 @@ impl Txn<'_> {
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let (error, refused) = match &settlement.outcome {
             RemoteSettlementOutcome::Rejected { rejection, .. } => (
@@ -545,7 +545,7 @@ impl Txn<'_> {
         (table, local_id, retain): (&str, &str, bool),
         expected_commit_seq: i64,
         now_ms: i64,
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
         Ident::decode(table)?;
         if self

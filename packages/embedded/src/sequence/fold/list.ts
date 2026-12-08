@@ -68,7 +68,7 @@ interface Sequence {
   readonly positions: Positions;
 }
 
-export type Placing = readonly [Id, boolean, Value | undefined];
+export type Spot = readonly [Id, boolean, Value | undefined];
 
 const slot = (parent: Id | undefined): string => parent?.key ?? "";
 
@@ -445,7 +445,7 @@ export class List {
   place(
     [parent, left, right, side]: readonly [Id | undefined, Id | undefined, Id | undefined, Side],
     first: Id,
-    placing: readonly Placing[],
+    placing: readonly Spot[],
     [row, index]: readonly [number, number],
     scope: Scope,
   ): void {

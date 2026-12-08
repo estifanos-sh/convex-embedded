@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { FieldRef } from "../../../docs/spec/fields/lineage.yaml";
 import type { Deferred } from "../../../docs/spec/fields/log.yaml";
@@ -37,7 +37,7 @@ type Kept = { answers: number; shown: string; reached: () => void };
 
 /** {@link FieldRef}, {@link Stateless}, {@link Deferred}, {@link Copied} */
 export class LineageCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

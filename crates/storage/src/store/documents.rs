@@ -12,7 +12,7 @@ use super::{
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
-use crate::types::{Bound, CommitChanges, IdMapping, IdMappingContent, RowKey};
+use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
     /// Every collaborative field, each a top-level one, in ascending order: a queued image of a
@@ -880,14 +880,14 @@ impl Txn<'_> {
     /// `mapping` as a batch writes it, keeping the hosted id the store holds for its row: a
     /// deletion's writer read the mapping before its commit, and a settlement may have mapped the
     /// row since, so a deletion naming no hosted id never erases one.
-    fn id_mapping_kept(&self, mapping: &IdMapping) -> Result<IdMapping, StorageError> {
+    fn id_mapping_kept(&self, mapping: &IdMap) -> Result<IdMap, StorageError> {
         if mapping.mapping != (IdMappingContent::Deleted { convex_id: None }) {
             return Ok(mapping.clone());
         }
         let held = self
             .id_read(&mapping.table, &mapping.local_id)?
             .and_then(|held| held.convex_id().map(str::to_owned));
-        Ok(IdMapping {
+        Ok(IdMap {
             mapping: IdMappingContent::Deleted { convex_id: held },
             ..mapping.clone()
         })

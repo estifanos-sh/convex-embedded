@@ -2,7 +2,7 @@ import { convexToJson, v } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Container } from "./shape";
-import type { Sealing } from "./veil";
+import type { Veil } from "./veil";
 import type {
   GenericValidator,
   ObjectFieldType,
@@ -106,7 +106,7 @@ export function encodeFields(fields: PropertyValidators): Record<string, ObjectF
 export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field");
 
 /** An `e.sealed` field: the validator its plaintext meets and the field naming its audience row. */
-export const sealedMeta = new Annotated<Sealing>("convex-embedded:sealed");
+export const sealedMeta = new Annotated<Veil>("convex-embedded:sealed");
 
 /**
  * An `e.readers` field: the field naming the audience row it makes its principal a member of; or,
@@ -128,8 +128,8 @@ export interface Audienced {
 export const audienceMeta = new Annotated<Audienced>("convex-embedded:audience");
 
 /** Each argument a replicated mutation declares sealed, by name (docs/spec/fields/sealed.yaml, Call). */
-export function sealedArguments(fields: PropertyValidators): Record<string, Sealing> {
-  const sealed: Record<string, Sealing> = {};
+export function sealedArguments(fields: PropertyValidators): Record<string, Veil> {
+  const sealed: Record<string, Veil> = {};
   for (const [name, field] of Object.entries(fields)) {
     const sealing = sealedMeta.decode(field);
     if (sealing === undefined) continue;
@@ -148,7 +148,7 @@ export function sealedArguments(fields: PropertyValidators): Record<string, Seal
  * it after the function was defined still did.
  */
 export function describedSealed(
-  sealed: Record<string, Sealing>,
+  sealed: Record<string, Veil>,
 ): Record<string, { audience: string; table?: string; field?: string }> {
   const described: Record<string, { audience: string; table?: string; field?: string }> = {};
   for (const [name, sealing] of Object.entries(sealed))

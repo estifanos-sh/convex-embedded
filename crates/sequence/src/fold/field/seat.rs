@@ -8,16 +8,16 @@ use crate::op::{Path, Step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{Carry, Container, Fold, Seat, Standing, holding, ordinal};
+use super::{Carry, Container, Fold, Seat, Stood, holding, ordinal};
 
 impl Fold {
     /// docs/spec/fields/merge.yaml, Replaced
     pub(super) fn seats(
         &mut self,
         replaced: Dot,
-        first: Standing,
+        first: Stood,
         row: &Row,
-    ) -> Option<(BTreeSet<Seat>, Option<BTreeSet<Standing>>)> {
+    ) -> Option<(BTreeSet<Seat>, Option<BTreeSet<Stood>>)> {
         let held = self.held.get(&replaced)?;
         if held.at.is_none() || !self.returns(replaced, held.authored, &row.frontier) {
             return None;
@@ -504,7 +504,7 @@ impl Fold {
         Ok(())
     }
 
-    pub(super) fn rehold(&mut self, dot: Dot, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
+    pub(super) fn rehold(&mut self, dot: Dot, jobs: &mut BTreeSet<Stood>) -> Result<(), Error> {
         let Some(held) = self.held.get(&dot) else {
             return Ok(());
         };

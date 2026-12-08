@@ -19,7 +19,7 @@ mod view;
 pub use field::Fold;
 #[cfg(feature = "counters")]
 pub use positions::Placed;
-pub use row::{Base, Bases, Form, Frontier, Op, Reading, Row, Side};
+pub use row::{Base, Bases, Form, Frontier, Op, Pager, Row, Side};
 pub use rows::PENDING;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

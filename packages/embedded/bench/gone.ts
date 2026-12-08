@@ -8,7 +8,7 @@ import type { GenericId } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Replica } from "./linear/replica";
 import { ReclaimCheck } from "./reclaim";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Collected } from "../../../docs/spec/mutations/delete.yaml";
 
@@ -57,7 +57,7 @@ interface Counted {
  * of the note is collected. Reported: the frames the device sent once back online.
  */
 export class GoneCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

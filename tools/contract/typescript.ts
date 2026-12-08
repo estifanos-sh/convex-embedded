@@ -1,7 +1,7 @@
 // The TypeScript side of the binding, `src/storage/call.ts`, and of each declared record codec:
-// every declared type with its encoder and decoder; the receiver table as `NativeBinding` and its
-// receivers, answered over a `Transport` by `CallBinding`.
-import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
+// every declared type with its encoder and decoder; the receiver table as `NativePort` and its
+// receivers, answered over a `Transport` by `CallPort`.
+import type { Exchange, Expression, Fields, Operation, Shape } from "./binding.ts";
 import { pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {
@@ -108,10 +108,10 @@ const method = (path: string): string => path.split(".").at(-1) ?? path;
 const quote = (text: string): string => JSON.stringify(text);
 
 export class TypeScript {
-  readonly binding: Binding;
+  readonly binding: Exchange;
   readonly header: string;
 
-  constructor(binding: Binding, header: string) {
+  constructor(binding: Exchange, header: string) {
     this.binding = binding;
     this.header = header;
   }
@@ -406,9 +406,9 @@ export class TypeScript {
     return (
       receivers +
       "/** The receiver table an artifact answers: one receiver per port noun. */\n" +
-      `export interface NativeBinding {\n${top}close(): Promise<void>;\n${listed}}\n\n` +
+      `export interface NativePort {\n${top}close(): Promise<void>;\n${listed}}\n\n` +
       "/** The receiver table over any transport: each call encoded, sent, answered. */\n" +
-      "export class CallBinding implements NativeBinding {\n" +
+      "export class CallPort implements NativePort {\n" +
       `constructor(private readonly transport: Transport) {}\n${bodies}` +
       "close(): Promise<void> {\nreturn this.transport.close();\n}\n" +
       `${makers}}\n`

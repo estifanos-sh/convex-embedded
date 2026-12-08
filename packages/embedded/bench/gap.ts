@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
 import { Marks } from "./marks";
 import { record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../docs/spec/fields/merge.yaml";
@@ -464,7 +464,7 @@ export class GapCheck {
   /** {@link Stateless}: the later pages a whole-list open asks, each one Convex's cached run. */
   private static readonly LATER = LARGE / PAGE - 1;
 
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs, plain: control = url } = this.setting;

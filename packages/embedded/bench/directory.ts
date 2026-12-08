@@ -13,7 +13,7 @@ import { Domain } from "../src/lib/domain";
 import { record, text } from "../src/lib/record";
 import { Marks } from "./marks";
 import { encodeSent } from "./sent";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Carried, Retired } from "../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../docs/spec/sync/peers.yaml";
@@ -99,7 +99,7 @@ class Device {
  * the deployment read and wrote for it are those of the author pushing it itself.
  */
 export class DirectoryCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out } = this.setting;

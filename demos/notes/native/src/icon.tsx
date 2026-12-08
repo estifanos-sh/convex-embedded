@@ -15,7 +15,7 @@ const chrome = {
 
 const meanings = { ...icons, ...chrome };
 
-export type Meaning = keyof typeof meanings;
+export type Sense = keyof typeof meanings;
 
 /**
  * One meaning of the icon map: its SF Symbol on iOS, its Material Symbol (Rounded) on Android, at
@@ -27,7 +27,7 @@ export function Icon({
   color,
   medium = false,
 }: {
-  name: Meaning;
+  name: Sense;
   size?: number;
   color: string;
   medium?: boolean;

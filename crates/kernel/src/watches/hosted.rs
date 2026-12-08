@@ -18,7 +18,7 @@ use crate::outbox::Outbox;
 
 use super::Watches;
 use super::heard::{Filed, Heard, Inbox};
-use super::retained::{Cache, Edits, Reading, Spliced};
+use super::retained::{Cache, Edits, Readback, Spliced};
 use super::scope::{Held, Scope, Watch};
 
 mod form;
@@ -89,7 +89,7 @@ struct Described {
 struct Kept {
     digest: Digest,
     entry: ResultEntry,
-    reading: Option<Reading>,
+    reading: Option<Readback>,
     /// The remote turn a page with no copy of its own took this one at.
     turn: Option<u64>,
     /// docs/spec/queries/watches.yaml, Upgraded: `entry` holds a withheld member no page returns.
@@ -282,7 +282,7 @@ pub(super) struct Hosts {
     pending: BTreeSet<Watch>,
     /// The watches whose subscription a remote change may move, by the table and local id of the
     /// row whose change can: a row's change, or the settlement that maps it.
-    moving: BTreeMap<String, Moving>,
+    moving: BTreeMap<String, Roster>,
     seams: BTreeMap<String, Seam>,
     /// Each refused retained result's refusal, which every watch answering into it reports.
     refusals: BTreeMap<String, QueryRefusal>,
@@ -355,7 +355,7 @@ fn following(read: &str, end: &str, id: &str) -> [String; 2] {
 /// The watches filed under one table's rows: by row, and each with how many of its rows it is
 /// filed under, so a change to the whole table reaches its watches without visiting its rows.
 #[derive(Default)]
-struct Moving {
+struct Roster {
     rows: BTreeMap<String, BTreeSet<Watch>>,
     watches: BTreeMap<Watch, usize>,
 }

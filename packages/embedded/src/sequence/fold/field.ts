@@ -15,8 +15,8 @@ import { Sorted } from "../sorted";
 import { Values } from "../values";
 import { Writers } from "../codec";
 import { Mint } from "../mint";
-import { Jobs, type Standing } from "./jobs";
-import { Count, Mapping, Members, Register } from "./keyed";
+import { Jobs, type Stance } from "./jobs";
+import { Count, KeyedMap, Members, Register } from "./keyed";
 import { List } from "./list";
 import type { Placed } from "./positions";
 import { Reach } from "./reach";
@@ -54,7 +54,7 @@ import type { Removed } from "../../../../../docs/spec/fields/log.yaml";
 type Container =
   | { readonly kind: "text"; readonly text: Text }
   | { readonly kind: "list"; readonly list: List }
-  | { readonly kind: "map"; readonly map: Mapping }
+  | { readonly kind: "map"; readonly map: KeyedMap }
   | { readonly kind: "set"; readonly set: Members }
   | { readonly kind: "count"; readonly count: Count }
   | { readonly kind: "cell"; readonly cell: Register };
@@ -64,7 +64,7 @@ export interface Held {
   readonly container: Container;
 }
 
-interface Holding {
+interface Hold {
   readonly authored: boolean;
   readonly slot: number;
   readonly counter: number;
@@ -75,7 +75,7 @@ interface Holding {
   at: number | undefined;
 }
 
-type Seat = readonly [Holding, number];
+type Seat = readonly [Hold, number];
 
 interface Carry {
   readonly path: string;
@@ -192,14 +192,14 @@ const knowers = (a: Knower | undefined, b: Knower | undefined): number =>
 
 const counters = (a: number | undefined, b: number | undefined): number => (a ?? 0) - (b ?? 0);
 
-interface Naming {
+interface Alias {
   readonly id: Id;
   readonly by: string;
   readonly index: number;
   readonly seated: boolean;
 }
 
-const namings = (a: Naming | undefined, b: Naming | undefined): number => {
+const namings = (a: Alias | undefined, b: Alias | undefined): number => {
   if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
   return (
     Id.compare(a.id, b.id) ||
@@ -213,9 +213,9 @@ const namings = (a: Naming | undefined, b: Naming | undefined): number => {
 export class Fold {
   #rows = new Rows();
   readonly #containers = new Map<string, Held>();
-  readonly #held = new Map<string, Holding>();
+  readonly #held = new Map<string, Hold>();
   readonly #pending = new Map<number, Sorted<number>>();
-  readonly #named = new Sorted<Naming>(namings);
+  readonly #named = new Sorted<Alias>(namings);
   readonly #knowers = new Map<number, Sorted<Knower>>();
   readonly #out = new Map<number, Sorted<number>>();
   readonly #reach = new Reach();
@@ -282,7 +282,7 @@ export class Fold {
                 ? { kind: "count", count: Count.decode(reader) }
                 : held === "cell"
                   ? { kind: "cell", cell: Register.decode(reader) }
-                  : { kind: "map", map: Mapping.decode(reader) };
+                  : { kind: "map", map: KeyedMap.decode(reader) };
       fold.#containers.set(slot(path), { path, container });
     }
     reader.finish();
@@ -454,7 +454,7 @@ export class Fold {
       Ops.names(op, (id, seated) => this.#named.delete({ id, by, index, seated }));
   }
 
-  #enter(held: Holding): void {
+  #enter(held: Hold): void {
     this.#enroll(held.slot, held.counter, held.ops);
     for (const [writer, counter] of held.frontier.entries) {
       const slot = this.#rows.slot(writer);
@@ -470,7 +470,7 @@ export class Fold {
     this.#hold(held);
   }
 
-  #leave(slot: number, counter: number): Holding | undefined {
+  #leave(slot: number, counter: number): Hold | undefined {
     const held = this.#held.get(dot(slot, counter));
     if (held === undefined) return undefined;
     this.#unhold(slot, counter);
@@ -577,9 +577,9 @@ export class Fold {
   }
 
   /** {@link Withheld} */
-  #holdOut(from: Holding): void {
+  #holdOut(from: Hold): void {
     const taken = new Jobs();
-    const queue: Holding[] = [from];
+    const queue: Hold[] = [from];
     for (let held = queue.pop(); held !== undefined; held = queue.pop()) {
       const next = new Jobs();
       this.#waiters(held.slot, held.counter, true, next);
@@ -617,7 +617,7 @@ export class Fold {
     });
   }
 
-  #hold(held: Holding): void {
+  #hold(held: Hold): void {
     this.#held.set(dot(held.slot, held.counter), held);
     let counters = this.#pending.get(held.slot);
     if (counters === undefined) {
@@ -827,7 +827,7 @@ export class Fold {
   }
 
   /** {@link Dependents} */
-  #dependents(replaced: Holding, jobs: Jobs): void {
+  #dependents(replaced: Hold, jobs: Jobs): void {
     const own = dot(replaced.slot, replaced.counter);
     for (const op of replaced.ops)
       for (const { by } of this.#naming(op)) {
@@ -837,7 +837,7 @@ export class Fold {
       }
   }
 
-  *#naming(op: Op): Generator<Naming> {
+  *#naming(op: Op): Generator<Alias> {
     const run = Ops.run(op);
     if (run === undefined) return;
     for (const naming of this.#named.from({ id: run[0], by: "", index: -1, seated: false })) {
@@ -910,10 +910,10 @@ export class Fold {
   }
 
   /** {@link Dependents} */
-  #closure(first: Standing): Jobs {
+  #closure(first: Stance): Jobs {
     const jobs = new Jobs();
     jobs.add(first);
-    let walked: Standing | undefined = first;
+    let walked: Stance | undefined = first;
     while (walked !== undefined) {
       const reached = this.#held.get(dot(walked.slot, walked.counter));
       if (reached !== undefined) {
@@ -939,19 +939,19 @@ export class Fold {
   }
 
   /** {@link Replaced} */
-  #seats(first: Holding, row: Row): { seats: Seat[]; above: Jobs | undefined } | undefined {
+  #seats(first: Hold, row: Row): { seats: Seat[]; above: Jobs | undefined } | undefined {
     if (first.at === undefined || !this.#returns(first, row.frontier)) return undefined;
     const moved = !first.frontier.equals(row.frontier);
     const seats = new Map<string, Seat>();
     const work: Seat[] = [];
-    const seat = (held: Holding, index: number): void => {
+    const seat = (held: Hold, index: number): void => {
       const key = `${dot(held.slot, held.counter)}:${index}`;
       if (seats.has(key)) return;
       const found: Seat = [held, index];
       seats.set(key, found);
       work.push(found);
     };
-    const above: Holding[] = [];
+    const above: Hold[] = [];
     const length = Math.max(first.ops.length, row.ops.length);
     for (let index = 0; index < length; index++) {
       const was = first.ops[index];
@@ -995,7 +995,7 @@ export class Fold {
   }
 
   /** {@link Replaced} */
-  #above(op: Op, first: Holding, into: Holding[]): void {
+  #above(op: Op, first: Hold, into: Hold[]): void {
     Ops.names(op, (id, seated) => {
       const minted = this.#minter(op, id, seated);
       if (minted === undefined) return;
@@ -1024,7 +1024,7 @@ export class Fold {
   }
 
   /** {@link Rigid} */
-  #carried(first: Holding, row: Row, seats: readonly Seat[]): Set<string> {
+  #carried(first: Hold, row: Row, seats: readonly Seat[]): Set<string> {
     const own = dot(first.slot, first.counter);
     const seated = new Set(
       seats.map(([held, index]) => `${dot(held.slot, held.counter)}:${index}`),
@@ -1134,7 +1134,7 @@ export class Fold {
     return carried;
   }
 
-  #reseat(first: Holding, row: Row, seats: readonly Seat[]): void {
+  #reseat(first: Hold, row: Row, seats: readonly Seat[]): void {
     const carried = this.#carried(first, row, seats);
     const kept = ([held, index]: Seat): boolean =>
       carried.has(`${dot(held.slot, held.counter)}:${index}`);
@@ -1158,7 +1158,7 @@ export class Fold {
       else if (!this.#unseat(op)) mismatch("a row moved under a row still held");
     }
     this.#leave(first.slot, first.counter);
-    const swapped: Holding = { ...first, frontier: row.frontier, ops: row.ops };
+    const swapped: Hold = { ...first, frontier: row.frontier, ops: row.ops };
     this.#enter(swapped);
     if (first.at !== undefined) this.#rows.meta(first.at).sum = sum(row.ops);
     for (const seat of seats) {
@@ -1222,7 +1222,7 @@ export class Fold {
       container.list.reseat([form.parent, form.left, form.right, form.side], form.key, 1, scope);
   }
 
-  #take(job: Standing): void {
+  #take(job: Stance): void {
     const held = this.#held.get(dot(job.slot, job.counter));
     if (held?.at === undefined) return;
     const { at, ops } = held;
@@ -1237,7 +1237,7 @@ export class Fold {
     this.#outs(held.slot).add(held.counter);
   }
 
-  #rehold(held: Holding, jobs: Jobs): void {
+  #rehold(held: Hold, jobs: Jobs): void {
     if (held.at !== undefined) return;
     if (!this.#returns(held, held.frontier) || this.#gone(held.ops)) return;
     const writer = this.#rows.named(held.slot);
@@ -1265,7 +1265,7 @@ export class Fold {
   }
 
   /** {@link Withheld} */
-  #returns(held: Holding, frontier: Frontier): boolean {
+  #returns(held: Hold, frontier: Frontier): boolean {
     return (
       this.#names(this.#rows.named(held.slot), frontier) &&
       (held.authored || !this.#blocked(held.slot, held.counter, frontier))
@@ -1566,7 +1566,7 @@ export class Fold {
               ? { kind: "count", count: new Count() }
               : kind === "cell"
                 ? { kind: "cell", cell: new Register() }
-                : { kind: "map", map: new Mapping() };
+                : { kind: "map", map: new KeyedMap() };
     this.#containers.set(key, { path, container });
     return container;
   }

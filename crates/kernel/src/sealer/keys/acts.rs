@@ -10,7 +10,7 @@ use seal::{Code, Device, Entropy, Fingerprint, Holder, Invitation, Key, Log, Rec
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
-use super::invites::{Entering, Minted};
+use super::invites::{Join, Minted};
 use super::{Keys, Proposed, encoded, fixed, kind_byte, wrap_of};
 
 /// What `keys.state` answers once the keys know it.
@@ -110,7 +110,7 @@ pub(super) enum Act {
     Enter {
         token: String,
         over: bool,
-        started: Option<Box<Entering>>,
+        started: Option<Box<Join>>,
     },
 }
 

@@ -1,6 +1,6 @@
 import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
-import type { StoreBinding } from "../storage/port";
+import type { StorePort } from "../storage/port";
 import type { StoreSchema } from "../storage/types";
 import { getWallTime } from "../lib/time";
 import type { Functions } from "./described";
@@ -35,7 +35,7 @@ export class Core {
   #layout: Promise<Layout> | undefined;
 
   constructor(
-    readonly store: StoreBinding,
+    readonly store: StorePort,
     private readonly schema: () => Promise<StoreSchema>,
     options: CoreOptions,
   ) {

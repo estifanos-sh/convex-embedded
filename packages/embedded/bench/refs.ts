@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Bound, Held } from "../../../docs/spec/storage/ids.md";
 import type { Inflight } from "../../../docs/spec/sync/status.yaml";
@@ -35,7 +35,7 @@ type Ref = { _id: string; n: number; ref?: string };
  * hang guard; it writes `PREFIX.backend.SCALE.refs.json` and exits 1 when red.
  */
 export class RefsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

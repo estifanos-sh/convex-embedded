@@ -15,7 +15,7 @@ import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import { Marks } from "./marks";
 import { Paced } from "./paced";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row as Measured } from "./verdict";
 import type {
   Begin,
@@ -256,7 +256,7 @@ class Reads {
  * once the device holds the started head's `_id`s.
  */
 export class ResetCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

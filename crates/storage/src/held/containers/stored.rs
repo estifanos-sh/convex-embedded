@@ -2,7 +2,7 @@
 
 use crate::error::StorageError;
 use crate::held::flush::{
-    Doc, Flush, Stored, Writing, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
+    Doc, Flush, Stored, Tip, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
     token_doc, token_of, unlaid, unmapped, unshape,
 };
 use crate::held::record::{Dot, Mutation};
@@ -355,7 +355,7 @@ impl Containers {
         self.retire_spent();
         self.unsaved_owners = false;
         let mut flush = Flush {
-            head: Writing {
+            head: Tip {
                 containers: true,
                 own: self.own,
                 owners: self.owners.clone(),
@@ -499,7 +499,7 @@ impl Containers {
     /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
     /// pending, none on the wire. It folds the view on its first read.
     pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
-        let writing = Writing::decode(&stored.head)?;
+        let writing = Tip::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
         field.own = writing.own;
         field.writes(&writing.owners, writing.members);

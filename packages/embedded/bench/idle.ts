@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { CatchUp, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Idle, Own, Scope } from "../../../docs/spec/sync/status.yaml";
@@ -94,7 +94,7 @@ class Reads {
  * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
  */
 export class IdleCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

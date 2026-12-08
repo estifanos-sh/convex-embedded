@@ -377,14 +377,14 @@ impl Up {
 /// (docs/spec/principles.yaml, Cost).
 #[derive(Default)]
 struct Waits {
-    frames: Vec<Waiting>,
+    frames: Vec<Arrival>,
     scanned: usize,
     lowest: u64,
     epoch: u64,
 }
 
 /// A frame that arrived over a link and is not yet placed.
-struct Waiting {
+struct Arrival {
     frame: Frame,
     given: Option<Given>,
     signature: Signature,

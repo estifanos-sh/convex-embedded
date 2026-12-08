@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Untyped } from "../../../docs/spec/sync/push.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
@@ -242,7 +242,7 @@ const KEYS = 400;
 const MARKS = 0x4e00;
 
 export class CallSizeCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, guardMs } = this.setting;

@@ -15,7 +15,7 @@ use super::{CommitOptions, CommitSource, OriginKind, Rendered, RowKey, StorageEr
 use crate::keyspace::counts::Count;
 use crate::room::Shown;
 use crate::types::Origin;
-use crate::types::{MergeFieldKind, Rowed, Standing};
+use crate::types::{MergeFieldKind, Residue, Rowed};
 
 /// The system field an insert's image carries its creation time in.
 const CREATED: &str = "_creationTime";
@@ -190,8 +190,8 @@ impl Txn<'_> {
             Shown::Withheld => Some(Rowed::Withheld),
             _ => None,
         };
-        let before = projection.map_or_else(Standing::default, |projection| projection.standing);
-        let standing = Standing {
+        let before = projection.map_or_else(Residue::default, |projection| projection.standing);
+        let standing = Residue {
             rowed: layered.then(|| hidden.unwrap_or(Rowed::Shown)),
             ..before
         };
@@ -280,7 +280,7 @@ impl Txn<'_> {
         &self,
         (table, id): (&str, &str),
         (layered, brought): (bool, bool),
-        (projection, standing): (Option<&Projection>, Standing),
+        (projection, standing): (Option<&Projection>, Residue),
         document: Option<&(Object, f64)>,
     ) -> Result<(Landed, bool), StorageError> {
         if let Some(row) = self.origin_landed(projection)? {
@@ -355,14 +355,14 @@ impl Txn<'_> {
         };
         let before = projection
             .as_ref()
-            .map_or_else(Standing::default, |projection| projection.standing);
+            .map_or_else(Residue::default, |projection| projection.standing);
         if before.rowed.is_none() && !holds {
             return Ok(false);
         }
         self.origin_standing_write(
             (table, id),
             projection.as_ref(),
-            Standing {
+            Residue {
                 switched: true,
                 ..before
             },
@@ -411,7 +411,7 @@ impl Txn<'_> {
             self.origin_standing_write(
                 (&table, &id),
                 Some(&projection),
-                Standing {
+                Residue {
                     switched: false,
                     ..standing
                 },

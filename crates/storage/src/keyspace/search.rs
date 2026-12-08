@@ -390,7 +390,7 @@ impl Weight {
 /// The best [`value::Limits::SEARCH_RESULTS`] rows a ranking has offered, in [`rank`] order once read, and how many it
 /// offered: a ranking holds its best rows, never every row it matches.
 #[derive(Debug, Default)]
-pub(crate) struct Ranking {
+pub(crate) struct Podium {
     best: std::collections::BinaryHeap<Kept>,
     offered: usize,
 }
@@ -419,7 +419,7 @@ impl Ord for Kept {
     }
 }
 
-impl Ranking {
+impl Podium {
     /// Offers one scored row: kept while it is among the best [`value::Limits::SEARCH_RESULTS`].
     pub(crate) fn offer(&mut self, ranked: Ranked) {
         self.offered += 1;

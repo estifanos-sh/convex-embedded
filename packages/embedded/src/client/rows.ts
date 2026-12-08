@@ -4,7 +4,7 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
 import { Writer } from "../lib/writer";
 import type { Stand } from "../storage/call";
-import type { IdMapping } from "../storage/types";
+import type { IdMap } from "../storage/types";
 import type { Answers } from "./answers";
 import { Change } from "./change";
 import { column } from "./doc";
@@ -167,7 +167,7 @@ export class Rows {
     const tables = [...(await this.core.layout).replicated, "_storage"];
     const start = mark === undefined ? 0 : tables.indexOf(mark[0]);
     if (start < 0) throw new EmbeddedInvalidArgumentError("invalid pagination cursor");
-    const rows: IdMapping[] = [];
+    const rows: IdMap[] = [];
     for (const table of tables.slice(start)) {
       const wanted = PAGE + 1 - rows.length;
       const after = table === mark?.[0] ? mark[1] : null;

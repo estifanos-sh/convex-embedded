@@ -1,12 +1,12 @@
 import { EmbeddedInvariantError, embeddedFailure } from "../lib/error";
-import type { NativeBinding, Read, ReadAnswer } from "./call";
+import type { NativePort, Read, ReadAnswer } from "./call";
 
 /**
  * The core's reads (`crates/kernel/src/reads.rs`): each crosses as one `read` call; a call of
  * several answers them in order, one failing alone.
  */
 export class StoreReads {
-  constructor(private readonly native: Pick<NativeBinding, "read">) {}
+  constructor(private readonly native: Pick<NativePort, "read">) {}
 
   /** The answers to `reads`, in order. */
   async many(reads: readonly Read[]): Promise<ReadAnswer[]> {

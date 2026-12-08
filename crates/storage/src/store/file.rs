@@ -1,6 +1,6 @@
 use super::{
-    FileMetadata, FxHashSet, Holding, HostedFile, IdMapping, IdMappingContent, Lease,
-    PendingDownload, PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
+    FileMetadata, FxHashSet, HostedFile, IdMap, IdMappingContent, Lease, PageRow, PendingDownload,
+    PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
 /// The content type a sealed file is stored under (docs/spec/fields/sealed.yaml, File).
@@ -14,7 +14,7 @@ impl Txn<'_> {
     pub(super) fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
         let now = self.store().clock.lock().reading.now_ms();
         let existing = self.id_read("_storage", storage_id)?;
-        let deleted = IdMapping {
+        let deleted = IdMap {
             table: "_storage".to_owned(),
             local_id: storage_id.to_owned(),
             mapping: IdMappingContent::Deleted {
@@ -63,7 +63,7 @@ impl Txn<'_> {
         let (sha256, _) = self.stage_publish(stage)?;
         self.file_hold_here(&metadata.storage_id, &sha256)?;
         self.file_meta_write(metadata)?;
-        self.id_write(&IdMapping {
+        self.id_write(&IdMap {
             table: "_storage".to_owned(),
             local_id: metadata.storage_id.clone(),
             mapping: IdMappingContent::Local,
@@ -149,7 +149,7 @@ impl Txn<'_> {
     pub(super) fn remote_files_write(
         &self,
         subscription: &str,
-        holdings: &[Holding],
+        holdings: &[PageRow],
         exited: &[RemoteMember],
         files: &[RemoteFile],
         now: i64,
@@ -233,7 +233,7 @@ impl Txn<'_> {
     fn file_holdings_write(
         &self,
         subscription: &str,
-        holdings: &[Holding],
+        holdings: &[PageRow],
         exited: &[RemoteMember],
     ) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
@@ -327,7 +327,7 @@ impl Txn<'_> {
         let created_time = self
             .id_read("_storage", local)?
             .map_or(now, |mapping| mapping.created_time);
-        let deleted = IdMapping {
+        let deleted = IdMap {
             table: "_storage".to_owned(),
             local_id: local.to_owned(),
             mapping: IdMappingContent::Deleted {

@@ -1,9 +1,9 @@
 //! Joining, removing and rekeying: the acts that move an audience's key.
 
 use super::{
-    Account, Anchor, BTreeMap, BTreeSet, Digest, Entropy, Entry, KEY_ID, Key, KeyringEntry,
+    Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, KEY_ID, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Recipient,
-    Staging, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
+    Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
 };
 
 impl Keys {
@@ -392,7 +392,7 @@ impl Keys {
             .get_mut(name)
             .and_then(|audience| audience.staging.take());
         let mut staging = match (fresh, kept) {
-            (Some((key, holder, link)), _) => Box::new(Staging::new(key, holder, link, older_id)),
+            (Some((key, holder, link)), _) => Box::new(Draft::new(key, holder, link, older_id)),
             (None, Some(kept)) => kept,
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };

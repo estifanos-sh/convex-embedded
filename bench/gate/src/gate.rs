@@ -19,7 +19,7 @@ use serde_json::{Value as Json, json};
 use storage::query::FieldPath;
 use value::Value;
 
-use stub::{Settled, Stub, Traced, Waiting};
+use stub::{Parked, Settled, Stub, Traced};
 
 mod stub;
 
@@ -342,11 +342,11 @@ fn execute(
 }
 
 /// The effect to complete next: any but a timer, in the order awaited, else the timer due first.
-fn next(waiting: &mut Vec<Waiting>) -> Option<Waiting> {
+fn next(waiting: &mut Vec<Parked>) -> Option<Parked> {
     if let Some(at) = waiting.iter().position(|held| held.op != SLEEP) {
         return Some(waiting.remove(at));
     }
-    let until = |held: &Waiting| match field(&held.argument, "until") {
+    let until = |held: &Parked| match field(&held.argument, "until") {
         Some(Value::Float64(until)) => *until,
         _ => 0.0,
     };

@@ -484,7 +484,7 @@ struct Slot {
 
 /// A relayed peer's key behind its mapped address, and how many connections hold the mapping: it
 /// is released with the last of them, or at once when a datagram from that key reached none.
-struct Mapping {
+struct Route {
     key: Key,
     held: u32,
 }
@@ -503,7 +503,7 @@ pub struct Endpoint {
     #[cfg(feature = "stream")]
     relay_addr: Option<SocketAddr>,
     mapped: BTreeMap<Key, u32>,
-    keys: Vec<Option<Mapping>>,
+    keys: Vec<Option<Route>>,
     unmapped: Vec<u32>,
     /// Boxed, so a turn takes a connection out of its slot without moving it.
     slots: Vec<Option<Box<Slot>>>,
@@ -783,7 +783,7 @@ impl Endpoint {
         if let Some(index) = self.mapped.get(key) {
             return *index;
         }
-        let mapping = Some(Mapping { key: *key, held: 0 });
+        let mapping = Some(Route { key: *key, held: 0 });
         let index = if let Some(index) = self.unmapped.pop() {
             self.keys[index as usize] = mapping;
             index

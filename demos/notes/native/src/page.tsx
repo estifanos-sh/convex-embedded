@@ -29,7 +29,7 @@ import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
 import { decodeForged, decodePending, said } from "./failure";
-import { Icon, type Meaning } from "./icon";
+import { Icon, type Sense } from "./icon";
 import { useSpaceName } from "./space-name";
 import {
   caret,
@@ -297,7 +297,7 @@ function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) 
   const insets = useSafeAreaInsets();
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
   const entry = spaces.results.find((each) => each.space._id === held.space.space._id);
-  const tools: readonly { glyph: Meaning; label: string; run: () => void }[] = [
+  const tools: readonly { glyph: Sense; label: string; run: () => void }[] = [
     { glyph: "text", label: "Write at the end", run: () => body.append() },
     { glyph: "camera", label: "Add a photo", run: () => void body.pick() },
   ];

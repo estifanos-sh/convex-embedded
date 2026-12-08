@@ -817,7 +817,7 @@ struct Seats {
     right: u64,
 }
 
-struct Seating {
+struct Seated {
     path: Vec<Step>,
     parent: Option<Id>,
     first: Id,

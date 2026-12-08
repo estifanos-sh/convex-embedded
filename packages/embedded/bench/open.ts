@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import { Hop } from "./reload";
 import { record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Order, Stateless } from "../../../docs/spec/sync/pages.yaml";
 
@@ -23,7 +23,7 @@ const ROUNDS = 5;
 const CHUNKS = ["the body of a note ", "the device holds nothing of, ", "opened at last"];
 
 /** One open's wire facts, in the order the device sent and received them. */
-type Opening = {
+type Opened = {
   /** The `embedded:push` calls the drop of the note before sent. */
   dropped: number;
   /** The snapshot `open`s and snapshot page reads on the open's path. */
@@ -54,7 +54,7 @@ type Opening = {
  * It writes `PREFIX.backend.SCALE.open.json` and exits 1 when red.
  */
 export class OpenCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
@@ -86,7 +86,7 @@ export class OpenCheck {
     await device.until<string | null>(text, { id: first ?? "" }, (body) => body === expected);
     await device.idle();
 
-    const opens: Opening[] = [];
+    const opens: Opened[] = [];
     const failures: string[] = [];
     for (const id of ids.slice(1)) {
       phase = `open ${opens.length}`;
@@ -240,7 +240,7 @@ class Trace {
     at: number,
     body: number | undefined,
     rows: number | undefined,
-  ): Omit<Opening, "rowsMs" | "ms"> {
+  ): Omit<Opened, "rowsMs" | "ms"> {
     const dropped = this.asked.filter(
       (asked) => asked.kind === "push" && asked.sent > this.since && asked.sent < at,
     ).length;

@@ -4,8 +4,8 @@ import { EmbeddedError } from "../lib/error";
 import {
   appendBody,
   chunks,
-  type Incoming,
-  type Outgoing,
+  type Inbound,
+  type Outbound,
   type Transfer,
 } from "../storage/transfer";
 import type { TransferSurface } from "../storage/types";
@@ -23,7 +23,7 @@ const https = () => process.getBuiltinModule("node:https");
 export class NodeTransfer implements Transfer {
   async upload(
     store: TransferSurface,
-    { op, size, contentType, uploadUrl }: Outgoing,
+    { op, size, contentType, uploadUrl }: Outbound,
   ): Promise<{ status: number; body: string }> {
     const url = new URL(uploadUrl);
     const client = url.protocol === "http:" ? http() : https();
@@ -53,7 +53,7 @@ export class NodeTransfer implements Transfer {
     }
   }
 
-  async download(store: TransferSurface, download: Incoming, signal: AbortSignal): Promise<number> {
+  async download(store: TransferSurface, download: Inbound, signal: AbortSignal): Promise<number> {
     return await appendBody(store, download, await NodeTransfer.get(download.url, signal));
   }
 

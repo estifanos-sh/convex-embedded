@@ -50,21 +50,21 @@ fn closed(carried: usize, records: usize, fit: usize) -> usize {
 
 /// The plain and the failed run's calls of `times * n` records carried and `n` more queued once
 /// the first call failed as `failing` says.
-fn derived(failing: Failing, times: usize, n: usize) -> (usize, usize) {
+fn derived(failing: Fault, times: usize, n: usize) -> (usize, usize) {
     let (k, records) = (times * n, times * n + n);
     let (carried, fit) = (k.min(CARRIES), fit(n));
     let failed = match failing {
-        Failing::Closed => closed(carried, records, fit),
+        Fault::Closed => closed(carried, records, fit),
         _ => untyped(carried, records, fit),
     };
     (full(records, fit), failed)
 }
 
 /// The bound, and whether the plain and failed calls at `n` and `10n` (`counts`) meet it.
-fn derivation(failing: Failing, times: usize, n: usize, counts: [usize; 4]) -> (String, bool) {
+fn derivation(failing: Fault, times: usize, n: usize, counts: [usize; 4]) -> (String, bool) {
     let (small, large) = (derived(failing, times, n), derived(failing, times, 10 * n));
     let rule = match failing {
-        Failing::Closed => "1 + the c calls from ceil(c / 2) doubling + ceil((R - c) / f)",
+        Fault::Closed => "1 + the c calls from ceil(c / 2) doubling + ceil((R - c) / f)",
         _ => "1 + ceil(R / min(ceil(c / 2), f))",
     };
     (
@@ -77,7 +77,7 @@ fn derivation(failing: Failing, times: usize, n: usize, counts: [usize; 4]) -> (
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Failing {
+enum Fault {
     Nothing,
     Untyped,
     Closed,
@@ -87,7 +87,7 @@ enum Failing {
     Always,
 }
 
-impl Failing {
+impl Fault {
     const FAILED: [Self; 6] = [
         Self::Untyped,
         Self::Closed,
@@ -227,7 +227,7 @@ fn calls(
     dir: &Path,
     n: usize,
     carried: usize,
-    failing: Failing,
+    failing: Fault,
 ) -> Result<(Vec<usize>, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("alone-{}-{n}-{carried}", failing.name()))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
@@ -240,16 +240,14 @@ fn calls(
         closes: 0,
         closed: false,
         culprits: match failing {
-            Failing::Record => BTreeSet::from([format!("a{}", n / 2)]),
-            Failing::Alternate => (0..carried).step_by(2).map(|at| format!("a{at}")).collect(),
-            Failing::Every => (0..carried).map(|at| format!("a{at}")).collect(),
-            Failing::Nothing | Failing::Untyped | Failing::Closed | Failing::Always => {
-                BTreeSet::new()
-            }
+            Fault::Record => BTreeSet::from([format!("a{}", n / 2)]),
+            Fault::Alternate => (0..carried).step_by(2).map(|at| format!("a{at}")).collect(),
+            Fault::Every => (0..carried).map(|at| format!("a{at}")).collect(),
+            Fault::Nothing | Fault::Untyped | Fault::Closed | Fault::Always => BTreeSet::new(),
         },
         calls: Vec::new(),
         stubs: 0,
-        always: failing == Failing::Always,
+        always: failing == Fault::Always,
     };
     for at in 0..carried {
         queue(&deployment.store, &format!("a{at}"), None).map_err(|error| error.to_string())?;
@@ -260,11 +258,11 @@ fn calls(
             local_progress: true,
         },
     });
-    if failing == Failing::Untyped {
+    if failing == Fault::Untyped {
         played.culprits.insert("a0".to_owned());
     }
     let frames = deployment.sent();
-    if failing == Failing::Closed {
+    if failing == Fault::Closed {
         played.calls.extend(frames.iter().filter_map(|text| {
             let frame: Json = serde_json::from_str(text).ok()?;
             (frame["udfPath"] == "embedded:push").then(|| {
@@ -282,7 +280,7 @@ fn calls(
             }
         }
     }
-    if failing == Failing::Untyped {
+    if failing == Fault::Untyped {
         played.culprits.clear();
     }
     queued(&mut played, &mut deployment, "b", n)?;
@@ -350,9 +348,9 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
     let sent = |calls: &[usize]| calls.iter().sum::<usize>();
     for times in [2, 4] {
-        let (plain, _, _) = calls(dir, n, times * n, Failing::Nothing)?;
-        let (plain_large, _, _) = calls(dir, 10 * n, times * 10 * n, Failing::Nothing)?;
-        for failing in Failing::FAILED {
+        let (plain, _, _) = calls(dir, n, times * n, Fault::Nothing)?;
+        let (plain_large, _, _) = calls(dir, 10 * n, times * 10 * n, Fault::Nothing)?;
+        for failing in Fault::FAILED {
             let (failed, stubs, clocked) = calls(dir, n, times * n, failing)?;
             let (failed_large, stubs_large, clocked_large) =
                 calls(dir, 10 * n, times * 10 * n, failing)?;
@@ -370,12 +368,12 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                     && sent(failed) <= sent(plain) + 6 * k + f
             };
             let (bound, holds) = match failing {
-                Failing::Always => (
+                Fault::Always => (
                     "<= log2 k + 2, then none".to_owned(),
                     failed.len() <= log(times * n) + 2
                         && failed_large.len() <= log(times * 10 * n) + 2,
                 ),
-                Failing::Untyped | Failing::Closed | Failing::Nothing => derivation(
+                Fault::Untyped | Fault::Closed | Fault::Nothing => derivation(
                     failing,
                     times,
                     n,
@@ -386,16 +384,16 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                         failed_large.len(),
                     ],
                 ),
-                Failing::Record => (
+                Fault::Record => (
                     "<= plain + 4 log2 k + 3, one stub".to_owned(),
                     failed.len() <= plain.len() + 4 * log(times * n) + 3
                         && failed_large.len() <= plain_large.len() + 4 * log(times * 10 * n) + 3
                         && stubs == 1
                         && stubs_large == 1,
                 ),
-                Failing::Alternate | Failing::Every => {
+                Fault::Alternate | Fault::Every => {
                     let f = |k: usize| match failing {
-                        Failing::Alternate => k.div_ceil(2),
+                        Fault::Alternate => k.div_ceil(2),
                         _ => k,
                     };
                     let (k, large) = (times * n, times * 10 * n);
@@ -435,7 +433,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                 ),
                 n,
                 (clocked, clocked_large),
-                failing == Failing::Closed,
+                failing == Fault::Closed,
             );
         }
     }

@@ -1,7 +1,7 @@
 //! The reads the view traces, and its reads of a client's base and edits.
 
 use crate::error::StorageError;
-use crate::held::fine::Reading;
+use crate::held::fine::Lookup;
 use crate::held::record::{Dot, Mutation};
 use crate::held::session;
 use crate::held::view::lost;
@@ -35,7 +35,7 @@ impl Containers {
             };
             let readings = run
                 .iter()
-                .filter(|(_, _, doc)| Reading::decode(doc).is_some())
+                .filter(|(_, _, doc)| Lookup::decode(doc).is_some())
                 .count();
             let rank = self.rank_of(dot);
             let placed = self.placed_at(dot);
@@ -51,7 +51,7 @@ impl Containers {
             #[cfg(feature = "counters")]
             drop(reserving);
             for &(_, at, doc) in run {
-                match Reading::decode(&doc) {
+                match Lookup::decode(&doc) {
                     Some(reading) => self.note_reading(dot, at, reading),
                     None => self.readers.note(rank, dot, (at, doc), placed),
                 }
@@ -66,7 +66,7 @@ impl Containers {
         for (dot, at, name, touch) in traced.each() {
             if self.pending(dot).is_some() {
                 let name = self.shared(at, name);
-                self.note_reading(dot, at, Reading::Name(name, touch));
+                self.note_reading(dot, at, Lookup::Name(name, touch));
             }
         }
     }
@@ -88,7 +88,7 @@ impl Containers {
         self.traces = Some(traced);
     }
 
-    pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Reading) {
+    pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Lookup) {
         if let Some(rank) = self.pending(dot).map(|record| self.rank(record))
             && let Some((rank, (at, reading))) = self.readers.note_reading(rank, dot, at, reading)
         {

@@ -5,7 +5,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 
 const echo = makeFunctionReference<"action">("actions:echo");
@@ -35,7 +35,7 @@ const LINGER_MS = 20_000;
  * writes `PREFIX.backend.SCALE.actions.json` and exits 1 when red.
  */
 export class ActionsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

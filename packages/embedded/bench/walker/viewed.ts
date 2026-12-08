@@ -14,7 +14,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, view } from "../../src/component/fields";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { stamp, Writing } from "../../src/component/sequenced/author";
+import { stamp, Author } from "../../src/component/sequenced/author";
 import { Counted, Store } from "./store";
 import type { Stated } from "../../../../docs/spec/fields/log.yaml";
 
@@ -186,7 +186,7 @@ export class ViewCost {
       await store.run(async ({ db }, snapshot) => {
         const row = new Row(writer, counter, stamp(snapshot), frontier, ops);
         const tail = Tail.decode(viewed.fields[0]?.tail);
-        const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
+        const writing: Author = Reflect.construct(Author, [db, snapshot]);
         await writing.render(
           { field, kind: shape.kind, started: false, owner: OWNER },
           row,

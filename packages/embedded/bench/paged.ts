@@ -12,7 +12,7 @@ import { Marks } from "./marks";
 import { Paced } from "./paced";
 import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
 import type { Spent } from "../../../docs/spec/queries/pagination.yaml";
@@ -126,7 +126,7 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  */
 export class PagedCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly workload: string,
   ) {}
 

@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 
 use storage::walk::Walk;
 use storage::{
-    EmbeddedStore, Filing, IdMappingContent, ResultEntry, RowKey, StorageError, TablePlacement,
+    EmbeddedStore, IdMappingContent, Locus, ResultEntry, RowKey, StorageError, TablePlacement,
 };
 use value::{Object, Tag, Value, Writer};
 
@@ -27,7 +27,7 @@ struct Local {
 
 /// Whether the result answers over the run's value, whether every id it names is one of its
 /// rows (`covered`), and whether the run returned a row of this device's own write (`own`).
-pub(super) struct Standing {
+pub(super) struct Coverage {
     pub(super) retained: bool,
     pub(super) covered: bool,
     pub(super) own: bool,
@@ -37,7 +37,7 @@ pub(super) struct Standing {
 /// its rows cover its skeleton, and the local row each of its rows maps to, read once and again
 /// only for a row a write of this device reached since. Rows are named by their place among the
 /// result's, never by a copy of their ids.
-pub(super) struct Reading {
+pub(super) struct Readback {
     covered: bool,
     /// Each row's mapping, by its place; a row the result names again keeps its first place's.
     locals: Vec<Option<Local>>,
@@ -59,7 +59,7 @@ fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
         .map_or(("", ""), |row| (row.table.as_str(), row.row_id.as_str()))
 }
 
-impl Reading {
+impl Readback {
     pub(super) fn new(entry: &ResultEntry, store: &EmbeddedStore) -> Result<Self, StorageError> {
         let count = u32::try_from(entry.rows.len())
             .map_err(|_| invariant("a retained result holds more rows than a place names"))?;
@@ -227,7 +227,7 @@ impl Reading {
         edits: &mut Edits,
         (foreign, misses): (bool, &[String]),
         value: &Value,
-    ) -> Result<Standing, StorageError> {
+    ) -> Result<Coverage, StorageError> {
         let returned = edits.returned(store, value)?;
         let agrees = if self.covered {
             self.unmapped == 0
@@ -238,7 +238,7 @@ impl Reading {
         };
         edits.forget();
         let foreign = foreign || misses.iter().any(|id| !self.deleted.contains(id));
-        Ok(Standing {
+        Ok(Coverage {
             retained: foreign || !agrees,
             covered: !self.hosted.is_empty() && self.covered,
             own: returned,
@@ -432,7 +432,7 @@ impl Edits {
 pub(super) struct Retained<'a> {
     entry: &'a ResultEntry,
     store: &'a EmbeddedStore,
-    reading: &'a Reading,
+    reading: &'a Readback,
     /// The mapping each hosted id outside the result's rows resolved to, read once per read-back.
     locals: BTreeMap<(String, String), Option<Local>>,
     /// docs/spec/storage/ids.md, Unnamed
@@ -444,7 +444,7 @@ impl<'a> Retained<'a> {
     pub(super) fn new(
         entry: &'a ResultEntry,
         store: &'a EmbeddedStore,
-        reading: &'a Reading,
+        reading: &'a Readback,
     ) -> Self {
         Self {
             entry,
@@ -775,8 +775,8 @@ fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
     }
     // A hosted id no mapping names is a row the device does not hold, which it never wrote.
     match store.id().resolve(table, row)? {
-        Filing::Unbound { .. } if !matches!(row, value::RowId::Minted { .. }) => Ok(Hold::Free),
-        filing @ (Filing::Unbound { .. } | Filing::Minted { hosted: None, .. }) => {
+        Locus::Unbound { .. } if !matches!(row, value::RowId::Minted { .. }) => Ok(Hold::Free),
+        filing @ (Locus::Unbound { .. } | Locus::Minted { hosted: None, .. }) => {
             Ok(if store.id().pending(table, &filing)? {
                 Hold::Edit
             } else {

@@ -11,7 +11,7 @@ use std::path::Path;
 use sequence::fold::{Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
-    AuthoritativeRow, EmbeddedStore, Holding, Membership, RemoteMember, RemotePageWrite,
+    AuthoritativeRow, EmbeddedStore, Membership, PageRow, RemoteMember, RemotePageWrite,
     RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value,
 };
 use value::Object;
@@ -119,7 +119,7 @@ fn page(device: &Device, body: Option<Value>, grant: Option<(&str, i64)>) -> Res
                 logical_clock: Some(3),
                 received_time: 3,
             }],
-            holdings: vec![Holding {
+            holdings: vec![PageRow {
                 member,
                 files: Vec::new(),
                 grants: grant

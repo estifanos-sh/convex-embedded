@@ -148,14 +148,14 @@ impl<S: Source> Pack for Dat<S> {
 /// shrinks under the mapping is a packaging bug that faults the process.
 #[cfg(unix)]
 pub struct Mapped {
-    map: Arc<Mapping>,
+    map: Arc<Map>,
     /// The range's first byte within the mapping, which starts on a page.
     skew: usize,
     length: usize,
 }
 
 #[cfg(unix)]
-struct Mapping {
+struct Map {
     base: *const u8,
     length: usize,
 }
@@ -163,13 +163,13 @@ struct Mapping {
 // SAFETY: the mapping is read-only and never remapped, so shared references to its bytes are sound
 // from any thread.
 #[cfg(unix)]
-unsafe impl Send for Mapping {}
+unsafe impl Send for Map {}
 // SAFETY: as for `Send`.
 #[cfg(unix)]
-unsafe impl Sync for Mapping {}
+unsafe impl Sync for Map {}
 
 #[cfg(unix)]
-impl Drop for Mapping {
+impl Drop for Map {
     fn drop(&mut self) {
         // SAFETY: `base` and `length` are what `mmap` answered, unmapped once.
         unsafe { libc::munmap(self.base.cast_mut().cast(), self.length) };
@@ -178,7 +178,7 @@ impl Drop for Mapping {
 
 #[cfg(unix)]
 struct Range {
-    map: Arc<Mapping>,
+    map: Arc<Map>,
     at: usize,
     length: usize,
 }
@@ -230,7 +230,7 @@ impl Mapped {
             return Err(malformed());
         }
         Ok(Self {
-            map: Arc::new(Mapping {
+            map: Arc::new(Map {
                 base: base.cast_const().cast(),
                 length: mapped,
             }),

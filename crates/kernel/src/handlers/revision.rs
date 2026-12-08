@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use storage::push::Checkpoint;
 use storage::walk::Walk;
-use storage::{Filing, StorageError};
+use storage::{Locus, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
@@ -317,7 +317,7 @@ impl Session<'_, '_> {
                 };
                 for table in tables {
                     match self.env.store.id().resolve(table, row)? {
-                        Filing::Unbound { .. } => {}
+                        Locus::Unbound { .. } => {}
                         filing => return Ok(Some(filing.into_id())),
                     }
                 }

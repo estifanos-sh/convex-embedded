@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Call } from "../../../docs/spec/queries/watches.yaml";
 
@@ -37,7 +37,7 @@ type Caller = { subject: string; row: { _id: string } | null } | null;
  * sign-in held the row. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
  */
 export class SigninCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

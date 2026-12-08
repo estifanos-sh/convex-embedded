@@ -12,7 +12,7 @@ import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Paced } from "./paced";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Pass } from "../../../docs/spec/queries/pagination.yaml";
 import type { Answers } from "../../../docs/spec/sync/replication.yaml";
@@ -65,7 +65,7 @@ type Sample = { ms: number; execution: number; documents: number; runs: number }
  *    argument bytes ({@link Known}), answer bytes and the plain query's.
  */
 export class PulledCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, guardMs } = this.setting;

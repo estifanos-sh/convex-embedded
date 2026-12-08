@@ -16,7 +16,7 @@ import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Id } from "../server";
-import { Adoptions, type Logging as Adoption } from "./adoptions";
+import { Adoptions, type Adoption } from "./adoptions";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
@@ -29,7 +29,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
-export interface Logging {
+export interface Entry {
   readonly writer: string;
   readonly rows: readonly {
     readonly field: string;
@@ -75,18 +75,18 @@ export interface Logging {
 /** What a log's marks take of its rows: their records' counters and the adoptions their views
  * derived ({@link Adopted}). */
 export type Marked = Pick<
-  Logging["rows"][number],
+  Entry["rows"][number],
   "field" | "rowId" | "last" | "stood" | "level" | "adoption"
 >;
 
-/** {@link Logging} but the rows it inserts: what a call's log writes whatever its hold folds. */
-export type Marks = Omit<Logging, "rows"> & { readonly rows: readonly Marked[] };
+/** {@link Entry} but the rows it inserts: what a call's log writes whatever its hold folds. */
+export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 
 export class Log {
   constructor(private readonly store: Store) {}
 
   /** `stood`: whether the state stands at the stamp the call's trusted view read. */
-  async write(logging: Logging, stood = true): Promise<Id<"chunkRows">[]> {
+  async write(logging: Entry, stood = true): Promise<Id<"chunkRows">[]> {
     await this.mark(logging, stood);
     return await this.insert(logging.writer, logging.rows);
   }
@@ -143,7 +143,7 @@ export class Log {
   }
 
   /** Each of `rows` inserted, one document a row, as {@link Log.document} spells it. */
-  async insert(writer: string, rows: Logging["rows"]): Promise<Id<"chunkRows">[]> {
+  async insert(writer: string, rows: Entry["rows"]): Promise<Id<"chunkRows">[]> {
     const ids: Id<"chunkRows">[] = [];
     for (const row of rows)
       ids.push(
@@ -158,7 +158,7 @@ export class Log {
   static document(
     this: void,
     writer: string,
-    row: Logging["rows"][number],
+    row: Entry["rows"][number],
     seq: number,
     ts: CommitTsPlaceholder,
   ) {
@@ -191,7 +191,7 @@ export class Log {
   static bytes(
     this: void,
     writer: string,
-    row: Omit<Logging["rows"][number], "wake" | "seq">,
+    row: Omit<Entry["rows"][number], "wake" | "seq">,
   ): number {
     const wake = "0".repeat(LIMITS.longestId);
     return DocumentSize.measure(

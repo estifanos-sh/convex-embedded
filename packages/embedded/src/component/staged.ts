@@ -18,7 +18,7 @@ export const stagingStateValidator = () =>
     v.literal("tainted"),
   );
 
-type Staging = Doc<"stagings">;
+type Stage = Doc<"stagings">;
 type Wrap = Infer<ReturnType<typeof wrapValidator>>;
 /** A signed entry as one call carries it, beside its digest. */
 export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
@@ -32,7 +32,7 @@ export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
  * member, its run then the log's; each check runs in the transaction of the write it guards.
  */
 export class Staged {
-  #live: Staging[] | undefined;
+  #live: Stage[] | undefined;
   #reaping = false;
 
   constructor(
@@ -73,7 +73,7 @@ export class Staged {
    * The run of `key`'s staging the entries of a call whose first names `prev` follow: its
    * `Remove`s, chained from the log's head, become the log's with that call's `Key`.
    */
-  async run(key: string, prev: string): Promise<Staging | undefined> {
+  async run(key: string, prev: string): Promise<Stage | undefined> {
     const head = await this.#staging(key);
     if (head?.state !== "live" || head.count === 0) return undefined;
     if (head.base !== this.keyring.head || head.tip !== prev) return undefined;
@@ -122,7 +122,7 @@ export class Staged {
    * one before left to the reap pass; each names a member or sealer the log names past the run,
    * whom the staging wraps nothing, a sealer's counted apart ({@link Sealer}).
    */
-  async #run(head: Staging, removes: Signed[]): Promise<void> {
+  async #run(head: Stage, removes: Signed[]): Promise<void> {
     const first = removes[0];
     if (first === undefined) return;
     if (Hex.encode(first.entry.body.prev) === this.keyring.head) {
@@ -175,13 +175,13 @@ export class Staged {
     return wrap !== null;
   }
 
-  async #end(head: Staging, state: "reaped" | "superseded" | "tainted"): Promise<void> {
+  async #end(head: Stage, state: "reaped" | "superseded" | "tainted"): Promise<void> {
     await this.ctx.db.patch("stagings", head._id, { state });
     head.state = state;
     this.#reaping = true;
   }
 
-  async #lives(): Promise<Staging[]> {
+  async #lives(): Promise<Stage[]> {
     this.#live ??= await this.ctx.db
       .query("stagings")
       .withIndex("by_keyring_and_state", (q) =>
@@ -191,7 +191,7 @@ export class Staged {
     return this.#live;
   }
 
-  async #staging(key: string): Promise<Staging | null> {
+  async #staging(key: string): Promise<Stage | null> {
     return await this.ctx.db
       .query("stagings")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", this.keyring._id).eq("key", key))
@@ -199,7 +199,7 @@ export class Staged {
   }
 
   /** The live staging of `key`, `device`'s own, begun by its first page. */
-  async #head(key: string, device: string, account: string): Promise<Staging> {
+  async #head(key: string, device: string, account: string): Promise<Stage> {
     const held = await this.#staging(key);
     if (held !== null) {
       if (held.state !== "live")
@@ -234,7 +234,7 @@ export class Staged {
    * `Key` files marked so, answering how many wraps it holds: a row sent again as it was filed is
    * the one filed, one that differs refused, so a page whose answer was lost is sent again whole.
    */
-  async #file(head: Staging, wraps: Wrap[]): Promise<number> {
+  async #file(head: Stage, wraps: Wrap[]): Promise<number> {
     let staged = head.staged;
     for (const wrap of wraps) {
       if (wrap.key !== head.key)

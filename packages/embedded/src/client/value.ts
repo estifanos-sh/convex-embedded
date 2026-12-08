@@ -27,7 +27,7 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
  * built (`freeze`), or the value itself, copied only where an object must leave an absent field
  * out (`share`), for a value that is copied on its way anyway.
  */
-export type Copying = "copy" | "freeze" | "share";
+export type Copy = "copy" | "freeze" | "share";
 
 export interface Frozen {
   bytes: number;
@@ -107,12 +107,7 @@ export class Value {
    * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
    * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
-  static check(
-    value: unknown,
-    settled?: string,
-    level = 0,
-    copying: Copying = "copy",
-  ): ConvexValue {
+  static check(value: unknown, settled?: string, level = 0, copying: Copy = "copy"): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk(undefined, copying);
     const copied = walk.visit(value, "value", level, true);
@@ -153,7 +148,7 @@ export class Value {
   static object(
     value: unknown,
     level = 0,
-    copying: Copying = "copy",
+    copying: Copy = "copy",
   ): Record<string, ConvexValue | undefined> {
     const checked = Value.check(value, undefined, level, copying);
     if (
@@ -352,12 +347,12 @@ class Walk {
 
   /**
    * Measures every node the walk visits with `size`, when given. `copying` says what a copying
-   * visit answers; see {@link Copying}.
+   * visit answers; see {@link Copy}.
    */
 
   constructor(
     private readonly size?: DocumentSize,
-    private readonly copying: Copying = "copy",
+    private readonly copying: Copy = "copy",
     private readonly merged?: ReadonlySet<string>,
   ) {}
 

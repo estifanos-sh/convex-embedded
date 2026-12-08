@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Call, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
@@ -35,7 +35,7 @@ type Before = "released" | "unwatched" | "pending" | "offline";
  * `PREFIX.backend.SCALE.stale.json` and exits 1 when red.
  */
 export class StaleCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

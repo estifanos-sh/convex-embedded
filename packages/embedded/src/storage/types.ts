@@ -131,7 +131,7 @@ type IdMappingBase = {
   updatedTime: number;
 };
 
-export type IdMapping = IdMappingBase &
+export type IdMap = IdMappingBase &
   (
     | { mapping: "local" }
     | { mapping: "mapped"; convexId: string }
@@ -240,11 +240,11 @@ export interface BlobUrlSurface {
 }
 
 export interface IdSurface {
-  read(table: string, localId: string): Promise<IdMapping | undefined>;
+  read(table: string, localId: string): Promise<IdMap | undefined>;
   /** Whether a held upload or an unsettled local write may still map `localId`. */
   pending(table: string, localId: string): Promise<boolean>;
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
-  page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };
+  page: { read(table: string, after: string | null, limit: number): Promise<IdMap[]> };
 }
 
 export interface FileSurface {
@@ -499,10 +499,10 @@ export interface RemoteTick {
   stale: number;
   /** The diagnostics the latest turn reported: the connection is held in error while not zero. */
   pullDiagnostics: number;
-  pending?: RemotePending;
+  pending?: RemoteWork;
 }
 
-export interface RemotePending {
+export interface RemoteWork {
   inflight: number;
   mutations: number;
   refused: number;

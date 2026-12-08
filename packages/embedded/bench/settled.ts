@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { Hop } from "./reload";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Archive } from "../../../docs/spec/mutations/revisions.yaml";
@@ -56,7 +56,7 @@ type Seen = "approved" | "pending" | "missing";
  * A device whose page ends and loads again as a browser's reload ends it: a browser tab reloads;
  * a Node device closes its client and opens another on the same store.
  */
-class Reloading {
+class Reload {
   private replica: ReplicaPort | undefined;
   private readonly hop: Hop;
   private browsing: BrowserReplica | undefined;
@@ -144,7 +144,7 @@ class Reloading {
  */
 export class SettledCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: { name: string; built: string } | undefined,
   ) {}
 
@@ -171,7 +171,7 @@ export class SettledCheck {
       return answer;
     };
     await hosted.mutation(seed, { run, count: SEEDED });
-    const device = new Reloading(url, join(stores, `settled-${run}`), this.browser, (replica) => {
+    const device = new Reload(url, join(stores, `settled-${run}`), this.browser, (replica) => {
       replica.watch(parents, { run }, () => {});
       replica.watch(rows, { run }, () => {});
       replica.watch(feed, { run }, () => {});

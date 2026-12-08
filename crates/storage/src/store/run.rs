@@ -12,8 +12,7 @@ use value::{Limits, Object, Value};
 use super::documents::TableRuntime;
 use super::{
     ColValue, CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore,
-    IdMapping, IdMappingContent, RowChangeOp, RowKey, StorageError, TablePlacement, Txn,
-    WriteBatch,
+    IdMap, IdMappingContent, RowChangeOp, RowKey, StorageError, TablePlacement, Txn, WriteBatch,
 };
 use crate::data::Data;
 use crate::query::FieldPath;
@@ -268,7 +267,7 @@ pub(crate) struct Run {
     /// so its queuing commit reads no row again.
     bases: Vec<Object>,
     at: FxHashMap<String, usize>,
-    mappings: Vec<IdMapping>,
+    mappings: Vec<IdMap>,
     mapped: FxHashSet<String>,
     /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
@@ -598,7 +597,7 @@ impl Run {
         index
     }
 
-    fn map(&mut self, mapping: IdMapping) {
+    fn map(&mut self, mapping: IdMap) {
         let key = key(&mapping.table, &mapping.local_id);
         let added = self.mapped.insert(key.clone());
         self.mappings.push(mapping);
@@ -1026,7 +1025,7 @@ impl Txn<'_> {
         shift(&mut run.delta, target.table, before, 1);
         if !run.device {
             let time = crate::clock::millis(creation_time);
-            run.map(IdMapping {
+            run.map(IdMap {
                 table: target.table.to_owned(),
                 local_id: target.id.to_owned(),
                 mapping: IdMappingContent::Local,
@@ -1273,7 +1272,7 @@ impl Txn<'_> {
                 None => (None, crate::clock::millis(creation_time)),
             };
             let now = self.store().clock.lock().next();
-            run.map(IdMapping {
+            run.map(IdMap {
                 table: table.to_owned(),
                 local_id: id.to_owned(),
                 mapping: IdMappingContent::Deleted { convex_id },

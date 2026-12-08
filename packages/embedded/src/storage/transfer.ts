@@ -4,14 +4,14 @@ import type { TransferSurface } from "./types";
 import type { Answer } from "../../../../docs/spec/files/upload.yaml";
 
 /** What a download reads: its operation, the URL, and the store's chunk unit. */
-export interface Incoming {
+export interface Inbound {
   op: number;
   url: string;
   chunk: number;
 }
 
 /** What an upload sends: its operation, its size, and where it goes. */
-export interface Outgoing {
+export interface Outbound {
   op: number;
   size: number;
   contentType?: string;
@@ -27,8 +27,8 @@ export interface Outgoing {
  * answer the core keeps across its client's end ({@link Answer}).
  */
 export interface Transfer {
-  upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }>;
-  download(store: TransferSurface, download: Incoming, signal: AbortSignal): Promise<number>;
+  upload(store: TransferSurface, upload: Outbound): Promise<{ status: number; body: string }>;
+  download(store: TransferSurface, download: Inbound, signal: AbortSignal): Promise<number>;
 }
 
 /**
@@ -55,7 +55,7 @@ export async function* chunks(
  * Blob gives a request a known length on every engine, and a Blob built of Blobs shares their
  * bytes.
  */
-export async function gather(store: TransferSurface, upload: Outgoing): Promise<Blob> {
+export async function gather(store: TransferSurface, upload: Outbound): Promise<Blob> {
   const parts: Blob[] = [];
   for await (const piece of chunks(store, upload.op, upload.size)) parts.push(new Blob([piece]));
   return new Blob(
@@ -71,7 +71,7 @@ export async function gather(store: TransferSurface, upload: Outgoing): Promise<
  */
 export async function appendBody(
   store: TransferSurface,
-  { op }: Incoming,
+  { op }: Inbound,
   response: Response,
 ): Promise<number> {
   if (!response.ok || response.body === null) {

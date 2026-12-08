@@ -4,7 +4,7 @@
 // per effect in order, and one writer per completion, encoding it as the `CoreInput` `cem_give`
 // takes. Every host reads and writes the same encoding; this is that encoding for C++, over
 // `ConvexEmbeddedCodec.hpp`.
-import type { Binding, Expression, Fields, Shape } from "./binding.ts";
+import type { Exchange, Expression, Fields, Shape } from "./binding.ts";
 import { pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {
@@ -37,11 +37,11 @@ const camel = (name: string): string =>
 type Variant = [name: string, tag: number, fields: Fields];
 
 export class Performer {
-  readonly #binding: Binding;
+  readonly #binding: Exchange;
   readonly #header: string;
   readonly #shapes: Map<string, Shape>;
 
-  constructor(binding: Binding, header: string) {
+  constructor(binding: Exchange, header: string) {
     this.#binding = binding;
     this.#header = header;
     this.#shapes = new Map(binding.shapes.map((shape) => [shape.name, shape]));

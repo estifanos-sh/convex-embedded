@@ -41,7 +41,7 @@ import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 /** Positions a place may take: 7 bits a level to 28 (`mint.ts`). */
 const POSITIONS = 2 ** 28;
 
-export class Spelling {
+export class Glossary {
   /** A record's, against a call's table of `places` names, its writer's tie `own`. */
   static table(this: void, places: number, own: Tie): Names {
     return new Names(places, places, own);
@@ -65,8 +65,8 @@ export class Spelling {
           names.own?.equal(element.tie) === true && names.names > 0
             ? new Author(OWN, element.author.minter)
             : element.author;
-        Spelling.slot(out, author, names);
-        names.write(out, Spelling.#writer(author.who, names), element.tie);
+        Glossary.slot(out, author, names);
+        names.write(out, Glossary.#writer(author.who, names), element.tie);
       }
     }
   }
@@ -84,7 +84,7 @@ export class Spelling {
       throw new EmbeddedInvariantError(
         `sequence: a name at place ${who.named}, past the table its bytes name`,
       );
-    out.u32(Spelling.#writer(who, names) * 2 + (author.minter === "deployment" ? 1 : 0));
+    out.u32(Glossary.#writer(who, names) * 2 + (author.minter === "deployment" ? 1 : 0));
   }
 
   static readSlot(this: void, reader: Reader, names: Names): Author {
@@ -102,8 +102,8 @@ export class Spelling {
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
     if (place > POSITIONS) reader.refuse("a position below 2^28");
-    const author = Spelling.readSlot(reader, names);
-    const tie = names.read(reader, Spelling.#writer(author.who, names));
+    const author = Glossary.readSlot(reader, names);
+    const tie = names.read(reader, Glossary.#writer(author.who, names));
     return { kind: "at", position: place - 1, author, tie };
   }
 
@@ -127,7 +127,7 @@ export class Spelling {
     }
     out.count(shared);
     out.count(tail.length - shared);
-    for (const element of tail.slice(shared)) Spelling.#element(out, element, names);
+    for (const element of tail.slice(shared)) Glossary.#element(out, element, names);
     return prev !== undefined && shared === before.length && shared === tail.length;
   }
 
@@ -146,7 +146,7 @@ export class Spelling {
     if (shared > before.length) reader.refuse("a run sharing what the one before it holds");
     if (prev !== undefined && more === 0 && shared === before.length) return [prev, true];
     const run: El[] = [...head, ...before.slice(0, shared)];
-    for (let at = 0; at < more; at++) run.push(Spelling.#readElement(reader, run.length, names));
+    for (let at = 0; at < more; at++) run.push(Glossary.#readElement(reader, run.length, names));
     return [run, false];
   }
 
@@ -155,7 +155,7 @@ export class Spelling {
     out.count(segs.length);
     let prev: Seg | undefined;
     for (const seg of segs) {
-      const same = Spelling.run(out, seg.run, prev?.run, 1, names);
+      const same = Glossary.run(out, seg.run, prev?.run, 1, names);
       out.i64(same && prev !== undefined ? seg.off - prev.end : seg.off);
       out.count(seg.len);
       prev = seg;
@@ -169,7 +169,7 @@ export class Spelling {
     const segs: Seg[] = [];
     for (let at = 0; at < n; at++) {
       const prev = segs[segs.length - 1];
-      const [run, same] = Spelling.readRun(reader, prev?.run, head, names);
+      const [run, same] = Glossary.readRun(reader, prev?.run, head, names);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
       // A length, not a count of items after it: a map's segments carry no text.
@@ -182,7 +182,7 @@ export class Spelling {
     out.count(spans.length);
     let prev: Span | undefined;
     for (const span of spans) {
-      Spelling.run(out, span.run, prev?.run, 0, names);
+      Glossary.run(out, span.run, prev?.run, 0, names);
       out.i64(span.off);
       out.count(span.len);
       prev = span;
@@ -193,7 +193,7 @@ export class Spelling {
     const n = reader.count();
     const spans: Span[] = [];
     for (let at = 0; at < n; at++) {
-      const [run] = Spelling.readRun(reader, spans[spans.length - 1]?.run, [], names);
+      const [run] = Glossary.readRun(reader, spans[spans.length - 1]?.run, [], names);
       const off = reader.i64();
       // A length, not a count of items after it: a final delete's span names chars the message
       // does not carry.
@@ -361,13 +361,13 @@ export class Chunk {
   /** Its bytes; a mark section that names a char it does not hold is refused. */
   write(out: Bytes): void {
     const names = indexed();
-    Spelling.segments(out, this.text.segs, names);
+    Glossary.segments(out, this.text.segs, names);
     if (this.items !== undefined) {
       for (const item of this.items)
         (item instanceof Parcel ? item : new Parcel(item.id, item, item.keyed)).write(out);
       return;
     }
-    Spelling.segments(out, this.ahead.segs, names);
+    Glossary.segments(out, this.ahead.segs, names);
     this.marks.write(out, this.text.chars);
     out.str(this.text.render());
   }
@@ -382,10 +382,10 @@ export class Chunk {
    * caller's. */
   static read(this: void, reader: Reader, inc: Inc): Chunk {
     const names = indexed();
-    const segs = Spelling.readSegments(reader, inc, names);
+    const segs = Glossary.readSegments(reader, inc, names);
     let chars = 0;
     for (const seg of segs) chars += seg.len;
-    const ahead = new Text(Spelling.readSegments(reader, inc, names));
+    const ahead = new Text(Glossary.readSegments(reader, inc, names));
     const marks = Marks.read(reader, chars);
     let rest = reader.str();
     for (const seg of segs) {
@@ -407,7 +407,7 @@ export class Chunk {
 
   /** A list chunk {@link write} wrote, of incarnation `inc`. */
   static readList(this: void, reader: Reader, inc: Inc): Chunk {
-    const segs = Spelling.readSegments(reader, inc);
+    const segs = Glossary.readSegments(reader, inc);
     let n = 0;
     for (const seg of segs) n += seg.len;
     const items: Item[] = [];

@@ -3,7 +3,7 @@
 use crate::error::StorageError;
 use crate::fields::engine;
 use crate::held::BOUND;
-use crate::held::fine::Reading;
+use crate::held::fine::Lookup;
 use crate::held::record::Dot;
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,7 +17,7 @@ use sequence::chunk::values::Values;
 use std::collections::BTreeSet;
 
 use super::{
-    Containers, Docs, Draft, Landing, Over, Rank, Scratch, Traces, UNBOUNDED, holds, item_at,
+    Containers, Docs, Draft, Effects, Over, Rank, Scratch, Traces, UNBOUNDED, holds, item_at,
     standing_key,
 };
 
@@ -494,8 +494,8 @@ impl Containers {
         let mut clashed: FxHashSet<usize> = FxHashSet::default();
         for &(dot, at, doc) in &traced.docs {
             let rank = ranks.get(&dot).copied().unwrap_or_default();
-            match Reading::decode(&doc) {
-                Some(Reading::Item(id)) => {
+            match Lookup::decode(&doc) {
+                Some(Lookup::Item(id)) => {
                     named_items.insert((at, id));
                 }
                 Some(reading) => {
@@ -514,7 +514,7 @@ impl Containers {
         let itemized = self.itemized(&last, &named_items, &mut clashed);
         let retired = std::mem::take(&mut self.retired);
         self.retire(&was, &mut over, &mut last, retired)?;
-        let landing = Landing {
+        let landing = Effects {
             last: &last,
             named: &named,
             clashed: &clashed,

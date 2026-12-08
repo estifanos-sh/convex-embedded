@@ -93,19 +93,19 @@ impl Checksum {
 
 /// [`Checksum`] over pieces of any length: whole stripes go in as they complete, and the bytes of
 /// the stripe still open wait until the next piece or the finish.
-pub struct Running {
+pub struct Accumulator {
     checksum: Checksum,
     open: [u8; 32],
     held: usize,
 }
 
-impl Default for Running {
+impl Default for Accumulator {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Running {
+impl Accumulator {
     #[must_use]
     pub fn new() -> Self {
         Self {

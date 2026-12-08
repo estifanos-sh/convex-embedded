@@ -33,11 +33,11 @@ import {
   type Join,
   type Joined,
   mutationTransportValidator,
-  type Pending,
+  type Postponed,
   type Pushed,
   type PushedField,
   type Replayed,
-  type Replaying,
+  type Rerun,
   type Seat,
   type Wrote,
   transportedValidator,
@@ -69,7 +69,7 @@ import { Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type { RoomPush } from "../component/room";
 import type { Marks } from "./marks";
-import { type Entry, type Hosting, type Verdict, Writes } from "./writes";
+import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
 import { Schema } from "../sequence/schema";
 import type {
   Adopted,
@@ -119,8 +119,8 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 export type Logged = FunctionReturnType<
   Installation["component"]["fields"]["push"]
 >["records"][number];
-type Pushing = FunctionArgs<Installation["component"]["fields"]["push"]>;
-export type Logging = Pushing["records"][number] & Pick<Pushing, "tails">;
+type PushArgs = FunctionArgs<Installation["component"]["fields"]["push"]>;
+export type LogEntry = PushArgs["records"][number] & Pick<PushArgs, "tails">;
 /** {@link Snapshot} */
 export interface Logs {
   readonly logged?: Logged;
@@ -166,7 +166,7 @@ export class Replays {
     ctx: Ctx,
     transport: Infer<ReturnType<typeof mutationTransportValidator>>,
     authored: Record<string, unknown>,
-  ): Promise<Replayed | Pending | Joined | Forwarded> {
+  ): Promise<Replayed | Postponed | Joined | Forwarded> {
     const { installation, declaration: declared } = this.mutation;
     declared.sealed.ensure(authored);
     const room =
@@ -364,14 +364,14 @@ export class Replays {
     ctx: Ctx,
     functionName: string,
     authored: Record<string, unknown>,
-    replay: Replaying,
+    replay: Rerun,
     opened: Opened,
     logging: Partial<Usage>,
-    log?: (record?: Logging) => Promise<Logs>,
+    log?: (record?: LogEntry) => Promise<Logs>,
     marks?: Marks,
     lefts?: Map<string, Value>,
     taken: ReadonlyMap<string, string> = new Map(),
-  ): Promise<Replayed | Pending> {
+  ): Promise<Replayed | Postponed> {
     const { component } = this.mutation.installation;
     const { pushed } = replay;
     const contractId = wireContractId(replay.contractId);
@@ -575,7 +575,7 @@ export class Replays {
       fresh.set(ref, job);
     }
     const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
-    const args: Logging = {
+    const args: LogEntry = {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
@@ -853,10 +853,10 @@ export class Replays {
   }
 
   /** {@link Delta}: one `fields.push` of `records`, handed each field's tail once. */
-  static pushing<Record extends Pick<Pushing, "tails">>(
+  static pushing<Record extends Pick<PushArgs, "tails">>(
     this: void,
     records: readonly Record[],
-  ): { records: Omit<Record, "tails">[]; tails: Pushing["tails"] } {
+  ): { records: Omit<Record, "tails">[]; tails: PushArgs["tails"] } {
     const tails = new Map<string, Handed>();
     for (const { tails: held } of records)
       for (const { field, tail } of held)
@@ -870,7 +870,7 @@ export class Replays {
   /** {@link Runs} */
   static logged(
     this: void,
-    { deferred, ...left }: Pending,
+    { deferred, ...left }: Postponed,
     { rendered: _, tails, born, ...answered }: Logged,
     digests: ReadonlyMap<string, string> = new Map(),
   ): Replayed {
@@ -1090,7 +1090,7 @@ export class Replays {
     this: void,
     verdict: Verdict,
     started: boolean,
-    hosting: Hosting | undefined,
+    hosting: Hosted | undefined,
     rendered: Cut[] | undefined,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
     wake: string | undefined,

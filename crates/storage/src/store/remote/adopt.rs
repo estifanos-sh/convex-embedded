@@ -2,7 +2,7 @@
 
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashSet, IdMapping, IdMappingContent, StorageError, Txn, WriteBatch,
+    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{RecordOrder, RowKey};
@@ -32,16 +32,16 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         now_ms: i64,
-    ) -> Result<Vec<IdMapping>, StorageError> {
+    ) -> Result<Vec<IdMap>, StorageError> {
         Ok(match self.id_read(table, local_id)? {
-            Some(IdMapping {
+            Some(IdMap {
                 mapping:
                     IdMappingContent::Deleted {
                         convex_id: Some(convex_id),
                     },
                 created_time,
                 ..
-            }) => vec![IdMapping {
+            }) => vec![IdMap {
                 table: table.to_owned(),
                 local_id: local_id.to_owned(),
                 mapping: IdMappingContent::Mapped { convex_id },
@@ -130,7 +130,7 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         now_ms: i64,
-        settling: &super::super::revision::Settling<'_>,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
         if settling.envelope.is_none() {
             return Err(StorageError::Unsatisfiable(

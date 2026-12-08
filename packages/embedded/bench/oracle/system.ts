@@ -29,7 +29,7 @@ import type { Settled } from "../../../../docs/spec/fields/log.yaml";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
-import { type Answer, Folding } from "../../src/component/chunked/fold";
+import { type Answer, Folder } from "../../src/component/chunked/fold";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Records, writerTie } from "../../src/component/chunked/records";
@@ -50,7 +50,7 @@ import type { Place } from "../../src/server/folds";
 import { Heads } from "../../src/server/heads";
 import { Stands } from "../../src/server/stands";
 import { entryOf } from "../../src/server/settles";
-import { Hosting } from "../../src/component/chunked/hosted";
+import { Host } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Stamp } from "../../src/component/stamp";
@@ -183,7 +183,7 @@ type Outcome =
 
 /** A growth sweep's meter (`growth.ts`): each step begun and ended, with what the deployment's
  * mutations spent so far, the row's value after it and the records it carried or folded. */
-export interface Metering {
+export interface Metered {
   begin(step: number, spent: Versions["metered"]): void;
   end(step: number, spent: Versions["metered"], value: Value, records: number): void;
 }
@@ -243,7 +243,7 @@ export class System {
   constructor(
     private readonly history: History,
     log = false,
-    private readonly meter?: Metering,
+    private readonly meter?: Metered,
     shape: Shape = SHAPES[history.kind],
   ) {
     this.#tokens = new Tokens(history.keys);
@@ -434,7 +434,7 @@ export class System {
     this.#commit({ value: seed }, false);
     const folded = await this.#store.write(
       async (ctx) =>
-        await new Folding(written(ctx)).run({
+        await new Folder(written(ctx)).run({
           field: FIELD,
           ...PLACE,
           kind: this.#shape,
@@ -464,7 +464,7 @@ export class System {
     const run = async (at: Row, cut?: Past, refused?: string): Promise<Answer> =>
       await this.#store.write(
         async (ctx) =>
-          await new Folding(written(ctx)).run(
+          await new Folder(written(ctx)).run(
             {
               field: FIELD,
               ...PLACE,
@@ -475,13 +475,13 @@ export class System {
               ...(cut === undefined ? {} : { cut }),
             },
             undefined,
-            Folding.flip(refused),
+            Folder.flip(refused),
           ),
       );
     try {
       return await run(row);
     } catch (error) {
-      if (Folding.flipped(error) === undefined) throw error;
+      if (Folder.flipped(error) === undefined) throw error;
     }
     const rows = await this.#store.read(
       this.#store.now,
@@ -509,7 +509,7 @@ export class System {
       try {
         answer = await run(at, key);
       } catch (error) {
-        const code = Folding.flipped(error);
+        const code = Folder.flipped(error);
         if (code === undefined) throw error;
         answer = await run(at, key, code);
       }
@@ -1138,7 +1138,7 @@ export class System {
     this.#change((model) => model.adopt());
     const before = this.#row;
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
-      const shown = await Hosting.view(queried(ctx), FIELD, this.#shape, before.value);
+      const shown = await Host.view(queried(ctx), FIELD, this.#shape, before.value);
       if (shown.value !== undefined) return { value: shown.value, seen: shown.counter };
       if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined)
         return { value: before.value, seen: shown.counter };

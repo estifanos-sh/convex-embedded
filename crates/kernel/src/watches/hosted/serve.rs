@@ -1,7 +1,7 @@
 //! Serving a hosted watch's answer, and its refusals.
 
 use super::super::Watches;
-use super::super::retained::{Edits, Reading};
+use super::super::retained::{Edits, Readback};
 use super::super::scope::Watch;
 use crate::handlers::Reads;
 use crate::outbox::Outbox;
@@ -52,7 +52,7 @@ impl Watches {
         view.cover = Cover::Uncovered;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
         };
         if own || reading.moved(&store)? {
             return Err(StorageError::Pending(entry.request.name.clone()));
@@ -319,7 +319,7 @@ impl Watches {
         let store = Arc::clone(&self.store);
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
         let withheld = kept.withheld;

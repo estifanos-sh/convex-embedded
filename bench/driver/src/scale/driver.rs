@@ -417,7 +417,7 @@ pub fn scoped(
 }
 
 /// The row a page holds as `holding`, which names one field of it.
-pub fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
+pub fn disclosing(holding: &storage::PageRow) -> storage::AuthoritativeRow {
     let id = holding.member.server_document_id.clone();
     let mut row = Object::new();
     row.insert("_creationTime", Value::Float64(1.0));
@@ -1445,7 +1445,7 @@ pub struct Deployment {
     /// The records each push the driver sent carried, in order.
     pub carried: Vec<usize>,
     /// The driver's last pending counts.
-    pub pending: Option<remote::RemotePending>,
+    pub pending: Option<remote::RemoteWork>,
     /// The pages whose open or re-run was answered, in order.
     pub answered: Vec<String>,
     /// The re-runs' queries already answered, which a socket opened again asks once more.
@@ -2724,7 +2724,7 @@ fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
     let effects = driver.effects();
     let failed = effects
         .iter()
-        .any(|effect| matches!(effect, Effect::Ended(Err(exit)) if exit.ending == remote::Ending::Transient));
+        .any(|effect| matches!(effect, Effect::Ended(Err(exit)) if exit.ending == remote::Halt::Transient));
     let stayed = store.identity().key() == "unauthenticated";
     let waits = !driver.retire().startable(now);
     Ok((failed, stayed, waits))

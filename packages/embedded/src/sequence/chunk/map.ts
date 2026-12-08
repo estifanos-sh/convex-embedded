@@ -9,7 +9,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { Spelling } from "./codec";
+import { Glossary } from "./codec";
 import { type El, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Seg, type Span } from "./text";
 
@@ -95,7 +95,7 @@ export class KeyMap {
   write(out: Bytes): void {
     out.u32(this.inc);
     out.u32(this.at);
-    Spelling.segments(
+    Glossary.segments(
       out,
       this.entries.map((entry) => new Seg(entry.run, entry.off, entry.len, "")),
     );
@@ -108,7 +108,7 @@ export class KeyMap {
   static read(this: void, reader: Reader): KeyMap {
     const inc = reader.u32();
     const at = reader.u32();
-    const segs = Spelling.readSegments(reader, inc);
+    const segs = Glossary.readSegments(reader, inc);
     const entries: Moved[] = segs.map((seg) => ({
       run: seg.run,
       off: seg.off,

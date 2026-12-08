@@ -18,7 +18,7 @@ use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, Fed, Followed, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteIdMapping, RemoteMember,
+    MergeFieldDef, MergeFieldKind, PageTail, Refusal, Rejection, RemoteIdMap, RemoteMember,
     RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
     RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StoreSchema, TableDef,
     TablePlacement, Tail, TailRow,
@@ -512,7 +512,7 @@ impl Note {
                 expected_commit_seq: seq,
                 now_ms: 1,
                 outcome: RemoteSettlementOutcome::Applied {
-                    ids: vec![RemoteIdMapping {
+                    ids: vec![RemoteIdMap {
                         table: NOTES.to_owned(),
                         server_document_id: hosted.clone(),
                         local_document_id: self.id.clone(),

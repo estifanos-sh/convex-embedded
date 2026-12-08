@@ -16,7 +16,7 @@ import type { Value } from "convex/values";
 
 import type { Step } from "./history";
 import { type Behind as Counted, Replay } from "./replay";
-import { type Metering, System } from "./system";
+import { type Metered, System } from "./system";
 import type { Versions } from "./store";
 
 const RECORDS = 10;
@@ -35,7 +35,7 @@ interface Spent {
   readonly records: number;
 }
 
-export class Behind implements Metering {
+export class Behind implements Metered {
   #before: Versions["metered"] | undefined;
   #spent: Spent | undefined;
 

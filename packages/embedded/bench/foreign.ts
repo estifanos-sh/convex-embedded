@@ -8,7 +8,7 @@ import { record } from "../src/lib/record";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { ResetCheck } from "./reset";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Kept } from "../../../docs/spec/storage/outbox.md";
 import type { Adopted, Epoch, Foreign } from "../../../docs/spec/sync/reset.md";
 
@@ -48,7 +48,7 @@ type Kinds = { run: string; text: string; count: number };
  */
 export class ForeignCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly foreign: string,
   ) {}
 

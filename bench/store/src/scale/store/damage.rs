@@ -227,7 +227,7 @@ pub fn uncarried(dir: &Path, held: usize) -> Result<u64, StorageError> {
     requeued(&reopen(&copy, false)?)
 }
 
-pub struct Failing {
+pub struct Fault {
     pub runs: u64,
     pub failed: u64,
     pub codes: u64,
@@ -255,7 +255,7 @@ pub fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageErro
     store.outbox().restore().map(|restored| restored.written)
 }
 
-pub fn carry_failing(dir: &Path, held: usize) -> Result<Failing, StorageError> {
+pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
     let (path, store, _) = keeper(dir, &format!("scale-carrying-{held}"), held)?;
     for at in 0..held {
         put(&store, &format!("live{at}"), held + at)?;
@@ -268,7 +268,7 @@ pub fn carry_failing(dir: &Path, held: usize) -> Result<Failing, StorageError> {
     let store = reopen(&reset, true)?;
     store.close()?;
     drop(store);
-    let mut tally = Failing {
+    let mut tally = Fault {
         runs: 0,
         failed: 0,
         codes: 0,

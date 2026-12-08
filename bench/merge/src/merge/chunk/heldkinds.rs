@@ -981,7 +981,7 @@ type Flight = (usize, Vec<(u32, i64, Vec<Edited>)>);
 
 /// What [`crowd`] has typed: the next char's number, every char made, and every char removed.
 #[derive(Default)]
-struct Typing {
+struct Keystrokes {
     next: u32,
     made: std::collections::BTreeSet<char>,
     removed: std::collections::BTreeSet<char>,
@@ -1014,7 +1014,7 @@ impl Typist {
 
     /// One keystroke at random: a removal of a char one time in five, else a new char, written
     /// whole against the version it was handed.
-    fn keystroke(&mut self, name: &str, random: &mut Random, typing: &mut Typing) -> Out<()> {
+    fn keystroke(&mut self, name: &str, random: &mut Random, typing: &mut Keystrokes) -> Out<()> {
         let text = &mut self.typed;
         if random.below(5) == 0 && !text.is_empty() {
             typing
@@ -1111,7 +1111,7 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
         });
     }
     let mut hosted = Hosted::new(&typists.first().ok_or("a typist")?.device);
-    let mut typing = Typing::default();
+    let mut typing = Keystrokes::default();
     let mut rounds = 0_usize;
     let mut step = 0_usize;
     loop {
@@ -1376,7 +1376,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
 
 /// Where a held count's chunks land against its own record's answer and status.
 #[derive(Clone, Copy)]
-enum Landing {
+enum Arrival {
     /// In the status's transition, after the answer.
     WithStatus,
     /// A transition before the status, after the answer.
@@ -1387,7 +1387,7 @@ enum Landing {
     InAnswer,
 }
 
-impl Landing {
+impl Arrival {
     /// The push's answer and the transition after it, the record's chunks in the one `self`
     /// names.
     fn placed(self, hosted: &Hosted, name: &str) -> Out<(Answer, Transition)> {
@@ -1430,7 +1430,7 @@ impl Landing {
 /// them: the count it shows after the answer at each transition. The chunks hold the record's
 /// difference and the device's status on their snapshot (docs/spec/fields/log.yaml, Slice), so
 /// the device shows 1 once it has both the answer and the chunks, never 2.
-fn counted(landing: Landing) -> Out<Value> {
+fn counted(landing: Arrival) -> Out<Value> {
     const NAME: &str = "c";
     let field = Containers::empty(Kind::Count).map_err(held)?;
     let mut hosted = Hosted::new(&field);
@@ -1481,7 +1481,7 @@ fn counted(landing: Landing) -> Out<Value> {
     let (ran, landed) = landing.placed(&hosted, NAME)?;
     let mut shown = Vec::new();
     let mut flying = None;
-    if let Landing::BeforeAnswer = landing {
+    if let Arrival::BeforeAnswer = landing {
         device
             .transition(&mut fields, landed)
             .map_err(|e| e.to_string())?;
@@ -1495,7 +1495,7 @@ fn counted(landing: Landing) -> Out<Value> {
             .map_err(|e| e.to_string())?;
         shown.push(read(&mut fields)?);
     }
-    if let Landing::BeforeStatus = landing {
+    if let Arrival::BeforeStatus = landing {
         let after = Transition {
             ts: 4,
             status: vec![(writer(0), NAME.to_owned(), None, Admission::default())],
@@ -2617,7 +2617,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
 }
 
 /// One [`unlanded`] case: a stale answer, the other writer's late value, the device's write.
-type Unlanding<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
+type Unlanded<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
 
 /// [`unlanded`] with no answer, with one from before the field started, and with another writer
 /// that wrote `late` after the device seeded: a 4 appended, the 1 removed, or both. The device
@@ -2637,7 +2637,7 @@ fn unlands(red: &mut Vec<String>) {
     const GONE: &[i64] = &[2];
     const STRAY: &[i64] = &[2, 4];
     let inserts: [&[i64]; 3] = [&[1, 2, 3], &[1, 3, 2], &[3, 1, 2]];
-    let mut cases: Vec<Unlanding<'_>> = Vec::new();
+    let mut cases: Vec<Unlanded<'_>> = Vec::new();
     for late in [None, Some(LATE), Some(GONE)] {
         cases.extend(inserts.iter().map(|wrote| (false, late, *wrote)));
     }
@@ -2748,10 +2748,10 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         return;
     }
     for landing in [
-        Landing::WithStatus,
-        Landing::BeforeStatus,
-        Landing::BeforeAnswer,
-        Landing::InAnswer,
+        Arrival::WithStatus,
+        Arrival::BeforeStatus,
+        Arrival::BeforeAnswer,
+        Arrival::InAnswer,
     ] {
         let line = counted(landing).unwrap_or_else(|refused| {
             json!({ "held": "kinds", "kind": "count", "case": landing.name(), "refused": refused })

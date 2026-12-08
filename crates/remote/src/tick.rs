@@ -1,7 +1,7 @@
 use storage::RetainedRevision;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RemotePending {
+pub struct RemoteWork {
     pub inflight: usize,
     pub mutations: usize,
     /// Subscriptions whose latest result the store refused; they are held, not owed, until the
@@ -27,7 +27,7 @@ pub enum Paused {
     Identity,
 }
 
-impl RemotePending {
+impl RemoteWork {
     /// docs/spec/mutations/online.yaml, Barrier
     #[must_use]
     pub const fn holds(&self) -> bool {
@@ -270,7 +270,7 @@ pub struct RemoteTick {
     /// connection in error while it is not zero, and the turn after clears it.
     pub pull_diagnostics: usize,
     /// Authoritative durable and driver-owned work remaining after the latest turn.
-    pub pending: Option<RemotePending>,
+    pub pending: Option<RemoteWork>,
 }
 
 impl RemoteTick {

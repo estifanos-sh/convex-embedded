@@ -7,7 +7,7 @@ import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
-import { type Checkpoint, Pending } from "../component/viewed";
+import { type Checkpoint, Locator } from "../component/viewed";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /**
@@ -15,7 +15,7 @@ import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
  * seeks, taken from the replay itself or, once the run handed its join, from the join.
  */
 type Replayed = {
-  readonly take: (sought: Pending) => Promise<Checkpoint | undefined>;
+  readonly take: (sought: Locator) => Promise<Checkpoint | undefined>;
   readonly mutationTime: number;
   readonly mutationId: string;
 };
@@ -234,7 +234,7 @@ export class RevisionCapture {
     if (this.replay === null) return undefined;
     const place = operation === "restore" ? undefined : this.capture.ledger.place(rowId);
     const checkpoint = await this.replay.take(
-      new Pending({
+      new Locator({
         operation,
         table,
         rowId,

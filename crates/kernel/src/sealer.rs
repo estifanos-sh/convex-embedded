@@ -17,7 +17,7 @@ use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
-pub(crate) use files::{Opening, Unread};
+pub(crate) use files::{Plain, Unread};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;
@@ -93,7 +93,7 @@ impl From<Failure> for Unsealed {
 pub(crate) type Resealed = (String, Vec<u8>, Vec<u8>);
 
 /// A delivery whose sealed values wait on a key the deployment has not answered yet.
-pub(crate) enum Waiting {
+pub(crate) enum Withheld {
     Publish {
         watch: u32,
         at: i64,
@@ -148,10 +148,10 @@ pub(crate) struct Sealer {
     /// Keys were loaded since the driver was last told what they read, so it hands them the
     /// answers it took before them again (docs/spec/sync/keys.yaml, Held).
     reloaded: bool,
-    waiting: Vec<Waiting>,
+    waiting: Vec<Withheld>,
     /// docs/spec/fields/sealed.yaml, Pending: each watch's newest publication refused for a key,
     /// delivered again once a key moves.
-    refused: BTreeMap<u32, Waiting>,
+    refused: BTreeMap<u32, Withheld>,
     /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
     /// the watches again.
     file_waited: bool,
@@ -686,15 +686,17 @@ impl Sealer {
     /// What delivering `waiting` hands on now: `None` while it waits on a key, held here. A
     /// watch's publication supersedes every earlier one of it held or refused, so none lands
     /// after it (principles.Deterministic).
-    pub(crate) fn deliver(&mut self, waiting: Waiting) -> Option<Waiting> {
+    pub(crate) fn deliver(&mut self, waiting: Withheld) -> Option<Withheld> {
         if !self.sealing() {
             return Some(waiting);
         }
-        if let Waiting::Publish { watch, .. } = &waiting {
+        if let Withheld::Publish { watch, .. } = &waiting {
             self.supersede(*watch);
         }
         let opened = match &waiting {
-            Waiting::Publish { answer, .. } | Waiting::Settle { answer, .. } => self.opened(answer),
+            Withheld::Publish { answer, .. } | Withheld::Settle { answer, .. } => {
+                self.opened(answer)
+            }
         };
         let answer = match opened {
             Opened::Same => return Some(waiting),
@@ -705,7 +707,7 @@ impl Sealer {
             Opened::Changed(answer) => answer,
         };
         Some(match waiting {
-            Waiting::Publish {
+            Withheld::Publish {
                 watch,
                 at,
                 answer: sealed,
@@ -714,16 +716,16 @@ impl Sealer {
                 {
                     self.refused.insert(
                         watch,
-                        Waiting::Publish {
+                        Withheld::Publish {
                             watch,
                             at,
                             answer: sealed,
                         },
                     );
                 }
-                Waiting::Publish { watch, at, answer }
+                Withheld::Publish { watch, at, answer }
             }
-            Waiting::Settle { call, .. } => Waiting::Settle { call, answer },
+            Withheld::Settle { call, .. } => Withheld::Settle { call, answer },
         })
     }
 
@@ -731,13 +733,14 @@ impl Sealer {
     /// publication stands in their place.
     pub(crate) fn supersede(&mut self, watch: u32) {
         self.refused.remove(&watch);
-        self.waiting
-            .retain(|held| !matches!(held, Waiting::Publish { watch: each, .. } if *each == watch));
+        self.waiting.retain(
+            |held| !matches!(held, Withheld::Publish { watch: each, .. } if *each == watch),
+        );
     }
 
     /// The deliveries held for a key, and each watch's publication refused for one, handed back
     /// once a key moved: each delivers, or waits or refuses again.
-    pub(crate) fn unheld(&mut self) -> Vec<Waiting> {
+    pub(crate) fn unheld(&mut self) -> Vec<Withheld> {
         let mut unheld = std::mem::take(&mut self.waiting);
         unheld.extend(std::mem::take(&mut self.refused).into_values());
         unheld

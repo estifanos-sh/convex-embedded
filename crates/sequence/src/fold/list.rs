@@ -53,7 +53,7 @@ pub(super) struct Move {
     skipped: bool,
 }
 
-pub(super) type Placing = (Id, bool, Option<Value>);
+pub(super) type Spot = (Id, bool, Option<Value>);
 
 #[derive(Default)]
 struct Stance {
@@ -576,7 +576,7 @@ impl List {
         &mut self,
         (parent, left, right, side): (Option<&Id>, Option<&Id>, Option<&Id>, Side),
         first: &Id,
-        placing: Vec<Placing>,
+        placing: Vec<Spot>,
         (row, index): (u32, u32),
         scope: &mut Scope<'_>,
     ) {

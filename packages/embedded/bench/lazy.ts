@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import { ListedCheck } from "./listed";
 import { Marks } from "./marks";
 import { record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Rendered } from "../../../docs/spec/fields/log.yaml";
@@ -52,7 +52,7 @@ interface Listed {
  * those writes alone.
  */
 export class LazyCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

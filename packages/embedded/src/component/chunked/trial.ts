@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 
 import { record } from "../../lib/record";
 import type { Refused } from "../sequenced/answers";
-import { Folding } from "./fold";
+import { Folder } from "./fold";
 import type { Holding } from "../../../../../docs/spec/fields/log.yaml";
 
 /**
@@ -53,7 +53,7 @@ export class Trial {
    * throw names its code alone, a backlog row's carries `embeddedFlip`), or a limit its patches
    * cross; none for a backlog's flip or a row held apart. */
   static #refusal(this: void, error: unknown): Refused | undefined {
-    if (!(error instanceof ConvexError) || Folding.flipped(error) !== undefined) return undefined;
+    if (!(error instanceof ConvexError) || Folder.flipped(error) !== undefined) return undefined;
     const data = record(error.data);
     const code = data?.code;
     const reason =

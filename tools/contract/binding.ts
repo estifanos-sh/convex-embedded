@@ -192,7 +192,7 @@ export class Operation {
  * `BINDING_DECLARATION`: the types, the call table, and the core's `input`
  * and `effect`, the types its host writes to `Core::exchange` and reads back.
  */
-export class Binding {
+export class Exchange {
   readonly shapes: Shape[];
   readonly operations: Operation[];
   readonly core: { input?: Expression; effect?: Expression; pack?: Expression };
@@ -210,7 +210,7 @@ export class Binding {
     this.performer = performer;
   }
 
-  static decode(data: Json): Binding | undefined {
+  static decode(data: Json): Exchange | undefined {
     const types = Object.entries(data.types as Json);
     const operations = Object.entries(data.operations as Json);
     const core = (data.core ?? {}) as Json;
@@ -219,7 +219,7 @@ export class Binding {
     const performer = (data.performer ?? {}) as Json;
     const listed = (key: string): string[] =>
       Array.isArray(performer[key]) ? performer[key].map(String) : [];
-    const binding = new Binding(
+    const binding = new Exchange(
       types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
       operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
       { input: named("input"), effect: named("effect"), pack: named("pack") },

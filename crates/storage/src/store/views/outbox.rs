@@ -12,8 +12,8 @@ use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMapping,
-    IdMappingContent, ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
+    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
+    ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
 };
 use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
 use value::Value;
@@ -244,7 +244,7 @@ fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'stat
     WriteBatch {
         id_mappings: inserts
             .iter()
-            .map(|(table, id)| IdMapping {
+            .map(|(table, id)| IdMap {
                 table: table.clone(),
                 local_id: id.clone(),
                 mapping: IdMappingContent::Local,
@@ -311,7 +311,7 @@ impl Txn<'_> {
 }
 
 #[derive(Default)]
-struct Restoring<'a> {
+struct Restore<'a> {
     device: WriteBatch<'a>,
     remote: WriteBatch<'a>,
     /// docs/spec/storage/ids.md, Reset: `(table, from, to)`.
@@ -368,7 +368,7 @@ impl Txn<'_> {
         latest: &Latest,
         held: &mut Vec<(u64, u64)>,
     ) -> Result<usize, StorageError> {
-        let mut rows = Restoring::default();
+        let mut rows = Restore::default();
         let mut written = 0;
         while let Some(keep) = items.next()? {
             match keep {
@@ -535,7 +535,7 @@ impl Txn<'_> {
 
     fn restore_row(
         &self,
-        rows: &mut Restoring<'_>,
+        rows: &mut Restore<'_>,
         table: &str,
         id: &str,
         value: value::Value,
@@ -592,7 +592,7 @@ impl Txn<'_> {
 
     fn restore_flush(
         &self,
-        rows: &mut Restoring<'_>,
+        rows: &mut Restore<'_>,
         held: &mut Vec<(u64, u64)>,
     ) -> Result<(), StorageError> {
         if rows.restored.is_empty() {

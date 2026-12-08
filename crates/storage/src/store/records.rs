@@ -35,7 +35,7 @@ use crate::keyspace::revisions::Base;
 use crate::keyspace::session::{Cell, Clock, Did, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
-    ColValue, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
+    ColValue, ColumnDef, FileMetadata, HostedFile, IdMap, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
     Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord, PendingDownload,
     PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
@@ -299,8 +299,8 @@ fn result() -> ResultEntry {
     }
 }
 
-fn mapping(n: usize, mapping: IdMappingContent) -> IdMapping {
-    IdMapping {
+fn mapping(n: usize, mapping: IdMappingContent) -> IdMap {
+    IdMap {
         table: TABLE.to_owned(),
         local_id: format!("{ROW}:{n}"),
         mapping,
@@ -320,7 +320,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 head: Some(head(full)),
                 row: full.then(value),
                 applied: full.then(value),
-                standing: crate::types::Standing {
+                standing: crate::types::Residue {
                     rowed: full.then_some(crate::types::Rowed::Withheld),
                     switched: full,
                 },
@@ -330,7 +330,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 head: None,
                 row: None,
                 applied: None,
-                standing: crate::types::Standing {
+                standing: crate::types::Residue {
                     rowed: Some(crate::types::Rowed::Shown),
                     switched: false,
                 },
@@ -1010,7 +1010,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             ] {
                 keys.id_mapping_write(
                     IDENTITY,
-                    &IdMapping {
+                    &IdMap {
                         local_id: own.to_owned(),
                         mapping,
                         created_time: 1,

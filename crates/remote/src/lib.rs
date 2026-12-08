@@ -32,16 +32,16 @@ pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
-    AcceptedIdentity, ActionEnd, Answered, CarriedAnswer, Carry, Command, Effect, Home, Input,
-    KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Listing, Operations,
+    AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Home,
+    Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
     RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
 };
-pub use error::{Ending, RemoteError, RemoteExit};
+pub use error::{Halt, RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
-    RemoteMutationSettlement, RemotePending, RemoteTick, TickEvent, Wedged,
+    RemoteMutationSettlement, RemoteTick, RemoteWork, TickEvent, Wedged,
 };
 
 /// For the bench alone: the next answer of a call carrying held records ends the driver once its

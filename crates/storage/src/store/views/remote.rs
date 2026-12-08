@@ -4,12 +4,12 @@ use crate::store::remote::ResultDisclosure;
 use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, Written,
+    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RemoteWork, RowHead, RowKey, StorageError, Txn, Written,
 };
 use crate::types::{
-    HeldWritten, Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind,
-    RemoteHeldUnits, RemoteHeldWrite, RemoteVerdicts,
+    HeldWritten, IdMap, IdMappingContent, Membership, Origin, OriginKind, PageRow, RemoteHeldUnits,
+    RemoteHeldWrite, RemoteVerdicts,
 };
 
 /// What a write that moves no row answers.
@@ -201,7 +201,7 @@ impl HeldPage<'_> {
         &self,
         subscription: &str,
         members: &[&RemoteMember],
-    ) -> Result<Vec<Holding>, StorageError> {
+    ) -> Result<Vec<PageRow>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| {
@@ -209,7 +209,7 @@ impl HeldPage<'_> {
                 for member in members {
                     let files = keys.file_row_holdings(&identity, subscription, member)?;
                     if !files.is_empty() {
-                        took.push(Holding {
+                        took.push(PageRow {
                             member: (*member).clone(),
                             grants: Vec::new(),
                             files,
@@ -676,14 +676,14 @@ impl Pending<'_> {
         })
     }
 
-    pub fn read(&self) -> Result<RemotePending, StorageError> {
+    pub fn read(&self) -> Result<RemoteWork, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             let mutations = txn
                 .driver
                 .keys(&mut |keys| keys.remote_pending(&identity))?;
             let uploads = txn.driver.keys(&mut |keys| keys.upload_count(&identity))?;
-            Ok(RemotePending {
+            Ok(RemoteWork {
                 mutations,
                 settlements: 0,
                 uploads,
@@ -817,7 +817,7 @@ impl RemoteDoc<'_> {
             if txn.room_withheld(table, local_document_id)? {
                 return Ok(true);
             }
-            let Some(IdMapping {
+            let Some(IdMap {
                 mapping: IdMappingContent::Mapped { convex_id },
                 ..
             }) = txn.id_read(table, local_document_id)?

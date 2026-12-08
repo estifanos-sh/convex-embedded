@@ -8,7 +8,7 @@ import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import type { Ids } from "./ids";
 import { Keys } from "./keys";
 import { Log, type Past } from "./log";
-import { Stepping } from "./stepping";
+import { Stepper } from "./stepper";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
 import type {
@@ -86,11 +86,11 @@ const minting = (item: Item): readonly [Id, number] | undefined => {
 };
 
 /** {@link Intervals} */
-export class Placing {
+export class Placer {
   /** {@link Unplaced}: each writer's least counter whose row this placing could not place. */
   readonly skipped = new Map<string, number>();
   #ids: Ids | undefined;
-  readonly #stepping: (Stepping | undefined)[] = [];
+  readonly #stepping: (Stepper | undefined)[] = [];
 
   private constructor(
     private readonly tree: Tree,
@@ -107,8 +107,8 @@ export class Placing {
     units: readonly Unit[],
     since?: bigint,
     absorbed?: Absorbed,
-  ): Promise<Placing> {
-    const items = Placing.#items(units, absorbed);
+  ): Promise<Placer> {
+    const items = Placer.#items(units, absorbed);
     const minted = new Map<string, (readonly [number, number, number])[]>();
     for (const [at, item] of items.entries()) {
       const held = minting(item);
@@ -134,7 +134,7 @@ export class Placing {
     };
     const known = new Map<string, string | undefined>();
     const stated = items
-      .flatMap((item) => Placing.#ends(item))
+      .flatMap((item) => Placer.#ends(item))
       .filter((id): id is Id => id !== undefined && minter(id) === undefined);
     const lying = new Map<string, [number, number, string][]>();
     const lies = (id: Id): string | undefined => {
@@ -184,7 +184,7 @@ export class Placing {
       seen.add(at);
       const item = items[at];
       if (item === undefined) return undefined;
-      const [first, second] = Placing.#ends(item);
+      const [first, second] = Placer.#ends(item);
       const end = (id: Id | undefined, which: 0 | 1): string | undefined => {
         if (id === undefined) return which === 0 ? Keys.MIN : Keys.MAX;
         const by = minter(id);
@@ -218,7 +218,7 @@ export class Placing {
       if (group !== undefined && group.at(-1)?.hi === hit.lo) group.push(hit);
       else groups.push([hit]);
     }
-    const placing = new Placing(
+    const placing = new Placer(
       tree,
       items,
       intervals,
@@ -245,10 +245,10 @@ export class Placing {
     tree: Tree,
     units: readonly Unit[],
     absorbed?: Absorbed,
-  ): Promise<Placing> {
-    const items = Placing.#items(units, absorbed);
+  ): Promise<Placer> {
+    const items = Placer.#items(units, absorbed);
     const named = items
-      .flatMap((item) => Placing.#ends(item))
+      .flatMap((item) => Placer.#ends(item))
       .filter((id): id is Id => id !== undefined);
     const keys = await Promise.all(named.map((id) => ids.key(id)));
     const solid = keys.flatMap((key): Interval[] => (key === undefined ? [] : [[key, key]]));
@@ -265,7 +265,7 @@ export class Placing {
       unit: 0,
       units: hits.reduce((sum, { u }) => sum + u, 0),
     };
-    const placing = new Placing(
+    const placing = new Placer(
       tree,
       items,
       items.map(() => [Keys.MIN, Keys.MAX] as const),
@@ -324,7 +324,7 @@ export class Placing {
             for (const { writer, counter } of marks) ranged.add(`${writer}:${counter}`);
             continue;
           }
-          const held = Placing.#source(sources.get(run.first.writer.hex) ?? [], run.first);
+          const held = Placer.#source(sources.get(run.first.writer.hex) ?? [], run.first);
           if (held === undefined) throw broken("an absorbed scalar no row or run inserted");
           const [left, right] = run.first.equals(held.first)
             ? [held.left, held.right]
@@ -349,7 +349,7 @@ export class Placing {
             at: held.at,
           });
         }
-    const joined = Placing.#joined(runs);
+    const joined = Placer.#joined(runs);
     joined.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
     const units = this.items.flatMap(({ unit }) =>
       unit !== undefined &&
@@ -420,14 +420,14 @@ export class Placing {
     const held: Item[] = [
       ...absorbed.runs.map((seated) => ({ seated })),
       ...absorbed.units.map((unit) => ({ unit, mask: holds })),
-    ].sort((a, b) => Log.order(Placing.#at(a), Placing.#at(b)));
+    ].sort((a, b) => Log.order(Placer.#at(a), Placer.#at(b)));
     const out: Item[] = [];
     let next = 0;
     for (const unit of units) {
       if (holds(unit.row.writer.hex, unit.row.counter)) continue;
       for (; next < held.length; next++) {
         const item = held[next];
-        if (item === undefined || Log.order(Placing.#at(item), unit.at) > 0) break;
+        if (item === undefined || Log.order(Placer.#at(item), unit.at) > 0) break;
         out.push(item);
       }
       out.push({ unit });
@@ -458,7 +458,7 @@ export class Placing {
   static #anchored(this: void, fragment: Fragment, item: Item): boolean {
     const held = minting(item);
     if (held === undefined || fragment.holds(held[0])) return true;
-    const [left, right] = Placing.#ends(item);
+    const [left, right] = Placer.#ends(item);
     return (
       (left === undefined || fragment.holds(left)) && (right === undefined || fragment.holds(right))
     );
@@ -485,11 +485,11 @@ export class Placing {
       }
       const group = this.groups.find((candidate) => within(held, candidate));
       if (group === undefined) continue;
-      if (!Placing.#anchored(group.fragment, item)) {
+      if (!Placer.#anchored(group.fragment, item)) {
         this.#skip(item);
         continue;
       }
-      if (item.seated === undefined) Placing.put(group.fragment, item.unit, item.mask);
+      if (item.seated === undefined) Placer.put(group.fragment, item.unit, item.mask);
       else if (!group.fragment.holds(item.seated.run.first))
         group.fragment.seat(item.seated.run, item.seated.left, item.seated.right);
     }
@@ -567,7 +567,7 @@ export class Placing {
     let [shift, moved] = [0, 0];
     for (const [at, group] of this.groups.entries()) {
       const { fragment } = group;
-      const stepping = this.#stepping[at] ?? new Stepping(fragment, from);
+      const stepping = this.#stepping[at] ?? new Stepper(fragment, from);
       this.#stepping[at] = stepping;
       const { spans, scalars, units } = stepping.step(from, to);
       const [marked, marking] = [stepping.marks(from), stepping.marks(to)];
@@ -591,7 +591,7 @@ export class Placing {
                 removed,
                 marks: stretches.map(([from, to, key, value]) => ({ from, to, key, value })),
               }
-            : Placing.#trimmed(path, offset + rank, unit + place, was, now),
+            : Placer.#trimmed(path, offset + rank, unit + place, was, now),
         );
       }
     }
@@ -651,7 +651,7 @@ export class Placing {
       for (const [at, hit] of group.hits.entries()) {
         if (hit.stub === true) continue;
         const runs = pages[at] ?? [];
-        const chunks = Placing.#chunks(runs);
+        const chunks = Placer.#chunks(runs);
         const keys = [hit.k];
         for (let part = 1; part < chunks.length; part++)
           keys.push(Keys.between(keys[part - 1] ?? hit.k, hit.hi));

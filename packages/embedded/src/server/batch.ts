@@ -552,7 +552,7 @@ const deferredValidator = () =>
     heads: v.optional(v.array(wroteValidator())),
     contexts: v.number(),
   });
-export type Pending = Infer<ReturnType<typeof deferredValidator>>;
+export type Postponed = Infer<ReturnType<typeof deferredValidator>>;
 
 const preparedValidator = () =>
   v.object({
@@ -697,7 +697,7 @@ export type Replay = Infer<ReturnType<typeof replayValidator>>;
  * does not name reads. A shared run holds one of each for all its records and adds to them as each
  * returns.
  */
-export type Replaying = Omit<Replay, "written" | "holds" | "woken" | "stood" | "deferred"> & {
+export type Rerun = Omit<Replay, "written" | "holds" | "woken" | "stood" | "deferred"> & {
   readonly written: ReadonlySet<string>;
   /** {@link Replay}'s `deferred`, by `table\u0000rowId`, which a shared run adds each of its
    * records' to as it returns. */

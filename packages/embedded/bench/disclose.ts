@@ -10,7 +10,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
 import { IndexKey } from "../src/server/key";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Written as Answered } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Withheld as Refused } from "../../../docs/spec/fields/disclosure.yaml";
@@ -89,7 +89,7 @@ interface Wire {
   withheldBytes: number;
 }
 
-type Listing = { _id: GenericId<"titles">; title: string }[];
+type Titles = { _id: GenericId<"titles">; title: string }[];
 
 type Outcome = string;
 
@@ -129,7 +129,7 @@ interface Forward {
  * answers carrying nothing of the row. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
@@ -442,7 +442,7 @@ export class DiscloseCheck {
     await bob.open(true);
     const page = await bounded(
       "bob's window",
-      bob.hold<Listing>(open, args, (answer) => answer.length > 0),
+      bob.hold<Titles>(open, args, (answer) => answer.length > 0),
     );
     await bounded("bob's window idle", bob.idle());
     const held = await bob.holds("titles", hidden);
@@ -457,7 +457,7 @@ export class DiscloseCheck {
     const pending = new Promise<true>((resolve) => {
       refused = () => resolve(true);
     });
-    const stop = bob.watch<Listing>(
+    const stop = bob.watch<Titles>(
       open,
       args,
       () => {
@@ -502,14 +502,14 @@ export class DiscloseCheck {
     const args = { run: of, count: 10 };
     await bounded(
       "bob's rows",
-      bob.hold<Listing>(open, args, (answer) => answer.length === 2),
+      bob.hold<Titles>(open, args, (answer) => answer.length === 2),
     );
     await bounded("bob's rows idle", bob.idle());
     await bob.online(false);
     await alice.mutation(annotate, { id: read, body: SECRET });
     await alice.mutation(annotate, { id: blind, body: SECRET });
     let edited = false;
-    const stop = bob.watch<Listing>(open, args, (answer) => {
+    const stop = bob.watch<Titles>(open, args, (answer) => {
       const row = answer.find(({ _id }) => _id === read);
       if (edited && row !== undefined && !row.title.startsWith("bob's ")) seen.reverted += 1;
       seen.blind ||= edited && answer.every(({ _id }) => _id !== blind);
@@ -523,7 +523,7 @@ export class DiscloseCheck {
     await bob.online(true);
     await bounded(
       "bob's rows emptied",
-      bob.until<Listing>(open, args, (answer) => answer.length === 0),
+      bob.until<Titles>(open, args, (answer) => answer.length === 0),
     );
     await bounded("bob's writes", bob.idle());
     seen.held = await bob.holds("titles", read);
@@ -592,7 +592,7 @@ export class DiscloseCheck {
     const landed = new Promise<true>((resolve) => {
       whole = () => resolve(true);
     });
-    const returning = bob.watch<Listing>(open, args, (answer) => {
+    const returning = bob.watch<Titles>(open, args, (answer) => {
       if (answer.length === 3) whole();
     });
     await bounded("the whole rows", landed);

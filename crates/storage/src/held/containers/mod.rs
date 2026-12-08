@@ -507,7 +507,7 @@ impl Landed {
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
-        out.bytes(&session::written(&edits, &session::Spelling::Stored, None)?);
+        out.bytes(&session::written(&edits, &session::Dialect::Stored, None)?);
         out.count(self.folded.len());
         for record in &self.folded {
             out.bytes(&record.encode()?);
@@ -741,7 +741,7 @@ type Adds<'a> = FxHashMap<usize, FxHashMap<&'a [u8], (bool, Rank)>>;
 /// the last that read each document, the containers whose names and whose items they touched,
 /// those where a pending record below one of them read what it touched, what they did to each
 /// name, and whether any left pending.
-struct Landing<'a> {
+struct Effects<'a> {
     last: &'a FxHashMap<(usize, Read), Rank>,
     named: &'a FxHashSet<usize>,
     clashed: &'a FxHashSet<usize>,
@@ -1745,7 +1745,7 @@ impl Draft {
         out.raw(&self.chain);
         out.raw(&session::written(
             &self.edits,
-            &session::Spelling::Stored,
+            &session::Dialect::Stored,
             None,
         )?);
         if self.phase == Phase::Local {

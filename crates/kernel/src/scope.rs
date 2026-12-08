@@ -44,7 +44,7 @@ pub(crate) enum Claim {
     Joins(u32),
 }
 
-pub(crate) struct Attaching<'a> {
+pub(crate) struct Attachment<'a> {
     pub(crate) worker: &'a str,
     pub(crate) client: &'a str,
     pub(crate) provider: u32,
@@ -93,7 +93,7 @@ impl Scope {
         }
     }
 
-    pub(crate) fn attach(&mut self, attaching: &Attaching<'_>) -> Judged {
+    pub(crate) fn attach(&mut self, attaching: &Attachment<'_>) -> Judged {
         self.workers.insert(
             attaching.worker.to_owned(),
             Worker {

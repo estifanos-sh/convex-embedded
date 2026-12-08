@@ -296,7 +296,7 @@ export function Devices(): ReactElement {
   );
 }
 
-type Adding =
+type Addition =
   | { readonly kind: "scan" }
   | { readonly kind: "show" }
   | { readonly kind: "confirm"; readonly request: string };
@@ -312,7 +312,7 @@ function AddDevice(props: {
   link: string | null;
   onClose: () => void;
 }): ReactElement {
-  const [step, setStep] = useState<Adding>({ kind: "scan" });
+  const [step, setStep] = useState<Addition>({ kind: "scan" });
   const close = (): void => {
     setStep({ kind: "scan" });
     props.onClose();

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::{AuthoritativeRow, EmbeddedStore, Filing};
+use storage::{AuthoritativeRow, EmbeddedStore, Locus};
 
 use super::{
     dispatch::{filed, filing, hosted_id_of, named},
@@ -432,7 +432,7 @@ impl Minted<'_> {
         if let Some((_, hosted)) = self.own.get(text) {
             return Ok(Some((*hosted).to_owned()));
         }
-        Ok(named(self.store, text)?.and_then(Filing::hosted))
+        Ok(named(self.store, text)?.and_then(Locus::hosted))
     }
 }
 
@@ -619,10 +619,7 @@ fn described(data: &value::Value) -> Option<(&str, &str)> {
 fn inserts<'a>(
     envelope: &'a PushEnvelope,
     answer: &RecordAnswer,
-) -> RemoteResult<(
-    Vec<storage::RemoteIdMapping>,
-    Vec<storage::RemoteRowTarget<'a>>,
-)> {
+) -> RemoteResult<(Vec<storage::RemoteIdMap>, Vec<storage::RemoteRowTarget<'a>>)> {
     let mut allocated = BTreeSet::new();
     for allocation in &envelope.id_allocations {
         if allocation.is_empty() || !allocated.insert(allocation) {
@@ -660,7 +657,7 @@ fn inserts<'a>(
                 .map(unmade),
         );
         previous = Some(settled.ordinal);
-        mappings.push(storage::RemoteIdMapping {
+        mappings.push(storage::RemoteIdMap {
             table: settled.table.clone(),
             server_document_id: settled.id.clone(),
             local_document_id: envelope.id_allocations[settled.ordinal].clone(),
@@ -684,7 +681,7 @@ fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget<'_> {
 fn schedules(
     envelope: &PushEnvelope,
     answer: &RecordAnswer,
-) -> RemoteResult<Vec<storage::RemoteScheduleMapping>> {
+) -> RemoteResult<Vec<storage::RemoteScheduleMap>> {
     in_order(
         envelope.local_schedule_ids.len(),
         answer.schedules.iter().map(|settled| settled.ordinal),
@@ -701,7 +698,7 @@ fn schedules(
                     "applied push contains an empty or duplicate hosted schedule ID",
                 ));
             }
-            Ok(storage::RemoteScheduleMapping {
+            Ok(storage::RemoteScheduleMap {
                 local_id: local.clone(),
                 server_id: settled.id.clone(),
             })

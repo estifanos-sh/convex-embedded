@@ -149,12 +149,12 @@ impl RemoteError {
 pub struct RemoteExit {
     pub code: &'static str,
     pub message: String,
-    pub ending: Ending,
+    pub ending: Halt,
 }
 
 /// docs/spec/sync/replication.yaml, Terminal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
+pub enum Halt {
     Transient,
     Terminal,
     Reset,
@@ -162,7 +162,7 @@ pub enum Ending {
     Mismatch,
 }
 
-impl Ending {
+impl Halt {
     #[must_use]
     pub fn of(error: &RemoteError) -> Self {
         match error {
@@ -197,7 +197,7 @@ impl RemoteExit {
         Self {
             code: "EMBEDDED_REPLICATION",
             message: format!("remote driver panicked: {reason}{location}"),
-            ending: Ending::Terminal,
+            ending: Halt::Terminal,
         }
     }
 }
@@ -210,7 +210,7 @@ impl From<&RemoteError> for RemoteExit {
                 RemoteError::Exited(exit) => exit.message.clone(),
                 other => other.to_string(),
             },
-            ending: Ending::of(error),
+            ending: Halt::of(error),
         }
     }
 }

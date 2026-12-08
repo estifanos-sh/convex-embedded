@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { record } from "../src/lib/record";
 import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Seated } from "../../../docs/spec/mutations/nested.yaml";
 
@@ -23,7 +23,7 @@ const SIZES = [1, 4, 16];
  * sixteen, whose documents read and written per record the runner holds not to grow (`Verdicts`).
  */
 export class BatchedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

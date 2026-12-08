@@ -1,5 +1,5 @@
 use super::{
-    AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent,
+    AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashSet, IdMap, IdMappingContent,
     RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, StorageError, TableDef, Txn,
     WriteBatch,
 };
@@ -34,11 +34,11 @@ pub(super) struct PartsDisclosure {
 /// What an applied settlement writes, borrowed from its outcome.
 #[derive(Clone, Copy)]
 pub(super) struct Applied<'a> {
-    ids: &'a [crate::types::RemoteIdMapping],
+    ids: &'a [crate::types::RemoteIdMap],
     dropped: &'a [crate::types::RemoteRowTarget<'a>],
-    schedules: &'a [crate::types::RemoteScheduleMapping],
+    schedules: &'a [crate::types::RemoteScheduleMap],
     projections: &'a [AuthoritativeRow],
-    revisions: &'a [crate::types::RemoteRevisionMapping],
+    revisions: &'a [crate::types::RemoteRevisionMap],
 }
 
 /// The `ConvexError` data a rejected record carries, as the deployment disclosed it: what a
@@ -85,8 +85,8 @@ impl EmbeddedStore {
 
     pub(super) fn validate_remote_push_applied(
         &self,
-        ids: &[crate::types::RemoteIdMapping],
-        schedules: &[crate::types::RemoteScheduleMapping],
+        ids: &[crate::types::RemoteIdMap],
+        schedules: &[crate::types::RemoteScheduleMap],
         projections: &[AuthoritativeRow],
     ) -> Result<(), StorageError> {
         let mut local_ids = FxHashSet::default();
@@ -111,7 +111,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn validate_remote_schedule_mappings(
-        schedules: &[crate::types::RemoteScheduleMapping],
+        schedules: &[crate::types::RemoteScheduleMap],
     ) -> Result<(), StorageError> {
         let mut local_ids = FxHashSet::default();
         let mut server_ids = FxHashSet::default();
@@ -193,7 +193,7 @@ pub(super) fn adopt_batch(
         id: id.to_owned(),
         table: record.table.clone(),
     };
-    let mapping = |mapping: IdMappingContent| IdMapping {
+    let mapping = |mapping: IdMappingContent| IdMap {
         created_time: record.received_time,
         local_id: local_id.to_owned(),
         mapping,

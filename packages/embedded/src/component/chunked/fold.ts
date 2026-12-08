@@ -170,7 +170,7 @@ export interface Roomed {
   ): Promise<ReadonlyMap<number, Rank>>;
 }
 
-export class Folding {
+export class Folder {
   #flips = 0;
   #control: Stored | undefined;
   /** The field started in this fold: its dictionary holds no writer it did not give an index. */
@@ -367,7 +367,7 @@ export class Folding {
       ? []
       : chain.map((adoption) => ({
           index: adoption.index,
-          ops: Folding.#ordered(field.kind, adoption.edits),
+          ops: Folder.#ordered(field.kind, adoption.edits),
         }));
     if (chain.length > 0) {
       await this.#write(
@@ -379,7 +379,7 @@ export class Folding {
       );
       changed = true;
     }
-    const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
+    const ordered = own.some((row) => !Folder.#commutes(field.kind, row));
     const rows =
       asked.slice === undefined
         ? await this.store.rows(
@@ -445,13 +445,13 @@ export class Folding {
               ops,
               own,
               judged,
-              rooms?.get(record.counter) ?? Folding.#rank(row, record),
+              rooms?.get(record.counter) ?? Folder.#rank(row, record),
             );
             if (refused !== undefined)
               flip = refused instanceof ConvexError ? "collected" : "limit";
           }
         }
-        if (flip !== undefined && refused === undefined) Folding.#refuse(flip);
+        if (flip !== undefined && refused === undefined) Folder.#refuse(flip);
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
       }
       await this.#mark(row, flipped);
@@ -548,7 +548,7 @@ export class Folding {
         ops,
         own,
         judged,
-        rooms?.get(record.counter) ?? Folding.#rank(row, record),
+        rooms?.get(record.counter) ?? Folder.#rank(row, record),
       );
       if (refused !== undefined)
         throw new ConvexError({
@@ -625,7 +625,7 @@ export class Folding {
   static #commutes(this: void, kind: Kind, row: Owned): boolean {
     return Records.decode(row.records, row.writer).records.every((record) =>
       Records.folded(record).every((edited) =>
-        edited.ops.every((op) => Folding.#commuting(kind, op)),
+        edited.ops.every((op) => Folder.#commuting(kind, op)),
       ),
     );
   }
@@ -636,7 +636,7 @@ export class Folding {
     return edits
       .map((edited) => ({
         ...edited,
-        ops: edited.ops.filter((op) => !Folding.#commuting(kind, op)),
+        ops: edited.ops.filter((op) => !Folder.#commuting(kind, op)),
       }))
       .filter((edited) => edited.ops.length > 0);
   }
@@ -656,7 +656,7 @@ export class Folding {
       case "keyed":
         return kind.kind === "count" && op.edit.kind === "count";
       case "ahead":
-        return Folding.#commuting(kind, op.op);
+        return Folder.#commuting(kind, op.op);
       case "mark":
       case "move":
       case "set":

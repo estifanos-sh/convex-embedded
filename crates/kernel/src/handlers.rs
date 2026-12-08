@@ -964,7 +964,7 @@ impl Handlers {
                 };
                 for table in tables {
                     match store.id().resolve(table, row)? {
-                        storage::Filing::Unbound { .. } => {}
+                        storage::Locus::Unbound { .. } => {}
                         filing => {
                             return Ok(Some(filing.into_id()).filter(|local| local != id));
                         }

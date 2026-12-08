@@ -3,7 +3,7 @@ import { View } from "./view";
 import type { Feed, Reread, Shown } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Shown}, {@link Reread} */
-export class Showing {
+export class Display {
   #live: Promise<boolean> | undefined;
   #rendered: Promise<View> | undefined;
   #ranges = 0;

@@ -19,7 +19,7 @@ import { type Id, Writer } from "../../src/sequence/id";
 import { writePath } from "../../src/sequence/op";
 import { Writers } from "../../src/sequence/codec";
 import { Values } from "../../src/sequence/values";
-import { type Scene, Typing } from "./sown";
+import { type Scene, Keystrokes } from "./sown";
 import type { Paged, Root, Sown as SownLaw } from "../../../../docs/spec/fields/log.yaml";
 
 const FIELD = "sown";
@@ -48,7 +48,7 @@ interface Scalar {
   readonly marks: readonly Mark[];
 }
 
-interface Sowing {
+interface Seeded {
   readonly writer: string;
   readonly first: number;
   len: number;
@@ -143,7 +143,7 @@ class Joined {
 
   #text(scalars: readonly Scalar[], out: Bytes, ids: Writers): void {
     const live: string[] = [];
-    const sown: Sowing[] = [];
+    const sown: Seeded[] = [];
     const marks = new Map<
       string,
       { entries: Mark[]; found: Map<string, number>; stretches: [number, number, number][] }
@@ -227,7 +227,7 @@ class Joined {
     return a.index - b.index;
   }
 
-  static #takes(run: Sowing, writer: string, counter: number, gap: number): boolean {
+  static #takes(run: Seeded, writer: string, counter: number, gap: number): boolean {
     const offset = run.len + gap;
     const at = (step: number): number =>
       step === SAME ? run.first : step === RISE ? run.first + offset : run.first - offset;
@@ -285,7 +285,7 @@ export class SownParts {
   readonly #joined = new Joined();
   readonly tally = new Tally();
 
-  constructor(readonly typing: Typing) {
+  constructor(readonly typing: Keystrokes) {
     this.#reference = new Fold(typing.kind, Fold.TOP);
   }
 
@@ -393,7 +393,7 @@ export class SownParts {
     const lines: string[] = [];
     let held = true;
     for (const scene of SownParts.SCENES) {
-      const gate = new SownParts(await Typing.open(scene));
+      const gate = new SownParts(await Keystrokes.open(scene));
       const written = { at: 0 };
       while (written.at < rows) {
         await gate.typing.write(written.at++, rows);

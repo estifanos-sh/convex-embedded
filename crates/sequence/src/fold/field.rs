@@ -99,7 +99,7 @@ enum Admit<'a> {
     Restore(&'a Writer),
 }
 
-type Standing = (u64, u32, u64);
+type Stood = (u64, u32, u64);
 
 type Seat = (u64, u32, u64, u32);
 

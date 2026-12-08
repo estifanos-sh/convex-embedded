@@ -12,7 +12,7 @@
 //! `bench/walker.ts named`, which spells them in the TypeScript port.
 use std::collections::VecDeque;
 
-use sequence::fold::{Base, Bases, Fold, Frontier, Reading, Row};
+use sequence::fold::{Base, Bases, Fold, Frontier, Pager, Row};
 use sequence::{Kind, Writer};
 use serde_json::json;
 
@@ -57,11 +57,11 @@ struct Kept(Vec<(Writer, Vec<u8>)>);
 
 impl Kept {
     /// A page's reading, with the base of each writer its rows name loaded.
-    fn page(&self, rows: &[Vec<u8>]) -> Result<(Reading, usize), Fail> {
-        let mut reading = Reading::default();
+    fn page(&self, rows: &[Vec<u8>]) -> Result<(Pager, usize), Fail> {
+        let mut reading = Pager::default();
         let mut loaded = 0;
         for bytes in rows {
-            let writer = Reading::writer(bytes).map_err(fail)?;
+            let writer = Pager::writer(bytes).map_err(fail)?;
             if !reading.holds(&writer) {
                 let base = match self.0.binary_search_by(|(held, _)| held.cmp(&writer)) {
                     Ok(at) => {

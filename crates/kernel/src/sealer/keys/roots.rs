@@ -1,10 +1,10 @@
 //! Roots and accounts: the wrap rows, the root's own account and its members.
 
 use super::{
-    Account, Anchor, Audience, BTreeMap, Code, Digest, EmbeddedStore, Entropy, Entry, Failure,
-    Found, Hex, Holdings, Joining, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap, Keys,
-    Kind, Log, Member, Name, Object, Op, Ordered, Owed, Owing, Recipient, Ring, Rooting, Value,
-    Wrap, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
+    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
+    Failure, Found, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent,
+    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ring, Rooted,
+    Value, Wrap, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
 };
 
 impl Keys {
@@ -246,7 +246,7 @@ impl Keys {
         let appended = self.append(None, bytes, wraps, Vec::new());
         self.rootings.insert(
             appended,
-            Rooting {
+            Rooted {
                 name: None,
                 root,
                 tip,
@@ -261,8 +261,8 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered: a root the deployment answered the head of, taken as
     /// the log it roots.
-    pub(super) fn rooted(&mut self, rooting: Rooting) -> Result<(), seal::SealError> {
-        let Rooting {
+    pub(super) fn rooted(&mut self, rooting: Rooted) -> Result<(), seal::SealError> {
+        let Rooted {
             name,
             root,
             entries,
@@ -379,7 +379,7 @@ impl Keys {
         let owed: Vec<Owed> = self.owed.values().cloned().collect();
         self.counted.owing += u64::try_from(owed.len()).unwrap_or(u64::MAX);
         let mut moved = false;
-        let mut rooting: BTreeMap<(String, String), Vec<(Joining, Owed)>> = BTreeMap::new();
+        let mut rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>> = BTreeMap::new();
         for each in owed {
             let Some(row) = crate::sealer::hosted(store, &each.table, &each.row) else {
                 continue;
@@ -497,15 +497,15 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         account: Digest,
-        rooting: BTreeMap<(String, String), Vec<(Joining, Owed)>>,
+        rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>>,
     ) -> bool {
         let mut moved = false;
         // docs/spec/sync/keys.yaml, Ordered: an owe leaves `owed` only once the append carrying
         // it is staged, so one an append fails to sign stays owed and no audience's failure
         // stops another's.
         for (name, members) in rooting {
-            let (members, owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
-            let staged: Vec<Owing> = owed.iter().map(owing).collect();
+            let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
+            let staged: Vec<Debt> = owed.iter().map(owing).collect();
             if self
                 .root_audience(entropy, &name, account, &members, owed, None)
                 .is_ok()

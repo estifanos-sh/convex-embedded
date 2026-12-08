@@ -50,8 +50,8 @@ type Calls = {
   pushed: number;
 };
 /** Bytes, as Convex sizes a value: the run's request, its push of the record, and its answer. */
-type Crossing = { request: number; pushed: number; answered: number };
-type Measured = { plainUs: number; runUs: number; calls: Calls; crossing: Crossing; at: number };
+type Traffic = { request: number; pushed: number; answered: number };
+type Measured = { plainUs: number; runUs: number; calls: Calls; crossing: Traffic; at: number };
 
 export class InsertCost {
   static #installation(this: void): Installation {

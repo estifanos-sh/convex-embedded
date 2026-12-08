@@ -12,7 +12,7 @@ import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
 import { ShownStage } from "./shown";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial, Staged } from "../../../docs/spec/mutations/nested.yaml";
@@ -134,7 +134,7 @@ type Called = { target: string; args: number; result: number; bytes: number; vie
  * It writes `PREFIX.backend.SCALE.nested.json` and exits 1 when red.
  */
 export class NestedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

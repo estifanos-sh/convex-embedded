@@ -8,7 +8,7 @@ import { ConvexError, type GenericId, type Value } from "convex/values";
 import { EmbeddedError } from "../src/lib/error";
 import { canonicalJson } from "../src/lib/hash";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Faithful, Hosted, Removed } from "../../../docs/spec/fields/log.yaml";
 
@@ -50,7 +50,7 @@ const plain = (value: unknown): string =>
  * It writes `PREFIX.backend.SCALE.removed.json` and exits 1 when red.
  */
 export class RemovedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

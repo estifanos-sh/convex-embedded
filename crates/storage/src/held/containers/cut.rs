@@ -1,7 +1,7 @@
 //! What a jump or a re-cut moves in the view, and the folds it takes again.
 
 use crate::error::StorageError;
-use crate::held::fine::Standing;
+use crate::held::fine::Stance;
 use crate::held::flush::relaid;
 use crate::held::record::Dot;
 use crate::held::view::lost;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{
-    Adds, Containers, Docs, Landing, Move, Moved, Rank, Traces, keyed, names, reach, rejoin,
+    Adds, Containers, Docs, Effects, Move, Moved, Rank, Traces, keyed, names, reach, rejoin,
     rekeyed, routed, standing_key,
 };
 
@@ -222,7 +222,7 @@ impl Containers {
         was: &[Option<Docs>],
         over: &[Docs],
         moved: [&FxHashSet<(usize, Read)>; 2],
-        landing: &Landing<'_>,
+        landing: &Effects<'_>,
     ) -> FxHashSet<(usize, Read)> {
         let mut taken = FxHashSet::default();
         for at in 0..self.head.len() {
@@ -256,7 +256,7 @@ impl Containers {
     /// Whether every pending record that read `doc` folded after each landed record that touched
     /// it: by container where the landed records touched its items or names, none clashing, else
     /// by the rank of the last landed record that read it.
-    pub(super) fn after(&self, landing: &Landing<'_>, doc: (usize, Read)) -> bool {
+    pub(super) fn after(&self, landing: &Effects<'_>, doc: (usize, Read)) -> bool {
         match doc {
             (at, Read::Chunk(_)) if landing.itemized.contains(&at) => {
                 !landing.clashed.contains(&at)
@@ -289,14 +289,14 @@ impl Containers {
             return Moved::Fold;
         }
         match (self.fine.standing(at, name), now, then) {
-            (Standing::Put, _, _) if self.overwrites(at, name) => Moved::Keep,
-            (Standing::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) => {
+            (Stance::Put, _, _) if self.overwrites(at, name) => Moved::Keep,
+            (Stance::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) => {
                 match now.checked_sub(*then) {
                     Some(difference) => Moved::Put(None, difference),
                     None => Moved::Fold,
                 }
             }
-            (Standing::Free, _, _) | (Standing::Reads, Some(_), Some(_)) => {
+            (Stance::Free, _, _) | (Stance::Reads, Some(_), Some(_)) => {
                 Moved::Put(then.cloned(), 0)
             }
             _ => Moved::Fold,
@@ -315,7 +315,7 @@ impl Containers {
         name: &[u8],
         now: Option<&Value>,
         then: Option<&Value>,
-        landing: &Landing<'_>,
+        landing: &Effects<'_>,
     ) -> Moved {
         if !landing.leaving {
             return self.jumped(at, name, now, then);
@@ -408,7 +408,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         group: &BTreeSet<Inc>,
-        landing: &Landing<'_>,
+        landing: &Effects<'_>,
     ) -> bool {
         let Some(Some(before)) = was.get(at) else {
             return false;
@@ -474,7 +474,7 @@ impl Containers {
         at: usize,
         group: &BTreeSet<Inc>,
         stood: &[Inc],
-        landing: &Landing<'_>,
+        landing: &Effects<'_>,
     ) -> Option<Vec<Move>> {
         let (now_docs, folded) = (self.head.get(at)?, over.get(at)?);
         let mut moves = Vec::new();
@@ -642,7 +642,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         number: Inc,
-        landing: &Landing<'_>,
+        landing: &Effects<'_>,
     ) -> bool {
         let (Some(head), Some(folded)) = (
             self.head.get(at).and_then(|docs| docs.slots.get(&number)),

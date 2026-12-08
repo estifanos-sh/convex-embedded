@@ -13,7 +13,7 @@ use storage::EmbeddedStore;
 use crate::edits;
 use crate::fan::{FIRST, Fan};
 use crate::journal::REPLAYED;
-use crate::sealer::{Sealer, Waiting};
+use crate::sealer::{Sealer, Withheld};
 
 /// A client of the core: the provider its host numbered, as its calls stand and its subscribers
 /// were made (`fan.rs`), 0 for one that stands as none.
@@ -212,8 +212,8 @@ impl Outbox {
             self.delivered(call, answer);
             return;
         }
-        let Some(Waiting::Settle { answer, .. }) =
-            self.sealer.deliver(Waiting::Settle { call, answer })
+        let Some(Withheld::Settle { answer, .. }) =
+            self.sealer.deliver(Withheld::Settle { call, answer })
         else {
             return;
         };
@@ -364,10 +364,10 @@ impl Outbox {
         let answer = if let Some(answer) = answer {
             #[cfg(feature = "counters")]
             let delivering = storage::Phase::enter("publish sealer deliver");
-            let delivered = self.sealer.deliver(Waiting::Publish { watch, at, answer });
+            let delivered = self.sealer.deliver(Withheld::Publish { watch, at, answer });
             #[cfg(feature = "counters")]
             drop(delivering);
-            let Some(Waiting::Publish { answer, .. }) = delivered else {
+            let Some(Withheld::Publish { answer, .. }) = delivered else {
                 return;
             };
             Some(answer)
@@ -436,8 +436,8 @@ impl Outbox {
     pub(crate) fn unsealed(&mut self) {
         for waiting in self.sealer.unheld() {
             match waiting {
-                Waiting::Publish { watch, at, answer } => self.publish(watch, at, Some(answer)),
-                Waiting::Settle { call, answer } => self.settle(call, answer),
+                Withheld::Publish { watch, at, answer } => self.publish(watch, at, Some(answer)),
+                Withheld::Settle { call, answer } => self.settle(call, answer),
             }
         }
     }

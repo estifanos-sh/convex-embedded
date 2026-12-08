@@ -7,7 +7,7 @@ import type { Value } from "convex/values";
 
 import { Replica } from "./linear/replica";
 import { Hop } from "./reload";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Unpinned } from "../../../docs/spec/queries/pagination.yaml";
 
@@ -36,7 +36,7 @@ type Written = {
  * `FLIGHT` of a paginated list is on the wire leaves every page loading to the deployment's end.
  */
 export class WrittenCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

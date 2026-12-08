@@ -173,7 +173,7 @@ struct Proposed {
     rekeys: bool,
     /// The generation it stages, kept past a refusal for the next re-key's
     /// (docs/spec/sync/keys.yaml, Staged).
-    staging: Option<Box<Staging>>,
+    staging: Option<Box<Draft>>,
 }
 
 /// The members whose wraps one staging page carries.
@@ -185,7 +185,7 @@ type Filed = Vec<Digest>;
 /// and each page unanswered. A `Key` refused for an entry ordered ahead of it keeps
 /// it, so the next signs on the new tip and stages only what it lacks; another generation, or a
 /// member it wrapped no longer named at that recipient, ends it.
-struct Staging {
+struct Draft {
     key: Key,
     holder: Holder,
     link: Link,
@@ -196,7 +196,7 @@ struct Staging {
     pages: BTreeMap<u64, Filed>,
 }
 
-impl Staging {
+impl Draft {
     const fn new(key: Key, holder: Holder, link: Link, older: [u8; KEY_ID]) -> Self {
         Self {
             key,
@@ -239,7 +239,7 @@ struct Ordered {
 /// A root this device appended, out of every log until the deployment answers it the head
 /// (docs/spec/sync/keys.yaml, Ordered): an account's, or an audience's with its first members, the
 /// generation it opened and this device's own wrap of it.
-struct Rooting {
+struct Rooted {
     name: Option<(String, String)>,
     root: Digest,
     tip: Digest,
@@ -452,7 +452,7 @@ struct Account {
 }
 
 /// A member account as an audience is wrapped to it: its root and newest public half.
-type Joining = (Digest, [u8; 32]);
+type Grantee = (Digest, [u8; 32]);
 
 /// What the deployment answered of the root naming an audience row.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -486,7 +486,7 @@ struct Audience {
     refused: bool,
     /// docs/spec/sync/keys.yaml, Staged: the generation this device staged whose `Key` the
     /// deployment refused, which its next re-key signs again.
-    staging: Option<Box<Staging>>,
+    staging: Option<Box<Draft>>,
     /// The handles a value named that a read of the records they prefix, asked after the value
     /// was met, answered without a new one, so the value is Pending; and the handles a value
     /// waits on, whose read is held until a record opens it.
@@ -623,9 +623,9 @@ type Owed = KeyringOwed;
 /// One owed membership: whether a removal, then its audience, user, membership row and the push
 /// that owed it; removals sort first, so a row deleted and another inserted in one push leaves the
 /// user a member.
-type Owing = (bool, String, String, String, String, String, u64);
+type Debt = (bool, String, String, String, String, String, u64);
 
-fn owing(owed: &Owed) -> Owing {
+fn owing(owed: &Owed) -> Debt {
     (
         !owed.removed,
         owed.table.clone(),
@@ -779,7 +779,7 @@ pub(crate) struct Keys {
     admitted: BTreeSet<Digest>,
     /// Account logs verified past what the store keeps, kept once an audience admits them.
     unanchored: BTreeSet<Digest>,
-    owed: BTreeMap<Owing, Owed>,
+    owed: BTreeMap<Debt, Owed>,
     /// Each membership row whose entry the deployment ordered while the queued push that owed it
     /// is queued: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
     settled: BTreeMap<Settled, Owed>,
@@ -805,7 +805,7 @@ pub(crate) struct Keys {
     /// The audience each unanswered staging page stages a generation of, by the append.
     pages: BTreeMap<u64, Digest>,
     /// Each unanswered root, by the append carrying it.
-    rootings: BTreeMap<u64, Rooting>,
+    rootings: BTreeMap<u64, Rooted>,
     /// docs/spec/sync/keys.yaml, Recovery: the account root this device owes, whose recovery
     /// code its slot is to answer before the root is appended, and that code once it did.
     recovering: Option<Digest>,
@@ -861,7 +861,7 @@ pub(crate) struct Keys {
     links: BTreeMap<(String, String), Digest>,
     /// docs/spec/sync/keys.yaml, Invited: each join this device filed, by its invite's token, and
     /// the token each unanswered filing carries, by the append.
-    entering: BTreeMap<String, invites::Entering>,
+    entering: BTreeMap<String, invites::Join>,
     filing: BTreeMap<u64, String>,
     /// The links minted invites owe the host's share.
     shares: Vec<(String, String)>,

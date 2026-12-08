@@ -28,7 +28,7 @@ export const absorbedValidator = () =>
     ),
     units: v.array(v.object({ row: v.bytes(), index: v.number(), ts: v.int64(), seq: v.number() })),
   });
-export type Absorbing = Infer<ReturnType<typeof absorbedValidator>>;
+export type Absorption = Infer<ReturnType<typeof absorbedValidator>>;
 
 export interface Seated {
   readonly run: Run;
@@ -60,7 +60,7 @@ export class Absorbed {
     private readonly state = new View(),
   ) {}
 
-  static decode(this: void, wire: Absorbing): Absorbed {
+  static decode(this: void, wire: Absorption): Absorbed {
     const origins = new Map(wire.origins.map((origin) => [origin.first, origin]));
     const runs = Fragment.load([wire.body]).runs.map((run): Seated => {
       const origin = origins.get(run.first.text);
@@ -81,7 +81,7 @@ export class Absorbed {
     return new Absorbed(wire.slot, View.decode(wire.after), View.decode(wire.through), runs, units);
   }
 
-  get wire(): Absorbing {
+  get wire(): Absorption {
     return {
       slot: this.slot,
       after: this.after.bytes,

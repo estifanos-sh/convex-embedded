@@ -1,7 +1,7 @@
 //! Tabs arriving at and leaving the core, and their coordination.
 
 use crate::outbox::On;
-use crate::scope::{Attaching, Claim};
+use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
 use storage::{EmbeddedStore, StorageError};
 use value::Time;
@@ -58,7 +58,7 @@ impl Core {
                     return self.outbox.settle(call, failed(&failure));
                 }
                 let provider = self.number(hosted);
-                let judged = self.scope.attach(&Attaching {
+                let judged = self.scope.attach(&Attachment {
                     worker: &worker,
                     client: &client,
                     provider,

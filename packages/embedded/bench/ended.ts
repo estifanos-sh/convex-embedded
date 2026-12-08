@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Events, Unknown } from "../../../docs/spec/storage/end.md";
 
@@ -36,7 +36,7 @@ type Outcome =
  * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard: a wait that reaches it is a hang, reported red.
  */
 export class EndedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

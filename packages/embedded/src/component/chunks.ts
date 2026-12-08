@@ -26,8 +26,8 @@ import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { type Answer, Folding } from "./chunked/fold";
-import { Hosting, type Viewed } from "./chunked/hosted";
+import { type Answer, Folder } from "./chunked/fold";
+import { Host, type Viewed } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
@@ -399,12 +399,12 @@ export const fold = mutation({
     const reset = await Reset.settles(ctx.db, args.field);
     if (!reset.folds) return { kind: "idle" };
     const rooms = new Room(ctx);
-    const folding = new Folding(
+    const folding = new Folder(
       new ConvexStore(ctx),
       room === undefined ? undefined : { order: rooms, room },
     );
     const answer = await folding
-      .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folding.flip(refused))
+      .run({ ...args, kind: ensureKind(args.kind) }, undefined, Folder.flip(refused))
       .catch((error: unknown) => {
         if (error instanceof EmbeddedInvariantError)
           throw new ConvexError({ code: "EMBEDDED_INVARIANT", embeddedFlip: true });
@@ -571,7 +571,7 @@ const held = async (
     )
       throw new ConvexError({ embeddedUnread: true });
     const kind = ensureKind(asked.kind);
-    const folding = new Folding(store, room === undefined ? undefined : { order: rooms, room });
+    const folding = new Folder(store, room === undefined ? undefined : { order: rooms, room });
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
     if (room !== undefined) await rooms.folded(asked, folding.taken, room);
     const held = folding.held;
@@ -581,7 +581,7 @@ const held = async (
       folded.kind === "folded" &&
       folded.shown &&
       folding.control?.digest === (seated ?? folding.handed)
-        ? Folding.kept(folded)
+        ? Folder.kept(folded)
         : folded;
     if (framed !== undefined)
       patched.add(
@@ -716,7 +716,7 @@ export const hosted = mutation({
       { useStaleSnapshot: true },
     );
     const hosted = { ...args, kind: ensureKind(args.kind) };
-    const hosting = new Hosting(new ConvexStore(ctx));
+    const hosting = new Host(new ConvexStore(ctx));
     const written = await hosting.write(hosted, snap);
     if (typeof written === "string") return written;
     const { field, table, rowId, name, kind, value, entry } = args;
@@ -755,13 +755,13 @@ export const started = internalMutation({
     return v.object({ folded: heldValidator() });
   },
   handler: async (ctx, args): Promise<{ folded: Held }> => {
-    const folding = new Folding(new ConvexStore(ctx, new Map([[args.field, args.rowId]])));
+    const folding = new Folder(new ConvexStore(ctx, new Map([[args.field, args.rowId]])));
     const folded = await folding.run({ ...args, kind: ensureKind(args.kind) });
     if (!folding.held) throw new ConvexError({ embeddedUnheld: true });
     return {
       folded:
         folded.kind === "folded" && folded.shown && folding.control?.digest === folding.handed
-          ? Folding.kept(folded)
+          ? Folder.kept(folded)
           : folded,
     };
   },
@@ -803,12 +803,12 @@ export const hostedView = query({
     const reads = new ConvexReads(ctx);
     const out: Viewed[] = [];
     for (const { field, kind, value } of args.fields)
-      out.push(await Hosting.view(reads, field, ensureKind(kind), value));
+      out.push(await Host.view(reads, field, ensureKind(kind), value));
     return out;
   },
 });
 
-/** {@link Hosting.unfolded} of each field, read in the caller's transaction ({@link Unnamed}). */
+/** {@link Host.unfolded} of each field, read in the caller's transaction ({@link Unnamed}). */
 export const unfolded = query({
   get args() {
     return { fields: v.array(v.string()) };
@@ -818,7 +818,7 @@ export const unfolded = query({
   },
   handler: async (ctx, { fields }): Promise<boolean[]> => {
     const reads = new ConvexReads(ctx);
-    return await Promise.all(fields.map(async (field) => await Hosting.unfolded(reads, field)));
+    return await Promise.all(fields.map(async (field) => await Host.unfolded(reads, field)));
   },
 });
 
@@ -830,7 +830,7 @@ export const hostedState = internalQuery({
     return snapValidator();
   },
   handler: (ctx, args) =>
-    Hosting.read(new ConvexReads(ctx), args.field, ensureKind(args.kind), args.value),
+    Host.read(new ConvexReads(ctx), args.field, ensureKind(args.kind), args.value),
 });
 
 /** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,

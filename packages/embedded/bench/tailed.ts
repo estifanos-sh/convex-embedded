@@ -8,7 +8,7 @@ import type { GenericId } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { record } from "../src/lib/record";
 import { Paged } from "../src/server/paged";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Tail } from "../../../docs/spec/fields/feeds.yaml";
 
@@ -36,7 +36,7 @@ interface Asked {
  * a held field (`e.text`) has no log, so no device follows it (fields/merge.yaml, Unlogged).
  */
 export class TailedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, guardMs } = this.setting;

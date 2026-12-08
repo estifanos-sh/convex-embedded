@@ -548,7 +548,7 @@ fn torn_page(
         table: table.to_owned(),
         server_document_id: format!("r{at}"),
     };
-    let holding = storage::Holding {
+    let holding = storage::PageRow {
         member: member.clone(),
         files: Vec::new(),
         grants: Vec::new(),

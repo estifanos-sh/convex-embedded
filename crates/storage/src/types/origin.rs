@@ -49,12 +49,12 @@ pub(crate) enum Rowed {
 /// write stands (`rowed`), and whether the row's answer landed since the device was last offline
 /// (`switched`), so it shows this device's own writes alone over that answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Standing {
+pub(crate) struct Residue {
     pub rowed: Option<Rowed>,
     pub switched: bool,
 }
 
-impl Standing {
+impl Residue {
     /// Whether a render left anything on the row, which then keeps its record.
     pub(crate) const fn stands(self) -> bool {
         self.rowed.is_some() || self.switched
@@ -107,7 +107,7 @@ pub(crate) enum Origin {
         head: Option<RowHead>,
         row: Option<value::Value>,
         applied: Option<value::Value>,
-        standing: Standing,
+        standing: Residue,
     },
     /// A row's queued base image.
     QueuedBase(value::Value),
@@ -237,7 +237,7 @@ impl Origin {
         head: &RowHead,
         row: Option<&value::Value>,
         applied: Option<&value::Value>,
-        standing: Standing,
+        standing: Residue,
     ) -> Vec<u8> {
         Self::projection_record(head, |record| record.opt_value(row), applied, standing)
     }
@@ -247,7 +247,7 @@ impl Origin {
     pub(crate) fn projection_payload_encoded(
         head: &RowHead,
         row: Option<&[u8]>,
-        standing: Standing,
+        standing: Residue,
     ) -> Vec<u8> {
         Self::projection_record(
             head,
@@ -262,7 +262,7 @@ impl Origin {
 
     /// The payload of a projection record that keeps no landed copy, only what a render left.
     #[must_use]
-    pub(crate) fn projection_unheaded(standing: Standing) -> Vec<u8> {
+    pub(crate) fn projection_unheaded(standing: Residue) -> Vec<u8> {
         Record::default()
             .int(standing.byte())
             .flag(false)
@@ -273,7 +273,7 @@ impl Origin {
         head: &RowHead,
         row: impl Fn(Record) -> Record,
         applied: Option<&value::Value>,
-        standing: Standing,
+        standing: Residue,
     ) -> Vec<u8> {
         let write = |record: Record| {
             row(record
@@ -395,7 +395,7 @@ impl Origin {
     }
 
     fn projection(values: &mut Values<'_>) -> Result<Self, StorageError> {
-        let standing = Standing::decode(values.int()?)?;
+        let standing = Residue::decode(values.int()?)?;
         if !values.flag()? {
             return Ok(Self::RemoteProjection {
                 head: None,

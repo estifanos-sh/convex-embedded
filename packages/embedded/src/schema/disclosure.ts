@@ -45,7 +45,7 @@ interface Handed {
 }
 
 /** A key of one read's rows not yet read. */
-interface Waiting {
+interface Unread {
   readonly handed: Handed;
   readonly root: Root;
   /** The index in `handed` of each row holding the key unread. */
@@ -99,7 +99,7 @@ export class Disclosure {
     const handed: Handed = { table, rows: [], ids: [], times: [] };
     this.#handed.push(handed);
     const waiting: (PropertyDescriptor | undefined)[] = [];
-    const keyed: (Waiting | undefined)[] = [];
+    const keyed: (Unread | undefined)[] = [];
     for (let index = 0; index < documents.length; index += 1) {
       const row = record(documents[index]);
       const id = row?._id;
@@ -110,7 +110,7 @@ export class Disclosure {
       for (const [place, root] of roots.entries()) {
         if (!Object.hasOwn(row, root.key)) continue;
         held = true;
-        const key: Waiting = keyed[place] ?? {
+        const key: Unread = keyed[place] ?? {
           handed,
           root,
           rows: [],
@@ -130,7 +130,7 @@ export class Disclosure {
     }
   }
 
-  #accessor(waiting: Waiting): PropertyDescriptor {
+  #accessor(waiting: Unread): PropertyDescriptor {
     const { key } = waiting.root;
     const take = (row: object): void => this.#take(waiting, row);
     const give = (row: object, value: unknown): void => this.#give(row, key, value);
@@ -161,7 +161,7 @@ export class Disclosure {
   }
 
   /** Reads a key of one read's rows, recording the fields under it as read. */
-  #take(waiting: Waiting, self: object): void {
+  #take(waiting: Unread, self: object): void {
     const { handed, root } = waiting;
     const { table } = handed;
     for (const field of root.names) this.#mark(table, field);

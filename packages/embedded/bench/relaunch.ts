@@ -8,7 +8,7 @@ import type { Value } from "convex/values";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Frames } from "./touched";
 import type { CatchUp } from "../../../docs/spec/sync/pages.yaml";
 
@@ -86,7 +86,7 @@ const SHAPES: readonly Shape[] = [
 
 /** The `relaunch` check ({@link CatchUp}); `bench/SPEC.md` names what it counts. */
 export class RelaunchCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

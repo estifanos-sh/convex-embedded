@@ -14,7 +14,7 @@ import { opString } from "./text/serde";
  * application can see (a non-string reaches an op and fails as `serde_v8` fails, a decoder
  * stream's flush drops an incomplete tail).
  */
-export class Encoding {
+export class Codec {
   constructor(readonly globals: Globals) {}
 
   install(): void {

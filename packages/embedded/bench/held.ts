@@ -7,7 +7,7 @@ import type { GenericId } from "convex/values";
 
 import * as files from "./linear/local/files";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Unlisted } from "../../../docs/spec/fields/log.yaml";
 import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
@@ -74,7 +74,7 @@ type Attached = { n: number }[];
  * It writes `PREFIX.backend.SCALE.held.json` and exits 1 when red.
  */
 export class HeldCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

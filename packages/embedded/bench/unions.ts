@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Deployment } from "../../../docs/spec/mutations/online.yaml";
 
@@ -53,7 +53,7 @@ const shown = (entries: readonly Entry[]): string[] =>
  * It writes `PREFIX.backend.SCALE.unions.json` and exits 1 when red.
  */
 export class UnionsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

@@ -17,7 +17,7 @@ import { Banner, Button, Empty, Loading } from "./ui";
 
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
 
-type Joining = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: string };
+type JoinState = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: string };
 
 /** A refusal of `spaces.join` as the person reads it. */
 function refusal(error: unknown): string {
@@ -132,7 +132,7 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<Joining>({ kind: "idle" });
+  const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
   const enter = (space: Id<"spaces">) => {
     navigator.reset([]);
     if (props.home !== null) navigator.open(space, props.home, wide);

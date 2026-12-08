@@ -15,7 +15,7 @@ use remote::{AcceptedIdentity, Claims, Operations};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
 
-use crate::calls::{Calls, Gate, Standing};
+use crate::calls::{Calls, Gate, Tenure};
 use crate::outbox::Outbox;
 use crate::reads::Tally;
 use crate::watches::Watches;
@@ -393,7 +393,7 @@ impl Identity {
             .store
             .job(&mut |store| read = store.identity().read())?;
         let (key, identity) = read?;
-        let moved = stage.calls.stood(Standing {
+        let moved = stage.calls.stood(Tenure {
             key: key.clone(),
             identity,
         });

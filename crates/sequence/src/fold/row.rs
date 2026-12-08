@@ -781,7 +781,7 @@ enum Moved {
 /// once the next row is read, the one it replaces kept to put back, so a page of one row keeps
 /// nothing; `through` answers only the bases the page's first rows moved.
 #[derive(Default)]
-pub struct Reading {
+pub struct Pager {
     bases: Bases,
     /// The writers loaded with no base, in writer order.
     absent: Vec<Writer>,
@@ -792,7 +792,7 @@ pub struct Reading {
     moved: Vec<(usize, Writer, Option<Base>)>,
 }
 
-impl Reading {
+impl Pager {
     /// The writer of a named row, whose base its reader loads before reading it.
     pub fn writer(bytes: &[u8]) -> Result<Writer, Refusal> {
         Ok(Writer(Reader::new(bytes).array::<WRITER>()?))

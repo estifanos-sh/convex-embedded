@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use value::Value;
 
-use super::{Fold, Held, Standing, holding};
+use super::{Fold, Held, Stood, holding};
 
 impl Fold {
     /// docs/spec/fields/kinds.yaml, Diff
@@ -141,12 +141,12 @@ impl Fold {
             .is_some_and(|slot| self.held.contains_key(&(slot, counter)))
     }
 
-    pub(super) fn standing(&self, dot: Dot) -> Option<Standing> {
+    pub(super) fn standing(&self, dot: Dot) -> Option<Stood> {
         self.held.get(&dot).map(|held| (held.order, dot.0, dot.1))
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
-    pub(super) fn dependents(&self, (slot, counter): Dot, each: &mut dyn FnMut(Standing)) {
+    pub(super) fn dependents(&self, (slot, counter): Dot, each: &mut dyn FnMut(Stood)) {
         let Some(held) = self.held.get(&(slot, counter)) else {
             return;
         };
@@ -161,7 +161,7 @@ impl Fold {
         }
     }
 
-    pub(super) fn folded(&self, key: Standing) -> bool {
+    pub(super) fn folded(&self, key: Stood) -> bool {
         self.held
             .get(&(key.1, key.2))
             .is_some_and(|held| held.at.is_some())
@@ -267,7 +267,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
-    pub(super) fn closure(&mut self, first: Standing) -> BTreeSet<Standing> {
+    pub(super) fn closure(&mut self, first: Stood) -> BTreeSet<Stood> {
         let mut jobs = BTreeSet::from([first]);
         let mut walked = first;
         loop {
@@ -294,7 +294,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
-    pub(super) fn raise(&mut self, closure: &BTreeSet<Standing>) {
+    pub(super) fn raise(&mut self, closure: &BTreeSet<Stood>) {
         for key in closure {
             self.order += 1;
             if let Some(held) = self.held.get_mut(&(key.1, key.2)) {

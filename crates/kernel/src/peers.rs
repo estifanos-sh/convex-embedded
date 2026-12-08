@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, PeersLink, PeersMember, PeersReport};
-use remote::Listing;
+use remote::Card;
 use storage::{EmbeddedStore, Member, Rank, StorageError};
 
 use value::Time;
@@ -41,7 +41,7 @@ enum Endpoint {
 pub(crate) struct Peers {
     endpoint: Endpoint,
     /// What the device's directory row says, none while the endpoint is closed or the key unheld.
-    listing: Option<Listing>,
+    listing: Option<Card>,
     /// The peers this device wants to dial, each with its home relay and author index: the only
     /// keys the book holds addresses for.
     wanted: BTreeMap<[u8; 32], Member>,
@@ -132,7 +132,7 @@ impl Peers {
 
     /// What the device's directory row says now: the endpoint's relay, and the key and proof of
     /// the slot of the deployment and partition the store stands in.
-    pub(crate) fn listing(&self) -> Option<&Listing> {
+    pub(crate) fn listing(&self) -> Option<&Card> {
         self.listing.as_ref()
     }
 
@@ -426,7 +426,7 @@ impl Peers {
             _ => false,
         };
         if !same {
-            self.listing = listed.map(|(principal, key, proof, relay)| Listing {
+            self.listing = listed.map(|(principal, key, proof, relay)| Card {
                 principal: principal.to_owned(),
                 key: *key,
                 proof: *proof,

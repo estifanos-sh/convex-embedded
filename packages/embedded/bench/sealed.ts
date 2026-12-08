@@ -13,7 +13,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Recorded } from "./recorded";
 import { Stopper } from "./stopper";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type {
   Call,
@@ -170,7 +170,7 @@ class Member {
  * `EMBEDDED_CHECKS_SETTLE_MS` bounds each as a hang guard.
  */
 export class SealedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs } = this.setting;

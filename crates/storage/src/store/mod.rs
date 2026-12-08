@@ -13,16 +13,16 @@ pub(crate) const READ_CAP: usize = 32_768;
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, Holding,
-    HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
-    MutationRecord, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, OriginCursor,
-    OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile,
+    CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, HostedFile,
+    IdMap, IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationRecord,
+    MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, OriginCursor, OriginKind,
+    OriginRecord, Page, PageRow, PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile,
     RemoteFileState, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    ResultSince, RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteWork, ResultEntry, ResultSince,
+    RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
+    UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;
@@ -84,7 +84,7 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
 
-struct ProjectionRemoteIdMapping {
+struct ProjectionRemoteIdMap {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
 }

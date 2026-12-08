@@ -8,7 +8,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Kept } from "../../../docs/spec/storage/outbox.md";
 import type { Diverged } from "../../../docs/spec/sync/drift.yaml";
 
@@ -25,7 +25,7 @@ type Kinds = { run: string; text: string };
 
 /** The `diverged` product check: {@link Diverged}, {@link Kept} (`bench/SPEC.md`). */
 export class DivergedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

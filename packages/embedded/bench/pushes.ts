@@ -8,7 +8,7 @@ import { record } from "../src/lib/record";
 import { Marks } from "./marks";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Followed, Seeded } from "../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 
@@ -41,7 +41,7 @@ type Session = {
  * settle starts from the row's rendered value ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

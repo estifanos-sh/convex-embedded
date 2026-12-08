@@ -1,9 +1,9 @@
 //! Relinking and rerooting an audience, and what each shows.
 
 use super::{
-    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Hex, Joining, Key, KeyringEntry,
+    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed, Proposed,
-    Recipient, Rooting, STAGED, Value, Wrap, encoded, keyed, kind_byte, marked, text,
+    Recipient, Rooted, STAGED, Value, Wrap, encoded, keyed, kind_byte, marked, text,
 };
 
 impl Keys {
@@ -164,7 +164,7 @@ impl Keys {
             {
                 continue;
             }
-            let members: Vec<Joining> = log
+            let members: Vec<Grantee> = log
                 .members()
                 .filter(|member| {
                     member.kind == Kind::Account
@@ -343,7 +343,7 @@ impl Keys {
         let (appended, _) = self.paged(paged, key.id(), last, 0, (wraps, 0));
         self.rootings.insert(
             appended,
-            Rooting {
+            Rooted {
                 name: Some(name.clone()),
                 root,
                 tip,

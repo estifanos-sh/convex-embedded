@@ -10,7 +10,7 @@ import { record, text } from "../src/lib/record";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { Replica } from "./linear/replica";
 import type { Speaks } from "./linear/tamper";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Mismatch, Waiting } from "../../../docs/spec/sync/replication.yaml";
@@ -80,7 +80,7 @@ interface Observed {
  * 5. `update`: the store opens on a build of the deployment's contract and answers every row.
  */
 export class MismatchCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { scale, out } = this.setting;

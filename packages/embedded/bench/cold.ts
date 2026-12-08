@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Start } from "../../../docs/spec/runtime/thread.yaml";
 
 const SIZES = [64, 640] as const;
@@ -26,7 +26,7 @@ interface Counted {
  * landing before the count would move a turn from showing into opening by timing alone.
  */
 export class ColdCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, stores, out, scale } = this.setting;

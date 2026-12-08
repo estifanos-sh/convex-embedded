@@ -10,7 +10,7 @@ use value::{Domain, Hasher, Value};
 
 use super::containers::Origin;
 use super::containers::{Unkeyed, again};
-use super::flush::{Flush, Stored, Writing};
+use super::flush::{Flush, Stored, Tip};
 use super::record::{Dot, Emptied, Mutation, Pair, Phase};
 use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
@@ -135,7 +135,7 @@ impl Field {
 
     /// The field of `kind` its store's entries hold.
     pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
-        if Writing::decode(&stored.head)?.containers {
+        if Tip::decode(&stored.head)?.containers {
             return Ok(Self::Kinds(Box::new(Containers::open(
                 kind.clone(),
                 stored,
@@ -628,10 +628,10 @@ impl Field {
 
     /// docs/spec/fields/lineage.yaml, Held: the texts its view holds, by which a write names each
     /// row as the view does.
-    pub fn spelling(&mut self) -> Result<Spelling, StorageError> {
+    pub fn spelling(&mut self) -> Result<Texts, StorageError> {
         let mut held = FxHashSet::default();
         texts(&self.read()?, &mut held);
-        Ok(Spelling { held })
+        Ok(Texts { held })
     }
 
     /// Whether its view may have moved since this last answered, at the landing sequence `since`:
@@ -1341,11 +1341,11 @@ fn item_alike(view: &Value, row: &Value) -> bool {
 }
 
 /// The texts a held field's view holds (docs/spec/fields/lineage.yaml, Held).
-pub struct Spelling {
+pub struct Texts {
     held: FxHashSet<String>,
 }
 
-impl Spelling {
+impl Texts {
     /// `id` as the view names its row: `pair`, the other id of the row's lineage pair, where the
     /// view holds it and not `id`, or where `id` is the id the row was minted under (`minted`),
     /// `pair` its hosted id, and the view holds neither, as a settled row is named; none where

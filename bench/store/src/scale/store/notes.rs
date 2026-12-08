@@ -421,8 +421,8 @@ pub fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(files(&path).saturating_sub(before))
 }
 
-pub fn held_row(at: usize) -> storage::Holding {
-    storage::Holding {
+pub fn held_row(at: usize) -> storage::PageRow {
+    storage::PageRow {
         member: storage::RemoteMember {
             table: TABLE.to_owned(),
             server_document_id: convex_id(at),

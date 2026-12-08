@@ -2950,7 +2950,7 @@ pub fn run(args: &[String]) -> ExitCode {
     if args.first().map(String::as_str) == Some("pending") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
-        let (mut cases, mut failed) = (pending::Pending::default(), 0);
+        let (mut cases, mut failed) = (pending::Queued::default(), 0);
         for seed in from..from.saturating_add(count) {
             let (counted, failure) = pending::pending(seed);
             cases.cases += counted.cases;

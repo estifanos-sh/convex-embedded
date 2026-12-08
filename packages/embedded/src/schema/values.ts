@@ -26,7 +26,7 @@ import {
   encodeValidator,
 } from "./meta";
 import type { SealedValidator } from "./sealed";
-import { Sealing } from "./veil";
+import { Veil } from "./veil";
 import type { Audience, File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 export type { Opened, Sealed, SealedValidator } from "./sealed";
@@ -284,7 +284,7 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
       `e.sealed holds plain values only, not ${inside}: a collaborative or annotated field cannot be sealed`,
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
-  const sealing = new Sealing(validator, audience);
+  const sealing = new Veil(validator, audience);
   return marked(sealing.file ? v.id("_storage") : v.bytes(), sealedMeta, sealing);
 }
 

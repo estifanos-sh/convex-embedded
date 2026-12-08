@@ -37,7 +37,7 @@ export type Asked =
   | {
       readonly op: "withhold";
       readonly id: number;
-      readonly downloads: Withholding;
+      readonly downloads: Denial;
       readonly garbles: boolean;
     }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
@@ -81,7 +81,7 @@ export type Told =
  * 503, `missing` as a deleted file's 404, `garbled` reads them whole with their first byte flipped,
  * `refused` fails them and every upload unanswered, as a host refusing the connection does.
  */
-export type Withholding = "read" | "unavailable" | "missing" | "garbled" | "refused";
+export type Denial = "read" | "unavailable" | "missing" | "garbled" | "refused";
 
 /** How a check instruments its device's socket and uploads, which run on the store's thread. */
 export interface Instruments {
@@ -326,7 +326,7 @@ export class Threaded {
   }
 
   /** Withholds every download from now as `downloads` says, garbling uploads while `garbles`; answered once taken. */
-  async withhold(downloads: Withholding, garbles = false): Promise<void> {
+  async withhold(downloads: Denial, garbles = false): Promise<void> {
     await this.ask((id) => ({ id, downloads, garbles, op: "withhold" }));
   }
 

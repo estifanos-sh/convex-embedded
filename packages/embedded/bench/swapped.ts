@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import { Queries, type QuerySource } from "../src/client/queries";
 import { Transition as Turn } from "../src/lib/transition";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Transition } from "../../../docs/spec/queries/watches.yaml";
 
@@ -41,7 +41,7 @@ function numbered(answer: unknown): number[] | undefined {
  * `PREFIX.backend.SCALE.swapped.json` and exits 1 when red.
  */
 export class SwappedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { scale, out, stores, settleMs, guardMs, url } = this.setting;

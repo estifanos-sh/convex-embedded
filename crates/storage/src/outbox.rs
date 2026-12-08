@@ -111,13 +111,13 @@ enum Place {
 /// The outbox's key and id, and the file a unit lies in: what each frame is sealed and opened
 /// under (docs/spec/storage/outbox.md, Frame).
 #[derive(Clone)]
-struct Sealing {
+struct Seal {
     cipher: Arc<Cipher>,
     id: [u8; 16],
     place: Place,
 }
 
-impl Sealing {
+impl Seal {
     fn data(&self, at: u64) -> Data {
         self.placed(self.place, at)
     }
@@ -140,7 +140,7 @@ enum Form {
     /// Formats 6 and 7: each payload after its length and checksum.
     Summed,
     /// This format: each payload after its length and nonce, sealed, its tag after it.
-    Sealed(Sealing),
+    Sealed(Seal),
 }
 
 impl Form {
@@ -315,7 +315,7 @@ pub(crate) enum Frame {
         pairs: Vec<(String, String)>,
     },
     /// The identity call `id`'s frame took on a peer link (docs/spec/storage/outbox.md, Framed).
-    Framed { id: String, framing: Framing },
+    Framed { id: String, framing: Signer },
     /// A row's base, its record's body as [`Frame::based`] lays it (docs/spec/storage/outbox.md,
     /// Base).
     Based(Vec<u8>),
@@ -766,7 +766,7 @@ fn uncoded() -> StorageError {
 /// docs/spec/storage/outbox.md, Framed: the member that signed a call's frame, the frame's
 /// number, the stamp it took (L), the line and root of the replica that wrote it, and its chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Framing {
+pub struct Signer {
     pub writer: u32,
     pub frame: u64,
     pub stamp: u64,
@@ -775,7 +775,7 @@ pub struct Framing {
     pub chain: [u8; 8],
 }
 
-impl Framing {
+impl Signer {
     /// The body of call `id`'s framed record: the id's length and bytes, then each field, its
     /// numbers big-endian.
     fn body(&self, id: &str) -> Result<Vec<u8>, StorageError> {
@@ -835,7 +835,7 @@ enum Record<'a> {
         table: &'a str,
         key: String,
     },
-    Framed(String, Framing),
+    Framed(String, Signer),
     Store([u8; 16]),
     Batch {
         sequence: u64,
@@ -888,7 +888,7 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
                 }
             }
             FRAMED => {
-                let (id, framing) = Framing::decode(body)?;
+                let (id, framing) = Signer::decode(body)?;
                 Record::Framed(id, framing)
             }
             STORE => Record::Store(
@@ -1611,7 +1611,7 @@ struct Reader {
     unread: bool,
     /// docs/spec/storage/outbox.md, Version: the region's checksum, over each frame as it lies
     /// that ends by `summing`.
-    sum: Option<lsm::Running>,
+    sum: Option<lsm::Accumulator>,
     summing: u64,
 }
 
@@ -1808,7 +1808,7 @@ impl<'f> Pieces<'f> {
         bytes: &[u8],
         stream: &mut lsm::Stream,
         cipher: &Cipher,
-        sum: &mut Option<lsm::Running>,
+        sum: &mut Option<lsm::Accumulator>,
     ) -> Result<(), lsm::Error> {
         self.take(bytes, &mut |part| {
             stream.seal(cipher, part);
@@ -1857,13 +1857,13 @@ impl<'f> Pieces<'f> {
 struct Writer<'f> {
     pieces: Pieces<'f>,
     text: String,
-    sealing: Sealing,
+    sealing: Seal,
     /// docs/spec/storage/outbox.md, Version: the region's checksum, over its frames as written.
-    sum: Option<lsm::Running>,
+    sum: Option<lsm::Accumulator>,
 }
 
 impl<'f> Writer<'f> {
-    fn new(file: &'f dyn lsm::File, at: u64, sealing: Sealing) -> Self {
+    fn new(file: &'f dyn lsm::File, at: u64, sealing: Seal) -> Self {
         Self {
             pieces: Pieces::new(file, at),
             text: String::new(),
@@ -2194,7 +2194,7 @@ struct Rows {
     keys: FxHashMap<Row, usize>,
     parts: FxHashMap<String, Part>,
     /// docs/spec/storage/outbox.md, Framed: each live call's framed record, where it lies.
-    framed: FxHashMap<String, (Framing, Spot)>,
+    framed: FxHashMap<String, (Signer, Spot)>,
 }
 
 impl Rows {
@@ -2643,7 +2643,7 @@ impl Index {
     }
 
     /// docs/spec/storage/outbox.md, Framed: live while its call is.
-    fn take_framed(&mut self, id: &str, framing: Framing, spot: Spot) {
+    fn take_framed(&mut self, id: &str, framing: Signer, spot: Spot) {
         let Some(held) = &mut self.rows else {
             self.live += spot.weight;
             return;
@@ -2797,7 +2797,7 @@ fn scan(
     let region = start.saturating_add(header.region);
     let mut reader = Reader::new(Arc::clone(file), form, start, size);
     reader.scanning = true;
-    reader.sum = Some(lsm::Running::new());
+    reader.sum = Some(lsm::Accumulator::new());
     reader.summing = region;
     let held = |reader: &Reader| {
         reader
@@ -2891,7 +2891,7 @@ fn scan(
 
 pub(crate) type Latest = FxHashMap<(String, String), u64>;
 
-pub(crate) type Restoring<'a> =
+pub(crate) type Restorer<'a> =
     &'a mut dyn FnMut(&mut Items, &Latest, &mut Vec<(u64, u64)>) -> Result<usize, StorageError>;
 
 /// The two files of calls, the two kept files, and what the current ones hold.
@@ -3134,7 +3134,7 @@ impl Outbox {
             ahead: false,
             rejoining: None,
             floor,
-            region: (0, lsm::Running::new().finish()),
+            region: (0, lsm::Accumulator::new().finish()),
             packer: lsm::Packer::default(),
         }
     }
@@ -3159,7 +3159,7 @@ impl Outbox {
         let size = self.files[file].size().map_err(io)?;
         rejoin.form = Self::formed(
             header.version,
-            Sealing {
+            Seal {
                 cipher: Arc::clone(&self.cipher),
                 id: header.id,
                 place: Place::Calls(header.epoch),
@@ -3399,8 +3399,8 @@ impl Outbox {
         }
     }
 
-    fn sealing(&self, place: Place) -> Sealing {
-        Sealing {
+    fn sealing(&self, place: Place) -> Seal {
+        Seal {
             cipher: Arc::clone(&self.cipher),
             id: self.id,
             place,
@@ -3417,7 +3417,7 @@ impl Outbox {
         Self::formed(self.shelved, self.sealing(Place::Kept(Self::kept(file))))
     }
 
-    fn formed(version: u8, sealing: Sealing) -> Form {
+    fn formed(version: u8, sealing: Seal) -> Form {
         if seals(version) {
             Form::Sealed(sealing)
         } else {
@@ -3859,7 +3859,7 @@ impl Outbox {
     /// Makes the current file hold a header of the next epoch and nothing else.
     fn start(&mut self) -> Result<(), StorageError> {
         self.epoch = self.next();
-        self.region = (0, lsm::Running::new().finish());
+        self.region = (0, lsm::Accumulator::new().finish());
         let header = Header::new(&self.cipher, self.id, self.epoch, self.region, self.left);
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
         bytes[..SEALED_HEADER].copy_from_slice(&header.bytes);
@@ -3988,7 +3988,7 @@ impl Outbox {
         file.truncate(0).map_err(io)?;
         let epoch = self.next();
         let mut writer = Writer::new(file, FRAMES as u64, self.sealing(Place::Calls(epoch)));
-        writer.sum = Some(lsm::Running::new());
+        writer.sum = Some(lsm::Accumulator::new());
         let mut index = Index::scanning();
         index.floor = self.index.floor;
         let here = self.here();
@@ -4069,7 +4069,7 @@ impl Outbox {
         zero(file, end, RESERVE as u64).map_err(io)?;
         writer.flush()?;
         let region = end - FRAMES as u64;
-        let sum = writer.sum.as_ref().map_or_default(lsm::Running::finish);
+        let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
         let header = Header::new(&self.cipher, self.id, epoch, (region, sum), self.left);
         header.write(file).map_err(io)?;
         Ok((index, region, sum))
@@ -4948,7 +4948,7 @@ pub struct Carried {
     /// The receipt its client awaits: the client, its mutation id and the value its run returned.
     pub receipt: Option<(String, String, Value)>,
     /// The identity its frame took on a peer link (docs/spec/storage/outbox.md, Framed).
-    pub framing: Option<Framing>,
+    pub framing: Option<Signer>,
 }
 
 fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
@@ -5203,7 +5203,7 @@ enum Taken<'a> {
     /// A run of settled frames.
     Settled(&'a [Frame]),
     Bound(&'a str, &'a [(String, String)]),
-    Framed(&'a str, &'a Framing),
+    Framed(&'a str, &'a Signer),
     Store([u8; 16]),
     Batch(u64),
 }
@@ -6069,10 +6069,10 @@ impl lsm::File for Armed {
 }
 
 #[cfg(feature = "counters")]
-type Arming = Arc<std::sync::atomic::AtomicU8>;
+type Trigger = Arc<std::sync::atomic::AtomicU8>;
 
 #[cfg(feature = "counters")]
-fn armed(memory: &lsm::MemoryIo, name: &str) -> Result<(Outbox, Arming), StorageError> {
+fn armed(memory: &lsm::MemoryIo, name: &str) -> Result<(Outbox, Trigger), StorageError> {
     let armed = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let index = std::sync::atomic::AtomicUsize::new(0);
     let outbox = Outbox::open(
@@ -6684,7 +6684,7 @@ fn summed_header(epoch: u64) -> Vec<u8> {
     header[..8].copy_from_slice(MAGIC);
     header[8] = 7;
     header[12..20].copy_from_slice(&epoch.to_be_bytes());
-    header[28..32].copy_from_slice(&lsm::Running::new().finish().to_be_bytes());
+    header[28..32].copy_from_slice(&lsm::Accumulator::new().finish().to_be_bytes());
     let own = checksum(&header[..32]);
     header[32..].copy_from_slice(&own.to_be_bytes());
     let mut bytes = vec![0; COPY + HEADER];
@@ -6949,7 +6949,7 @@ pub fn guessed(n: usize) -> Result<u64, StorageError> {
     let form = outbox.form(Place::Calls(outbox.epoch));
     let region = FRAMES as u64 + header.region;
     let mut reader = Reader::new(file, form, FRAMES as u64, region);
-    let mut sum = lsm::Running::new();
+    let mut sum = lsm::Accumulator::new();
     while let Some(frame) = reader.frame()? {
         sum.feed(frame.bytes);
     }

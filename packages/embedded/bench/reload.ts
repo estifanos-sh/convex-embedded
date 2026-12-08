@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Upstream } from "./upstream";
 import { Verdict, type Row } from "./verdict";
@@ -191,7 +191,7 @@ export class Hop {
  */
 export class ReloadCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: string,
     /** The browser devices' built page (`bench/tabs.config.ts`). */
     private readonly built: string,

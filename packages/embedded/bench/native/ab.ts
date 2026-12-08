@@ -7,7 +7,7 @@ import { MobileCrypto } from "../../src/native/crypto";
 import { MobileRuntime } from "../../src/native/runtime";
 import { tables } from "../../src/client/tables";
 import { ProcessClient } from "../../src/client/process";
-import type { StoreBinding } from "../../src/storage/port";
+import type { StorePort } from "../../src/storage/port";
 import { CASES } from "../ab/cases";
 import { Pairs, type Meter } from "../ab/pairs";
 
@@ -38,7 +38,7 @@ export class DeviceAb {
   async run(path: string): Promise<void> {
     const runtime = MobileRuntime.open(native);
     MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
-    let store: StoreBinding | undefined;
+    let store: StorePort | undefined;
     const client = new ProcessClient({
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {

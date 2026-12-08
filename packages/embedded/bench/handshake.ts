@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import { type Fault, Gate } from "./gate";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica, type Observed } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Lost } from "../../../docs/spec/sync/driver.yaml";
@@ -95,7 +95,7 @@ interface Trial {
  */
 export class HandshakeCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: { name: string; built: string } | undefined,
   ) {}
 

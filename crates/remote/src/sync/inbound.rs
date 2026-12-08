@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
-use storage::json::{Raw, Reading, Seed};
+use storage::json::{Decoder, Raw, Seed};
 
 use super::{
     result::{FunctionResult, Returned},
@@ -99,7 +99,7 @@ struct Settled(Value);
 
 impl<'de> Deserialize<'de> for Settled {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        let mut reading = Reading::default();
+        let mut reading = Decoder::default();
         let value = Seed::new(&mut reading).deserialize(reader)?;
         #[cfg(feature = "counters")]
         super::CROSSINGS.transcode(storage::json::size(&value));

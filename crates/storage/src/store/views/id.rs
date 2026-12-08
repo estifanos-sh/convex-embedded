@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 
-use crate::store::{IdMapping, Ident, StorageError};
-use crate::types::Filing;
+use crate::store::{IdMap, Ident, StorageError};
+use crate::types::Locus;
 
 /// The meta key a table's deployment table number is kept under, with the snapshot that showed
 /// it.
@@ -26,7 +26,7 @@ impl Id<'_> {
         &self,
         table: &str,
         id: value::RowId<'a>,
-    ) -> Result<Filing<'a>, StorageError> {
+    ) -> Result<Locus<'a>, StorageError> {
         self.store.snapshot(|txn| txn.id_resolve(table, id))
     }
 
@@ -36,7 +36,7 @@ impl Id<'_> {
         &self,
         table: &str,
         id: value::RowId<'_>,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         self.store.snapshot(|txn| txn.id_mapping(table, id))
     }
 
@@ -59,7 +59,7 @@ impl Id<'_> {
     /// (docs/spec/storage/ids.md, Unnamed).
     pub fn name(
         &self,
-        named: &[crate::types::RemoteIdMapping],
+        named: &[crate::types::RemoteIdMap],
     ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
         if named.is_empty() {
             return Ok((Vec::new(), None));
@@ -85,7 +85,7 @@ impl Id<'_> {
     /// Whether a write still pending may give the row `filing` resolved its hosted id: a file's
     /// held upload, or a row's unsettled local write. Once neither stands, the id maps as it is
     /// now or never.
-    pub fn pending(&self, table: &str, filing: &Filing<'_>) -> Result<bool, StorageError> {
+    pub fn pending(&self, table: &str, filing: &Locus<'_>) -> Result<bool, StorageError> {
         let local_id = filing.id();
         self.store.read(|txn| {
             Ident::decode(table)?;
@@ -107,7 +107,7 @@ impl Id<'_> {
         table: &str,
         after: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<IdMapping>, StorageError> {
+    ) -> Result<Vec<IdMap>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;

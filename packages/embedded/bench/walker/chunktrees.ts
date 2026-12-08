@@ -29,7 +29,7 @@ import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
-import { type Standing, Tree } from "../../src/sequence/chunk/tree";
+import { type Vertex, Tree } from "../../src/sequence/chunk/tree";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Values } from "../../src/sequence/values";
@@ -201,7 +201,7 @@ class Field {
     return out;
   }
 
-  render(): Standing[] {
+  render(): Vertex[] {
     return Tree.render(this.chunks(), this.shelves());
   }
 
@@ -521,7 +521,7 @@ class World {
   }
 }
 
-interface Drawing {
+interface Sketch {
   readonly id: ItemId | undefined;
   value: Value;
   readonly kids: number[];
@@ -530,10 +530,10 @@ interface Drawing {
 /** A whole-tree write's nodes as an editable tree: each node's id (none for a new one), value and
  * children, and the roots. */
 class Drawn {
-  readonly nodes: Drawing[] = [];
+  readonly nodes: Sketch[] = [];
   readonly roots: number[] = [];
 
-  constructor(view: readonly Standing[]) {
+  constructor(view: readonly Vertex[]) {
     const at = new Map<string, number>();
     view.forEach((node, index) => at.set(node.item.id.name, index));
     view.forEach((node, index) => {

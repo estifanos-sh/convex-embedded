@@ -117,7 +117,7 @@ no primitive below does. If you can, write that reason on the type.
 
 ### The driver's held state
 
-- **Files:** `crates/remote/src/held.rs` (`Holding`), `crates/remote/src/driver/dispatch.rs`.
+- **Files:** `crates/remote/src/held.rs` (`Hold`), `crates/remote/src/driver/dispatch.rs`.
 - **For:** which held fields need chunks, status or indexes read, and when a pending or room
   record leaves.
 - **Cost:** must be O(what moved) per answer.

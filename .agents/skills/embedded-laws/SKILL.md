@@ -36,8 +36,8 @@ Rules:
 
 | Files                                                                                     | Law                                                                                                       |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `log.ts`, `field.ts`, `writing.ts`, `view.ts`, `compile.ts`                               | `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`, `docs/spec/fields/merge.yaml`             |
-| `fragment.ts`, `placing.ts`, `tree.ts`, `keys.ts`, `ids.ts`, `route.ts`, `cut.ts`         | `docs/spec/fields/log.yaml` (Paged, Intervals, Forced), `docs/spec/fields/conflicts.yaml`                 |
+| `log.ts`, `field.ts`, `author.ts`, `view.ts`, `compile.ts`                               | `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`, `docs/spec/fields/merge.yaml`             |
+| `fragment.ts`, `placed.ts`, `tree.ts`, `keys.ts`, `ids.ts`, `route.ts`, `cut.ts`         | `docs/spec/fields/log.yaml` (Paged, Intervals, Forced), `docs/spec/fields/conflicts.yaml`                 |
 | `keyed.ts`, `lists.ts`                                                                    | `docs/spec/fields/log.yaml` (Keyed, Containers, Exact), `docs/spec/fields/kinds.yaml`                     |
 | `replicas.ts`, `claim.ts`, `answers.ts`                                                   | `docs/spec/mutations/admission.yaml`                                                                      |
 | `capabilities.ts`, `secret.ts`                                                            | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml`                                         |
@@ -94,7 +94,7 @@ Rules:
   `docs/spec/sync/frames.yaml`.
 - `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.yaml`.
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
-- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
+- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `port.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
   `_embedded/transport/`, `server/transport.ts`, `server/transports.ts`, `server/module.ts`); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.yaml`.

@@ -114,7 +114,7 @@ enum Fault {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Pushing {
+enum Delivery {
     Not,
     InOrder,
     /// Each push answer reaches the device in a frame after the transition of its round.
@@ -146,7 +146,7 @@ struct Deployment {
     requests: Vec<u64>,
     mutations: Vec<String>,
     /// docs/spec/mutations/admission.yaml, Partitioned
-    pushing: Pushing,
+    pushing: Delivery,
     responses: Vec<String>,
     early: u64,
     unbound: u64,
@@ -192,7 +192,7 @@ impl Deployment {
             fault: Fault::None,
             requests: Vec::new(),
             mutations: Vec::new(),
-            pushing: Pushing::Not,
+            pushing: Delivery::Not,
             responses: Vec::new(),
             early: 0,
             unbound: 0,
@@ -210,7 +210,7 @@ impl Deployment {
 
     fn push(&mut self, frame: &serde_json::Value) {
         let request = &frame["args"][0]["request"];
-        if self.pushing == Pushing::Not || request["kind"] != "batch" {
+        if self.pushing == Delivery::Not || request["kind"] != "batch" {
             return;
         }
         self.early += u64::from(self.holding);
@@ -511,7 +511,7 @@ impl Deployment {
                     text: text.into(),
                 })
                 .collect::<Vec<_>>();
-            if self.pushing == Pushing::Late {
+            if self.pushing == Delivery::Late {
                 replies.extend(self.transition());
                 if !replies.is_empty() && !responses.is_empty() {
                     driven.drive(std::mem::take(&mut replies))?;
@@ -1271,7 +1271,7 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     let mut driven = Driven::after(&db, true, 9, 2000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::B);
-    deployment.pushing = Pushing::InOrder;
+    deployment.pushing = Delivery::InOrder;
     deployment.holding = true;
     let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
     inputs.extend(start(&mut driven, &root)?);
@@ -1298,7 +1298,7 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     let mut driven = Driven::after(&db, true, 10, 3000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
-    deployment.pushing = Pushing::InOrder;
+    deployment.pushing = Delivery::InOrder;
     let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
     inputs.extend(start(&mut driven, &root)?);
     driven.drive(inputs)?;
@@ -1373,7 +1373,7 @@ fn crossed(pack: &str, dir: &Path, fault: Fault) -> Result<Crossed, String> {
     let mut driven = Driven::after(&db, true, 9, 2000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
-    deployment.pushing = Pushing::Late;
+    deployment.pushing = Delivery::Late;
     deployment.fault = fault;
     let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
     inputs.extend(start(&mut driven, &root)?);
@@ -1480,7 +1480,7 @@ fn waited(pack: &str, dir: &Path, fault: Fault) -> Result<Waited, String> {
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::Nobody);
     deployment.token = None;
-    deployment.pushing = Pushing::InOrder;
+    deployment.pushing = Delivery::InOrder;
     deployment.fault = fault;
     deployment.answering = true;
     let mut inputs = vec![CoreInput::Watch {

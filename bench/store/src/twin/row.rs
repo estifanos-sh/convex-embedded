@@ -122,7 +122,7 @@ enum Gone {
 }
 
 /// The member's frame that shows in both fields and then goes.
-struct Going {
+struct Departure {
     gone: Gone,
     shown: bool,
     went: bool,
@@ -130,7 +130,7 @@ struct Going {
     own: Vec<Sent>,
 }
 
-impl Going {
+impl Departure {
     const fn marks(&self) -> &'static [&'static str] {
         match self.gone {
             Gone::Refused | Gone::Closed => &[GONE],
@@ -257,7 +257,7 @@ struct World {
     /// The other member's frame is still to place, or placed.
     peer: Option<bool>,
     /// The member's frame that goes, where the case drew one.
-    going: Option<Going>,
+    going: Option<Departure>,
 }
 
 impl World {
@@ -665,7 +665,7 @@ impl World {
             .going
             .as_ref()
             .filter(|going| going.shown)
-            .map_or(&[][..], Going::marks);
+            .map_or(&[][..], Departure::marks);
         let peer = (self.peer == Some(true)).then_some(PEER);
         for mark in peer.into_iter().chain(going.iter().copied()) {
             let shown = [
@@ -1009,7 +1009,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
                     .open(0)
                     .map_err(super::deployment::held)?;
             }
-            world.going = Some(Going {
+            world.going = Some(Departure {
                 gone,
                 shown: false,
                 went: false,

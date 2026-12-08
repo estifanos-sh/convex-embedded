@@ -93,7 +93,7 @@ export const CLEARED = [
  * ({@link StampLaw}): written under it (or none held at all), being reset to it, or
  * written under another (or before any contract was stamped) with no reset begun.
  */
-export type Standing = "current" | "resetting" | "stale";
+export type Stance = "current" | "resetting" | "stale";
 
 /**
  * The wire contract the component's state was written under (`contracts`, one row): a release
@@ -111,7 +111,7 @@ export class Stamp {
   }
 
   /** The standing; a component holding no state is current under any stamp, or none. */
-  async read(): Promise<Standing> {
+  async read(): Promise<Stance> {
     const row = await Stamp.row(this.db);
     if (row?.resetting === true) return "resetting";
     if (Stamp.#current(row)) return "current";

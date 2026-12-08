@@ -1,5 +1,5 @@
 import { hostedError } from "../lib/error";
-import { type Checkpoint, Pending } from "../component/viewed";
+import { type Checkpoint, Locator } from "../component/viewed";
 import { Frames } from "./frames";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -23,13 +23,13 @@ export class Checkpoints {
           `Duplicate revision checkpoint ordinal ${ordinal}.`,
         );
       this.#carried.set(ordinal, checkpoint);
-      const { key, place } = Pending.of(checkpoint);
+      const { key, place } = Locator.of(checkpoint);
       Checkpoints.#queue(this.#named, key).ordinals.push(ordinal);
       if (place !== undefined) Checkpoints.#queue(this.#placed, place).ordinals.push(ordinal);
     }
   }
 
-  take({ key, place }: Pick<Pending, "key" | "place">): Checkpoint | undefined {
+  take({ key, place }: Pick<Locator, "key" | "place">): Checkpoint | undefined {
     const named = this.#first(this.#named.get(key));
     const placed = place === undefined ? undefined : this.#first(this.#placed.get(place));
     const ordinal =

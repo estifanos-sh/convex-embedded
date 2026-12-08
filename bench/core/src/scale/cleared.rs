@@ -149,7 +149,7 @@ const REFUSED: &str = r#"{"outcome":"rejected","readyThrough":0,"rows":[],"error
 
 /// The store `n` rows and one queued push in its signed-out partition, a session that sent the
 /// push, and the clear with its answer lost, while the session runs or once it ended.
-struct Flying {
+struct Inflight {
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
     /// The replica the push went under.
@@ -160,7 +160,7 @@ struct Flying {
     cost: (u64, u64),
 }
 
-fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, String> {
+fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Inflight, String> {
     let (store, mut entropy) = store(dir, name)?;
     (|| {
         prepare(&store, &schema())?;
@@ -185,7 +185,7 @@ fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, Stri
     let before = counted(&store);
     store.identity().clear(&[]).map_err(failed)?;
     let after = counted(&store);
-    Ok(Flying {
+    Ok(Inflight {
         kept: store.remote().pending().read().map_err(failed)?.mutations,
         reclaimed: store.fields().reclaim().map_err(failed)?,
         cost: (after.0 - before.0, after.1 - before.1),
@@ -197,7 +197,7 @@ fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, Stri
 
 /// A second clear of the partition `flown` cleared, before its push is answered: whether it kept
 /// the replica, the queue and the reclaimed counter the first left.
-fn again(flown: &Flying) -> Result<bool, String> {
+fn again(flown: &Inflight) -> Result<bool, String> {
     flown.store.identity().clear(&[]).map_err(failed)?;
     Ok(replica(&flown.store)? == flown.left
         && flown
@@ -216,7 +216,7 @@ fn again(flown: &Flying) -> Result<bool, String> {
 fn switched(dir: &Path, n: usize, twice: bool) -> Result<Cleared, String> {
     let flown = flying(dir, &format!("switched-{n}-{twice}"), n, true)?;
     let again = twice.then(|| again(&flown)).transpose()?;
-    let Flying {
+    let Inflight {
         store,
         mut entropy,
         left,
@@ -283,7 +283,7 @@ fn answered(dir: &Path, n: usize, twice: bool, answer: &str) -> Result<Cleared, 
     let name = format!("answered-{n}-{twice}-{}", answer.len());
     let flown = flying(dir, &name, n, true)?;
     let again = twice.then(|| again(&flown)).transpose()?;
-    let Flying {
+    let Inflight {
         store,
         entropy,
         left,
@@ -320,7 +320,7 @@ fn answered(dir: &Path, n: usize, twice: bool, answer: &str) -> Result<Cleared, 
 )]
 fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
     let name = format!("reopened-{n}");
-    let Flying {
+    let Inflight {
         store,
         mut entropy,
         left,

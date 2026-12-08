@@ -1149,7 +1149,7 @@ pub struct RecordAnswer {
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
-    pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
+    pub revisions: std::sync::Arc<[storage::RemoteRevisionMap]>,
     /// The rows the deployment's run of the record wrote, as it left them, but those `same` names.
     pub authoritative: Vec<AuthoritativeChange>,
     /// docs/spec/sync/push.yaml, Answered: the places of the rows the run left as their digests
@@ -1433,7 +1433,7 @@ impl RecordAnswer {
         {
             self.revisions = each(revisions, |value| {
                 let fields = Spans::exact(value, "settled revision", &["ordinal", "revId"])?;
-                Ok(storage::RemoteRevisionMapping {
+                Ok(storage::RemoteRevisionMap {
                     ordinal: fields.index("ordinal")?,
                     rev_id: fields.string("revId")?,
                 })

@@ -11,7 +11,7 @@ import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Frames } from "./touched";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Cost, Lean, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
@@ -111,7 +111,7 @@ class Tally {
  * `bench/SPEC.md` names what it counts.
  */
 export class ListedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

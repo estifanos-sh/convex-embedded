@@ -26,7 +26,7 @@ import type { Further } from "../component/chunked/further";
 import type { Doc } from "../component/server";
 import { Head } from "../component/chunked/head";
 import { Judged } from "../component/sequenced/judged";
-import { Log, type Logging } from "../component/chunked/log";
+import { Log, type Entry } from "../component/chunked/log";
 import { Meter } from "../component/meter";
 import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
@@ -120,7 +120,7 @@ export interface Prepared {
 
 /** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
  * record prepared ahead of its run, drops it ({@link Heads.drop}). */
-export type Preparing =
+export type Preparation =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
   | { readonly kind: "refused" };
 
@@ -211,7 +211,7 @@ export interface Written {
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 /** A row of the call's log. */
-type Line = Logging["rows"][number];
+type Line = Entry["rows"][number];
 
 /** What a field's judge takes its run to have left: what it wrote, the value a correction takes it
  * to, and whether that value names the rows the call found by their hosted ids ({@link Respelled}). */
@@ -992,7 +992,7 @@ export class Heads {
     record: Pushed,
     value: (place: Place) => Promise<Value | undefined>,
     hosted: (id: string) => string | undefined,
-  ): Promise<Preparing> {
+  ): Promise<Preparation> {
     const spelling = new Spelling(hosted);
     for (const held of record.held ?? []) await this.#outrun(held.field, value);
     const again =
@@ -1123,8 +1123,8 @@ export class Heads {
     stepped: Stepped,
     touched: readonly Held[],
     holding?: Held,
-  ): Promise<Preparing | undefined> {
-    let ended: Preparing | undefined;
+  ): Promise<Preparation | undefined> {
+    let ended: Preparation | undefined;
     for (const effect of stepped.effects)
       switch (effect.kind) {
         case "behind":
@@ -1154,7 +1154,7 @@ export class Heads {
   }
 
   /** A preparing step that ends the record's preparation, performed. */
-  async #done(record: Pushed, stepped: Stepped, touched: readonly Held[]): Promise<Preparing> {
+  async #done(record: Pushed, stepped: Stepped, touched: readonly Held[]): Promise<Preparation> {
     const ended = await this.#prepared(record, stepped, touched);
     if (ended === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a held field refused unrefused");
@@ -1190,7 +1190,7 @@ export class Heads {
     touched: readonly Held[],
     code: string,
     cause: string,
-  ): Promise<Preparing> {
+  ): Promise<Preparation> {
     Transport.why("held", "refused", record.counter, code, cause);
     this.#refused = true;
     this.#causes.set(record.counter, cause);

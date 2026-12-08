@@ -148,7 +148,7 @@ enum Written {
     Thrown,
 }
 
-struct Pending {
+struct Queue {
     id: String,
     at: u32,
     sent: bool,
@@ -160,7 +160,7 @@ struct Page {
     written: Written,
     generation: u32,
     provider: u32,
-    pending: Vec<Pending>,
+    pending: Vec<Queue>,
     calls: BTreeMap<u32, usize>,
 }
 
@@ -172,7 +172,7 @@ impl Page {
             generation: 0,
             provider: 0,
             pending: (0..n)
-                .map(|at| Pending {
+                .map(|at| Queue {
                     id: format!("{client}:{at}"),
                     at,
                     sent: false,

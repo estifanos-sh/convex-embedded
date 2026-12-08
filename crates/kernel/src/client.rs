@@ -174,7 +174,7 @@ impl Client {
     }
 
     /// docs/spec/sync/peers.yaml, Members
-    pub(crate) fn list(&mut self, now: Time, listing: Option<&remote::Listing>) {
+    pub(crate) fn list(&mut self, now: Time, listing: Option<&remote::Card>) {
         self.driver.list(now, listing);
     }
 
@@ -872,7 +872,7 @@ impl Client {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
-            ending: remote::Ending::Terminal,
+            ending: remote::Halt::Terminal,
         });
         for effect in self.driver.effects() {
             self.release(effect, outbox, watches);

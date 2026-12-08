@@ -33,7 +33,7 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Spelling } from "./codec";
+import { Glossary } from "./codec";
 import { indexed, type Names } from "./names";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
@@ -95,12 +95,12 @@ export class ItemId {
   }
 
   write(out: Bytes, names: Names): void {
-    Spelling.slot(out, this.author, names);
+    Glossary.slot(out, this.author, names);
     out.i64(this.counter);
   }
 
   static read(this: void, reader: Reader, names: Names): ItemId {
-    const author = Spelling.readSlot(reader, names);
+    const author = Glossary.readSlot(reader, names);
     return new ItemId(author, reader.i64());
   }
 }
@@ -302,7 +302,7 @@ export class Ids {
       if (then.kind === "drop") out.u32(0);
       if (then.kind === "move") {
         out.u32(then.parent.kind === "list" ? 1 : 2);
-        Spelling.run(out, then.run, undefined, 0, moved);
+        Glossary.run(out, then.run, undefined, 0, moved);
         out.i64(then.off);
         if (then.parent.kind !== "list") {
           out.bool(then.parent.kind === "under");
@@ -329,7 +329,7 @@ export class Ids {
     names: Names,
   ): void {
     entry.id.write(out, names);
-    Spelling.run(out, entry.run, prev?.run, 0, names);
+    Glossary.run(out, entry.run, prev?.run, 0, names);
     out.i64(entry.off);
     entry.node?.write(out);
     Ids.#floor(out, entry.floor);
@@ -368,7 +368,7 @@ export class Ids {
     const placed = indexed();
     for (let at = 0; at < n; at++) {
       const id = ItemId.read(reader, placed);
-      const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], placed);
+      const [run] = Glossary.readRun(reader, entries[entries.length - 1]?.run, [], placed);
       const off = reader.i64();
       const node = tree ? Node.read(reader) : undefined;
       const floor = Ids.#floored(reader);
@@ -389,7 +389,7 @@ export class Ids {
         );
         continue;
       }
-      const [run] = Spelling.readRun(reader, undefined, [], moved);
+      const [run] = Glossary.readRun(reader, undefined, [], moved);
       const off = reader.i64();
       const parent: Hung =
         tag !== 2

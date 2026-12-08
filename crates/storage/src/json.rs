@@ -49,7 +49,7 @@ pub fn array(text: &str) -> Result<Vec<&Raw>, StorageError> {
 /// The settled value the Convex JSON `text` spells, read straight into a [`Value`].
 pub fn value(text: &str) -> Result<Value, StorageError> {
     let mut reader = serde_json::Deserializer::from_str(text);
-    let mut reading = Reading::default();
+    let mut reading = Decoder::default();
     let value = Seed::new(&mut reading)
         .deserialize(&mut reader)
         .map_err(|error| invalid(&error.to_string()))?;
@@ -718,7 +718,7 @@ impl Visitor<'_> for Keyed<'_, '_, '_> {
 /// object naming it holds the one copy, and the items and fields of the containers still open,
 /// gathered on one stack each, so a container's own list is allocated once at its size.
 #[derive(Default)]
-pub struct Reading {
+pub struct Decoder {
     names: FxHashSet<Arc<str>>,
     fields: Vec<(Arc<str>, Value)>,
     items: Vec<Value>,
@@ -728,13 +728,13 @@ pub struct Reading {
 /// write it but never read it back, so it is refused here.
 pub struct Seed<'r> {
     depth: usize,
-    reading: &'r mut Reading,
+    reading: &'r mut Decoder,
 }
 
 impl<'r> Seed<'r> {
     /// A seed for a value nested in nothing, as a frame's field is.
     #[must_use]
-    pub const fn new(reading: &'r mut Reading) -> Self {
+    pub const fn new(reading: &'r mut Decoder) -> Self {
         Self { depth: 0, reading }
     }
 

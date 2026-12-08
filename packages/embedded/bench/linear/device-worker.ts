@@ -16,16 +16,16 @@ import type { NativeEndpoints } from "../../src/storage/peer";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
-import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
+import type { Inbound, Outbound, Transfer } from "../../src/storage/transfer";
 import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
 import { Holds } from "./holds";
 import type { StoreSchema } from "../../src/storage/types";
-import { Fault, Unlanding } from "./fault";
+import { Fault, Unlanded } from "./fault";
 import { Outage } from "./outage";
 import { Tamper, type Speaks } from "./tamper";
-import type { Asked, Told, Withholding } from "./threaded";
+import type { Asked, Told, Denial } from "./threaded";
 
 const require = createRequire(import.meta.url);
 
@@ -201,7 +201,7 @@ class DeviceHost implements ThreadHost {
   /** Every store call the addon answers, counted from before the store opens. */
   private readonly calls: Calls;
   private readonly fault: Fault;
-  private readonly unlanding = new Unlanding();
+  private readonly unlanding = new Unlanded();
   private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
   private addon: CoreAddon | undefined;
@@ -600,7 +600,7 @@ class Posts implements Transfer {
 
   async upload(
     store: TransferSurface,
-    upload: Outgoing,
+    upload: Outbound,
   ): Promise<{ status: number; body: string }> {
     const from = now();
     let sent = 0;
@@ -618,7 +618,7 @@ class Posts implements Transfer {
     return answer;
   }
 
-  download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
+  download(store: TransferSurface, download: Inbound, signal: AbortSignal) {
     return this.inner.download(store, download, signal);
   }
 }
@@ -634,12 +634,12 @@ class Posts implements Transfer {
  */
 class Withheld implements Transfer {
   private readonly inner = new NodeTransfer();
-  downloads: Withholding = "unavailable";
+  downloads: Denial = "unavailable";
   garbles = false;
 
   constructor(private readonly told: (told: Told) => void) {}
 
-  upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }> {
+  upload(store: TransferSurface, upload: Outbound): Promise<{ status: number; body: string }> {
     this.told({ op: "sent", garbled: this.garbles });
     if (this.downloads === "refused") return Promise.reject(Withheld.#refused());
     if (!this.garbles) return this.inner.upload(store, upload);
@@ -653,7 +653,7 @@ class Withheld implements Transfer {
     return this.inner.upload(garbled, upload);
   }
 
-  async download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
+  async download(store: TransferSurface, download: Inbound, signal: AbortSignal) {
     if (this.downloads === "read") return await this.inner.download(store, download, signal);
     this.told({ op: "withheld", url: download.url });
     if (this.downloads === "refused") throw Withheld.#refused();

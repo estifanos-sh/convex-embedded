@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Followed } from "../../../docs/spec/fields/log.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
@@ -28,7 +28,7 @@ type Case = "session" | "reopen" | "rotated";
  * `PREFIX.backend.SCALE.letgo.json` and exits 1 when red.
  */
 export class LetgoCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

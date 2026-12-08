@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Transition } from "../../../docs/spec/queries/watches.yaml";
 import type { Settled } from "../../../docs/spec/storage/ids.md";
@@ -46,7 +46,7 @@ function decodeShown([listed, paged]: unknown[]): Shown | undefined {
  * `PREFIX.backend.SCALE.refile.json` and exits 1 when red.
  */
 export class RefileCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

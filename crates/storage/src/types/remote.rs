@@ -7,7 +7,7 @@ use super::mutation::{CommitResult, Digest};
 
 /// Durable remote work retained by the local store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RemotePending {
+pub struct RemoteWork {
     pub mutations: usize,
     /// The driver's count (docs/spec/fields/sequencer.yaml, Lag); the store reads none.
     pub settlements: usize,
@@ -418,7 +418,7 @@ pub enum Membership {
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it
 /// (docs/spec/fields/feeds.yaml, Durable) and the hosted files it names. A row the write does not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Holding {
+pub struct PageRow {
     pub member: RemoteMember,
     pub files: Vec<String>,
     /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of, its seal and
@@ -549,7 +549,7 @@ pub struct RemotePageWrite {
     pub withheld: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
     /// What the page holds under each row it carries.
-    pub holdings: Vec<Holding>,
+    pub holdings: Vec<PageRow>,
     /// The files the rows it carries name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
@@ -583,7 +583,7 @@ pub struct PageTail {
     pub field: String,
     pub tail: crate::fields::Tail,
     pub up_to: i64,
-    pub named: Vec<RemoteIdMapping>,
+    pub named: Vec<RemoteIdMap>,
     /// docs/spec/fields/feeds.yaml, Walked: the answer's first tail, in the deployment's order,
     /// says `more` having read no row, so its run carries none of the answer's tails.
     pub walked: bool,
@@ -800,7 +800,7 @@ pub struct RemotePageWriteResult {
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteIdMapping {
+pub struct RemoteIdMap {
     pub table: String,
     pub server_document_id: String,
     pub local_document_id: String,
@@ -808,7 +808,7 @@ pub struct RemoteIdMapping {
 
 /// One local/hosted schedule-ID binding accepted with an applied push verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteScheduleMapping {
+pub struct RemoteScheduleMap {
     pub local_id: String,
     pub server_id: String,
 }
@@ -816,7 +816,7 @@ pub struct RemoteScheduleMapping {
 /// The revision a deployment's run made for one create or retain checkpoint of a push, by the
 /// checkpoint's ordinal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteRevisionMapping {
+pub struct RemoteRevisionMap {
     pub ordinal: usize,
     pub rev_id: String,
 }
@@ -824,9 +824,9 @@ pub struct RemoteRevisionMapping {
 /// The row an id names, as the id view resolves it (docs/spec/storage/ids.md, Reached): the id
 /// the store files it under, and what a push names it by. A minted id whose settlement filed its
 /// row under its hosted id resolves through its lineage to that hosted id. Only the id view
-/// builds one, so a lookup handed a `Filing` reads the row where it is filed.
+/// builds one, so a lookup handed a `Locus` reads the row where it is filed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Filing<'a> {
+pub enum Locus<'a> {
     /// Filed under its hosted id, which a push names it by.
     #[non_exhaustive]
     Hosted(String),
@@ -842,7 +842,7 @@ pub enum Filing<'a> {
     Unbound(std::borrow::Cow<'a, str>),
 }
 
-impl Filing<'_> {
+impl Locus<'_> {
     /// The id the store files the row under.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -863,14 +863,14 @@ impl Filing<'_> {
 
     /// The same filing, owning the id it borrowed.
     #[must_use]
-    pub fn into_owned(self) -> Filing<'static> {
+    pub fn into_owned(self) -> Locus<'static> {
         match self {
-            Self::Hosted(id) => Filing::Hosted(id),
-            Self::Minted { id, hosted } => Filing::Minted {
+            Self::Hosted(id) => Locus::Hosted(id),
+            Self::Minted { id, hosted } => Locus::Minted {
                 id: std::borrow::Cow::Owned(id.into_owned()),
                 hosted,
             },
-            Self::Unbound(id) => Filing::Unbound(std::borrow::Cow::Owned(id.into_owned())),
+            Self::Unbound(id) => Locus::Unbound(std::borrow::Cow::Owned(id.into_owned())),
         }
     }
 
@@ -935,15 +935,15 @@ pub enum SettledRows {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RemoteSettlementOutcome<'a> {
     Applied {
-        ids: Vec<RemoteIdMapping>,
+        ids: Vec<RemoteIdMap>,
         /// The rows this mutation inserted that the deployment's run did not make: the device
         /// drops each in the settling transaction.
         dropped: Vec<RemoteRowTarget<'a>>,
-        schedules: Vec<RemoteScheduleMapping>,
+        schedules: Vec<RemoteScheduleMap>,
         projections: Vec<AuthoritativeRow>,
         /// The revision the run made for each create and retain checkpoint: a revision this
         /// device wrote for a checkpoint the run made none or another for leaves the device.
-        revisions: std::sync::Arc<[RemoteRevisionMapping]>,
+        revisions: std::sync::Arc<[RemoteRevisionMap]>,
         /// The deployment's commit timestamp, the clock its rows carry: a page read before it
         /// never takes back what the push wrote.
         committed_at: Option<i64>,

@@ -14,7 +14,7 @@ import schema from "./linear/convex/schema";
 import * as files from "./linear/local/files";
 import * as jobs from "./linear/local/jobs";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Release, Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
@@ -172,7 +172,7 @@ type Folder = {
  * `PREFIX.backend.SCALE.stored.json` and exits 1 when red.
  */
 export class StoredCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

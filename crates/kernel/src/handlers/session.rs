@@ -9,7 +9,7 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Answered, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    Built, EmbeddedStore, Filing, JobCompletion, RunWrite, ScheduledFunctionKind, ScheduledJob,
+    Built, EmbeddedStore, JobCompletion, Locus, RunWrite, ScheduledFunctionKind, ScheduledJob,
     StorageError, TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
@@ -379,7 +379,7 @@ impl<'a, 'e> Session<'a, 'e> {
     ) -> Result<Option<String>, Fault> {
         Ok(
             match self.env.store.id().resolve(table, id).map_err(typed)? {
-                Filing::Unbound { .. } => None,
+                Locus::Unbound { .. } => None,
                 filing => Some(filing.into_id()),
             },
         )
@@ -731,7 +731,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .id()
                 .resolve(minted.unwrap_or_default(), row)
                 .map_err(typed)?;
-            if matches!(filing, Filing::Unbound { .. }) {
+            if matches!(filing, Locus::Unbound { .. }) {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
             }
             filing.into_id()
@@ -959,7 +959,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     let replicated = def
                         .as_ref()
                         .is_none_or(|def| def.placement == TablePlacement::Replicated);
-                    if !replicated || !matches!(filing, Filing::Unbound { .. }) {
+                    if !replicated || !matches!(filing, Locus::Unbound { .. }) {
                         return Ok(Value::String(filing.into_id()));
                     }
                     if self.minted_here(minted, id) {
@@ -1760,7 +1760,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The device's id for a file `storage_id` names, by the id this device minted or the hosted
     /// id it maps to.
-    fn local_file<'s>(&self, row: Option<value::RowId<'s>>) -> Result<Option<Filing<'s>>, Fault> {
+    fn local_file<'s>(&self, row: Option<value::RowId<'s>>) -> Result<Option<Locus<'s>>, Fault> {
         row.map(|id| self.env.store.id().resolve("_storage", id))
             .transpose()
             .map_err(typed)
@@ -1775,7 +1775,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let row = value::RowId::decode(storage_id);
         let filing = self.local_file(row)?;
-        let local = filing.as_ref().map_or(storage_id, Filing::id);
+        let local = filing.as_ref().map_or(storage_id, Locus::id);
         if !self.state.mutation {
             self.state.tracker.doc("_storage", local);
             if local != storage_id {
@@ -1872,7 +1872,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let local = self
             .local_file(value::RowId::decode(storage_id))?
-            .map_or_else(|| storage_id.to_owned(), Filing::into_id);
+            .map_or_else(|| storage_id.to_owned(), Locus::into_id);
         let gone = self.state.effects.deletes.contains(&local)
             || self.env.store.file().read(&local).map_err(typed)?.is_none();
         if gone {
@@ -2053,7 +2053,7 @@ fn exported(
     store: &EmbeddedStore,
     directory: &str,
     metadata: &storage::FileMetadata,
-    opening: Option<crate::sealer::Opening>,
+    opening: Option<crate::sealer::Plain>,
 ) -> Result<Value, Fault> {
     let path = std::path::Path::new(directory).join(&metadata.sha256);
     if !path.exists() {

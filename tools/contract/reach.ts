@@ -13,7 +13,7 @@ interface Node {
   [key: string]: unknown;
 }
 
-interface Binding {
+interface Import {
   source: string;
   imported: string;
 }
@@ -22,8 +22,8 @@ interface Module {
   text: string;
   body: Node[];
   locals: Map<string, number[]>;
-  imports: Map<string, Binding>;
-  exports: Map<string, { statement: number; local?: string; binding?: Binding }>;
+  imports: Map<string, Import>;
+  exports: Map<string, { statement: number; local?: string; binding?: Import }>;
   stars: Array<{ statement: number; source: string }>;
   // `declare module "…"` and `declare global` blocks, which merge into declarations elsewhere.
   augmentations: Array<{ statement: number; source: string | undefined }>;
@@ -248,7 +248,7 @@ const collect = (value: unknown, references: Set<string>, path: string): void =>
   }
 };
 
-const follow = (path: string, binding: Binding): void => {
+const follow = (path: string, binding: Import): void => {
   const destination = target(path, binding.source);
   if (destination !== undefined) {
     queue.push({ path: destination, id: binding.imported, exported: true });

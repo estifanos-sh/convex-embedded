@@ -1,7 +1,7 @@
 //! A hosted watch's end and pins.
 
 use super::super::Watches;
-use super::super::retained::{Cache, Reading, Retained, Spliced};
+use super::super::retained::{Cache, Readback, Retained, Spliced};
 use super::super::scope::Watch;
 use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
@@ -32,7 +32,7 @@ impl Watches {
         let store = Arc::clone(&self.store);
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
         };
         let result = &kept.entry;
         let past = past(result);

@@ -9,7 +9,7 @@ use binding::{CallKind, CoreEffect, CoreInput};
 use super::device::{Driven, request, watch_args};
 use crate::HEAP;
 
-struct Rewriting {
+struct Rewrite {
     socket: u32,
     version: u64,
     set: u64,
@@ -18,7 +18,7 @@ struct Rewriting {
     reads: Vec<(u64, serde_json::Value)>,
 }
 
-impl Rewriting {
+impl Rewrite {
     fn page(&self) -> Result<serde_json::Value, String> {
         let mut members = Vec::new();
         let mut changes = Vec::new();
@@ -171,7 +171,7 @@ fn rewritten(pack: &str, dir: &Path, rows: u32, holders: u32) -> Result<Took, St
         &|_| Ok(()),
     )?;
     driven.published = Some(Vec::new());
-    let mut deployment = Rewriting {
+    let mut deployment = Rewrite {
         socket: 0,
         version: 0,
         set: 0,

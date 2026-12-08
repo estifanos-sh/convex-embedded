@@ -10,7 +10,7 @@ import { Signal } from "../../lib/signal";
  * link's text, `opened` with the token the unlock answered, by which the app's row of the invite
  * is read, or `failed` with what to say.
  */
-export type Joining =
+export type JoinState =
   | { readonly kind: "idle" }
   | { readonly kind: "opening"; readonly text: string }
   | { readonly kind: "opened"; readonly text: string; readonly token: string }
@@ -22,7 +22,7 @@ export type Joining =
  * again while its unlock runs, or once it answered, files nothing more.
  */
 export class Joins {
-  readonly state = new Signal<Joining>({ kind: "idle" });
+  readonly state = new Signal<JoinState>({ kind: "idle" });
 
   constructor(private readonly client: ConvexEmbeddedClient) {}
 
@@ -46,7 +46,7 @@ export class Joins {
     );
   }
 
-  #settle(text: string, next: Joining): void {
+  #settle(text: string, next: JoinState): void {
     const now = this.state.get();
     if (now.kind === "opening" && now.text === text) this.state.write(next);
   }

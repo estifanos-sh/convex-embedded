@@ -37,7 +37,7 @@ use super::{Chosen, ChosenSet};
 
 /// One node of a tree as it renders: its key, its item and its parent (none: a root).
 #[derive(Clone, Debug)]
-pub struct Standing<'a> {
+pub struct Vertex<'a> {
     pub key: Span,
     pub item: &'a Item,
     pub parent: Option<ItemId>,
@@ -92,7 +92,7 @@ fn unentered() -> Error {
 /// A tree's standing nodes in pre-order, siblings in key order, from its chunks in router order
 /// and its index chunks. A node an ancestor of which holds no entry is retracted, and renders
 /// nowhere.
-pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>>, Error> {
+pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Vertex<'a>>, Error> {
     let mut parents: Chosen<ItemId, Option<ItemId>> = Chosen::default();
     parents.reserve(ids.iter().map(|each| each.entries.len()).sum());
     for each in ids {
@@ -121,7 +121,7 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
         let Some((key, item)) = keyed.get(index) else {
             continue;
         };
-        out.push(Standing {
+        out.push(Vertex {
             key: key.clone(),
             item,
             parent: parents.get(&item.id).copied().flatten(),
@@ -167,7 +167,7 @@ pub fn diff(
         Ok(matched) => matched,
         Err(error) => return Err(refused(written, &mut view, born, declared).unwrap_or(error)),
     };
-    let mut placing = Placing {
+    let mut placing = Placer {
         view: &view,
         order: &order,
         author,
@@ -880,7 +880,7 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
 
 /// What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
 /// far and the ids it minted, by their place in the write.
-struct Placing<'v, 'o, 'a> {
+struct Placer<'v, 'o, 'a> {
     view: &'v Viewed<'a>,
     order: &'o Order<'a>,
     author: Author,
@@ -950,7 +950,7 @@ impl Ends {
     }
 }
 
-impl Placing<'_, '_, '_> {
+impl Placer<'_, '_, '_> {
     /// The id of the node a slot's array hangs under, none for the roots.
     fn under(&self, slot: usize) -> Result<Option<ItemId>, Error> {
         let Some(at) = slot.checked_sub(1) else {

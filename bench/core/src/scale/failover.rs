@@ -56,14 +56,14 @@ const fn fated(fate: Fate) -> &'static str {
 }
 
 /// The core of the worker that leads, over a store the term before left receipts in.
-struct Leading {
+struct Lead {
     core: Core,
     db: String,
     step: u32,
     call: u32,
 }
 
-impl Leading {
+impl Lead {
     /// A store at `path` whose last term, fenced `1`, kept a receipt for each of `receipts`.
     fn open(path: &Path, receipts: &[(String, String)]) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
@@ -241,7 +241,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
             .or_default()
             .push(mutation.clone());
     }
-    let mut leading = Leading::open(&dir.join(format!("failover-{n}-{k}")), &owned)?;
+    let mut leading = Lead::open(&dir.join(format!("failover-{n}-{k}")), &owned)?;
     let mut tally = Tally::default();
     leading.fence("1", &worker(0), &mut tally)?;
     let attaches: Vec<(u32, CoreInput)> = (0..n)
@@ -367,7 +367,7 @@ fn provider(tally: &Tally, call: u32) -> u32 {
 /// the old term's core, hearing the new one, is deposed once.
 fn late(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(&dir.join("walk-late"), &[])?;
+    let mut leading = Lead::open(&dir.join("walk-late"), &[])?;
     let mut tally = Tally::default();
     let fence = leading.fence("1", "b", &mut tally)?;
     leading.run(
@@ -405,7 +405,7 @@ fn late(dir: &Path) -> Result<bool, String> {
 /// each a fence above every one before, and only the later stands.
 fn race(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(&dir.join("walk-race"), &[])?;
+    let mut leading = Lead::open(&dir.join("walk-race"), &[])?;
     let mut tally = Tally::default();
     let first = leading.fence("1", "a", &mut tally)?;
     let second = leading.fence("1", "b", &mut tally)?;
@@ -444,7 +444,7 @@ fn closing(dir: &Path) -> Result<bool, String> {
         ("p".to_owned(), "m1".to_owned()),
         ("p".to_owned(), "m2".to_owned()),
     ];
-    let mut leading = Leading::open(&dir.join("walk-closing"), &receipts)?;
+    let mut leading = Lead::open(&dir.join("walk-closing"), &receipts)?;
     let mut tally = Tally::default();
     leading.fence("1", "l", &mut tally)?;
     let call = leading.next();
@@ -480,7 +480,7 @@ fn closing(dir: &Path) -> Result<bool, String> {
 /// A page closes as it attaches: its attach is answered, and its receipts go with it.
 fn attaching(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(
+    let mut leading = Lead::open(
         &dir.join("walk-attaching"),
         &[("p".to_owned(), "m1".to_owned())],
     )?;
@@ -511,7 +511,7 @@ fn attaching(dir: &Path) -> Result<bool, String> {
 /// would have, and a receipt of a client that never attaches waits for that client's end.
 fn arriving(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(
+    let mut leading = Lead::open(
         &dir.join("walk-arriving"),
         &[("q".to_owned(), "m9".to_owned())],
     )?;
@@ -560,7 +560,7 @@ fn arriving(dir: &Path) -> Result<bool, String> {
 /// admitted, never answered `Left`.
 fn ordered(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(&dir.join("walk-order"), &[])?;
+    let mut leading = Lead::open(&dir.join("walk-order"), &[])?;
     let mut tally = Tally::default();
     leading.fence("1", "l", &mut tally)?;
     let call = leading.next();
@@ -608,7 +608,7 @@ fn ordered(dir: &Path) -> Result<bool, String> {
 /// and is carried as the core took it where it did; a page that held the session is fresh.
 fn install(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let mut leading = Leading::open(&dir.join("walk-install"), &[])?;
+    let mut leading = Lead::open(&dir.join("walk-install"), &[])?;
     let mut tally = Tally::default();
     leading.fence("1", "l", &mut tally)?;
     let install = |sent: bool, fresh: bool| Carried {

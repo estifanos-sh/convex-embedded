@@ -50,7 +50,7 @@ type Named = Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>;
 /// What the identity read last subscribed named, and whether the store's writers moved while no
 /// identity read stood, which the one that stands next follows ([`Session::stood`]).
 #[derive(Default)]
-struct Following {
+struct Trail {
     named: Named,
     owed: bool,
 }
@@ -268,7 +268,7 @@ pub(crate) struct Session {
     drops: u32,
     /// The socket the deployment answered since it opened, and the failed attempts in a row before.
     answered: Option<(OpId, u32)>,
-    following: Following,
+    following: Trail,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -317,7 +317,7 @@ impl Session {
             lost: None,
             drops: 0,
             answered: None,
-            following: Following::default(),
+            following: Trail::default(),
             results_ts: None,
             epoch,
             contract: None,
@@ -922,7 +922,7 @@ impl Session {
         if let Some(watched) = self.ops.unwatch() {
             self.base.unsubscribe(watched);
         }
-        self.following = Following {
+        self.following = Trail {
             named: named.clone(),
             owed: false,
         };

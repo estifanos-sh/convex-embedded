@@ -120,7 +120,7 @@ const done = (run: () => void): string => {
   }
 };
 
-interface Seating {
+interface Seated {
   readonly path: Path;
   readonly parent: Id | undefined;
   readonly first: Id;
@@ -130,11 +130,11 @@ interface Seating {
 
 const [CORRECTED, RENDERED] = [9, 10];
 
-type Waiting = [WriterId, [number, boolean][]][];
+type Queue = [WriterId, [number, boolean][]][];
 
 /** Where `Seat.find` puts each placement of `row` in `fold`, and whether that is between its origins. */
-const seatings = (fold: Fold, row: Row): Seating[] =>
-  row.ops.flatMap((op: Op): Seating[] => {
+const seatings = (fold: Fold, row: Row): Seated[] =>
+  row.ops.flatMap((op: Op): Seated[] => {
     const form = op.form;
     if (form.kind !== "insert" && form.kind !== "place" && form.kind !== "move") return [];
     const parent = form.kind === "insert" ? undefined : form.parent;
@@ -175,7 +175,7 @@ const landed = (fold: Fold, row: Row, run: () => void): string => {
 };
 
 /** Applies each writer's first waiting row while it is ready, or spends a refused one's counter. */
-const drain = (fold: Fold, waiting: Waiting, rows: readonly Row[]): readonly [number, number] => {
+const drain = (fold: Fold, waiting: Queue, rows: readonly Row[]): readonly [number, number] => {
   let [count, errors] = [0, 0];
   for (let progress = true; progress;) {
     progress = false;
@@ -224,7 +224,7 @@ export class FoldReplay {
           )
         : undefined;
     const lines: string[] = [];
-    const waiting: Waiting[] = folds.map(() => []);
+    const waiting: Queue[] = folds.map(() => []);
     for (const event of trace.events) {
       const [name, at] = event;
       const fold = folds[at];

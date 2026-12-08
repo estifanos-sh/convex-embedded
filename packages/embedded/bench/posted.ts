@@ -7,7 +7,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Twice } from "../../../docs/spec/files/upload.yaml";
 
@@ -23,7 +23,7 @@ const WAITING: readonly Mode[] = ["portal-200", "proxy-403"];
 
 /** The `posted` product check: {@link Twice}, `bench/SPEC.md`. */
 export class PostedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

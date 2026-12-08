@@ -1,8 +1,8 @@
 //! A remote document's base and its projection.
 
 use super::super::{
-    AuthoritativeRow, FxHashSet, IdMapping, IdMappingContent, Ident, ProjectionRemoteIdMapping,
-    RowHead, StorageError, Txn,
+    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, ProjectionRemoteIdMap, RowHead,
+    StorageError, Txn,
 };
 use crate::types::HeldRow;
 use std::borrow::Cow;
@@ -106,7 +106,7 @@ impl Txn<'_> {
         server_document_id: &str,
     ) -> Result<Deletion, StorageError> {
         Ok(match self.id_hosted(table, server_document_id)? {
-            Some(IdMapping {
+            Some(IdMap {
                 mapping: IdMappingContent::Deleted { .. },
                 local_id,
                 ..
@@ -144,7 +144,7 @@ impl Txn<'_> {
         proposed_local_document_id: Option<&str>,
         now_ms: i64,
         at: Option<i64>,
-    ) -> Result<ProjectionRemoteIdMapping, StorageError> {
+    ) -> Result<ProjectionRemoteIdMap, StorageError> {
         Ident::decode(table)?;
         if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {
             self.hosted_number_note(table, hosted.table, at)?;
@@ -200,7 +200,7 @@ impl Txn<'_> {
             && mapped_local_id.as_deref() == Some(local_id.as_str())
             && matches!(&held_mapping, Some(held) if held.mapping == mapping);
         if !held {
-            self.id_write(&IdMapping {
+            self.id_write(&IdMap {
                 created_time: now_ms,
                 local_id: local_id.clone(),
                 mapping,
@@ -208,7 +208,7 @@ impl Txn<'_> {
                 updated_time: now_ms,
             })?;
         }
-        Ok(ProjectionRemoteIdMapping {
+        Ok(ProjectionRemoteIdMap {
             local_id,
             stale_document_ids,
         })

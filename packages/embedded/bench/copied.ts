@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 
@@ -31,7 +31,7 @@ type Block = { _id: string; content?: { text: string } };
  * It writes `PREFIX.backend.SCALE.copied.json` and exits 1 when red.
  */
 export class CopiedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

@@ -15,7 +15,7 @@ use super::{
     pages::{self, Effect, Event, Kept, Names, Seen},
     scope::{Key, ResultKey, Scope},
     session::{Session, contract_failure, failure_parts},
-    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settling, WriteQueue},
+    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
 };
 
 use crate::{
@@ -280,7 +280,7 @@ enum Answered {
     Part(Option<pull::PullResult>),
 }
 
-struct Staging {
+struct Stash {
     page_id: String,
     scope: Key,
     page: pull::PullPage,
@@ -562,7 +562,7 @@ enum Start {
     Orphan,
 }
 
-struct Asking {
+struct Ask {
     then: Then,
     subscriber: Option<SubscriberId>,
 }
@@ -605,13 +605,13 @@ impl Pass {
 /// watches taken up, until nothing reopened.
 enum Stage {
     Begin,
-    Open(Opening),
+    Open(Opener),
     Take(Work),
 }
 
 /// An open pass: the entries ready to open, those waiting on a page no held page offers yet, and,
 /// once none is ready, the later pages it opens alone or leaves orphaned.
-struct Opening {
+struct Opener {
     ready: VecDeque<Key>,
     waiting: Vec<Key>,
     late: Option<VecDeque<Key>>,
@@ -625,7 +625,7 @@ type Opened = (HeldPage, ::value::Object, Pin);
 type Pin = Option<Box<value::Digest>>;
 
 /// docs/spec/sync/pages.yaml, Standing
-struct Failing {
+struct Lapse {
     subscriber: SubscriberId,
     stamp: u64,
     held: HeldPage,
@@ -645,7 +645,7 @@ enum Endpoint {
 
 /// Where a scope entry stands, for the counts a tick reports.
 #[derive(Debug, Clone, Copy, Default)]
-struct Standing {
+struct Stance {
     /// Its first page's rows are in the store.
     landed: bool,
     /// Its pages the deployment has not answered yet.
@@ -654,7 +654,7 @@ struct Standing {
     back: Option<Mark>,
 }
 
-impl Standing {
+impl Stance {
     /// Whether it has yet to land: its first page, and every page after it, answered and in the
     /// store.
     fn waiting(self) -> bool {
@@ -729,7 +729,7 @@ pub(crate) struct RowsLane {
     /// How many held pages are `landed`.
     landed: usize,
     /// Where each scope entry stands, by key: exactly the scope's keys.
-    standings: BTreeMap<Key, Standing>,
+    standings: BTreeMap<Key, Stance>,
     /// The entries of `standings` waiting on their first page, and those held back.
     waiting: usize,
     refused: usize,
@@ -765,7 +765,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
     said: BTreeMap<Key, Refused>,
     /// docs/spec/sync/pages.yaml, Standing
-    failing: BTreeMap<Key, Failing>,
+    failing: BTreeMap<Key, Lapse>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
     /// anew learns its retained result is the deployment's copy again, changed or not.
     stood: BTreeSet<Key>,
@@ -783,8 +783,8 @@ pub(crate) struct RowsLane {
     unread: BTreeSet<String>,
     /// The lane's own page request on the wire, and the pass it belongs to; a
     /// reconcile asked for while one is under way runs once it ends.
-    asking: Option<Asking>,
-    ahead: BTreeMap<u64, Asking>,
+    asking: Option<Ask>,
+    ahead: BTreeMap<u64, Ask>,
     fronts: u64,
     asked: BTreeSet<Key>,
     owning: usize,
@@ -1248,7 +1248,7 @@ impl RowsLane {
         self.count(Some(before), Some(after));
     }
 
-    fn count(&mut self, before: Option<Standing>, after: Option<Standing>) {
+    fn count(&mut self, before: Option<Stance>, after: Option<Stance>) {
         for (standing, add) in [(before, false), (after, true)] {
             let Some(standing) = standing else {
                 continue;
@@ -1333,7 +1333,7 @@ impl RowsLane {
             if self.standings.contains_key(key) {
                 continue;
             }
-            let standing = Standing {
+            let standing = Stance {
                 landed: self
                     .entries
                     .get(&(key.clone(), Box::default()))
@@ -1677,7 +1677,7 @@ impl RowsLane {
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
-    fn discarded(&mut self, pulls: &mut PullLane, page_id: &Arc<str>) -> Option<Staging> {
+    fn discarded(&mut self, pulls: &mut PullLane, page_id: &Arc<str>) -> Option<Stash> {
         let held = self.pages.get(page_id)?;
         let scope = held.scope.clone();
         if self.entry_pages(&scope).nth(1).is_none() {
@@ -1691,7 +1691,7 @@ impl RowsLane {
         held.prints = Arc::from([]);
         held.answer(None);
         self.hold(Arc::clone(page_id), held);
-        Some(Staging {
+        Some(Stash {
             page_id: page_id.to_string(),
             scope,
             page: Self::empty(None),
@@ -1739,7 +1739,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         page_id: &Arc<str>,
         error: &RemoteError,
-    ) -> Option<Staging> {
+    ) -> Option<Stash> {
         let held = self.pages.get(page_id)?;
         let scope = held.scope.clone();
         if !self.refusing.contains_key(page_id)
@@ -1761,7 +1761,7 @@ impl RowsLane {
         held.prints = Arc::from([]);
         held.answer(Some(&nothing));
         self.hold(Arc::clone(page_id), held);
-        Some(Staging {
+        Some(Stash {
             page_id: page_id.to_string(),
             scope,
             page: Self::empty(None),
@@ -2016,7 +2016,7 @@ impl RowsLane {
     fn asks(&self, page_id: &str) -> bool {
         matches!(
             &self.asking,
-            Some(Asking { then: Then::Rerun { page_id: asked, .. }, .. }) if **asked == *page_id
+            Some(Ask { then: Then::Rerun { page_id: asked, .. }, .. }) if **asked == *page_id
         )
     }
 
@@ -2278,7 +2278,7 @@ impl RowsLane {
     fn opens_all(&mut self, session: &mut Session) -> RemoteResult<()> {
         self.watched(session)?;
         let ready = std::mem::take(&mut self.opening).into_iter().collect();
-        self.pass = Pass::Reconcile(Stage::Open(Opening {
+        self.pass = Pass::Reconcile(Stage::Open(Opener {
             ready,
             waiting: Vec::new(),
             late: None,
@@ -2296,7 +2296,7 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
-        opening: &mut Opening,
+        opening: &mut Opener,
     ) -> RemoteResult<bool> {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
@@ -2533,7 +2533,7 @@ impl RowsLane {
             self.rereads.insert(subscriber.query(), Arc::clone(page_id));
         }
         let subscriber = Some(subscriber);
-        self.slot(front, Asking { then, subscriber });
+        self.slot(front, Ask { then, subscriber });
         Ok(())
     }
 
@@ -2544,14 +2544,14 @@ impl RowsLane {
         }
     }
 
-    fn unslot(&mut self, front: Option<u64>) -> Option<Asking> {
+    fn unslot(&mut self, front: Option<u64>) -> Option<Ask> {
         match front {
             Some(open) => self.ahead.remove(&open),
             None => self.asking.take(),
         }
     }
 
-    fn slot(&mut self, front: Option<u64>, asking: Asking) {
+    fn slot(&mut self, front: Option<u64>, asking: Ask) {
         match front {
             Some(open) => {
                 self.ahead.insert(open, asking);
@@ -2576,7 +2576,7 @@ impl RowsLane {
         result: FunctionResult,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let Some(Asking { then, subscriber }) = self.unslot(front) else {
+        let Some(Ask { then, subscriber }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
@@ -2662,7 +2662,7 @@ impl RowsLane {
         front: Option<u64>,
         standing: (SubscriberId, u64),
     ) -> RemoteResult<RemoteTick> {
-        let Some(Asking { then, .. }) = self.unslot(front) else {
+        let Some(Ask { then, .. }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             self.unstand(session, Some(standing));
             return Ok(RemoteTick::default());
@@ -2704,7 +2704,7 @@ impl RowsLane {
                 if let Some((subscriber, stamp)) = standing {
                     self.failing.insert(
                         open.scope.clone(),
-                        Failing {
+                        Lapse {
                             subscriber,
                             stamp,
                             held: *open,
@@ -2754,7 +2754,7 @@ impl RowsLane {
             match results.get(&failing.subscriber) {
                 Some(FunctionResult::Value(_)) if !reaches => {}
                 Some(FunctionResult::Value(_)) => {
-                    let Some(Failing {
+                    let Some(Lapse {
                         subscriber, held, ..
                     }) = self.failing.remove(&scope)
                     else {
@@ -4348,7 +4348,7 @@ impl RowsLane {
                     self.printed.remove(&key);
                 }
                 self.hold(key, held);
-                pages.push(Staging {
+                pages.push(Stash {
                     page_id,
                     scope,
                     page,
@@ -4438,7 +4438,7 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
-        unit: &mut dyn ExactSizeIterator<Item = Staging>,
+        unit: &mut dyn ExactSizeIterator<Item = Stash>,
         split: Option<&str>,
     ) -> RemoteResult<()> {
         let generation = pulls.writes.upcoming();
@@ -4446,7 +4446,7 @@ impl RowsLane {
         let mut writes = Vec::with_capacity(unit.len());
         let mut pages = Vec::with_capacity(unit.len());
         let mut subscription = String::new();
-        for Staging {
+        for Stash {
             page_id,
             page,
             kept,
@@ -4501,7 +4501,7 @@ impl RowsLane {
                 receipt: WriteQueue::receipt(&mut session.entropy),
                 record,
             });
-            pages.push(Settling {
+            pages.push(Settle {
                 page_id: id,
                 pull_changes,
                 read_at,

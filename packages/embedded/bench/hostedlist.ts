@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
@@ -57,7 +57,7 @@ const FILLS = [
  * and exits 1 when red.
  */
 export class HostedListCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, guardMs } = this.setting;

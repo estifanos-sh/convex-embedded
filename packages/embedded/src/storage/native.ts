@@ -1,7 +1,7 @@
 import { EmbeddedError, storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
-import type { StoreBinding } from "./port";
-import { CallBinding, type Transport } from "./call";
+import type { StorePort } from "./port";
+import { CallPort, type Transport } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";
 import { CoreScope } from "./scope";
@@ -51,27 +51,27 @@ export interface CoreTransport extends Transport {
 }
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
-export class NativeStore implements StoreBinding {
-  readonly identity: StoreBinding["identity"];
-  readonly doc: StoreBinding["doc"];
-  readonly blob: StoreBinding["blob"];
-  readonly id: StoreBinding["id"];
-  readonly file: StoreBinding["file"];
-  readonly upload: StoreBinding["upload"];
-  readonly transfer: StoreBinding["transfer"];
-  readonly schedule: StoreBinding["schedule"];
-  readonly remote: StoreBinding["remote"];
-  readonly watch: StoreBinding["watch"];
-  readonly calls: StoreBinding["calls"];
-  readonly functions: StoreBinding["functions"];
-  readonly scope: StoreBinding["scope"];
-  readonly session: StoreBinding["session"];
+export class NativeStore implements StorePort {
+  readonly identity: StorePort["identity"];
+  readonly doc: StorePort["doc"];
+  readonly blob: StorePort["blob"];
+  readonly id: StorePort["id"];
+  readonly file: StorePort["file"];
+  readonly upload: StorePort["upload"];
+  readonly transfer: StorePort["transfer"];
+  readonly schedule: StorePort["schedule"];
+  readonly remote: StorePort["remote"];
+  readonly watch: StorePort["watch"];
+  readonly calls: StorePort["calls"];
+  readonly functions: StorePort["functions"];
+  readonly scope: StorePort["scope"];
+  readonly session: StorePort["session"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
    * hands it the socket's frames, closes and the clock's retries.
    */
   readonly remoteIngress: RemoteTransportIngress;
-  private readonly native: CallBinding;
+  private readonly native: CallPort;
   private readonly lifecycle: Lifecycle;
   private readonly client: Performer;
   private readonly transport: CoreTransport;
@@ -89,7 +89,7 @@ export class NativeStore implements StoreBinding {
     readonly decoder: Decoder,
     blob?: BlobSurface,
   ) {
-    const native = new CallBinding(transport);
+    const native = new CallPort(transport);
     this.native = native;
     this.transport = transport;
     const { client } = transport;

@@ -7,7 +7,7 @@ use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
 use crate::keyspace::replicas::{ReplicaRecord, Retired};
 use crate::keyspace::table::{Entries, Table};
-use crate::types::{IdMapping, IdMappingContent, OriginKind};
+use crate::types::{IdMap, IdMappingContent, OriginKind};
 
 use super::views::remote::missing_envelope;
 use super::{StorageError, Txn};
@@ -17,7 +17,7 @@ use super::{StorageError, Txn};
 /// it rotates (docs/spec/sync/auth/partitions.yaml, Clear).
 pub(super) struct Deferred {
     entries: Entries,
-    mappings: Vec<IdMapping>,
+    mappings: Vec<IdMap>,
     queued: usize,
     through: u64,
 }

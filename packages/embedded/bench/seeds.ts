@@ -9,7 +9,7 @@ import { DocumentSize } from "../src/lib/size";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Behind, Idle, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
 
@@ -50,7 +50,7 @@ export class SeedsCheck {
   #verdict: Verdict | undefined;
   #guard: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly setting: Setting) {
+  constructor(private readonly setting: Venue) {
     this.#client = new ConvexClient(setting.url);
     this.#hosted = new ConvexHttpClient(setting.url);
     if (setting.out === undefined)

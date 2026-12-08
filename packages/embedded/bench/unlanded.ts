@@ -5,7 +5,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { Hop } from "./reload";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Unlanded } from "../../../docs/spec/storage/ids.md";
@@ -44,7 +44,7 @@ interface Behind {
  */
 export class UnlandedCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: { name: string; built: string } | undefined,
   ) {}
 

@@ -46,7 +46,7 @@ import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Bases } from "./bases";
 import { Chain } from "./chain";
-import { Heads, type Prepared, type Preparing } from "./heads";
+import { Heads, type Prepared, type Preparation } from "./heads";
 import { Folds, type Place } from "./folds";
 import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
@@ -1388,7 +1388,7 @@ export class Call {
     reserve: Partial<Usage>,
     need?: ReadonlySet<string>,
     checked?: Partial<Usage>,
-  ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
+  ): Promise<{ record: Entry; preparing?: Preparation; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
     const before = (place: Place): Promise<Value | undefined> => this.#before(place);

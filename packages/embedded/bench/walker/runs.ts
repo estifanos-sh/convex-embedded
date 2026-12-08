@@ -4,7 +4,7 @@
  */
 import { Fragment } from "../../src/component/sequenced/fragment";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Placing } from "../../src/component/sequenced/placed";
+import { Placer } from "../../src/component/sequenced/placed";
 import { View } from "../../src/component/sequenced/view";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
@@ -38,7 +38,7 @@ export class RunsCost {
       if (replaced !== undefined)
         ops.push({ path: [], form: { kind: "delete", first: replaced, last: replaced } });
       const row = new Row(writer, counter, counter, new Frontier([[writer, counter - 1]]), ops);
-      for (const [index, op] of ops.entries()) Placing.put(fragment, { op, row, index });
+      for (const [index, op] of ops.entries()) Placer.put(fragment, { op, row, index });
     }
     const [text] = fragment.render(new View([[writer.hex, n]]).knows);
     const expected = whole ? (n % 2 === 0 ? "b" : "a") : "ab".repeat(n).slice(0, n);

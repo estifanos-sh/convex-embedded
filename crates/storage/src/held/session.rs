@@ -156,7 +156,7 @@ impl Members {
 /// How a row names its writers: as its store keeps it, by index and its own writer by name 0; or as a
 /// frame carries it, name 0 the record's writer, `own`, and every other writer by a name its
 /// row's table states as a place and a tie, each own writer of this member's under its place `me`.
-pub(super) enum Spelling<'a> {
+pub(super) enum Dialect<'a> {
     Stored,
     Framed {
         me: u32,
@@ -169,15 +169,15 @@ pub(super) enum Spelling<'a> {
 
 /// `ops` as `spelling` names them, how many names they take, and the place and tie of each name
 /// past 0 where a frame states them.
-fn spelled(ops: &[Op], spelling: &Spelling<'_>) -> (Vec<Op>, u32, Vec<Member>) {
+fn spelled(ops: &[Op], spelling: &Dialect<'_>) -> (Vec<Op>, u32, Vec<Member>) {
     let mut out = ops.to_vec();
     let mut places = 1;
     let mut table: Vec<Member> = Vec::new();
     for op in &mut out {
         rename(op, &mut |who| {
             let who = match spelling {
-                Spelling::Stored => who,
-                Spelling::Framed {
+                Dialect::Stored => who,
+                Dialect::Framed {
                     me,
                     own,
                     members,
@@ -263,7 +263,7 @@ fn unframe(ops: &mut [Op], author: u32, indexes: &[u32]) -> Result<(), StorageEr
 /// `own` in a frame and every tie spelled where a store keeps it (none).
 pub(super) fn written(
     edits: &[Edited],
-    spelling: &Spelling<'_>,
+    spelling: &Dialect<'_>,
     own: Option<Tie>,
 ) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
@@ -275,7 +275,7 @@ pub(super) fn written(
         }
         let (ops, places, table) = spelled(&edited.ops, spelling);
         out.u32(places);
-        if matches!(spelling, Spelling::Framed { .. }) {
+        if matches!(spelling, Dialect::Framed { .. }) {
             for (place, tie) in &table {
                 out.u32(*place);
                 out.u64(*tie);

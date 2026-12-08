@@ -31,7 +31,7 @@ pub(crate) enum RemoteWrite {
     /// docs/spec/sync/pages.yaml, Untaken
     Held {
         writes: Vec<storage::RemoteHeldWrite>,
-        pages: Vec<Settling>,
+        pages: Vec<Settle>,
     },
     /// A retained result written with no page behind it: rows it no longer names leave the store
     /// unless a page or another retained result still names them.
@@ -74,7 +74,7 @@ impl RemoteWrite {
     }
 }
 
-pub(crate) struct Settling {
+pub(crate) struct Settle {
     pub page_id: Arc<str>,
     pub pull_changes: usize,
     /// The deployment time the page was read at.
@@ -104,7 +104,7 @@ pub(crate) struct Units {
 /// One entry's held write: the generation it was staged as, its pages, and the store's unit.
 pub(crate) struct Unit {
     pub generation: u64,
-    pub pages: Vec<Settling>,
+    pub pages: Vec<Settle>,
     pub held: storage::RemoteHeldUnit,
 }
 
@@ -129,7 +129,7 @@ impl IntoIterator for Units {
 impl Unit {
     const fn new(
         generation: u64,
-        pages: Vec<Settling>,
+        pages: Vec<Settle>,
         writes: Vec<storage::RemoteHeldWrite>,
     ) -> Self {
         Self {
@@ -311,7 +311,7 @@ impl PullLane {
             if change.withheld {
                 continue;
             }
-            holdings.push(storage::Holding {
+            holdings.push(storage::PageRow {
                 member: storage::RemoteMember {
                     table: change.row.table.clone(),
                     server_document_id: change.row.id.clone(),

@@ -5,7 +5,7 @@ import { Replays } from "../../src/server/replays";
 import { type Cut, Cuts } from "../../src/component/sequenced/cut";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
-import { stamp, Writing } from "../../src/component/sequenced/author";
+import { stamp, Author } from "../../src/component/sequenced/author";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Domain } from "../../src/lib/domain";
 import { hashValue } from "../../src/lib/hash";
@@ -85,7 +85,7 @@ interface Viewed {
   readonly rendered: (Cut[] | undefined)[];
 }
 
-interface Rendering {
+interface Render {
   readonly at: number;
   readonly cuts: Cut[];
   readonly stated: boolean;
@@ -411,7 +411,7 @@ export class Walked {
     handed:
       | readonly (Tailed | undefined)[]
       | ((ctx: object, snapshot: bigint) => Promise<readonly (Tailed | undefined)[]>) = [],
-    rendering?: Rendering,
+    rendering?: Render,
     heads: ReadonlySet<number> = new Set(),
   ): Promise<Pushed> {
     const before = {
@@ -566,7 +566,7 @@ export class Walked {
 
   async #log(row: Row, started: boolean): Promise<number> {
     return await this.store.run(async ({ db }, snapshot) => {
-      const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
+      const writing: Author = Reflect.construct(Author, [db, snapshot]);
       const logged = new Row(row.writer, row.counter, stamp(snapshot), row.frontier, row.ops);
       await writing.defer(
         { field: REF, kind: this.shape.kind, started, owner: OWNER },

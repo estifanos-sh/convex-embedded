@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
@@ -45,7 +45,7 @@ const FIELDS = ["children", "nested"] as const;
  * `PREFIX.backend.SCALE.spread.json` and exits 1 when red.
  */
 export class SpreadCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   /** Each path inside `value` that names a system field, a list item's `_id` aside. */
   static leaks(value: unknown, path: string, out: string[]): void {

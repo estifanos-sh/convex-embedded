@@ -43,7 +43,7 @@ const MEMBER: u8 = 5;
 const MEMBER_MINT: u64 = 60_000;
 
 #[derive(Default)]
-pub(super) struct Pending {
+pub(super) struct Queued {
     pub(super) cases: u64,
     /// `lowered` cases, and the queued rows a refused frame lowered in them.
     pub(super) lowered: u64,
@@ -53,7 +53,7 @@ pub(super) struct Pending {
     pub(super) retired_writes: u64,
 }
 
-fn case(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
+fn case(dir: &Path, seed: u32, counted: &mut Queued) -> Out<()> {
     let mut random = Random::new(seed ^ 0x7065_6e64);
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
     let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
@@ -228,7 +228,7 @@ fn place(note: &Note, member: Writer, rows: [(Shape, &Row); 2]) -> Out<()> {
 
 /// docs/spec/fields/log.yaml, Lowered, Stated: a member's frame the device's queued record stands
 /// on is refused, and the record's rows name only rows the logs hold.
-fn lowered(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
+fn lowered(dir: &Path, seed: u32, counted: &mut Queued) -> Out<()> {
     let mut random = Random::new(seed ^ 0x6c6f_7772);
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
     let b = Shape::ALL[(a as usize + 1 + random.below(2)) % Shape::ALL.len()];
@@ -309,7 +309,7 @@ fn lowered(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
 /// docs/spec/fields/log.yaml, Spent, Lowered, Stated: a retired writer's record the fresh
 /// writer's stands on is refused by its push answer, and neither the fresh writer's queued row
 /// nor its write after names it.
-fn retired(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
+fn retired(dir: &Path, seed: u32, counted: &mut Queued) -> Out<()> {
     let mut random = Random::new(seed ^ 0x7274_7264);
     let a = Shape::ALL[random.below(Shape::ALL.len()) % Shape::ALL.len()];
     let mut note = Note::new(dir, seed, a)?;
@@ -351,12 +351,12 @@ fn retired(dir: &Path, seed: u32, counted: &mut Pending) -> Out<()> {
 
 /// Seed `seed`'s own-record case, then its `lowered` and `retired` cases: what they counted, and
 /// their failures.
-pub(super) fn pending(seed: u32) -> (Pending, Option<String>) {
+pub(super) fn pending(seed: u32) -> (Queued, Option<String>) {
     let dir = std::env::temp_dir()
         .join("device-harness")
         .join(format!("twin-pending-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    let mut counted = Pending::default();
+    let mut counted = Queued::default();
     let at = ["own", "lowered", "retired"].map(|name| dir.join(name));
     if let Some(error) = at.iter().find_map(|at| std::fs::create_dir_all(at).err()) {
         return (counted, Some(format!("pending: threw {error}")));

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
-use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
+use storage::{EmbeddedStore, Locus, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
@@ -180,7 +180,7 @@ impl Ready {
 /// The held records a call carries, minted as its records are chosen: each record's held
 /// entries in order, and whether a mint fenced the call.
 #[derive(Default)]
-struct Minting {
+struct Mints {
     entries: Vec<(String, i64)>,
     fence: bool,
     /// Each field's last mint of the call: its counter and how many unsent records it minted.
@@ -189,7 +189,7 @@ struct Minting {
     born: BTreeMap<String, BTreeSet<String>>,
 }
 
-impl Minting {
+impl Mints {
     /// Whether `envelope` goes now: its held fields keyed ([`Self::keys`]) and its frame stamped.
     fn ready(
         &self,
@@ -659,11 +659,11 @@ pub(crate) struct PushLane {
     gone: BTreeSet<String>,
     /// docs/spec/fields/log.yaml, Holding: the record answered `held`, which with every record
     /// after it waits unsent until its row's owed key is answered (`passed`).
-    waiting: Option<Waiting>,
+    waiting: Option<Stall>,
 }
 
 /// docs/spec/fields/log.yaml, Holding: a `held` record's counter and the row it waits on.
-struct Waiting {
+struct Stall {
     counter: u64,
     wait: crate::push::Wait,
     passed: bool,
@@ -1352,7 +1352,7 @@ impl PushLane {
                     // unsent on its row's owed key.
                     Effect::Owe => {
                         if let Some(wait) = answer.wait {
-                            self.waiting = Some(Waiting {
+                            self.waiting = Some(Stall {
                                 counter: wire,
                                 wait,
                                 passed: false,
@@ -1965,7 +1965,7 @@ impl PushLane {
         let mut used = 0;
         let mut ready: Vec<Ready> = Vec::new();
         let mut cut = false;
-        let mut minting = Minting::default();
+        let mut minting = Mints::default();
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
             if fields.landing(&item.push)? {
@@ -2015,10 +2015,10 @@ impl PushLane {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
                     if !minting.ready(store, held, &envelope)? {
-                        Minting::behind(store, held, &envelope)?;
+                        Mints::behind(store, held, &envelope)?;
                         break;
                     }
-                    unkeyed = Minting::unkeyed(store, &mut envelope)?;
+                    unkeyed = Mints::unkeyed(store, &mut envelope)?;
                     minting.mint(store, held, &mut envelope)?
                 }
             };
@@ -2146,7 +2146,7 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
         }
     }
     for file in &mut envelope.files {
-        if let Some(hosted) = named(store, &file.storage_id)?.and_then(Filing::hosted) {
+        if let Some(hosted) = named(store, &file.storage_id)?.and_then(Locus::hosted) {
             file.storage_id = hosted;
         }
     }
@@ -2167,7 +2167,7 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
     let mut written = Vec::with_capacity(envelope.written.len());
     for (table, mut row_id) in envelope.written.drain(..) {
         match named(store, &row_id)? {
-            Some(Filing::Minted { hosted: None, .. }) => continue,
+            Some(Locus::Minted { hosted: None, .. }) => continue,
             Some(filing) => {
                 if let Some(hosted) = filing.hosted() {
                     row_id = hosted;
@@ -2186,7 +2186,7 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
 fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<()> {
     match value {
         value::Value::String(text) => {
-            if let Some(hosted) = named(store, text)?.and_then(Filing::hosted) {
+            if let Some(hosted) = named(store, text)?.and_then(Locus::hosted) {
                 *text = hosted;
             }
         }
@@ -2199,7 +2199,7 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<()>
             let mut renamed = Vec::new();
             for (key, field) in fields.iter_mut() {
                 bind_ids(store, field)?;
-                if let Some(hosted) = named(store, key)?.and_then(Filing::hosted) {
+                if let Some(hosted) = named(store, key)?.and_then(Locus::hosted) {
                     renamed.push((key.to_owned(), hosted));
                 }
             }
@@ -2262,7 +2262,7 @@ fn minted(text: &str) -> Option<value::RowId<'_>> {
 }
 
 /// The row an id this device minted names, at any position in a push, in the table it names.
-pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Filing<'a>>> {
+pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Locus<'a>>> {
     let Some(id) = minted(text) else {
         return Ok(None);
     };
@@ -2276,7 +2276,7 @@ pub(super) fn filing<'a>(
     store: &EmbeddedStore,
     table: &str,
     row_id: &'a str,
-) -> RemoteResult<Option<Filing<'a>>> {
+) -> RemoteResult<Option<Locus<'a>>> {
     Ok(match minted(row_id) {
         Some(id) => Some(store.id().resolve(table, id)?),
         None => None,
@@ -2285,7 +2285,7 @@ pub(super) fn filing<'a>(
 
 /// The id the row a push wrote, `row_id` of `table`, is filed under.
 pub(super) fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
-    Ok(filing(store, table, row_id)?.map_or_else(|| row_id.to_owned(), Filing::into_id))
+    Ok(filing(store, table, row_id)?.map_or_else(|| row_id.to_owned(), Locus::into_id))
 }
 
 /// The hosted id a push names `table`'s row `text` by, when this device minted it for a row whose

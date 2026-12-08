@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { EmbeddedError } from "../src/lib/error";
 import { record, text } from "../src/lib/record";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Terminal } from "../../../docs/spec/sync/replication.yaml";
 
@@ -23,7 +23,7 @@ type Row = { n: number; body: string };
 
 /** {@link Terminal} */
 export class TerminalCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, stores, out, guardMs } = this.setting;

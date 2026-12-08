@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Session, type SessionState } from "../src/peer/session";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Stopper } from "./stopper";
 import type { Carried, Return } from "../../../docs/spec/sync/peers.yaml";
@@ -98,7 +98,7 @@ function contents(answer: unknown): string[] {
  */
 export class CarryCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly plain = false,
   ) {}
 

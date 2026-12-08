@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 import type { Archive as ArchiveLaw } from "../../../docs/spec/mutations/revisions.yaml";
@@ -46,7 +46,7 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
  * `PREFIX.backend.SCALE.plain.json` and exits 1 when red.
  */
 export class PlainCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

@@ -57,7 +57,7 @@ pub use value::Time;
 #[cfg(unix)]
 pub use crate::handlers::{Placed, mapped, place};
 
-use crate::calls::{Calls, Standing};
+use crate::calls::{Calls, Tenure};
 use crate::client::Client;
 use crate::files::Urls;
 use crate::handlers::Handlers;
@@ -229,7 +229,7 @@ pub struct Core {
     schedule: Schedule,
     urls: Urls,
     /// The sealed files lent to the host to read opened, by their transfer.
-    openings: HashMap<u32, sealer::Opening>,
+    openings: HashMap<u32, sealer::Plain>,
     identity: Identity,
     watches: Watches,
     /// The application's functions, once the host installed its pack.
@@ -478,7 +478,7 @@ impl Core {
             acks: acks::Acks::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
-            calls: Calls::new(Standing {
+            calls: Calls::new(Tenure {
                 key: standing_key,
                 identity,
             }),

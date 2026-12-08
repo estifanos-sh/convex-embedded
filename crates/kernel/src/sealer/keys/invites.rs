@@ -25,7 +25,7 @@ pub trait Share {
 
 /// A join this device's `keys.unlock` of an invite's text filed, completed by its own `Invited`,
 /// kept in the store until it is.
-pub(crate) struct Entering {
+pub(crate) struct Join {
     /// The text it was unlocked with, which the store keeps in its place.
     text: String,
     /// Whether it started this user over: a locked device's invite roots a fresh account first
@@ -518,7 +518,7 @@ impl Keys {
         Ok(Act::Enter {
             token,
             over,
-            started: Some(Box::new(Entering {
+            started: Some(Box::new(Join {
                 text: text.to_owned(),
                 over,
                 invitation,
@@ -543,7 +543,7 @@ impl Keys {
         &mut self,
         token: &str,
         over: bool,
-        started: &mut Option<Box<Entering>>,
+        started: &mut Option<Box<Join>>,
     ) -> Moved {
         if let Some(started) = started.take() {
             self.unkept.joins.push(KeyringJoin {
@@ -671,7 +671,7 @@ impl Keys {
         };
         self.entering.insert(
             join.token,
-            Entering {
+            Join {
                 text: join.text,
                 over: join.over,
                 invitation,

@@ -36,7 +36,7 @@ pub(crate) enum Refused {
 
 /// The install whose pack serves, and the generation the store stood on when it was answered:
 /// `None` once an emptying took that store.
-struct Serving {
+struct Live {
     install: Install,
     generation: Option<i64>,
 }
@@ -47,7 +47,7 @@ pub(crate) struct Journal {
     install: Option<Install>,
     /// The install answered done last, whose pack serves until another is: a refused install
     /// leaves it serving, on this instance and the reopened one.
-    serving: Option<Serving>,
+    serving: Option<Live>,
     jobs: Option<bool>,
     /// The providers of the clients that arrived and have not left, numbered in the order they
     /// arrived, with whether each replicates.
@@ -116,7 +116,7 @@ impl Journal {
             .as_ref()
             .is_some_and(|install| install.call == call)
         {
-            self.serving = self.install.take().map(|install| Serving {
+            self.serving = self.install.take().map(|install| Live {
                 install,
                 generation,
             });
@@ -237,7 +237,7 @@ impl Journal {
             start,
             ..
         } = std::mem::take(self);
-        let mut serving = serving.map(|serving| Serving {
+        let mut serving = serving.map(|serving| Live {
             generation: serving.generation.filter(|_| !emptied),
             ..serving
         });

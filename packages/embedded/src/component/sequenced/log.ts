@@ -3,7 +3,7 @@ import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Lineage } from "./lineage";
-import type { Showing } from "./showing";
+import type { Display } from "./display";
 import { View } from "./view";
 import type {
   Born,
@@ -414,7 +414,7 @@ export class Log {
     field: string,
     cursor: Past | null,
     upTo: bigint,
-    showing: Showing,
+    showing: Display,
     room: Allowance = Log.PAGE,
   ): Promise<{
     rows: { row: ArrayBuffer; refused?: true }[];

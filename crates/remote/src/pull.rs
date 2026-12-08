@@ -289,10 +289,10 @@ fn paired(table: &str, hosted: &str, lineage: &str) -> bool {
 
 /// The lineage pairs a feed answer names (docs/spec/storage/ids.md, Named): each a hosted id and
 /// the id another replica minted for its row.
-fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
+fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMap>> {
     each(values, |pair| {
         let pair = Spans::exact(pair, "named row", &["table", "id", "lineage"])?;
-        let named = storage::RemoteIdMapping {
+        let named = storage::RemoteIdMap {
             table: pair.string("table")?,
             server_document_id: pair.string("id")?,
             local_document_id: pair.string("lineage")?,
@@ -458,7 +458,7 @@ pub struct PullTail {
     pub field: String,
     pub tail: storage::Tail,
     pub up_to: i64,
-    pub named: Vec<storage::RemoteIdMapping>,
+    pub named: Vec<storage::RemoteIdMap>,
     /// docs/spec/fields/log.yaml, Reread
     pub shown: Option<u64>,
 }

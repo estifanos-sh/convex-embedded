@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import { Paced } from "./paced";
 import { Wire } from "./linear/wire";
 import { record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
@@ -131,7 +131,7 @@ export class Frames {
 
 /** The `touched` check ({@link Watch}, {@link Cost}); `bench/SPEC.md` names what it counts. */
 export class TouchedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

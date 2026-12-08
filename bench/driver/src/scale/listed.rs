@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use storage::{
-    AuthoritativeRow, EmbeddedStore, Membership, MergeFieldDef, MergeFieldKind, RemoteIdMapping,
+    AuthoritativeRow, EmbeddedStore, Membership, MergeFieldDef, MergeFieldKind, RemoteIdMap,
     RemoteMember, RemotePageWrite, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
     RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
     TablePlacement,
@@ -245,7 +245,7 @@ fn settled(store: &EmbeddedStore, mutation: &str, seq: i64, at: usize) -> Result
         expected_commit_seq: seq,
         now_ms: 1,
         outcome: RemoteSettlementOutcome::Applied {
-            ids: vec![RemoteIdMapping {
+            ids: vec![RemoteIdMap {
                 table: PARAGRAPHS.to_owned(),
                 server_document_id: hosted(at),
                 local_document_id: minted(at),

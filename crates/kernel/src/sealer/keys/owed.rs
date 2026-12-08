@@ -1,9 +1,9 @@
 //! What the keyrings owe the deployment: appends, resends and the restore of what is unsent.
 
 use super::{
-    APPEND, Account, BTreeSet, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed,
-    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Owing, Proposed, Reader,
-    STAGED, Settled, Unopened, Value, bytes_of, fixed, owing, settled, staging, text, wrap_of,
+    APPEND, Account, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed,
+    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Reader, STAGED,
+    Settled, Unopened, Value, bytes_of, fixed, owing, settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -59,7 +59,7 @@ impl Keys {
             let mut from = owing(&owed);
             from.0 = true;
             from.6 = 0;
-            let cancelled: Vec<Owing> = self
+            let cancelled: Vec<Debt> = self
                 .owed
                 .range(from..)
                 .map(|(key, _)| key)
@@ -149,7 +149,7 @@ impl Keys {
         self.owed.insert(owing(&owed), owed);
     }
 
-    pub(super) fn lift(&mut self, key: &Owing) -> Option<Owed> {
+    pub(super) fn lift(&mut self, key: &Debt) -> Option<Owed> {
         self.owed.remove(key)
     }
 
@@ -169,7 +169,7 @@ impl Keys {
     /// rather than settling as removed after it; one an earlier push owes stays removed, as in
     /// queue order.
     pub(super) fn readd(&mut self, removed: &Owed, length: u64) {
-        let from: Owing = (
+        let from: Debt = (
             true,
             removed.table.clone(),
             removed.row.clone(),

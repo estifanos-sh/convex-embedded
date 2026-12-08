@@ -32,7 +32,7 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../codec";
-import { Spelling } from "./codec";
+import { Glossary } from "./codec";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
 import { type Item, ItemId, Items } from "./items";
@@ -115,7 +115,7 @@ const readParent = (reader: Reader, names: Names): ItemId | undefined =>
 
 /** A put's spans and its items, one a key. */
 const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
-  const spans = Spelling.readSpans(reader, names);
+  const spans = Glossary.readSpans(reader, names);
   let n = 0;
   for (const span of spans) n += span.len;
   const items: Item[] = [];
@@ -125,7 +125,7 @@ const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
 
 /** A move's one key. */
 const readOne = (reader: Reader, names: Names): Span => {
-  const [span, ...rest] = Spelling.readSpans(reader, names);
+  const [span, ...rest] = Glossary.readSpans(reader, names);
   if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
   return span;
 };
@@ -139,22 +139,22 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
   switch (op.kind) {
     case "insert":
       out.u32(0);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       out.str(op.text);
       break;
     case "delete":
       out.u32(1);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       break;
     case "mark":
       out.u32(2);
       out.str(op.key);
       Codec.optValue(out, op.value);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       break;
     case "put":
       out.u32(3);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       for (const item of op.items) Items.write(out, item, names);
       break;
     case "drop":
@@ -164,7 +164,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "move":
       out.u32(5);
       op.id.write(out, names);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       break;
     case "set":
       out.u32(6);
@@ -175,14 +175,14 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "nest":
       out.u32(7);
       writeParent(out, op.parent, names);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       for (const item of op.items) Items.write(out, item, names);
       break;
     case "hang":
       out.u32(8);
       op.id.write(out, names);
       writeParent(out, op.parent, names);
-      Spelling.spans(out, op.spans, names);
+      Glossary.spans(out, op.spans, names);
       break;
     case "keyed":
       out.u32(9);
@@ -208,18 +208,18 @@ const read = (reader: Reader, names: Names): Op[] => {
 const readOp = (reader: Reader, names: Names): Op => {
   const tag = reader.tag(11);
   if (tag === 0) {
-    const spans = Spelling.readSpans(reader, names);
+    const spans = Glossary.readSpans(reader, names);
     const text = reader.str();
     let len = 0;
     for (const span of spans) len += span.len;
     if (Scalars.count(text) !== len) reader.refuse("an insert's text as long as its spans");
     return { kind: "insert", spans, text };
   }
-  if (tag === 1) return { kind: "delete", spans: Spelling.readSpans(reader, names) };
+  if (tag === 1) return { kind: "delete", spans: Glossary.readSpans(reader, names) };
   if (tag === 2) {
     const key = reader.str();
     const value = Codec.readOptValue(reader);
-    return { kind: "mark", key, value, spans: Spelling.readSpans(reader, names) };
+    return { kind: "mark", key, value, spans: Glossary.readSpans(reader, names) };
   }
   if (tag === 3) {
     const [spans, items] = readPut(reader, names);
@@ -275,13 +275,13 @@ export class Row {
    * spell as name place 0 and which no byte of it spells; a name past them is refused. */
   encode(places: number, own: Tie): Uint8Array {
     const out = new Bytes();
-    write(out, this.ops, Spelling.table(places, own));
+    write(out, this.ops, Glossary.table(places, own));
     return out.finish();
   }
 
   static decode(this: void, bytes: Uint8Array, places: number, own: Tie): Row {
     const reader = new Reader(bytes);
-    const ops = read(reader, Spelling.table(places, own));
+    const ops = read(reader, Glossary.table(places, own));
     reader.finish();
     return new Row(ops);
   }
@@ -299,7 +299,7 @@ export class Answer {
   encode(own: Tie): Uint8Array {
     const out = new Bytes();
     out.count(this.logged.length);
-    const names = Spelling.table(Row.OWN, own);
+    const names = Glossary.table(Row.OWN, own);
     for (const logged of this.logged) {
       out.i64(logged.counter);
       write(out, logged.ops, names);
@@ -312,7 +312,7 @@ export class Answer {
     const reader = new Reader(bytes);
     const n = reader.count();
     const logged: Logged[] = [];
-    const names = Spelling.table(Row.OWN, own);
+    const names = Glossary.table(Row.OWN, own);
     for (let at = 0; at < n; at++) {
       const counter = reader.i64();
       logged.push({ counter, ops: read(reader, names) });

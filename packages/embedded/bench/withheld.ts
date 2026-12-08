@@ -9,7 +9,7 @@ import { SignIn } from "../../../demos/notes/lib/signin";
 import { EmbeddedError } from "../src/lib/error";
 import { Paced } from "./paced";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Alone, Order, Owed, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
@@ -61,7 +61,7 @@ type Asked = { open?: Json; watch?: Json };
  *    requests under the first caller do ({@link Stateless}).
  */
 export class WithheldCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, guardMs } = this.setting;

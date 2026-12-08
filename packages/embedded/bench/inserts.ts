@@ -8,7 +8,7 @@ import { record, text } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
@@ -113,7 +113,7 @@ interface Recorded {
  * resolves on the device.
  */
 export class InsertsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

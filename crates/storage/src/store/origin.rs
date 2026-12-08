@@ -2,7 +2,7 @@ use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn
 use crate::keyspace::counts::Count;
 use crate::keyspace::record::Record;
 use crate::push::{Image, Push, Runtime, Unset};
-use crate::types::{Origin, OriginRecord, Standing};
+use crate::types::{Origin, OriginRecord, Residue};
 use value::{Object, Value};
 
 /// A row's projection record: its head and landed copy where it keeps one, and what a room's
@@ -11,7 +11,7 @@ pub(super) struct Projection {
     pub(super) head: Option<RowHead>,
     pub(super) row: Option<Value>,
     pub(super) applied: Option<Value>,
-    pub(super) standing: Standing,
+    pub(super) standing: Residue,
 }
 
 impl Txn<'_> {
@@ -158,10 +158,10 @@ impl Txn<'_> {
             match self.origin_projection(table, local_id)? {
                 Some(Projection { head: Some(_), .. }) => return Ok(()),
                 Some(projection) => projection.standing,
-                None => Standing::default(),
+                None => Residue::default(),
             }
         } else {
-            Standing::default()
+            Residue::default()
         };
         let Some(head) = self
             .remote_doc_read(table, local_id)?
@@ -180,7 +180,7 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         head: &RowHead,
-        standing: Standing,
+        standing: Residue,
     ) -> Result<(), StorageError> {
         let table_runtime = self.store().runtime(table)?;
         let row = self
@@ -247,13 +247,13 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_id: &str,
-    ) -> Result<Standing, StorageError> {
+    ) -> Result<Residue, StorageError> {
         if !self.rooms_rowed()? {
-            return Ok(Standing::default());
+            return Ok(Residue::default());
         }
         Ok(self
             .origin_projection(table, local_id)?
-            .map_or_else(Standing::default, |projection| projection.standing))
+            .map_or_else(Residue::default, |projection| projection.standing))
     }
 
     /// docs/spec/sync/peers.yaml, Released: `table`'s row `local_id` holds what a render left as
@@ -264,9 +264,9 @@ impl Txn<'_> {
         &self,
         (table, local_id): (&str, &str),
         projection: Option<&Projection>,
-        standing: Standing,
+        standing: Residue,
     ) -> Result<(), StorageError> {
-        let before = projection.map_or_else(Standing::default, |projection| projection.standing);
+        let before = projection.map_or_else(Residue::default, |projection| projection.standing);
         if before == standing {
             return Ok(());
         }
@@ -297,8 +297,8 @@ impl Txn<'_> {
     /// `after`.
     pub(super) fn origin_standing_count(
         &self,
-        before: Standing,
-        after: Standing,
+        before: Residue,
+        after: Residue,
     ) -> Result<(), StorageError> {
         let delta = match (before.stands(), after.stands()) {
             (false, true) => 1,

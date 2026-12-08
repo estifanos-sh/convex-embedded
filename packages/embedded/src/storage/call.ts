@@ -44,7 +44,7 @@ export interface ReadSpec {
   resumeAfterKey?: Scalar[];
 }
 export type IdState = "local" | "mapped" | "deleted";
-export interface IdMapping {
+export interface IdMap {
   table: string;
   localId: string;
   convexId?: string;
@@ -269,7 +269,7 @@ export interface Settlement {
   hostedMs: number;
   rows: number;
 }
-export interface Pending {
+export interface Backlog {
   inflight: number;
   mutations: number;
   refused: number;
@@ -423,7 +423,7 @@ export interface Tick {
   storeJobs: number;
   pushHostedMsMax: number;
   stale: number;
-  pending?: Pending;
+  pending?: Backlog;
 }
 export type ReplicationPhase = "starting" | "online" | "offline" | "error" | "closed";
 export interface Status {
@@ -776,14 +776,14 @@ function readIdState(input: Reader): IdState {
       return "deleted";
   }
 }
-function readIdMapping(input: Reader): IdMapping {
+function readIdMapping(input: Reader): IdMap {
   const $table = input.str();
   const $localId = input.str();
   const $convexId = input.bool() ? input.str() : undefined;
   const $state = readIdState(input);
   const $createdTime = input.i64();
   const $updatedTime = input.i64();
-  const result: IdMapping = {
+  const result: IdMap = {
     table: $table,
     localId: $localId,
     state: $state,
@@ -1418,7 +1418,7 @@ function readSettlement(input: Reader): Settlement {
   if ($cause !== undefined) result.cause = $cause;
   return result;
 }
-function readPending(input: Reader): Pending {
+function readPending(input: Reader): Backlog {
   const $inflight = input.u32();
   const $mutations = input.u32();
   const $refused = input.u32();
@@ -1426,7 +1426,7 @@ function readPending(input: Reader): Pending {
   const $settlements = input.u32();
   const $uploads = input.u32();
   const $paused = input.bool() ? readPaused(input) : undefined;
-  const result: Pending = {
+  const result: Backlog = {
     inflight: $inflight,
     mutations: $mutations,
     refused: $refused,
@@ -2804,14 +2804,14 @@ class IdentityCalls implements NativeIdentity {
 }
 
 export interface NativeId {
-  read(table: string, localId: string): Promise<IdMapping | null>;
+  read(table: string, localId: string): Promise<IdMap | null>;
   pending(table: string, localId: string): Promise<boolean>;
-  list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]>;
+  list(table: string, after: string | undefined, limit: number): Promise<IdMap[]>;
 }
 
 class IdCalls implements NativeId {
   constructor(private readonly transport: Transport) {}
-  async read(table: string, localId: string): Promise<IdMapping | null> {
+  async read(table: string, localId: string): Promise<IdMap | null> {
     const out = new Writer();
     requestIdRead(out, table, localId);
     return reply(await this.transport.call(out.finish()), (input) =>
@@ -2823,7 +2823,7 @@ class IdCalls implements NativeId {
     requestIdPending(out, table, localId);
     return reply(await this.transport.call(out.finish()), (input) => input.bool());
   }
-  async list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]> {
+  async list(table: string, after: string | undefined, limit: number): Promise<IdMap[]> {
     const out = new Writer();
     requestIdList(out, table, after, limit);
     return reply(await this.transport.call(out.finish()), (input) =>
@@ -2867,7 +2867,7 @@ class TransferCalls implements NativeTransfer {
 }
 
 /** The receiver table an artifact answers: one receiver per port noun. */
-export interface NativeBinding {
+export interface NativePort {
   read(reads: readonly Read[]): Promise<ReadAnswer[]>;
   close(): Promise<void>;
   identity(): NativeIdentity;
@@ -2877,7 +2877,7 @@ export interface NativeBinding {
 }
 
 /** The receiver table over any transport: each call encoded, sent, answered. */
-export class CallBinding implements NativeBinding {
+export class CallPort implements NativePort {
   constructor(private readonly transport: Transport) {}
   async read(reads: readonly Read[]): Promise<ReadAnswer[]> {
     const out = new Writer();

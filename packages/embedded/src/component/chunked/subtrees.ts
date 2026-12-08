@@ -12,7 +12,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import type { Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Flat } from "../../sequence/flat";
-import type { Standing } from "../../sequence/chunk/tree";
+import type { Vertex } from "../../sequence/chunk/tree";
 import { Values } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -64,8 +64,8 @@ export class Subtrees {
 
   /** The taken nodes' standing, in the head's pre-order: each one's key and parent its index
    * entry's, read through `fold`. */
-  standing(fold: Fold): Standing[] {
-    const out: Standing[] = [];
+  standing(fold: Fold): Vertex[] {
+    const out: Vertex[] = [];
     const viewed = [...this.#viewed]
       .map((text) => this.#was.get(text))
       .filter((was) => was !== undefined)

@@ -778,7 +778,7 @@ impl Watch {
 
     /// The held field `name`'s place, hosted row, the capability the store holds for it, and
     /// the digests a page answer's row is told by; none while it has no place.
-    fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placing>> {
+    fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placement>> {
         session.store.read(|store| {
             let (place, _) = store.fields().held(&[], |holds| {
                 Ok(holds.places.get(name).cloned().map(|place| {
@@ -847,7 +847,7 @@ impl Watch {
 type Grant = (String, i64);
 
 /// What [`Watch::placed`] reads of a held field.
-type Placing = (
+type Placement = (
     storage::HeldPlace,
     String,
     Option<Grant>,

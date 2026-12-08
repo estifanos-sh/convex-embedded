@@ -14,7 +14,7 @@ import { Hex } from "../src/lib/digest";
 import { Replica } from "./linear/replica";
 import { encodeSent } from "./sent";
 import { ReclaimCheck, type Wire } from "./reclaim";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Bound, Partitioned, Unbound } from "../../../docs/spec/mutations/admission.yaml";
 import type { Room } from "../../../docs/spec/runtime/limits/transactions.yaml";
@@ -52,7 +52,7 @@ interface Answer {
  * call.
  */
 export class ForgedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

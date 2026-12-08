@@ -1,7 +1,7 @@
 /**
  * A hosted (c) run's write of a chunked field (build3.md §6, build5.md §4.2, §8): `S` is the head
  * adopted per `adopt(control version, row value)` and the hosted writer's own unfolded rows, read
- * on a stale snapshot, which the run's handler read rendered ({@link Hosting.view}); the write is
+ * on a stale snapshot, which the run's handler read rendered ({@link Host.view}); the write is
  * `diff(render(S) → written)` under the field's hosted writer, one row past the
  * `hosted:{field}` counter, folded in the run's transaction or, where that fold does not take it,
  * logged and flagged hosted so the table pass finds it, naming the control version it stood on
@@ -72,10 +72,10 @@ export interface Viewed {
   readonly value?: Value;
 }
 
-export class Hosting {
+export class Host {
   constructor(private readonly store: Store) {}
 
-  /** `S`'s documents on a stale snapshot: the counter and every document {@link Hosting.write}'s
+  /** `S`'s documents on a stale snapshot: the counter and every document {@link Host.write}'s
    * `S` reads for `value`, read by the one function it reads them with. A {@link Snapshot} answers
    * no read its recording did not make. */
   static async read(
@@ -87,7 +87,7 @@ export class Hosting {
   ): Promise<Snap> {
     const recorded = new Recorded(reads);
     await recorded.hosted(field);
-    await Hosting.#stand(recorded, field, kind, value);
+    await Host.#stand(recorded, field, kind, value);
     return recorded.snap;
   }
 
@@ -116,7 +116,7 @@ export class Hosting {
       (kind.kind === "text" || (await reads.head(field)) !== null)
     )
       return { counter };
-    const stood = await Hosting.#stand(reads, field, kind, value);
+    const stood = await Host.#stand(reads, field, kind, value);
     return stood.rows === 0 && stood.started
       ? { counter }
       : { counter, value: await stood.field.render() };
@@ -174,13 +174,7 @@ export class Hosting {
     const stale = snap === undefined ? undefined : new Snapshot(snap);
     const trusted = stale !== undefined && (await this.#trusts(stale, hosted, counter));
     for (const reads of trusted ? [stale, this.store] : [this.store]) {
-      const stood = await Hosting.#stand(
-        reads,
-        hosted.field,
-        hosted.kind,
-        hosted.value,
-        hosted.seen,
-      );
+      const stood = await Host.#stand(reads, hosted.field, hosted.kind, hosted.value, hosted.seen);
       if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
       const { field, own, started } = stood;
       const hoster = new Authors(hosted.field).hosted;

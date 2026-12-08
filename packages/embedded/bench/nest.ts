@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { PushWire } from "./callsize";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const write = makeFunctionReference<"mutation">("notes:write");
@@ -59,7 +59,7 @@ const weigh = (into: Map<string, number>, value: unknown, path: string, depth: n
  * store's retained revisions, and the push records' fields).
  */
 export class NestCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

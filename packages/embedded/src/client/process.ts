@@ -1,5 +1,5 @@
 import type { Value } from "convex/values";
-import type { StoreBinding } from "../storage/port";
+import type { StorePort } from "../storage/port";
 import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
@@ -13,7 +13,7 @@ export interface EmbeddedStore {
   /** Places the application's pack where the core maps it, or names what the core places. */
   place(): Promise<Placed>;
   schema: StoreSchema;
-  open(): Promise<StoreBinding>;
+  open(): Promise<StorePort>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
   delete(): Promise<void>;
 }

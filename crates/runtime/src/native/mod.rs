@@ -14,7 +14,7 @@ use std::ptr;
 use icu::Icu;
 use value::Value;
 
-use crate::engine::{Ending, State, state};
+use crate::engine::{Abort, State, state};
 use crate::sys::{self, JSContext, JSValue};
 use crate::walk::Encoder;
 
@@ -30,7 +30,7 @@ pub(crate) enum Fault {
     /// An exception QuickJS already holds (an allocation failure, a getter that threw).
     Pending,
     /// What ends the run past every catch, as `run.fail` ends it.
-    Failed(Ending),
+    Failed(Abort),
     /// The run's budget spent: it ends past every catch, as the interrupt ends it.
     Exceeded,
 }
@@ -41,7 +41,7 @@ impl Fault {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) fn device(code: &'static str, message: String) -> Self {
-        Self::Failed(Ending {
+        Self::Failed(Abort {
             code: Some(code),
             message,
         })

@@ -86,3 +86,30 @@ Kinds:
     `e.sealed` (a value only its audience reads, `Sealed<T>` to a handler) and `e.readers` (a
     membership table's principal); "document" means a row, as in Convex, never a field's value.
   from: [principles.Convex]
+
+Nouns:
+  rule: >-
+    A type, class, file or module is named by a plain noun for the thing it is, never a gerund or
+    another "-ing" word (`Frame`, not `Framing`), and a past participle names a thing by what was
+    done to it (`Placed`, `Sown`, `Staged`); words that only end in "ing" (`String`, `Ring`,
+    `Keyring`) are nouns already. Enum variants keep the state they name (`Wait::Landing`,
+    `State::Reading`). The nouns the types took: `Abort`, `Absorption`, `Accumulator`, `Addition`,
+    `Adoption`, `Alias`, `Arrival`, `Ask`, `Assembly`, `Attachment`, `Author`, `Awaited`,
+    `Backlog`, `Berth`, `Breaker`, `Buffered`, `CallPort`, `Capture`, `Card`, `Cleaner`, `Codec`,
+    `Copy`, `Coverage`, `Debt`, `Debtor`, `Decoder`, `Delivery`, `Denial`, `Departure`, `Dialect`,
+    `Disclosed`, `Display`, `Draft`, `Effects`, `Entry`, `Exchange`, `Exit`, `Fault`, `Folder`,
+    `Glossary`, `Grantee`, `Halt`, `Held`, `Hold`, `Host`, `Hosted`, `IdMap`, `Import`, `Inbound`,
+    `Inflight`, `Join`, `JoinState`, `KeyedMap`, `Keyer`, `Keystrokes`, `Lag`, `Lapse`, `Lead`,
+    `Live`, `Locator`, `Locus`, `LogEntry`, `Lookup`, `Map`, `Metered`, `Mints`, `NativePort`,
+    `OpenRequest`, `OpenState`, `Opened`, `Opener`, `Outbound`, `PageRow`, `Pager`, `Parked`,
+    `Payload`, `PlacedRead`, `Placement`, `Placer`, `Plain`, `Podium`, `Post`, `Postponed`,
+    `Preparation`, `ProjectionRemoteIdMap`, `PushArgs`, `Queue`, `Queued`, `Readback`, `Reload`,
+    `Relocation`, `Remnant`, `RemoteIdMap`, `RemoteRevisionMap`, `RemoteScheduleMap`,
+    `RemoteWork`, `Render`, `Rerun`, `Residue`, `Restore`, `Restorer`, `Rewrite`, `Rooted`,
+    `Roster`, `Route`, `Scanner`, `Scheme`, `Seal`, `Seated`, `Seeded`, `Sense`, `Settle`,
+    `SettleArgs`, `Share`, `Signer`, `Sketch`, `Sown`, `Spot`, `Stage`, `Staged`, `Stall`,
+    `Stance`, `Stash`, `Stepper`, `Stood`, `StorePort`, `Streamed`, `Subject`, `Tenure`, `Texts`,
+    `Throw`, `Ticket`, `Tip`, `Titles`, `Tracked`, `Traffic`, `Trail`, `Trainer`, `Trigger`,
+    `Unlanded`, `Unread`, `UnsavedPrompt`, `Veil`, `Venue`, `Verdict`, `Vertex`, `Viewer`, `Wire`,
+    `Withheld`.
+  from: []

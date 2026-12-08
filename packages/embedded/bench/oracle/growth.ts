@@ -27,7 +27,7 @@ import reds from "./reds.json";
 import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
-import { type Metering, System } from "./system";
+import { type Metered, System } from "./system";
 import type { Versions } from "./store";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
@@ -123,7 +123,7 @@ export interface Grown {
   readonly labels: readonly (string | undefined)[];
 }
 
-class Meter implements Metering {
+class Meter implements Metered {
   readonly samples = new Map<string, Sample[]>();
   #before: Versions["metered"] | undefined;
 

@@ -68,7 +68,7 @@ updates (`queries.ts`) run only for mutations the deployment runs, as Convex's d
 
 **`storage/`.** The JavaScript side of the core's call table and turn loop, shared by every host.
 `call.ts` is generated from the binding declaration. `NativeStore` implements the receiver tree
-(`binding.ts`). `Loop` (`loop.ts`) runs one `exchange` per turn, woken by a posted message, plus
+(`port.ts`). `Loop` (`loop.ts`) runs one `exchange` per turn, woken by a posted message, plus
 one timer at the core's next deadline; `Performer` decodes each turn's effects and performs them.
 `Artifact` loads the addon or module and checks both contract identities first. `peer.ts` is the
 host's side of a session: the endpoint, and what the core last reported of the session's links.

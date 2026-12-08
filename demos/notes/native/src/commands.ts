@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { account, client, menus, navigator } from "./client";
 import { said } from "./failure";
-import { explain, spoken, type Standing } from "./standing";
+import { explain, spoken, type Stance } from "./standing";
 
 import type { Space } from "../../lib/workspace";
 
@@ -68,7 +68,7 @@ function askName(kind: "shared" | "private"): void {
  * The account's menu: its name and where its writes stand, then Settings, Trash, a new space and
  * Sign out, and once sync stopped, why.
  */
-export function openMenu(name: string, state: Standing): void {
+export function openMenu(name: string, state: Stance): void {
   menus.show(
     name,
     [

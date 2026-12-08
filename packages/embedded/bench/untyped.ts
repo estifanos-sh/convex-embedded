@@ -7,7 +7,7 @@ import type { GenericId } from "convex/values";
 
 import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Untyped } from "../../../docs/spec/sync/push.yaml";
 
@@ -45,7 +45,7 @@ const MARKS = 0x4e00;
  */
 export class UntypedCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly thrown = false,
   ) {}
 

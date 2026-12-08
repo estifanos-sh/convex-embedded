@@ -56,7 +56,7 @@ pub struct Kept {
 /// cells it placed, and the runs it took out of the head with their chars, which an open places
 /// back as gaps by their keys.
 #[derive(Clone, Debug)]
-pub struct Landing {
+pub struct Remnant {
     pub sequence: u64,
     pub placed: Vec<Span>,
     pub removed: Vec<(Span, String)>,
@@ -80,7 +80,7 @@ pub struct Saved {
     pub token: u64,
     /// docs/spec/fields/base.yaml, Restart
     pub shown: Option<u64>,
-    pub landings: Vec<Landing>,
+    pub landings: Vec<Remnant>,
 }
 
 impl Chars {
@@ -211,12 +211,12 @@ impl Chars {
     }
 
     /// The landing kept at `sequence` as its store holds it.
-    pub(super) fn landing(&self, sequence: u64, arrived: &Arrived) -> Landing {
+    pub(super) fn landing(&self, sequence: u64, arrived: &Arrived) -> Remnant {
         let mut placed = Vec::new();
         self.keyed(&arrived.placed, false, &mut placed);
         let mut removed = Vec::new();
         self.keyed(&arrived.hid, true, &mut removed);
-        Landing {
+        Remnant {
             sequence,
             placed: placed.into_iter().map(|(span, _)| span).collect(),
             removed,
@@ -226,7 +226,7 @@ impl Chars {
     /// Each run the landings kept in its store took out back as gaps holding their chars, hidden
     /// once, before the unsent records are placed, so a record that took out a char a landing took
     /// out too hides it again, as the live field did.
-    fn gaps(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
+    fn gaps(&mut self, landings: &[Remnant]) -> Result<(), StorageError> {
         for landing in landings {
             for (span, text) in &landing.removed {
                 let mut chars = text.chars();
@@ -267,7 +267,7 @@ impl Chars {
     /// and taken-out cells by their keys as they stand now, and each past the state its document
     /// shows retained, its placed cells unseen by a base at that state
     /// (docs/spec/fields/base.yaml, Restart).
-    fn arrive(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
+    fn arrive(&mut self, landings: &[Remnant]) -> Result<(), StorageError> {
         for landing in landings {
             let mut arrived = Arrived::default();
             for (spans, cells) in [
@@ -779,7 +779,7 @@ fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) -> Result<(), StorageErro
     .map_err(crate::fields::engine)
 }
 
-impl Landing {
+impl Remnant {
     /// Its bytes: `u64(sequence) uv(placed) key* uv(removed) (key lp(chars))*`.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();

@@ -80,7 +80,7 @@ pub(crate) struct State {
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
     /// The failure of the first module graph that did not link, which every later evaluation
     /// answers.
-    pub(crate) unlinked: Option<Ending>,
+    pub(crate) unlinked: Option<Abort>,
     /// `performance.timeOrigin`: the wall clock when the pack loaded.
     pub(crate) origin: f64,
     pub(crate) segment: Segment,
@@ -96,7 +96,7 @@ pub(crate) struct State {
     #[cfg(feature = "compile")]
     describe: JSValue,
     names: FxHashMap<Box<str>, JSValue>,
-    effects: FxHashMap<u64, Waiting>,
+    effects: FxHashMap<u64, Awaited>,
     /// The effects each run awaits, by run, so a held run's wait is read without a scan.
     outstanding: FxHashMap<u64, u32>,
     next_effect: u64,
@@ -129,7 +129,7 @@ struct Unhandled {
 /// What ended a run past every catch but its budget: Convex's uncatchable developer error, its
 /// text the failure's whole message, or a failure of the device itself under its lexicon code.
 #[derive(Clone, Debug)]
-pub(crate) struct Ending {
+pub(crate) struct Abort {
     pub(crate) code: Option<&'static str>,
     pub(crate) message: String,
 }
@@ -140,7 +140,7 @@ pub(crate) struct Ending {
 pub(crate) enum Failed {
     Exceeded,
     /// What ended its import past every catch, the whole failure of every run that reaches it.
-    Ended(Ending),
+    Ended(Abort),
     /// The reason of the first promise its top level rejected with no handler, which every later
     /// evaluation throws.
     Rejected(JSValue),
@@ -158,13 +158,13 @@ pub(crate) struct Caller {
 /// How a module's top level ended, beside what its evaluation answered.
 pub(crate) struct Imported {
     pub(crate) exceeded: bool,
-    pub(crate) failed: Option<Ending>,
+    pub(crate) failed: Option<Abort>,
     /// The reason of the first promise the top level left rejected with no handler.
     pub(crate) rejected: Option<JSValue>,
 }
 
 /// An effect a run awaits: the run, and the resolving functions of the promise it awaits.
-struct Waiting {
+struct Awaited {
     run: RunId,
     settle: [JSValue; 2],
 }
@@ -192,7 +192,7 @@ pub(crate) struct Segment {
     start: c_int,
     pub(crate) exceeded: bool,
     /// What ended the run past every catch (`run.fail`, a failure of the device).
-    pub(crate) failed: Option<Ending>,
+    pub(crate) failed: Option<Abort>,
     /// docs/spec/mutations/nested.yaml, Dangling
     rejection: Option<JSValue>,
     /// Whether a module's top level is on the stack: Convex's import phase, where an action's
@@ -720,7 +720,7 @@ impl Engine {
         {
             state.visits += 1;
         }
-        let Some(Waiting {
+        let Some(Awaited {
             run,
             settle: [resolve, reject],
             ..
@@ -1045,7 +1045,7 @@ impl Engine {
         let failed = state(self.ctx()).segment.failed.take();
         if let Some(port) = self.port() {
             match &failed {
-                Some(Ending { code, message }) => port.finish(
+                Some(Abort { code, message }) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
                         code: *code,
@@ -1346,7 +1346,7 @@ impl Drop for Engine {
             }
             for (
                 _,
-                Waiting {
+                Awaited {
                     settle: [resolve, reject],
                     ..
                 },
@@ -1612,7 +1612,7 @@ unsafe extern "C" fn unreadable(ctx: *mut JSContext, reason: *const c_char) {
     let code = ScriptError::pack(&message).code();
     let segment = &mut state(ctx).segment;
     if segment.failed.is_none() {
-        segment.failed = Some(Ending {
+        segment.failed = Some(Abort {
             code: Some(code),
             message,
         });
@@ -1885,7 +1885,7 @@ unsafe extern "C" fn effect(
     match port.effect(op.cast_unsigned(), &state.encoder.out, id) {
         Ok(()) => {
             let run = state.segment.run;
-            state.effects.insert(id.0, Waiting { run, settle: funcs });
+            state.effects.insert(id.0, Awaited { run, settle: funcs });
             *state.outstanding.entry(run.0).or_default() += 1;
             promise
         }

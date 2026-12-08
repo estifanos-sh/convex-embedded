@@ -53,7 +53,7 @@ export class Fault {
 }
 
 /** Fails the landing of the next `count` publications' edits on the store thread, for the `watch` check. */
-export class Unlanding {
+export class Unlanded {
   private left = 0;
   thrown = 0;
 

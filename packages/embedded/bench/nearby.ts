@@ -7,7 +7,7 @@ import { getTimerTime, getWallTime } from "../src/lib/time";
 import { Writer } from "../src/lib/writer";
 import { FileSlot } from "../src/node/slot";
 import {
-  CallBinding,
+  CallPort,
   type CoreEffect,
   type CoreInput,
   readEffect,
@@ -15,7 +15,7 @@ import {
   type Transport,
   writeInput,
 } from "../src/storage/call";
-import { Keying } from "./keying";
+import { Keyer } from "./keying";
 import { DEPLOYMENT, NEARBY, type Runtime } from "./spoken";
 import type { Book, Dialed, Members } from "../../../docs/spec/sync/peers.yaml";
 
@@ -184,7 +184,7 @@ class Direct implements Transport {
  */
 class Subject {
   state: { kind: "open" } | { kind: "closed" } = { kind: "open" };
-  private readonly book: CallBinding;
+  private readonly book: CallPort;
   private readonly endpoint: NativeEndpoint;
 
   private constructor(
@@ -192,7 +192,7 @@ class Subject {
     addon: Addon,
     relay: string,
   ) {
-    this.book = new CallBinding(new Direct(core));
+    this.book = new CallPort(new Direct(core));
     this.endpoint = addon.openEndpoint(core, NEARBY, relay, (heard) => this.heard(heard));
     this.send({ kind: "key", key: Hex.encode(this.endpoint.key), port: this.endpoint.port });
     this.give({ kind: "endpoint", open: true, relay });
@@ -205,7 +205,7 @@ class Subject {
     relay: string,
     slot: FileSlot,
   ): Promise<Subject> {
-    await new Keying(slot, DEPLOYMENT).run((inputs) =>
+    await new Keyer(slot, DEPLOYMENT).run((inputs) =>
       core.exchange(getTimerTime(), getWallTime(), inputs),
     );
     return new Subject(core, addon, relay);

@@ -71,7 +71,7 @@ enum Next {
 
 /// What a plan read reads each chunk of rows with.
 #[derive(Clone, Copy)]
-struct Reading<'r> {
+struct Scanner<'r> {
     runtime: &'r TableRuntime,
     reads: &'r Reads,
     /// The open run a read of its handler lays over the store's rows, and the buffer its row
@@ -79,7 +79,7 @@ struct Reading<'r> {
     run: Option<(&'r Run, &'r RefCell<String>)>,
 }
 
-impl Reading<'_> {
+impl Scanner<'_> {
     /// Whether the open run wrote or deleted the store's row `id`, which the walk passes over.
     fn shadowed(&self, id: &str) -> bool {
         self.run.is_some_and(|(run, probe)| {
@@ -173,7 +173,7 @@ fn span(
 
 /// The rows the open run staged of a read's table, in the read's order, inside its range and past
 /// where it resumes, looked at one at a time.
-struct Staging<'r> {
+struct Buffered<'r> {
     run: &'r Run,
     order: &'r Ordered,
     rows: btree_map::Range<'r, Key, usize>,
@@ -182,7 +182,7 @@ struct Staging<'r> {
     next: Option<(&'r Key, usize)>,
 }
 
-impl Staging<'_> {
+impl Buffered<'_> {
     /// The next row's key, looked at.
     fn peek(&mut self) -> Option<&[Vec<u8>]> {
         if self.next.is_none() {
@@ -210,7 +210,7 @@ enum Place {
 /// The walk's running tally.
 struct Walk<'p> {
     plan: &'p Plan,
-    staging: Option<Staging<'p>>,
+    staging: Option<Buffered<'p>>,
     /// The key of each staged row the walk read, in order, and its place in the run.
     staged: Vec<(&'p Key, usize)>,
     /// The walk's end, encoded once.
@@ -236,7 +236,7 @@ struct Walk<'p> {
 }
 
 impl<'p> Walk<'p> {
-    fn new(plan: &'p Plan, staging: Option<Staging<'p>>) -> Self {
+    fn new(plan: &'p Plan, staging: Option<Buffered<'p>>) -> Self {
         Self {
             plan,
             staging,
@@ -265,7 +265,7 @@ impl<'p> Walk<'p> {
 
     /// The key of the next staged row ahead of the walk.
     fn ahead(&mut self) -> Option<&[Vec<u8>]> {
-        self.staging.as_mut().and_then(Staging::peek)
+        self.staging.as_mut().and_then(Buffered::peek)
     }
 
     /// Whether the page's limits stop it before another row.
@@ -417,7 +417,7 @@ impl Txn<'_> {
             (None, _) => None,
         };
         let probe = RefCell::new(String::new());
-        let reading = Reading {
+        let reading = Scanner {
             runtime: &runtime,
             reads: &reads,
             run: run.map(|(_, run)| (run, &probe)),
@@ -427,7 +427,7 @@ impl Txn<'_> {
                 run.order(at),
                 span(bounds, plan.after.as_deref(), plan.order),
             ) {
-                (Some(order), Some(edges)) => Some(Staging {
+                (Some(order), Some(edges)) => Some(Buffered {
                     run,
                     order,
                     rows: order.rows.range(edges),
@@ -478,13 +478,13 @@ impl Txn<'_> {
     /// row as its body is read; what it found, and whether the walk ended in it.
     fn plan_chunk(
         &self,
-        reading: &Reading<'_>,
+        reading: &Scanner<'_>,
         walk: &mut Walk<'_>,
         scan: &crate::keyspace::documents::Scan,
         chunk: usize,
         place: usize,
     ) -> Result<(Found, bool), StorageError> {
-        let Reading { runtime, reads, .. } = *reading;
+        let Scanner { runtime, reads, .. } = *reading;
         let data = &runtime.layout.data;
         let filtered = !walk.plan.filters.is_empty();
         let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
@@ -517,14 +517,14 @@ impl Txn<'_> {
     /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`,
     /// with what `body` holds of it. Whether the walk ended at it.
     fn plan_row(
-        reading: &Reading<'_>,
+        reading: &Scanner<'_>,
         walk: &mut Walk<'_>,
         found: &Found,
         (place, index): (usize, usize),
         stored: &[u8],
         body: Body<'_>,
     ) -> Result<bool, StorageError> {
-        let Reading { runtime, .. } = *reading;
+        let Scanner { runtime, .. } = *reading;
         let data = &runtime.layout.data;
         let hit = &found.hits[index];
         let id = found.id(hit);

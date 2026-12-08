@@ -42,11 +42,11 @@ export interface Observed {
 }
 
 /** How a leader tab ends; suspending is Chromium's lifecycle freeze or WebKit's back-forward cache. */
-export type Ending = "close" | "crash" | "suspend";
+export type Exit = "close" | "crash" | "suspend";
 
 /** One failover: how the leader tab ended, and whether the tab that followed it took the store. */
 export interface Promotion {
-  readonly ending: Ending;
+  readonly ending: Exit;
   /** Whether the follower's first request after its leader went was answered. */
   readonly promoted: boolean;
   readonly stranded: number;
@@ -419,12 +419,12 @@ export class BrowserReplica implements ReplicaPort {
    * answers it. A follower whose promotion failed has lost its client, so the device opens again
    * in fresh tabs; either way it ends with a leader and a newer follower that it calls.
    */
-  async failover(ending: Ending, probe: () => Promise<unknown>): Promise<Promotion> {
+  async failover(ending: Exit, probe: () => Promise<unknown>): Promise<Promotion> {
     const [leader] = this.tabs;
     const follower = this.tabs.at(-1);
     if (leader === undefined || follower === undefined || leader === follower)
       throw new Error("a failover needs a leader tab and a tab following it");
-    const how: Ending = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
+    const how: Exit = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
     const { stranded, unwarned } =
       how === "suspend" ? { stranded: 0, unwarned: 0 } : await this.leaving(leader);
     let error: string | undefined;

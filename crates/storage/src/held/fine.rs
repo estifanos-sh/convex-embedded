@@ -155,7 +155,7 @@ impl Numbered {
 /// How the pending records stand on one name, which decides what a head change to it does to the
 /// view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Standing {
+pub(super) enum Stance {
     /// No pending record touched it: the view shows the head's.
     Free,
     /// A pending record overwrites it: the view shows what the last leaves, whatever the head
@@ -171,13 +171,13 @@ pub(super) enum Standing {
 
 /// A read this index keeps, of a keyed container.
 #[derive(Clone, Debug)]
-pub(super) enum Reading {
+pub(super) enum Lookup {
     Name(Arc<[u8]>, Touch),
     Scan,
     Item(ItemId),
 }
 
-impl Reading {
+impl Lookup {
     /// The read a document names, when this index keeps it.
     pub(super) const fn decode(doc: &Doc) -> Option<Self> {
         match doc {
@@ -296,18 +296,18 @@ impl Fine {
         walked
     }
 
-    pub(super) fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
+    pub(super) fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Lookup) {
         match doc {
-            Reading::Name(name, touch) => {
+            Lookup::Name(name, touch) => {
                 let number = self.names.number((at, false), name);
                 if self.touches.insert(((number, touched(*touch)), rank, dot)) {
                     self.names.filed((at, false), name);
                 }
             }
-            Reading::Scan => {
+            Lookup::Scan => {
                 self.scans.entry(at).or_default().insert((rank, dot));
             }
-            Reading::Item(id) => {
+            Lookup::Item(id) => {
                 self.items.insert(Wrote::new(at, item_key(id), rank, dot));
                 return;
             }
@@ -315,21 +315,21 @@ impl Fine {
         self.all.entry(at).or_default().insert((rank, dot));
     }
 
-    pub(super) fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
+    pub(super) fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Lookup) {
         match doc {
-            Reading::Name(name, touch) => {
+            Lookup::Name(name, touch) => {
                 if let Some(number) = self.names.find((at, false), name)
                     && self.touches.remove(&((number, touched(*touch)), rank, dot))
                 {
                     self.names.unfiled((at, false), name);
                 }
             }
-            Reading::Scan => {
+            Lookup::Scan => {
                 if let Some(scans) = self.scans.get_mut(&at) {
                     scans.remove(&(rank, dot));
                 }
             }
-            Reading::Item(id) => {
+            Lookup::Item(id) => {
                 self.items.remove(&Wrote::new(at, item_key(id), rank, dot));
                 return;
             }
@@ -466,20 +466,20 @@ impl Fine {
     }
 
     /// How the pending records stand on `name` in container `at`.
-    pub(super) fn standing(&self, at: usize, name: &[u8]) -> Standing {
+    pub(super) fn standing(&self, at: usize, name: &[u8]) -> Stance {
         let Some(named) = self.named(at, name) else {
-            return Standing::Free;
+            return Stance::Free;
         };
         match (
             self.first(named, Touch::Put).is_none(),
             self.first(named, Touch::Sum).is_none(),
             self.first(named, Touch::Read).is_none(),
         ) {
-            (false, _, _) => Standing::Put,
-            (true, false, true) => Standing::Sums,
-            (true, true, false) => Standing::Reads,
-            (true, false, false) => Standing::Mixed,
-            (true, true, true) => Standing::Free,
+            (false, _, _) => Stance::Put,
+            (true, false, true) => Stance::Sums,
+            (true, true, false) => Stance::Reads,
+            (true, false, false) => Stance::Mixed,
+            (true, true, true) => Stance::Free,
         }
     }
 
@@ -494,15 +494,15 @@ impl Fine {
     /// Whether a pending record below `rank` read what a record landed at `rank` touched in a
     /// way the two do not commute in: two adds commute, and a record above `rank` that overwrites
     /// the name leaves what the pending records below it did to it unseen.
-    pub(super) fn disagrees(&self, at: usize, rank: Rank, doc: &Reading) -> bool {
+    pub(super) fn disagrees(&self, at: usize, rank: Rank, doc: &Lookup) -> bool {
         let below = |set: Option<&Readers>| {
             set.and_then(Readers::first)
                 .is_some_and(|(held, _)| *held < rank)
         };
         match doc {
-            Reading::Scan => below(self.all.get(&at)),
-            Reading::Name(name, touch) => self.disagrees_name(at, rank, name, *touch),
-            Reading::Item(_) => false,
+            Lookup::Scan => below(self.all.get(&at)),
+            Lookup::Name(name, touch) => self.disagrees_name(at, rank, name, *touch),
+            Lookup::Item(_) => false,
         }
     }
 

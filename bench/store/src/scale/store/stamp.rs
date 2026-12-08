@@ -7,9 +7,9 @@
 
 use std::path::Path;
 use storage::{
-    EmbeddedStore, MergeFieldDef, MergeFieldKind, RemoteIdMapping, RemoteSettlementOutcome,
-    RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
-    TablePlacement, Value,
+    EmbeddedStore, MergeFieldDef, MergeFieldKind, RemoteIdMap, RemoteSettlementOutcome, RunEffects,
+    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use value::Object;
 
@@ -151,7 +151,7 @@ fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageE
 fn refiled(dir: &Path, n: usize) -> Result<Counted, StorageError> {
     let (store, rows) = waiting(dir, "stamp-refiled", n)?;
     let ids = (0..n)
-        .map(|at| RemoteIdMapping {
+        .map(|at| RemoteIdMap {
             table: NOTES.to_owned(),
             server_document_id: hosted(at),
             local_document_id: note(at),

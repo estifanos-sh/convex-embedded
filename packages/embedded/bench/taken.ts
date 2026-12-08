@@ -5,7 +5,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { record } from "../src/lib/record";
 import type { Device } from "../../../docs/spec/fields/base.yaml";
 import type { Taken } from "../../../docs/spec/queries/watches.yaml";
@@ -35,7 +35,7 @@ const text = (row: unknown): string | undefined => {
  * guard bounds it. It writes `PREFIX.backend.SCALE.taken.json` and exits 1 when red.
  */
 export class TakenCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

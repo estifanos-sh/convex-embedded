@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { StoreRefused } from "../../../docs/spec/queries/watches.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
@@ -44,7 +44,7 @@ type Row = { n: number; body: string };
  * the reconnect's, counted apart (`evented`), never as a read with no event.
  */
 export class RefusedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, guardMs } = this.setting;

@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Copies, Moved, Rotate, Taken } from "../../../docs/spec/sync/reclaim.yaml";
 
@@ -92,7 +92,7 @@ export interface Wire {
  * 1 when red.
  */
 export class ReclaimCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   private stage = "start";
 

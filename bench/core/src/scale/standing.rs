@@ -22,7 +22,7 @@ use super::heavy::Socket;
 /// The wakes past the longest reconnect backoff the device is given to settle its write.
 const WAKES: usize = 3;
 
-struct Standing {
+struct Stance {
     late: bool,
     /// The last status read `online` with nothing queued.
     idle: bool,
@@ -34,7 +34,7 @@ struct Standing {
     batches: u64,
 }
 
-impl Standing {
+impl Stance {
     const fn pass(&self) -> bool {
         self.idle && self.reopened && self.identities == 1 && self.resets == 1
     }
@@ -52,11 +52,11 @@ impl Standing {
     }
 }
 
-fn standing(pack: &str, program: &str, dir: &Path, late: bool) -> Result<Standing, String> {
+fn standing(pack: &str, program: &str, dir: &Path, late: bool) -> Result<Stance, String> {
     let contract = storage::CURRENT_WIRE_CONTRACT_ID;
     let reset = serde_json::json!({ "request": { "kind": "reset", "contract": contract } });
     let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<Standing, String> {
+    let ran = (|| -> Result<Stance, String> {
         socket.write("embedded:push", &reset)?;
         socket.stamp(contract, true)?;
         socket.write("embedded:push", &reset)?;
@@ -104,7 +104,7 @@ fn standing(pack: &str, program: &str, dir: &Path, late: bool) -> Result<Standin
                 break;
             }
         }
-        Ok(Standing {
+        Ok(Stance {
             late,
             idle,
             reopened,

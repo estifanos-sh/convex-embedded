@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::refs::Settled;
 use crate::store::{
-    CommitResult, IdMapping, IdMappingContent, PendingUpload, StorageError, UploadClaim,
+    CommitResult, IdMap, IdMappingContent, PendingUpload, StorageError, UploadClaim,
     UploadLeaseWrite, UploadReceipt,
 };
 
@@ -74,7 +74,7 @@ impl Upload<'_> {
                     existing.as_ref().map(|mapping| &mapping.mapping),
                     Some(IdMappingContent::Deleted { .. })
                 );
-                let mapping = IdMapping {
+                let mapping = IdMap {
                     table: "_storage".to_owned(),
                     local_id: local_storage_id.to_owned(),
                     mapping: if deleted {

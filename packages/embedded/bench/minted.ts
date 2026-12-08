@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { EmbeddedError } from "../src/lib/error";
 import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Named } from "../../../docs/spec/storage/ids.md";
 import type { Unpaired } from "../../../docs/spec/fields/lineage.yaml";
 import type { Born, Hosted } from "../../../docs/spec/fields/log.yaml";
@@ -68,7 +68,7 @@ const minted = (id: string) => id.includes("|");
  * `PREFIX.backend.SCALE.minted.json` and exits 1 when red.
  */
 export class MintedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

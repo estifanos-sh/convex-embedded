@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Fan, OwnWrites, Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
@@ -100,7 +100,7 @@ class Answers {
  * exits 1 when red.
  */
 export class ReadsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

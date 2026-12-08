@@ -13,7 +13,7 @@ import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { edits, explain, sentence, useStanding, type Standing } from "./standing";
+import { edits, explain, sentence, useStanding, type Stance } from "./standing";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Prose, Row, Section } from "./ui";
 
@@ -28,7 +28,7 @@ function useName(): string {
 }
 
 /** Where sync stands, in one word or two, as the Settings row's title. */
-function standingWord(state: Standing): string {
+function standingWord(state: Stance): string {
   switch (state.kind) {
     case "synced":
       return "Up to date";

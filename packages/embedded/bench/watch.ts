@@ -6,7 +6,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type {
   Complete,
@@ -79,7 +79,7 @@ type Json = Record<string, unknown>;
  * deleted row among them, since no copy the store holds was valid later there.
  */
 export class WatchCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, guardMs, settleMs } = this.setting;

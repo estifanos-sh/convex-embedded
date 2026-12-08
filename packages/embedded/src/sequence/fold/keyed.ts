@@ -129,7 +129,7 @@ const reached = (registers: Iterable<Register>, rows: Rows, seen: Seen, work: Wo
   return reached;
 };
 
-export class Mapping {
+export class KeyedMap {
   readonly keys = new Map<string, Register>();
   collapsed = false;
 
@@ -146,8 +146,8 @@ export class Mapping {
     }
   }
 
-  static decode(reader: Reader): Mapping {
-    const out = new Mapping();
+  static decode(reader: Reader): KeyedMap {
+    const out = new KeyedMap();
     out.collapsed = reader.bool();
     for (let at = reader.count(); at > 0; at--) {
       const key = reader.str();

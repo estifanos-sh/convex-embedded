@@ -1,5 +1,5 @@
 //! docs/spec/sync/peers.yaml, Members: the device's directory row, and its principal's rows, which
-//! the book keeps. The rows are read only while the core hands a [`Listing`] (its endpoint open
+//! the book keeps. The rows are read only while the core hands a [`Card`] (its endpoint open
 //! under a held key), and the row is written only when an answer lacks the listing's key at its
 //! relay: each write waits on an answer, never on time. Beside them, each room the core holds
 //! asks its co-members' home relays (docs/spec/sync/peers.yaml, Homes), read only while the
@@ -21,7 +21,7 @@ use super::session::{Session, function_result_error};
 /// What the device's directory row says: its key, that key's proof for `principal` (the
 /// partition the store stands in) and the endpoint's home relay.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Listing {
+pub struct Card {
     pub principal: String,
     pub key: [u8; 32],
     pub proof: [u8; 64],
@@ -44,13 +44,13 @@ struct Housed {
 
 #[derive(Default)]
 pub(crate) struct Directory {
-    listing: Option<Listing>,
+    listing: Option<Card>,
     watch: Option<Watch>,
     /// The rooms' asks as the core last handed them, and each one's subscription by root.
     asked: Vec<Home>,
     homes: BTreeMap<String, Housed>,
     /// The listing a row write in flight was sent for.
-    writing: Option<Listing>,
+    writing: Option<Card>,
     /// The deployment refused the listing's row, which is not sent again until the listing changes.
     refused: bool,
     /// The book's members changed since the core last took them.
@@ -66,7 +66,7 @@ struct Watch {
 impl Directory {
     /// The core's listing, none while its endpoint is closed or its key unheld; a listing that
     /// changed is checked against the answer in hand again.
-    pub(crate) fn list(&mut self, listing: Option<&Listing>) -> bool {
+    pub(crate) fn list(&mut self, listing: Option<&Card>) -> bool {
         if self.listing.as_ref() == listing {
             return false;
         }

@@ -14,7 +14,7 @@ import type { Slot } from "../src/storage/slot";
  * the host's slot and answered, every other effect let go, until the core names its key
  * (docs/spec/sync/keys.yaml, Slot).
  */
-export class Keying {
+export class Keyer {
   /**
    * `deployment` is the URL the core is started against; `room`, for a core that reads its inputs
    * in place, is where each turn's inputs are written.

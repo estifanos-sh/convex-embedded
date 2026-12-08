@@ -15,7 +15,7 @@ import schema from "../../src/component/schema";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
-import { stamp, Writing } from "../../src/component/sequenced/author";
+import { stamp, Author } from "../../src/component/sequenced/author";
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
@@ -161,7 +161,7 @@ export interface Scene {
 }
 
 /** A field typed through the component, folded every few rows, its folds' writes counted. */
-export class Typing {
+export class Keystrokes {
   readonly store = new Store();
   readonly kind: Kind;
   readonly devices: Device[];
@@ -226,8 +226,8 @@ export class Typing {
     };
   }
 
-  static async open(scene: Scene): Promise<Typing> {
-    const typing = new Typing(scene);
+  static async open(scene: Scene): Promise<Keystrokes> {
+    const typing = new Keystrokes(scene);
     await typing.store.run(async ({ db }) => {
       await db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
@@ -332,7 +332,7 @@ export class Typing {
     const refused = at > 0 && scene.refuse !== undefined && draw.chance(scene.refuse);
     const row = await this.store.run(async ({ db }, snapshot) => {
       const logged = new Row(device.writer, device.counter, stamp(snapshot), frontier, ops);
-      const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
+      const writing: Author = Reflect.construct(Author, [db, snapshot]);
       const named = { field: FIELD, kind: this.kind, started: false, owner: OWNER };
       const tail = Tail.decode(viewed.fields[0]?.tail);
       if (refused) await writing.refuse(named, logged, this.log.length + 1, true, tail);
@@ -380,8 +380,8 @@ export class Typing {
     return [...this.store.table("fieldRoots").values()].find((doc) => doc.field === FIELD);
   }
 
-  static async run(scene: Scene, rows: number, every: number): Promise<Typing> {
-    const typing = await Typing.open(scene);
+  static async run(scene: Scene, rows: number, every: number): Promise<Keystrokes> {
+    const typing = await Keystrokes.open(scene);
     for (let at = 0; at < rows; at++) {
       await typing.write(at, rows);
       if ((at + 1) % every === 0 || at === rows - 1) await typing.settle();
@@ -390,7 +390,7 @@ export class Typing {
   }
 }
 
-/** The gate lines {@link Typing} counts, `n` and `10n` rows a scene. */
+/** The gate lines {@link Keystrokes} counts, `n` and `10n` rows a scene. */
 export class SownCost {
   static readonly SCENES: readonly Scene[] = [
     { name: "text 1", writers: 1, rich: false, paste: 2_000 },
@@ -404,7 +404,10 @@ export class SownCost {
     const lines: string[] = [];
     let flat = true;
     for (const scene of SownCost.SCENES) {
-      const [small, large] = [await Typing.run(scene, n, 4), await Typing.run(scene, 10 * n, 4)];
+      const [small, large] = [
+        await Keystrokes.run(scene, n, 4),
+        await Keystrokes.run(scene, 10 * n, 4),
+      ];
       for (const [at, typing] of [small, large].entries())
         lines.push(
           `sown ${JSON.stringify({
@@ -428,7 +431,7 @@ export class SownCost {
             ),
           })}`,
         );
-      const per = (typing: Typing, count: (written: Written) => number): number =>
+      const per = (typing: Keystrokes, count: (written: Written) => number): number =>
         Math.round(
           typing.folds.reduce((sum, written) => sum + count(written), 0) /
             Math.max(typing.folds.length, 1),

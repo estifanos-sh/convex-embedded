@@ -5,7 +5,7 @@
  * `Cuts.apply` of a cut into `m` and `10m` mark stretches.
  */
 import { Cuts } from "../../src/component/sequenced/cut";
-import { Placing, type Unit } from "../../src/component/sequenced/placed";
+import { Placer, type Unit } from "../../src/component/sequenced/placed";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, Row } from "../../src/sequence/fold/row";
 import type { Ids } from "../../src/component/sequenced/ids";
@@ -65,7 +65,7 @@ export class FindCost {
         throw new Stop();
       },
     } as unknown as Tree;
-    return await finding(() => Placing.open(ids, tree, typed));
+    return await finding(() => Placer.open(ids, tree, typed));
   }
 
   static async marks(stretches: number): Promise<number> {

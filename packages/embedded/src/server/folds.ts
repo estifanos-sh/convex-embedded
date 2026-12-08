@@ -23,7 +23,7 @@ import {
   v,
 } from "convex/values";
 
-import type { Logging as Adoption } from "../component/chunked/adoptions";
+import type { Adoption } from "../component/chunked/adoptions";
 import type { Owned } from "../component/chunked/fold";
 import { type Framed, Patched } from "../component/chunked/patched";
 import type { Snap } from "../component/chunked/snapshot";
@@ -77,7 +77,7 @@ interface Holds {
 }
 
 /** A field of {@link Holds} whose row stands, as the hold reads it. */
-interface Reading extends Omit<Holds, "seat"> {
+interface Held extends Omit<Holds, "seat"> {
   id: GenericId<string>;
   /** {@link Ranked}: the room the row is in, by its audience row's id, none for a row of none. */
   room?: string;
@@ -134,7 +134,7 @@ const checkArgs = () => ({
 });
 
 /** What a push's check asks: its writer, and each field it reads, the fields of a row together. */
-interface Asking {
+interface Ask {
   readonly writer: string;
   readonly whole: boolean;
   readonly fields: readonly Infer<ReturnType<typeof askedArgs>>[];
@@ -177,7 +177,7 @@ export interface Seated {
 
 /** {@link Checked} as it crosses the call, its fields {@link Paged}: a field asked by its
  * `digest` answers its `S` alone. */
-type Crossing = Omit<Checked, "fields"> & {
+type Wire = Omit<Checked, "fields"> & {
   readonly fields: (Partial<Stored> & { readonly snap: Snap })[][];
 };
 
@@ -185,7 +185,7 @@ export class Folds {
   static readonly CHECK = makeFunctionReference<
     "query",
     ObjectType<ReturnType<typeof checkArgs>>,
-    Crossing
+    Wire
   >(`${MODULE}:checking`);
   static readonly FURTHER = makeFunctionReference<
     "query",
@@ -199,7 +199,7 @@ export class Folds {
   readonly checking: RegisteredQuery<
     "internal",
     ObjectType<ReturnType<typeof checkArgs>>,
-    Promise<Crossing>
+    Promise<Wire>
   >;
   /** The chunks a push's correction needs past its check's, on its stale snapshot. */
   readonly further: RegisteredQuery<
@@ -372,7 +372,7 @@ export class Folds {
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
     installation: Pick<Installation, "component" | "loads">,
-    asking: Asking,
+    asking: Ask,
     stale?: boolean,
     rows?: readonly (Stored | undefined)[],
   ): Promise<Checked>;
@@ -380,7 +380,7 @@ export class Folds {
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
     installation: Pick<Installation, "component" | "loads">,
-    asking: Asking,
+    asking: Ask,
     stale: boolean,
     rows: readonly (Stored | undefined)[] | undefined,
     reserve: Partial<Usage>,
@@ -389,7 +389,7 @@ export class Folds {
     this: void,
     ctx: Pick<Mutation, "runQuery" | "meta">,
     installation: Pick<Installation, "component" | "loads">,
-    asking: Asking,
+    asking: Ask,
     stale = false,
     rows?: readonly (Stored | undefined)[],
     reserve?: Partial<Usage>,
@@ -652,11 +652,11 @@ export class Folds {
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
   ): Promise<{
-    holding: Reading[];
+    holding: Held[];
     read: Map<string, GenericDocument | null>;
     kept: { bytes: number; documents: number };
   }> {
-    const holding: Reading[] = [];
+    const holding: Held[] = [];
     const read = new Map<string, GenericDocument | null>();
     const kept = { ...keep };
     for (const { place, seat, ...rest } of fields) {
@@ -713,7 +713,7 @@ export class Folds {
   /** One field as `chunks.hold` takes it. */
   static #asked(
     this: void,
-    each: Reading,
+    each: Held,
     framed: (each: { place: Place; present: boolean }) => Framed,
   ) {
     const {

@@ -14,7 +14,7 @@ import { Process } from "./process";
 import { Streams } from "./streams";
 import { Syscalls } from "./syscalls";
 import { Temporals } from "./temporal";
-import { Encoding } from "./text";
+import { Codec } from "./text";
 import { Timers } from "./timers";
 import { Urls } from "./url";
 import { Weak } from "./weak";
@@ -53,7 +53,7 @@ export class Globals {
     new Timers(this).install();
     new Hooks(this).install();
     new Streams(this).install();
-    new Encoding(this).install();
+    new Codec(this).install();
     new Blobs(this).install();
     new Fetch(this).install();
     new Performances(this).install();

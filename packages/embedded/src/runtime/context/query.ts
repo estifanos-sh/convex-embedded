@@ -9,7 +9,7 @@ import {
   type SearchFilter,
 } from "./expression";
 import { record } from "../../lib/record";
-import type { Disclosing } from "./disclosed";
+import type { Disclosed } from "./disclosed";
 import { Op, type Port } from "./port";
 
 /**
@@ -42,7 +42,7 @@ interface Serialized {
 }
 
 /** A stream being read: the rows its last port call answered, how far the handler took them. */
-interface Executing {
+interface Streamed {
   readonly kind: "executing";
   readonly stream: unknown;
   rows: unknown[];
@@ -53,7 +53,7 @@ interface Executing {
 
 type QueryState =
   | { kind: "preparing"; query: Serialized }
-  | Executing
+  | Streamed
   | { kind: "closed" }
   | { kind: "consumed" };
 
@@ -62,7 +62,7 @@ export class QueryInitializer {
   constructor(
     private readonly port: Port,
     private readonly table: string,
-    private readonly disclosing?: Disclosing,
+    private readonly disclosing?: Disclosed,
   ) {}
 
   withIndex(indexName: string, range?: (q: RangeBuilder) => RangeBuilder): Query {
@@ -148,7 +148,7 @@ export class Query implements AsyncIterableIterator<unknown> {
 
   constructor(
     private readonly port: Port,
-    private readonly disclosing: Disclosing | undefined,
+    private readonly disclosing: Disclosed | undefined,
     query: Serialized,
   ) {
     this.state = { kind: "preparing", query };
@@ -283,7 +283,7 @@ export class Query implements AsyncIterableIterator<unknown> {
    * The stream's next rows, as the handler receives them: each holding its collaborative fields
    * built on first read, in every row the call answered.
    */
-  private async read(executing: Executing, all: boolean): Promise<void> {
+  private async read(executing: Streamed, all: boolean): Promise<void> {
     const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
     const rows = Array.isArray(answer?.rows) ? answer.rows : [];
     executing.rows =
@@ -305,13 +305,13 @@ export class Query implements AsyncIterableIterator<unknown> {
     return query;
   }
 
-  private start(): Executing {
+  private start(): Streamed {
     if (this.state.kind === "executing") {
       throw new Error("Iteration can only begin on a query once.");
     }
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const stream = this.port.sync(Op.stream, { query: this.state.query });
-    const executing: Executing = { kind: "executing", stream, rows: [], at: 0, ended: false };
+    const executing: Streamed = { kind: "executing", stream, rows: [], at: 0, ended: false };
     this.state = executing;
     return executing;
   }

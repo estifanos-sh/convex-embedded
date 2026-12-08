@@ -13,8 +13,8 @@ use std::sync::Arc;
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Status};
 use remote::push::RejectionCode;
 use remote::{
-    Ending, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemotePending, TickEvent,
+    Halt, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement, RemoteWork,
+    TickEvent,
 };
 use storage::{EmbeddedStore, Queued};
 use value::{Entropy, Time};
@@ -35,7 +35,7 @@ pub(crate) struct Replication {
     /// A pull owed to the client, and whether local writes wait for it.
     owed: bool,
     progress: bool,
-    pending: Option<RemotePending>,
+    pending: Option<RemoteWork>,
     /// The uploads the last turn left queued: a turn that drained some pulls again for the rest.
     uploads: Option<usize>,
     /// A pull diagnostic the latest turn holds the session in.
@@ -492,7 +492,7 @@ impl Core {
                 }
             }
             let replication = &mut self.replication;
-            if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemotePending::holds) {
+            if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemoteWork::holds) {
                 self.hosted.settled();
             }
             if tick.reconnected {
@@ -543,15 +543,15 @@ impl Core {
         if let Some(Err(exit)) = exit {
             let failure = exited(&exit);
             match exit.ending {
-                Ending::Reset => {
+                Halt::Reset => {
                     if let Err(failure) = self.reset_under() {
                         self.end(failure);
                     }
                 }
-                Ending::Transient => self.replication.fail(failure),
-                Ending::Mismatch => self.mismatch(failure),
-                Ending::Terminal if self.replication.terminal.is_none() => self.end(failure),
-                Ending::Terminal => {}
+                Halt::Transient => self.replication.fail(failure),
+                Halt::Mismatch => self.mismatch(failure),
+                Halt::Terminal if self.replication.terminal.is_none() => self.end(failure),
+                Halt::Terminal => {}
             }
         }
     }
@@ -587,11 +587,11 @@ impl Core {
             // The driver's end answers the read too, and is reported on its own.
             return;
         }
-        let ending = Ending::of(&error);
+        let ending = Halt::of(&error);
         let failure = Failure::from(error);
-        if ending == Ending::Mismatch {
+        if ending == Halt::Mismatch {
             self.mismatch(failure);
-        } else if ending == Ending::Terminal {
+        } else if ending == Halt::Terminal {
             if self.replication.terminal.is_none() {
                 self.end(failure);
             }

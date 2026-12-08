@@ -98,7 +98,7 @@ type Report =
   | { done: "failed"; error: string };
 
 /** Where a check runs and how far it goes, as `bench/checks.ts` reads it from the environment. */
-export interface Setting {
+export interface Venue {
   readonly url: string;
   readonly scale: number;
   readonly operations: number;
@@ -127,7 +127,7 @@ export interface Setting {
  * (counted apart), and every mutation's search answers as the query does.
  */
 export class SearchCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   /** One device's process: holds every title, edits on `type`, and answers each order. */
   async device(index: number, run: string): Promise<void> {

@@ -18,7 +18,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::Chars;
 use super::owners::Owners;
 use super::record::Dot;
-use super::saved::{Kept, Landing, Saved};
+use super::saved::{Kept, Remnant, Saved};
 use super::session::Members;
 use super::view::{State, lost};
 use crate::error::StorageError;
@@ -115,7 +115,7 @@ pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
 /// value it was seeded from while no started answer laid it, and whether that value named its
 /// items by `_id` (docs/spec/fields/log.yaml, Unlanded).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Writing {
+pub struct Tip {
     pub containers: bool,
     pub own: Option<u32>,
     /// The writer `own` is, and each it succeeded whose records the field holds
@@ -132,7 +132,7 @@ pub struct Writing {
     pub sequence: u64,
 }
 
-impl Writing {
+impl Tip {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
@@ -408,7 +408,7 @@ impl Chars {
     }
 
     fn head_bytes(&self) -> Vec<u8> {
-        Writing {
+        Tip {
             containers: false,
             own: self.own,
             owners: self.owners.clone(),
@@ -530,7 +530,7 @@ impl Chars {
 impl Saved {
     /// The field its store's entries hold.
     pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
-        let writing = Writing::decode(&stored.head)?;
+        let writing = Tip::decode(&stored.head)?;
         let mut router = Router::default();
         let mut maps = Maps::default();
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
@@ -543,7 +543,7 @@ impl Saved {
                 Doc::Shown => shown = Some(shown_of(bytes)?),
                 Doc::Token => token = token_of(bytes)?,
                 Doc::Landing => landings.push(
-                    Landing::decode(bytes)
+                    Remnant::decode(bytes)
                         .map_err(|refusal| StorageError::unread("a held landing", &refusal))?,
                 ),
                 Doc::Raw => {

@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import { Hop } from "./reload";
 import { record } from "./runner/json.ts";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Settled } from "../../../docs/spec/queries/watches.yaml";
 import type { Held, Watch } from "../../../docs/spec/sync/pages.yaml";
@@ -39,7 +39,7 @@ const LAG = 50;
  * `PREFIX.backend.SCALE.reread.json` and exits 1 when red.
  */
 export class RereadCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

@@ -1,10 +1,10 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::{Filing, LocalDocumentId};
+use crate::types::{LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
 use super::{
-    AuthoritativeRow, EmbeddedStore, FxHashMap, FxHashSet, IdMapping, IdMappingContent, Ident,
+    AuthoritativeRow, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent, Ident,
     StorageError, Txn,
 };
 
@@ -18,13 +18,13 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
-    pub(super) fn id_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
+    pub(super) fn id_write(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
-    pub(super) fn id_minted(&self, mapping: &IdMapping) -> Result<(), StorageError> {
+    pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_minted(&identity, mapping))
@@ -161,7 +161,7 @@ impl Txn<'_> {
     /// docs/spec/fields/lineage.yaml, Pair: files each pair `named` the store lacks.
     pub(crate) fn id_name(
         &self,
-        named: &[crate::types::RemoteIdMapping],
+        named: &[crate::types::RemoteIdMap],
     ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
         let mut filed = Vec::new();
         for pair in named {
@@ -268,7 +268,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The row `id` names in `table` (`Filing`): a minted id by the mapping of the row filed
+    /// The row `id` names in `table` (`Locus`): a minted id by the mapping of the row filed
     /// under it, else by its lineage once its settlement filed the row under its hosted id; a
     /// hosted id by the mapping it resolves to (`id_hosted`). A minted id of another table, or of
     /// a table that does not replicate, names no row it maps.
@@ -276,7 +276,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: value::RowId<'a>,
-    ) -> Result<Filing<'a>, StorageError> {
+    ) -> Result<Locus<'a>, StorageError> {
         match id {
             value::RowId::Minted {
                 text,
@@ -284,16 +284,16 @@ impl Txn<'_> {
                 ..
             } => {
                 if minted != table || self.store().validate_id_mapping_table(minted).is_err() {
-                    return Ok(Filing::Unbound(std::borrow::Cow::Borrowed(text)));
+                    return Ok(Locus::Unbound(std::borrow::Cow::Borrowed(text)));
                 }
                 if let Some(mapping) = self.id_content(minted, text)? {
-                    return Ok(Filing::Minted {
+                    return Ok(Locus::Minted {
                         id: std::borrow::Cow::Borrowed(text),
                         hosted: mapping.into_convex_id(),
                     });
                 }
                 if let Some(hosted) = self.lineage_read(minted, text)? {
-                    return Ok(Filing::Hosted(hosted));
+                    return Ok(Locus::Hosted(hosted));
                 }
                 let renamed = self.renamed_read(minted, text)?;
                 Ok(
@@ -303,13 +303,13 @@ impl Txn<'_> {
                         .map(|row| self.id_resolve(table, row))
                         .transpose()?
                     {
-                        Some(Filing::Hosted(hosted)) => Filing::Hosted(hosted),
-                        Some(Filing::Minted { id, hosted }) => Filing::Minted {
+                        Some(Locus::Hosted(hosted)) => Locus::Hosted(hosted),
+                        Some(Locus::Minted { id, hosted }) => Locus::Minted {
                             id: std::borrow::Cow::Owned(id.into_owned()),
                             hosted,
                         },
-                        Some(Filing::Unbound(_)) | None => {
-                            Filing::Unbound(std::borrow::Cow::Borrowed(text))
+                        Some(Locus::Unbound(_)) | None => {
+                            Locus::Unbound(std::borrow::Cow::Borrowed(text))
                         }
                     },
                 )
@@ -318,12 +318,12 @@ impl Txn<'_> {
                 Ident::decode(table)?;
                 self.store().validate_id_mapping_table(table)?;
                 let Some(mapping) = self.id_hosted(table, text)? else {
-                    return Ok(Filing::Unbound(std::borrow::Cow::Borrowed(text)));
+                    return Ok(Locus::Unbound(std::borrow::Cow::Borrowed(text)));
                 };
                 if mapping.local_id == text {
-                    return Ok(Filing::Hosted(mapping.local_id));
+                    return Ok(Locus::Hosted(mapping.local_id));
                 }
-                Ok(Filing::Minted {
+                Ok(Locus::Minted {
                     id: std::borrow::Cow::Owned(mapping.local_id),
                     hosted: mapping.mapping.into_convex_id(),
                 })
@@ -336,7 +336,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: value::RowId<'_>,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         Ident::decode(table)?;
         self.store().validate_id_mapping_table(table)?;
         match id {
@@ -404,7 +404,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_id: &str,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_read(&identity, table, local_id))
@@ -501,7 +501,7 @@ impl Txn<'_> {
         };
         let local = super::remote::remote_doc_id_encode(table, id);
         if let Alias::Record(now) = alias {
-            let mapping = IdMapping {
+            let mapping = IdMap {
                 table: table.clone(),
                 local_id: local.clone(),
                 mapping: IdMappingContent::Mapped {
@@ -521,7 +521,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         convex_id: &str,
-    ) -> Result<Option<IdMapping>, StorageError> {
+    ) -> Result<Option<IdMap>, StorageError> {
         let identity = self.identity_key.read();
         Ok(self
             .driver

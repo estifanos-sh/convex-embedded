@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Page } from "playwright";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Logs, Printed } from "../../../docs/spec/sync/hosted.yaml";
@@ -102,7 +102,7 @@ class Lines {
 /** The `logs` product check (`bench/SPEC.md`, {@link Logs}, {@link Printed}): exits 1 when red. */
 export class LogsCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: { name: string; built: string } | undefined,
   ) {}
 

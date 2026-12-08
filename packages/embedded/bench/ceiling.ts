@@ -6,7 +6,7 @@ import { type FunctionReference, getFunctionName, makeFunctionReference } from "
 import type { Value } from "convex/values";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Meter } from "../src/component/meter";
 import { Limit } from "../src/lib/limit";
@@ -190,7 +190,7 @@ type Verdicts = {
  * alone 413 s, 2026-12-02). It writes `PREFIX.backend.SCALE.ceiling.json` and exits 1 when red.
  */
 export class CeilingCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   /** The `parity` stage alone ({@link Parity}). */
   async parity(): Promise<void> {
@@ -711,7 +711,7 @@ export class CeilingCheck {
  * completes and the replicated op does not.
  */
 class Parity {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

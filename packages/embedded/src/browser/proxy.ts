@@ -81,16 +81,16 @@ type BrowserEvent =
   | "resume"
   | "visibilitychange";
 
-interface Listening {
+interface Capture {
   readonly capture: boolean;
 }
 
 export interface BrowserGlobal {
   BroadcastChannel?: new (name: string) => BroadcastChannelLike;
-  addEventListener?: (type: BrowserEvent, callback: () => void, options: Listening) => void;
+  addEventListener?: (type: BrowserEvent, callback: () => void, options: Capture) => void;
   document?: { visibilityState?: string };
   navigator?: { onLine?: boolean; locks?: PageLockManager };
-  removeEventListener?: (type: BrowserEvent, callback: () => void, options: Listening) => void;
+  removeEventListener?: (type: BrowserEvent, callback: () => void, options: Capture) => void;
 }
 
 /**
@@ -829,7 +829,7 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /** {@link Leave} */
-  private static listening(type: BrowserEvent): Listening {
+  private static listening(type: BrowserEvent): Capture {
     return { capture: type === "freeze" || type === "resume" };
   }
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use storage::{
-    EmbeddedStore, MergeFieldDef, MergeFieldKind, RemoteIdMapping, RemoteSettlementOutcome,
+    EmbeddedStore, MergeFieldDef, MergeFieldKind, RemoteIdMap, RemoteSettlementOutcome,
     RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
     SettledRows, StoreSchema, TableDef, TablePlacement,
 };
@@ -131,7 +131,7 @@ fn named(dir: &Path) -> Out<Named> {
             expected_commit_seq: seq,
             now_ms: 1,
             outcome: RemoteSettlementOutcome::Applied {
-                ids: vec![RemoteIdMapping {
+                ids: vec![RemoteIdMap {
                     table: NOTES.to_owned(),
                     server_document_id: hosted.clone(),
                     local_document_id: minted,

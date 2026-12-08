@@ -28,7 +28,7 @@ interface Marked {
 }
 
 /** {@link Edges}, {@link Walk} */
-export class Stepping {
+export class Stepper {
   readonly #dots = new Map<string, (readonly [dot: number, at: number, mark: boolean])[]>();
   readonly #marked = new Map<number, Marked[]>();
   #width: number[] = [];

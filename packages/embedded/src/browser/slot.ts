@@ -9,7 +9,7 @@ interface Request<T> {
   onerror: (() => void) | null;
 }
 
-interface Opening extends Request<Database> {
+interface OpenRequest extends Request<Database> {
   onupgradeneeded: (() => void) | null;
 }
 
@@ -43,7 +43,7 @@ interface Directory {
   removeEntry(name: string): Promise<void>;
 }
 
-declare const indexedDB: { open(name: string, version: number): Opening } | undefined;
+declare const indexedDB: { open(name: string, version: number): OpenRequest } | undefined;
 declare const navigator: { storage: { getDirectory(): Promise<Directory> } };
 
 /** The database each store's wrapping key is kept in, under the store's path. */

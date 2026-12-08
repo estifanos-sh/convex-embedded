@@ -8,7 +8,7 @@ use serde_json::{Value as Json, json};
 use std::collections::VecDeque;
 use value::{Object, Value};
 
-use super::{Fail, History, Seating, counters, grown, hex, less, per, plus, schema, unhex};
+use super::{Fail, History, Seated, counters, grown, hex, less, per, plus, schema, unhex};
 
 pub(super) fn typing(args: &[String]) -> Result<bool, Fail> {
     let n: u64 = args.first().ok_or("usage: fold typing <n>")?.parse()?;
@@ -262,7 +262,7 @@ pub(super) fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id)
     }
 }
 
-pub(super) fn seatings(fold: &Fold, row: &Row) -> Vec<Seating> {
+pub(super) fn seatings(fold: &Fold, row: &Row) -> Vec<Seated> {
     row.ops
         .iter()
         .filter_map(|op| {
@@ -320,7 +320,7 @@ pub(super) fn seatings(fold: &Fold, row: &Row) -> Vec<Seating> {
                 }
                 _ => (None, false),
             };
-            Some(Seating {
+            Some(Seated {
                 path: op.path.clone(),
                 parent,
                 first,
@@ -347,9 +347,9 @@ pub(super) fn frontier(json: &Json, writers: &[Writer]) -> Result<Option<Frontie
     Ok(Some(Frontier::new(known)))
 }
 
-pub(super) type Waiting = Vec<(Writer, VecDeque<(usize, bool)>)>;
+pub(super) type Queue = Vec<(Writer, VecDeque<(usize, bool)>)>;
 
-pub(super) fn landed(fold: &Fold, seatings: &[Seating], done: bool) -> String {
+pub(super) fn landed(fold: &Fold, seatings: &[Seated], done: bool) -> String {
     if !done {
         return "refused".to_owned();
     }
@@ -404,7 +404,7 @@ pub(super) fn replay(path: &str) -> Result<Vec<String>, Fail> {
         Ok(usize::try_from(json.as_u64().ok_or("a number")?)?)
     };
     let ok = |done: bool| if done { "ok" } else { "refused" };
-    let mut waiting: Vec<Waiting> = (0..count).map(|_| Vec::new()).collect();
+    let mut waiting: Vec<Queue> = (0..count).map(|_| Vec::new()).collect();
     for event in json["events"].as_array().ok_or("a trace's events")? {
         let at = number(&event[1])?;
         let fold = folds.get_mut(at).ok_or("an event's fold")?;

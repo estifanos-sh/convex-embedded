@@ -48,7 +48,7 @@ import { Writer } from "../../sequence/id";
 import { Hex } from "../../lib/digest";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
-import { BOUND, Container, type Holding } from "./container";
+import { BOUND, Container, type Payload } from "./container";
 import type { Doc, Id } from "../server";
 import { Part } from "./part";
 import { Parts } from "./parts";
@@ -168,7 +168,7 @@ export interface Place {
 /** A document of an unstarted field's containers that its control does not hold inline. */
 export interface Body {
   readonly inc: number;
-  readonly holding: Holding;
+  readonly holding: Payload;
   readonly chunk: Uint8Array;
 }
 
@@ -506,7 +506,7 @@ export class Field {
   async need(edits: readonly Edited[], own: number): Promise<void> {
     for (const edited of edits) {
       const part = this.#part(edited.address);
-      const wanted = new Map<Inc, Holding>();
+      const wanted = new Map<Inc, Payload>();
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(incOf(span.run));
@@ -536,7 +536,7 @@ export class Field {
 
   /** Each document `wanted` names that `container` has not read, read together, and the maps the
    * entries of each index chunk among them go through. */
-  async #read(container: Container, wanted: ReadonlyMap<Inc, Holding>): Promise<void> {
+  async #read(container: Container, wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
     const unread = [...wanted].filter(([number, holding]) => !container.holds(number, holding));
     const docs = await this.store.parts(
       this.field,
@@ -622,7 +622,7 @@ export class Field {
       if (whole === undefined) return rendered.value;
       const container = whole.container;
       wholes.add(named(whole.address));
-      const wanted = new Map<Inc, Holding>();
+      const wanted = new Map<Inc, Payload>();
       for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
       for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
       await this.#read(container, wanted);
@@ -1129,7 +1129,7 @@ export class Field {
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
       const standing = await this.#loaded(() => subtrees.standing(part.fold));
-      const wanted = new Map<Inc, Holding>();
+      const wanted = new Map<Inc, Payload>();
       for (const node of standing) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(container, wanted);
       return Tree.corrected(
@@ -1153,7 +1153,7 @@ export class Field {
     )
       suffix += 1;
     const covering = this.#covering(part, Math.max(0, prefix - 1), units.old - suffix + 1);
-    const wanted = new Map<Inc, Holding>();
+    const wanted = new Map<Inc, Payload>();
     for (const entry of covering.entries)
       if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
     await this.#read(container, wanted);

@@ -45,9 +45,9 @@ pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
-pub use field::{Field, Recorded, Spelling, digest};
+pub use field::{Field, Recorded, Texts, digest};
 pub use flush::{
-    Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
+    Doc, Flush, Stored, Tip, Unsaved, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
 pub use owners::{Owners, Retired};
 pub use record::{
@@ -55,7 +55,7 @@ pub use record::{
 };
 pub use records::Records;
 pub use runs::Runs;
-pub use saved::{Kept, Landing, Saved};
+pub use saved::{Kept, Remnant, Saved};
 pub use session::{Member, Members, ROOMED, reindexed};
 #[cfg(feature = "counters")]
 pub use view::WALKED;

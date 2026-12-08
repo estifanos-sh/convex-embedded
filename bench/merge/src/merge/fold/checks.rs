@@ -12,7 +12,7 @@ use super::{
     Fail, Folds, Oracle, Seats, Trace, hex, ids, key, less, nodes, object, outline, plain, schema,
 };
 
-pub(super) struct Standing {
+pub(super) struct Stance {
     pub(in super::super) name: &'static str,
     pub(in super::super) held: Vec<Change>,
     pub(in super::super) replaced: Vec<Change>,
@@ -46,7 +46,7 @@ pub(super) fn marked(from: u32, to: u32) -> Change {
 #[expect(clippy::too_many_lines, reason = "one table of what stands on a row")]
 pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
     let standings = [
-        Standing {
+        Stance {
             name: "a delete across an insert",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
@@ -54,7 +54,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 1,
         },
-        Standing {
+        Stance {
             name: "a mark across an insert",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
@@ -62,7 +62,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 1,
         },
-        Standing {
+        Stance {
             name: "a mark across a delete",
             held: vec![cut(2, 1)],
             replaced: vec![cut(1, 1)],
@@ -70,7 +70,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 0,
         },
-        Standing {
+        Stance {
             name: "a mark over what the answer deletes",
             held: vec![cut(2, 1)],
             replaced: vec![cut(1, 1)],
@@ -78,7 +78,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 0,
         },
-        Standing {
+        Stance {
             name: "a mark naming a delete, both across an insert",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
@@ -86,7 +86,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: vec![marked(0, 2)],
             reheld: 1,
         },
-        Standing {
+        Stance {
             name: "a mark and a delete in one row across an insert",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
@@ -94,7 +94,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 1,
         },
-        Standing {
+        Stance {
             name: "an insert on a minted scalar",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
@@ -102,7 +102,7 @@ pub(super) fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             then: Vec::new(),
             reheld: 2,
         },
-        Standing {
+        Stance {
             name: "a row that only knows",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],

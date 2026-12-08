@@ -9,13 +9,13 @@ import { router } from "./lib/client";
 import { Person } from "./mark";
 import { Banner, decodeFailure, Empty, Loading, type Failure } from "./ui";
 
-type Opening =
+type OpenState =
   | { kind: "idle" }
   | { kind: "opening" }
   | { kind: "opened"; token: string }
   | { kind: "failed"; failure: Failure };
 
-type Joining = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: Failure };
+type JoinState = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: Failure };
 
 /** A refusal of a join as the person reads it. */
 function refusal(error: unknown): Failure {
@@ -47,7 +47,7 @@ const NOT_AN_INVITE: Failure = {
  */
 export function Join(props: { text: string }): ReactElement {
   const file = useMutation(unlock);
-  const [opening, setOpening] = useState<Opening>({ kind: "idle" });
+  const [opening, setOpening] = useState<OpenState>({ kind: "idle" });
   if (props.text === "")
     return (
       <Empty title="This link is missing its last part" body="Open the whole link you were sent." />
@@ -131,7 +131,7 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<Joining>({ kind: "idle" });
+  const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
   const open = (): void =>
     router.go(props.home === null ? { kind: "home" } : { kind: "page", id: props.home });
   const run = (): void => {

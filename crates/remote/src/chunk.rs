@@ -7,7 +7,7 @@
 use crate::{RemoteError, RemoteResult, sync::ServerMessage};
 
 #[derive(Debug)]
-struct Pending {
+struct Assembly {
     /// The parts joined so far, and how many.
     assembled: String,
     parts: u32,
@@ -18,7 +18,7 @@ struct Pending {
 /// Joins `TransitionChunk` frames for the lifetime of one WebSocket connection.
 #[derive(Debug, Default)]
 pub(crate) struct TransitionChunkDecoder {
-    pending: Option<Pending>,
+    pending: Option<Assembly>,
 }
 
 impl TransitionChunkDecoder {
@@ -85,7 +85,7 @@ impl TransitionChunkDecoder {
                  {total_parts}, expected part {next_part}"
             )));
         }
-        let pending = self.pending.get_or_insert_with(|| Pending {
+        let pending = self.pending.get_or_insert_with(|| Assembly {
             assembled: String::new(),
             parts: 0,
             total_parts,
@@ -100,7 +100,7 @@ impl TransitionChunkDecoder {
         if pending.parts < total_parts {
             return Ok(None);
         }
-        let Some(Pending { assembled, .. }) = self.pending.take() else {
+        let Some(Assembly { assembled, .. }) = self.pending.take() else {
             return Ok(None);
         };
         match ServerMessage::decode(&assembled)? {

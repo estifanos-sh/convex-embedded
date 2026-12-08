@@ -46,7 +46,7 @@ impl<'a> Images<'a> {
 /// The queued push a settlement settles: the rows it names, read in place from its record
 /// (`envelope`), and the push whole, its after-images indexed by row, decoded once a step reads
 /// an image.
-pub(super) struct Settling<'a> {
+pub(super) struct Subject<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) envelope: Option<&'a PushView<'a>>,
     record: Option<&'a [u8]>,
@@ -55,7 +55,7 @@ pub(super) struct Settling<'a> {
     pub(super) left: Vec<((String, String, String), value::Value)>,
 }
 
-impl<'a> Settling<'a> {
+impl<'a> Subject<'a> {
     pub(super) fn new(
         mutation_id: &'a str,
         queued: Option<(&'a [u8], &'a PushView<'a>)>,
@@ -152,7 +152,7 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn rev_list_retained(
         &self,
-        settling: &Settling<'_>,
+        settling: &Subject<'_>,
         refused: Option<Refused<'_>>,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
@@ -425,8 +425,8 @@ impl Txn<'_> {
     pub(super) fn rev_unmade(
         &self,
         settlement: &crate::types::RemoteSettlementWrite,
-        made: &[crate::types::RemoteRevisionMapping],
-        settling: &Settling<'_>,
+        made: &[crate::types::RemoteRevisionMap],
+        settling: &Subject<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(envelope) = settling.envelope else {
             return Ok(Vec::new());

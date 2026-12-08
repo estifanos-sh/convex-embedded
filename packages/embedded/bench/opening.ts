@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Settled, Writer } from "../../../docs/spec/queries/watches.yaml";
 
@@ -21,7 +21,7 @@ const OPENS = [
 
 /** The `opening` product check: {@link Settled}, {@link Writer}. */
 export class OpeningCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

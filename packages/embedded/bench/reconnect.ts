@@ -7,7 +7,7 @@ import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Unlanded } from "../../../docs/spec/fields/log.yaml";
 import type { Upgraded } from "../../../docs/spec/queries/watches.yaml";
@@ -65,7 +65,7 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * `cleared` empties a note no device started while they are away, so the open seeds no row.
  */
 export class ReconnectCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

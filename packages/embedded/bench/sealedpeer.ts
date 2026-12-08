@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Session, type SessionState } from "../src/peer/session";
 import { record, text } from "../src/lib/record";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Keyrings, Sealed } from "../../../docs/spec/sync/peers.yaml";
 
@@ -73,7 +73,7 @@ function code(error: unknown): string {
  *    none of whose bytes name its owner, and B answers each plaintext.
  */
 export class SealedPeerCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, settleMs, guardMs } = this.setting;

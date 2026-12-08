@@ -79,7 +79,7 @@ function opened(row: Row): Row {
  * A page of blocks as `Pages` reads it, each private block opened: an answer whose page is the one
  * read before keeps its opened rows, so an unchanged page stays the same array.
  */
-class Opening {
+class Opener {
   #read: PaginationResult<Row> | undefined;
   #opened: PaginationResult<Row> | undefined;
 
@@ -387,7 +387,7 @@ export class Body {
     this.lead = new Lead(this, this.#sealed);
     this.#pages = new Pages(
       (paginationOpts: PaginationOptions) =>
-        new Opening(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
+        new Opener(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
       PAGE,
     );
   }

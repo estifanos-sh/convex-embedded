@@ -18,7 +18,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Field } from "../../src/component/sequenced/field";
 import { Handed } from "../../src/component/sequenced/handed";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { Writing, type Step } from "../../src/component/sequenced/author";
+import { Author, type Step } from "../../src/component/sequenced/author";
 import { Store } from "./store";
 import type { Adopted } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../docs/spec/fields/ids.yaml";
@@ -168,7 +168,7 @@ export class DotReuse {
       const { documents, ranges, bytes } = this.store.counted;
       const handed = tail === undefined ? undefined : new Handed().merge(tail).wire;
       const { adopted } = await this.#view(ctx, field, held, true, handed);
-      const writing: Writing = Reflect.construct(Writing, [ctx.db, snapshot]);
+      const writing: Author = Reflect.construct(Author, [ctx.db, snapshot]);
       if (adopted !== undefined)
         await writing.apply({ field, kind: KIND, started: false, owner: OWNER }, adopted);
       return {
@@ -216,7 +216,7 @@ export class DotReuse {
       const opened = DotReuse.#field(
         await Reflect.apply(Field.open, Field, [ctx.db, field, KIND, snapshot]),
       );
-      const writing: Writing = Reflect.construct(Writing, [ctx.db, snapshot]);
+      const writing: Author = Reflect.construct(Author, [ctx.db, snapshot]);
       const row = await Compile.row(opened, "a", written, [Writer.replica(field), 1], 0);
       await writing.render({ field, kind: KIND, started: true, owner: OWNER }, row, 1, opened.tail);
     });
@@ -227,8 +227,8 @@ export class DotReuse {
       const opened = DotReuse.#field(
         await Reflect.apply(Field.open, Field, [ctx.db, field, KIND, snapshot]),
       );
-      const writing: Writing = Reflect.construct(Writing, [ctx.db, snapshot]);
-      const handed: unknown = await Reflect.apply(Writing.handed, Writing, [
+      const writing: Author = Reflect.construct(Author, [ctx.db, snapshot]);
+      const handed: unknown = await Reflect.apply(Author.handed, Author, [
         ctx.db,
         snapshot,
         [{ field, tail: new Handed().merge(tail).wire }],

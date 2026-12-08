@@ -4,7 +4,7 @@ use super::super::{
     AuthoritativeApplyResult, FxHashSet, IdMappingContent, RemoteMember, ResultEntry, StorageError,
     Txn,
 };
-use crate::types::{Holding, Membership};
+use crate::types::{Membership, PageRow};
 
 use super::{Membered, ResultDisclosure};
 
@@ -12,13 +12,13 @@ impl Txn<'_> {
     /// Writes a subscription's membership as `members`, deleting and writing only the members
     /// that left or entered, against the committed membership the store keeps. A page that keeps
     /// what it holds names none (`None`) and reads none. The page's part keeps the members that
-    /// left until its next write, unless it `stands` unchanged. Each row it carries (`Holding`)
+    /// left until its next write, unless it `stands` unchanged. Each row it carries (`PageRow`)
     /// is written with the fields the page discloses of it. Answers the members that entered and
     /// left, and deletes the projections of rows no result keeps.
     pub(in super::super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: Option<(&Membership, &[Holding], &[RemoteMember])>,
+        members: Option<(&Membership, &[PageRow], &[RemoteMember])>,
         (stands, read_at): (bool, Option<i64>),
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
@@ -128,7 +128,7 @@ impl Txn<'_> {
         &self,
         identity: &str,
         subscription: &str,
-        carried: &[Holding],
+        carried: &[PageRow],
         removed: &[RemoteMember],
         withheld: &[RemoteMember],
     ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
@@ -170,7 +170,7 @@ impl Txn<'_> {
         identity: &str,
         subscription: &str,
         members: &Membership,
-        carried: &[Holding],
+        carried: &[PageRow],
         withheld: &[RemoteMember],
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
@@ -214,7 +214,7 @@ impl Txn<'_> {
         &self,
         identity: &str,
         subscription: &str,
-        held: &[&Holding],
+        held: &[&PageRow],
         entered: &[RemoteMember],
     ) -> Result<(), StorageError> {
         if held.is_empty() && entered.is_empty() {

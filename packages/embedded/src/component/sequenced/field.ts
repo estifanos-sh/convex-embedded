@@ -17,7 +17,7 @@ import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
-import { PAGE_SCALARS, Placing, type Unit } from "./placed";
+import { PAGE_SCALARS, Placer, type Unit } from "./placed";
 import { Ranks } from "./ranks";
 import { Routes, type Route } from "./route";
 import { type Container, type Read as TreeRead, Tree } from "./tree";
@@ -420,7 +420,7 @@ export class Field {
       const tree = this.#tree(slot);
       const after = root.purging?.slot === slot ? root.purging.after : "";
       const hits = await tree.buried(after, left);
-      await Placing.bury(db, this.ref, slot, tree, hits, keep, floor.knows, garbage, deleted);
+      await Placer.bury(db, this.ref, slot, tree, hits, keep, floor.knows, garbage, deleted);
       left -= hits.length;
       containers.set(slot, await tree.rewrite(db, garbage, slot));
       const last = hits.at(-1);
@@ -528,7 +528,7 @@ export class Field {
     stood?: View,
     since?: bigint,
     own?: string,
-    placed: (placing: Placing) => void = Field.#placed,
+    placed: (placing: Placer) => void = Field.#placed,
     beside: readonly Logged[] = [],
   ): Promise<Cut[][]> {
     const out = steps.map((): Cut[] => []);
@@ -547,7 +547,7 @@ export class Field {
           const path = Cuts.steps(route.path);
           const slot = Routes.slot(route.path);
           const under = unshown?.get(slot)?.units ?? [];
-          const placing = await Placing.open(
+          const placing = await Placer.open(
             ids,
             this.#tree(slot),
             under.length === 0 ? units : [...units, ...under].sort((a, b) => Log.order(a.at, b.at)),
@@ -867,7 +867,7 @@ export class Field {
   }
 
   /** {@link Unplaced} */
-  static #placed(this: void, { skipped }: Placing): void {
+  static #placed(this: void, { skipped }: Placer): void {
     if (skipped.size > 0) throw new UnplacedRow();
   }
 
@@ -1175,7 +1175,7 @@ export class Field {
       const path = Cuts.steps(route.path);
       switch (route.kind) {
         case "text": {
-          const placing = await Placing.open(ids, this.#tree(slot), units);
+          const placing = await Placer.open(ids, this.#tree(slot), units);
           Field.#placed(placing);
           if (renders) cuts.push(...placing.cuts(path, route.rich, before, after));
           containers.set(
@@ -1294,8 +1294,8 @@ export class Field {
     units: readonly Unit[],
     since: bigint | undefined,
     absorbed: Absorbed | undefined,
-  ): Promise<Placing> {
-    const placing = await Placing.open(this.#ids(this.tail.keys), tree, units, since, absorbed);
+  ): Promise<Placer> {
+    const placing = await Placer.open(this.#ids(this.tail.keys), tree, units, since, absorbed);
     Field.#placed(placing);
     return placing;
   }
@@ -1306,8 +1306,8 @@ export class Field {
   }
 
   /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`, read at `view`. */
-  async whole(slot: string, units: readonly Unit[], view: View): Promise<Placing> {
-    const placing = await Placing.whole(
+  async whole(slot: string, units: readonly Unit[], view: View): Promise<Placer> {
+    const placing = await Placer.whole(
       this.#ids(this.tail.keys),
       this.#tree(slot),
       units,

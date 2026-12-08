@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { record } from "../src/lib/record";
 import type { SessionState } from "../src/peer/session";
 import type { Tapped } from "./runner/tap";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Dialed, Members, Placed, Return } from "../../../docs/spec/sync/peers.yaml";
@@ -82,7 +82,7 @@ function less(after: Tapped, before: Tapped): Tapped {
  */
 export class SharingCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: { name: string; built: string },
   ) {}
 

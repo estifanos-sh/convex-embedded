@@ -46,7 +46,7 @@ export type Sought = {
 };
 
 /** {@link Made}: the keys a pending checkpoint is found by, and a call seeks ({@link Inserted}). */
-export class Pending {
+export class Locator {
   readonly key: string;
   readonly place: string | undefined;
 
@@ -58,12 +58,12 @@ export class Pending {
         : JSON.stringify([operation, table, place]);
   }
 
-  static of(this: void, checkpoint: Checkpoint): Pending {
+  static of(this: void, checkpoint: Checkpoint): Locator {
     const { operation, table, rowId } = checkpoint;
     if (operation === "restore")
-      return new Pending({ operation, table, rowId, revId: checkpoint.revision.revId });
+      return new Locator({ operation, table, rowId, revId: checkpoint.revision.revId });
     const { insert } = checkpoint;
-    return new Pending({
+    return new Locator({
       operation,
       table,
       rowId,

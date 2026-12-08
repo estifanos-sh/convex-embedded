@@ -357,7 +357,7 @@ impl Default for Lines {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Pending {
+struct Tracked {
     /// Another member's placed record's author, by its place; 0 for an own record.
     author: u32,
     writer: Writer,
@@ -379,7 +379,7 @@ struct Pending {
     retracted: bool,
 }
 
-impl Pending {
+impl Tracked {
     /// An own record pushed under `writer`, its push answered at `ts`.
     const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
         Self {
@@ -484,7 +484,7 @@ fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled
 type Respelled = (u32, u32);
 
 /// What this writer holds of a field beside the field itself.
-struct Holding {
+struct Hold {
     /// The control version the head stands at, which the field's records key against and its
     /// chunk read asks past, beside the page the last applied chunk answer read; none before the
     /// first. A raw answer lands no chunks, so it keeps the version before it, none where the head
@@ -504,7 +504,7 @@ struct Holding {
     /// committed by then is in those chunks exactly when that status shows it folded, whichever
     /// of the record's answer and the chunks lands first.
     landed: Option<(Writer, u64, Option<Status>)>,
-    pending: BTreeMap<Dot, Pending>,
+    pending: BTreeMap<Dot, Tracked>,
     /// A refusal asked for the chunks again (§2.5).
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
@@ -649,7 +649,7 @@ fn placed_folds(status: Option<&Status>, decided: bool, counter: i64) -> bool {
     }
 }
 
-impl Holding {
+impl Hold {
     /// A status of `writer` answered `admission`: the writer, of each member whose placed records
     /// it pushes as their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed)
     /// and is decided through its push (docs/spec/sync/peers.yaml, Released), apart from any
@@ -824,7 +824,7 @@ impl Verdicted {
 pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
-    fields: BTreeMap<String, Holding>,
+    fields: BTreeMap<String, Hold>,
     /// Every record not yet answered, in authoring order.
     order: BTreeMap<u64, (String, i64)>,
     next: u64,
@@ -927,9 +927,9 @@ impl Held {
             };
             holding.pending.insert(
                 Dot::own(record.counter),
-                Pending {
+                Tracked {
                     retracted: record.retracted,
-                    ..Pending::own(under, 0, None)
+                    ..Tracked::own(under, 0, None)
                 },
             );
             if record.retracted {
@@ -948,7 +948,7 @@ impl Held {
         mark(&mut self.dirty, name);
         self.fields.insert(
             name.to_owned(),
-            Holding {
+            Hold {
                 answered: None,
                 page: None,
                 paged: 0,
@@ -997,7 +997,7 @@ impl Held {
         self.fields.get(name).is_some_and(Self::agrees)
     }
 
-    fn agrees(holding: &Holding) -> bool {
+    fn agrees(holding: &Hold) -> bool {
         match (holding.answered, holding.page) {
             (Some((_, answered)), Some(page)) => answered == page,
             (Some(_), None) => true,
@@ -1249,7 +1249,7 @@ impl Held {
                 continue;
             }
             if let Some(holding) = self.fields.get_mut(&placed.field) {
-                holding.pending.entry(placed.dot).or_insert(Pending {
+                holding.pending.entry(placed.dot).or_insert(Tracked {
                     author: placed.author,
                     writer: placed.writer,
                     framed: placed.writer,
@@ -1768,7 +1768,7 @@ impl Held {
                 let folded = landed.then_some(holding.chunked);
                 holding
                     .pending
-                    .insert(Dot::own(*counter), Pending::own(writer, ts, folded));
+                    .insert(Dot::own(*counter), Tracked::own(writer, ts, folded));
             }
             Verdict::Retracted => {
                 self.order.remove(seq);
@@ -1776,9 +1776,9 @@ impl Held {
                 field(fields, name)?.retracted(*counter);
                 self.holding(name)?.pending.insert(
                     Dot::own(*counter),
-                    Pending {
+                    Tracked {
                         retracted: true,
-                        ..Pending::own(writer, ts, None)
+                        ..Tracked::own(writer, ts, None)
                     },
                 );
                 self.retracting.push((name.clone(), *counter, ts));
@@ -2153,7 +2153,7 @@ impl Held {
             .any(|holding| holding.flips.values().any(|(_, marker)| *marker == id))
     }
 
-    fn holding(&mut self, name: &str) -> Out<&mut Holding> {
+    fn holding(&mut self, name: &str) -> Out<&mut Hold> {
         mark(&mut self.dirty, name);
         self.fields.get_mut(name).ok_or_else(|| broken("field"))
     }
@@ -2466,7 +2466,7 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 /// control version its head stood at, for the answer lands none of its chunks. An answer
 /// landing as any writer's (`current` none) takes no index (docs/spec/sync/reclaim.yaml, Ahead).
 fn land(
-    holding: &mut Holding,
+    holding: &mut Hold,
     field: &mut Field,
     chunks: Chunks,
     current: Option<Writer>,
@@ -2534,7 +2534,7 @@ fn land(
 /// push runs it at head with its ops dropped, never applied to a value they were not keyed on: a
 /// seed's keys and ids are its value's positions, so two seeds of different values name different
 /// chars and items alike.
-fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
+fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
     let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
         return Ok(());
     };
@@ -2577,7 +2577,7 @@ fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
 /// page; where it is the digest the head was seeded from, the records leave the head unfolded, so
 /// the head is that seed, the deployment's first state. Answers the records the re-key refused.
 fn bare(
-    holding: &mut Holding,
+    holding: &mut Hold,
     field: &mut Field,
     name: &str,
     (writer, ts): (Writer, u64),
@@ -2659,7 +2659,7 @@ fn bare(
 /// status shows folded leave pending with it. An answer read before one already landed lands
 /// nothing, for a push's answer can land its commit's chunks ahead of a transition read before it.
 fn landing(
-    holding: &mut Holding,
+    holding: &mut Hold,
     field: &mut Field,
     chunks: Chunks,
     current: Option<Writer>,
@@ -2712,7 +2712,7 @@ fn landing(
 
 /// docs/spec/sync/peers.yaml, Released: the status reads held while the field's chunks waited,
 /// taken up as those chunks land.
-fn statused(holding: &mut Holding, held: &mut Field, (at, ts): (u64, u64)) -> Out<()> {
+fn statused(holding: &mut Hold, held: &mut Field, (at, ts): (u64, u64)) -> Out<()> {
     for (writer, status, admission) in std::mem::take(&mut holding.statused) {
         placed_status(
             holding,
@@ -2727,7 +2727,7 @@ fn statused(holding: &mut Holding, held: &mut Field, (at, ts): (u64, u64)) -> Ou
 /// A status of `writer` answered `admission`: its placed records enter the view under its index,
 /// and those it shows folded are marked folded at `at`.
 fn placed_status(
-    holding: &mut Holding,
+    holding: &mut Hold,
     held: &mut Field,
     (writer, status, admission): (Writer, Option<&Status>, Admission),
     (at, ts): (u64, u64),
@@ -2786,7 +2786,7 @@ fn folds(status: Option<&Status>, counter: i64) -> bool {
 }
 
 /// Forgets every pending record of the field folded into chunks that have landed.
-fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec<Settled>> {
+fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
     let done: Vec<Dot> = holding
         .pending
         .iter()
@@ -2821,7 +2821,7 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
 /// docs/spec/sync/peers.yaml, Ranked, Released: each room record its room decided leaves once the
 /// field's chunks read at or past the decision landed, or at once where the deployment refused
 /// them, so the view never shows neither the record nor chunks holding it.
-fn forget_left(holding: &mut Holding, held: &mut Field) -> Out<()> {
+fn forget_left(holding: &mut Hold, held: &mut Field) -> Out<()> {
     for dot in holding.rooms.leaving(holding.fresh, holding.refused) {
         held.forget(dot)?;
     }

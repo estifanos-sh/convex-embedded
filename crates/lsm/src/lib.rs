@@ -46,7 +46,7 @@ mod staged;
 mod version;
 
 pub use block::{Packer, unpack};
-pub use checksum::Running;
+pub use checksum::Accumulator;
 pub use checksum::of as checksum;
 #[cfg(feature = "counters")]
 pub use cipher::bench as bench_key;

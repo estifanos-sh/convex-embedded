@@ -8,7 +8,7 @@ import type { Call, File } from "../../../../docs/spec/fields/sealed.yaml";
  * audience, and the one table field it sits at, which the schema places once it is defined. A
  * sealed argument declared with the same validator binds that table and field ({@link Call}).
  */
-export class Sealing {
+export class Veil {
   #placed: { readonly table: string; readonly field: string } | undefined;
 
   constructor(

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::data::Sink;
 use crate::keyspace::search::{
-    self, Entry, Ranked, Ranking, Terms, Totals, UNIQUE_TERMS, Weight, rank, sort,
+    self, Entry, Podium, Ranked, Terms, Totals, UNIQUE_TERMS, Weight, rank, sort,
 };
 use crate::objects::Objects;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
@@ -240,7 +240,7 @@ impl Txn<'_> {
                 }
             }
         }
-        let mut ranking = Ranking::default();
+        let mut ranking = Podium::default();
         let mut scored: Vec<(String, Weight)> = Vec::new();
         let mut empty = false;
         let identity = self.identity_key.read();
@@ -365,7 +365,7 @@ fn merged(
     scored: &[(String, Weight)],
     excluded: &dyn Fn(u64) -> bool,
     wanted: &[(usize, Vec<u8>)],
-    ranking: &mut Ranking,
+    ranking: &mut Podium,
 ) -> Result<(), StorageError> {
     let mut cursors = scored
         .iter()
@@ -415,7 +415,7 @@ fn staged_offer(
     staged: &Staged<'_>,
     scored: &[(String, Weight)],
     wanted: &[(usize, Vec<u8>)],
-    ranking: &mut Ranking,
+    ranking: &mut Podium,
     hosted: &mut Internal<'_>,
 ) -> Result<(), StorageError> {
     for (row, entry) in staged.rows.iter().zip(&staged.entries) {

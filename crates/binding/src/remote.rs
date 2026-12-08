@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
 use crate::{
-    Cause, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick, TickEvent,
+    Backlog, Cause, Failure, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick, TickEvent,
 };
 
 impl From<RemoteError> for Failure {
@@ -178,7 +178,7 @@ impl From<RemoteTick> for Tick {
             store_jobs: count(tick.store_jobs),
             push_hosted_ms_max: ms(tick.push_hosted_ms_max),
             stale: count(tick.stale),
-            pending: tick.pending.map(|pending| Pending {
+            pending: tick.pending.map(|pending| Backlog {
                 inflight: count(pending.inflight),
                 mutations: count(pending.mutations),
                 refused: count(pending.refused),

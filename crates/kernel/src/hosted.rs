@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
-use storage::{EmbeddedStore, Filing, StorageError};
+use storage::{EmbeddedStore, Locus, StorageError};
 use value::{Time, Value};
 
 use crate::{ClientState, Core};
@@ -1000,7 +1000,7 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
 fn swap(
     store: &EmbeddedStore,
     value: &mut Value,
-    blocked: &mut Vec<(String, Filing<'static>)>,
+    blocked: &mut Vec<(String, Locus<'static>)>,
 ) -> Result<(), StorageError> {
     match value {
         Value::String(text) => {
@@ -1011,7 +1011,7 @@ fn swap(
                 return Ok(());
             };
             let filing = store.id().resolve(table, id)?;
-            if let Filing::Minted { hosted: None, .. } = filing {
+            if let Locus::Minted { hosted: None, .. } = filing {
                 blocked.push((table.to_owned(), filing.into_owned()));
             } else if let Some(hosted) = filing.hosted() {
                 *text = hosted;

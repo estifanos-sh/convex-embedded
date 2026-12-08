@@ -32,7 +32,7 @@ export interface Entry {
   readonly value: Value | undefined;
 }
 
-export interface Hosting {
+export interface Hosted {
   readonly field: string;
   readonly owner: { readonly table: string; readonly rowId: string; readonly name: string };
   readonly kind: Kind | undefined;
@@ -103,7 +103,7 @@ export class Writes {
   }
 
   /** {@link Unhosted} */
-  async hosting(entry: Entry): Promise<Hosting> {
+  async hosting(entry: Entry): Promise<Hosted> {
     const { table, rowId, field, ref, kind, value } = entry;
     const { lineages } = this.capture;
     const head = entry.inserted ? undefined : await this.#held(entry);

@@ -26,7 +26,7 @@ import {
   joinedValidator,
   type JoinReplay,
   mutationTransportValidator,
-  type Replaying,
+  type Rerun,
 } from "./batch";
 import { Crossed } from "./crossed";
 import { Capture, memberKey } from "./capture";
@@ -56,7 +56,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
 export interface Replayed {
-  readonly replay: Replaying;
+  readonly replay: Rerun;
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
   readonly source: (capture: () => Capture) => Bases;

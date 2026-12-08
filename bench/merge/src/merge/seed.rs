@@ -355,7 +355,7 @@ fn tail(
 }
 
 #[derive(Default)]
-struct Pending {
+struct Queued {
     runs: u64,
     steps: u64,
     parted: u64,
@@ -363,7 +363,7 @@ struct Pending {
     both: u64,
 }
 
-impl Pending {
+impl Queued {
     fn agreed(&mut self, one: bool, other: bool) -> bool {
         match (one, other) {
             (true, true) => true,
@@ -379,13 +379,7 @@ impl Pending {
     }
 }
 
-fn pending(
-    kind: &Kind,
-    rich: bool,
-    log: &[Row],
-    cut: usize,
-    out: &mut Pending,
-) -> Result<(), Fail> {
+fn pending(kind: &Kind, rich: bool, log: &[Row], cut: usize, out: &mut Queued) -> Result<(), Fail> {
     let mut whole = replay(kind, &log[..cut])?;
     let mut seeded = Fold::decode(kind.clone(), Fold::TOP, &whole.encode()?)?;
     let mut draw = Draw(cut as u64 * 31 + u64::from(rich));
@@ -536,7 +530,7 @@ fn cuts(
     kind: &Kind,
     log: &[Row],
     (renders, bytes): (&[Option<Vec<u8>>], &[u8]),
-    (viewed, control, device): (&mut Tally, &mut Tally, &mut Pending),
+    (viewed, control, device): (&mut Tally, &mut Tally, &mut Queued),
 ) -> Result<(), Fail> {
     let rich = matches!(kind, Kind::Rich);
     let mut prefix = Fold::new(kind.clone(), Fold::TOP);
@@ -580,7 +574,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
         _ => return Err("seed gate <seeds> <n> [<dir>]".into()),
     };
     let (mut viewed, mut control, mut device) =
-        (Tally::default(), Tally::default(), Pending::default());
+        (Tally::default(), Tally::default(), Queued::default());
     for seed in 0..seeds {
         for rich in [false, true] {
             let kind = if rich { Kind::Rich } else { Kind::Text };

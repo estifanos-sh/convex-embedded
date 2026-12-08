@@ -2,7 +2,7 @@ import { record } from "../../lib/record";
 import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
-import type { Disclosing } from "./disclosed";
+import type { Disclosed } from "./disclosed";
 import { QueryInitializer } from "./query";
 
 /**
@@ -20,7 +20,7 @@ export class Database {
   constructor(
     protected readonly port: Port,
     protected readonly isSystem = false,
-    protected readonly disclosing: () => Disclosing | undefined = undisclosed,
+    protected readonly disclosing: () => Disclosed | undefined = undisclosed,
   ) {
     this.system = isSystem ? undefined : new Database(port, true);
   }
@@ -69,13 +69,13 @@ export class Database {
   }
 }
 
-const undisclosed = (): Disclosing | undefined => undefined;
+const undisclosed = (): Disclosed | undefined => undefined;
 
 /** `db.get`: the row `id` names, of `table` when given, its collaborative fields disclosed. */
 async function read(
   port: Port,
   system: boolean,
-  disclosing: Disclosing | undefined,
+  disclosing: Disclosed | undefined,
   table: unknown,
   id: unknown,
 ): Promise<unknown> {
@@ -96,7 +96,7 @@ async function read(
 export class Writer extends Database {
   readonly vars: { commitTs: unknown };
 
-  constructor(port: Port, commitTs: unknown, disclosing: () => Disclosing | undefined) {
+  constructor(port: Port, commitTs: unknown, disclosing: () => Disclosed | undefined) {
     super(port, false, disclosing);
     this.vars = { commitTs };
   }
@@ -158,7 +158,7 @@ export class Table {
     protected readonly port: Port,
     protected readonly tableName: string,
     protected readonly isSystem: boolean,
-    protected readonly disclosing?: Disclosing,
+    protected readonly disclosing?: Disclosed,
   ) {}
 
   async get(id: unknown): Promise<unknown> {

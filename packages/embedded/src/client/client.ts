@@ -63,7 +63,7 @@ import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./
 import { KEYS } from "../runtime/keys";
 import { Invites } from "./invites";
 import { Once } from "../lib/once";
-import { UnsavedWarning } from "./unsaved";
+import { UnsavedPrompt } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
@@ -228,7 +228,7 @@ export class EmbeddedClient implements QuerySource {
   /** The token the provider set now last returned, as `getAuth` reads it. */
   private held: string | undefined;
   private readonly queries = new Queries(this);
-  private readonly unsaved: UnsavedWarning;
+  private readonly unsaved: UnsavedPrompt;
   private readonly log: ConvexLogger;
   private readonly lines: Lines;
   private resetPromise: Promise<void> | undefined;
@@ -468,7 +468,7 @@ export class EmbeddedClient implements QuerySource {
       DeploymentUrl.decode(options.hosted.url);
     this.log = Logger.resolve(convex);
     this.lines = new Lines(this.log);
-    this.unsaved = new UnsavedWarning(
+    this.unsaved = new UnsavedPrompt(
       convex.unsavedChangesWarning,
       () => this.inflight.size > 0 || this.convex.get().inflightMutations > 0,
     );

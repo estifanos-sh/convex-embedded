@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
-import { Disclosing } from "./disclosed";
+import { Disclosed } from "./disclosed";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
@@ -58,13 +58,13 @@ interface Parts {
 export class Context {
   private readonly parts: Parts;
   /** What the collaborative fields each table declares, which the core answers once. */
-  private declared: ReturnType<typeof Disclosing.declared> | undefined;
+  private declared: ReturnType<typeof Disclosed.declared> | undefined;
   /**
    * The disclosure of the run now: a query's rows build their collaborative fields on read, a
    * mutation's those a page stripped.
    */
-  disclosing: Disclosing | undefined;
-  private readonly disclosed = (): Disclosing | undefined => this.disclosing;
+  disclosing: Disclosed | undefined;
+  private readonly disclosed = (): Disclosed | undefined => this.disclosing;
 
   constructor(
     private readonly port: Port,
@@ -103,9 +103,9 @@ export class Context {
     this.disclosing?.close();
     this.disclosing = undefined;
     if (registered.kind === "action") return;
-    this.declared ??= Disclosing.declared(this.port);
+    this.declared ??= Disclosed.declared(this.port);
     if (this.declared.size === 0) return;
-    this.disclosing = new Disclosing(this.port, this.declared, registered.kind === "mutation");
+    this.disclosing = new Disclosed(this.port, this.declared, registered.kind === "mutation");
   }
 
   for(registered: Registered, depth = 0): object {

@@ -250,7 +250,7 @@ impl Containers {
                     .map(|retired| (retired.holds(), retired.writer.tie())),
             )
             .collect();
-        let spelling = session::Spelling::Framed {
+        let spelling = session::Dialect::Framed {
             me,
             own: self.held_of(counter),
             members: &self.members,

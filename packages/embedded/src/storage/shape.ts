@@ -9,7 +9,7 @@ import type {
   Bound,
   ColValue,
   DocPage,
-  IdMapping,
+  IdMap,
   MergeFieldDef,
   ReadSpec,
   RemoteMutationSettlement,
@@ -143,7 +143,7 @@ function column(value: Call.Scalar): ColValue {
   }
 }
 
-export function decodeMapping(mapping: Call.IdMapping): IdMapping {
+export function decodeMapping(mapping: Call.IdMap): IdMap {
   const { state, convexId, ...rest } = mapping;
   if (state === "local") return { ...rest, mapping: "local" };
   if (state === "mapped" && convexId !== undefined) return { ...rest, mapping: "mapped", convexId };

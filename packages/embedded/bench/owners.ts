@@ -5,7 +5,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { number, record, text } from "../src/lib/record";
@@ -81,7 +81,7 @@ class Lineages {
  * `PREFIX.backend.SCALE.owners.json` and exits 1 when red.
  */
 export class OwnersCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

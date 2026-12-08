@@ -8,7 +8,7 @@ import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure
  * its collaborative fields as accessors recording the first read, so an edit of a field no run
  * reads never runs the query again.
  */
-export class Disclosing {
+export class Disclosed {
   readonly #disclosure: Disclosure;
   readonly #declared: Map<string, readonly Declared[]>;
   /** A mutation's: only a row lacking a required field holds accessors. */

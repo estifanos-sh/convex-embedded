@@ -22,7 +22,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
-use sequence::chunk::tree::{self, Standing};
+use sequence::chunk::tree::{self, Vertex};
 use sequence::chunk::writers::Writers;
 use sequence::{Kind, Writer};
 use serde_json::json;
@@ -282,7 +282,7 @@ impl Tree {
         )
     }
 
-    fn render(&self) -> Out<Vec<Standing<'_>>> {
+    fn render(&self) -> Out<Vec<Vertex<'_>>> {
         tree::render(&self.chunks(), &self.shelves()).map_err(fault)
     }
 
@@ -725,7 +725,7 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn new(view: &[Standing<'_>]) -> Self {
+    fn new(view: &[Vertex<'_>]) -> Self {
         let mut nodes: Vec<(Option<ItemId>, Value, Vec<usize>)> = Vec::with_capacity(view.len());
         let mut roots = Vec::new();
         let at: HashMap<ItemId, usize> = view

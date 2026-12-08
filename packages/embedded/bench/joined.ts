@@ -10,7 +10,7 @@ import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/log.yaml";
 import type { Seated, Serial } from "../../../docs/spec/mutations/nested.yaml";
@@ -66,7 +66,7 @@ function nest(levels: number, tag: string): Value {
  * It writes `PREFIX.backend.SCALE.joined.json` and exits 1 when red.
  */
 export class JoinedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

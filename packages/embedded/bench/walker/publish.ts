@@ -18,7 +18,7 @@ import { makeFunctionReference } from "convex/server";
 import { Core } from "../../src/client/core";
 import { Functions } from "../../src/client/described";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import type { StoreBinding } from "../../src/storage/port";
+import type { StorePort } from "../../src/storage/port";
 import { ScriptDecoder } from "../../src/storage/decoder";
 import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
@@ -464,7 +464,7 @@ export class PublishCost {
     return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }
 
-  private static watch(store: StoreBinding): Watch {
+  private static watch(store: StorePort): Watch {
     const core = new Core(store, () => Promise.resolve({ hash: "", tables: [] }), {
       functions: new Functions([]),
     });
@@ -480,11 +480,7 @@ export class PublishCost {
     return { kind: "returned", value: Writer.encode((out) => out.value(value), 1024) };
   }
 
-  private static store(
-    counts: Counts,
-    watch: StoreBinding["watch"],
-    url: BlobUrlSurface,
-  ): StoreBinding {
+  private static store(counts: Counts, watch: StorePort["watch"], url: BlobUrlSurface): StorePort {
     return {
       clear: unused,
       flush: unused,

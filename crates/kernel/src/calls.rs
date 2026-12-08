@@ -12,7 +12,7 @@ use crate::outbox::Outbox;
 
 /// Where the store stands: the partition it holds, and the identity that partition was accepted
 /// for.
-pub(crate) struct Standing {
+pub(crate) struct Tenure {
     pub(crate) key: String,
     pub(crate) identity: Option<Value>,
 }
@@ -34,7 +34,7 @@ enum Verdict {
 }
 
 /// A call waiting to run, and its place among the calls in the order they arrived.
-struct Waiting {
+struct Ticket {
     call: u32,
     request: CallRequest,
     arrival: u64,
@@ -43,12 +43,12 @@ struct Waiting {
 /// The calls blocked on each provider, each under the order it arrived in.
 #[derive(Default)]
 struct Blocked {
-    by_provider: BTreeMap<(u32, u64), Waiting>,
+    by_provider: BTreeMap<(u32, u64), Ticket>,
     places: BTreeMap<u32, (u32, u64)>,
 }
 
 impl Blocked {
-    fn push(&mut self, provider: u32, waiting: Waiting) {
+    fn push(&mut self, provider: u32, waiting: Ticket) {
         self.places
             .insert(waiting.call, (provider, waiting.arrival));
         self.by_provider
@@ -71,7 +71,7 @@ impl Blocked {
         }
     }
 
-    fn take(&mut self, provider: u32) -> Vec<Waiting> {
+    fn take(&mut self, provider: u32) -> Vec<Ticket> {
         let keys: Vec<(u32, u64)> = self
             .by_provider
             .range((provider, 0)..=(provider, u64::MAX))
@@ -87,7 +87,7 @@ impl Blocked {
         taken
     }
 
-    fn drain(&mut self) -> Vec<Waiting> {
+    fn drain(&mut self) -> Vec<Ticket> {
         self.places.clear();
         std::mem::take(&mut self.by_provider)
             .into_values()
@@ -118,7 +118,7 @@ pub(crate) struct Carried {
 }
 
 pub(crate) struct Calls {
-    stands: Standing,
+    stands: Tenure,
     /// How many times the store has moved to another partition.
     moves: u32,
     /// How many times what decides whether a call may run, a gate or the partition, has changed.
@@ -131,11 +131,11 @@ pub(crate) struct Calls {
     /// oldest first, and every mutation that came after them, which runs only behind them: each
     /// is judged and runs again once a field lands or the deployment's reachability moves
     /// (docs/spec/fields/disclosure.yaml, Behind).
-    loading: VecDeque<Waiting>,
+    loading: VecDeque<Ticket>,
     /// The mutations the deployment answers that it has not been sent yet, by call: each runs on
     /// the device again, in the order they arrived, once the deployment is out of reach
     /// (docs/spec/mutations/online.yaml, Offline). No mutation waits behind them.
-    deferred: BTreeMap<u32, Waiting>,
+    deferred: BTreeMap<u32, Ticket>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,
     /// How many calls have arrived: each call's place in their order.
@@ -149,7 +149,7 @@ pub(crate) struct Calls {
 }
 
 impl Calls {
-    pub(crate) fn new(stands: Standing) -> Self {
+    pub(crate) fn new(stands: Tenure) -> Self {
         Self {
             stands,
             moves: 0,
@@ -182,7 +182,7 @@ impl Calls {
                     self.arrivals += 1;
                     let arrival = self.arrivals;
                     self.arrive(
-                        Waiting {
+                        Ticket {
                             call,
                             request,
                             arrival,
@@ -232,18 +232,18 @@ impl Calls {
     /// Lets go of every call not yet run, for the instance a reset of the deployment's state
     /// reopens to take (docs/spec/sync/reset.md, Carried).
     pub(crate) fn carry(&mut self) -> Carried {
-        let mut calls: Vec<Waiting> = self
+        let mut calls: Vec<Ticket> = self
             .loading
             .drain(..)
             .chain(self.blocked.drain())
-            .chain(self.ready.drain(..).map(|ready| Waiting {
+            .chain(self.ready.drain(..).map(|ready| Ticket {
                 call: ready.call,
                 request: ready.request,
                 arrival: ready.arrival,
             }))
             .collect();
         calls.sort_unstable_by_key(|waiting| waiting.arrival);
-        let mut deferred: Vec<Waiting> = std::mem::take(&mut self.deferred).into_values().collect();
+        let mut deferred: Vec<Ticket> = std::mem::take(&mut self.deferred).into_values().collect();
         deferred.sort_unstable_by_key(|waiting| waiting.arrival);
         Carried {
             calls: calls
@@ -267,7 +267,7 @@ impl Calls {
 
     /// `call` waits for a field a held page disclosed to land, or runs behind one that does.
     pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
-        self.loading.push_back(Waiting {
+        self.loading.push_back(Ticket {
             call,
             request,
             arrival,
@@ -283,7 +283,7 @@ impl Calls {
     pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         self.deferred.insert(
             call,
-            Waiting {
+            Ticket {
                 call,
                 request,
                 arrival,
@@ -308,7 +308,7 @@ impl Calls {
     /// The deployment went out of reach before `calls` were sent to it: each runs on the device
     /// again.
     pub(crate) fn recall(&mut self, calls: &[u32]) {
-        let mut recalled: Vec<Waiting> = calls
+        let mut recalled: Vec<Ticket> = calls
             .iter()
             .filter_map(|call| {
                 #[cfg(feature = "counters")]
@@ -369,7 +369,7 @@ impl Calls {
         self.changes
     }
 
-    pub(crate) const fn standing(&self) -> &Standing {
+    pub(crate) const fn standing(&self) -> &Tenure {
         &self.stands
     }
 
@@ -379,7 +379,7 @@ impl Calls {
     }
 
     /// The store stands in `stands`; whether that is another partition than it stood in.
-    pub(crate) fn stood(&mut self, stands: Standing) -> bool {
+    pub(crate) fn stood(&mut self, stands: Tenure) -> bool {
         let moved = self.stands.key != stands.key;
         if moved {
             self.moves = self.moves.wrapping_add(1);
@@ -445,7 +445,7 @@ impl Calls {
         self.visits += 1;
     }
 
-    fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
+    fn arrive(&mut self, waiting: Ticket, outbox: &mut Outbox) {
         #[cfg(feature = "counters")]
         self.visit();
         match self.verdict(&waiting.request.stand) {

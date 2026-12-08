@@ -16,7 +16,7 @@ use super::fields::{FieldPlace, Place};
 use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Writing};
+use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Tip};
 
 impl Keys<'_> {
     fn held_doc_key(
@@ -180,7 +180,7 @@ impl Keys<'_> {
             let Some(head) = self.read(head)? else {
                 continue;
             };
-            let containers = Writing::decode(&head)?.containers;
+            let containers = Tip::decode(&head)?.containers;
             let own = self
                 .scoped(Table::FieldHeldRecords, identity)?
                 .fixed(&place)

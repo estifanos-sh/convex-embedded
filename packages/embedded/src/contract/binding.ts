@@ -73,7 +73,7 @@ export const BINDING_DECLARATION = {
       },
     },
     IdState: { values: ["local", "mapped", "deleted"] },
-    IdMapping: {
+    IdMap: {
       fields: {
         table: "str",
         localId: "str",
@@ -323,7 +323,7 @@ export const BINDING_DECLARATION = {
         rows: "u32",
       },
     },
-    Pending: {
+    Backlog: {
       fields: {
         inflight: "u32",
         mutations: "u32",
@@ -501,7 +501,7 @@ export const BINDING_DECLARATION = {
         storeJobs: "u32",
         pushHostedMsMax: "f64",
         stale: "u32",
-        pending: "Pending?",
+        pending: "Backlog?",
       },
     },
     // Where replication stands, as the core alone derives it: \`starting\` until the session first
@@ -932,9 +932,9 @@ export const BINDING_DECLARATION = {
   operations: {
     "identity.read": { returns: "IdentityState" },
     read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
-    "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
+    "id.read": { args: { table: "str", localId: "str" }, returns: "IdMap?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
-    "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
+    "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMap[]" },
     // Where the book last found the peer \`key\`, in \`found\`'s encoding: what a dial by key reads.
     "book.read": { mode: "core", args: { key: "bytes" }, returns: "bytes" },
     // A transfer reads and writes by its operation, which names the content a POST sends or a host

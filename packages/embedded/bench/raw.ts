@@ -11,7 +11,7 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import { Values } from "../src/sequence/values";
 import { Large } from "./linear/large";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Elsewhere, Raw } from "../../../docs/spec/sync/drift.yaml";
 import type { Parted } from "../../../docs/spec/fields/log.yaml";
@@ -52,7 +52,7 @@ interface Counted {
  * it: writes run with the Convex CLI, as an operator runs them.
  */
 export class RawCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

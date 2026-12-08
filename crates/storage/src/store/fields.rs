@@ -10,7 +10,7 @@ pub(super) use placed::authored;
 pub(in crate::store) use placed::{Roomed, Woken};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::fold::{Fold, Frontier, Op, PENDING, Reading, Row};
+use sequence::fold::{Fold, Frontier, Op, PENDING, Pager, Row};
 use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
@@ -309,7 +309,7 @@ type Page = Vec<(Row, bool)>;
 
 /// Whose queued record a field is owed the answer to: the current writer's, at its counter, or a
 /// retired writer's.
-enum Owing {
+enum Debtor {
     Current(u64),
     Retired(Writer),
 }
@@ -2455,8 +2455,8 @@ impl Txn<'_> {
             return Ok(None);
         };
         let owed = match self.fields_owed_first(place, &writer)? {
-            Some(Owing::Current(counter)) => Some(counter),
-            Some(Owing::Retired(_)) => Some(0),
+            Some(Debtor::Current(counter)) => Some(counter),
+            Some(Debtor::Retired(_)) => Some(0),
             None => None,
         };
         Ok(match owed {
@@ -2471,7 +2471,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         current: &Writer,
-    ) -> Result<Option<Owing>, StorageError> {
+    ) -> Result<Option<Debtor>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         self.driver.keys(&mut |keys| {
@@ -2481,9 +2481,9 @@ impl Txn<'_> {
                     continue;
                 }
                 if by == *current {
-                    return Ok(Some(Owing::Current(counter)));
+                    return Ok(Some(Debtor::Current(counter)));
                 }
-                owed = owed.or(Some(Owing::Retired(by)));
+                owed = owed.or(Some(Debtor::Retired(by)));
             }
             Ok(owed)
         })
@@ -2496,8 +2496,8 @@ impl Txn<'_> {
             return Ok(None);
         };
         let owed = match self.fields_owed_first(place, &current)? {
-            Some(Owing::Current(_)) => Some(current),
-            Some(Owing::Retired(by)) => Some(by),
+            Some(Debtor::Current(_)) => Some(current),
+            Some(Debtor::Retired(by)) => Some(by),
             None => None,
         };
         let Some(owed) = owed else {
@@ -3045,11 +3045,11 @@ impl Txn<'_> {
         let before = meta.known.clone();
         let mut stalled = false;
         let mut committed = Vec::new();
-        let mut reading = Reading::default();
+        let mut reading = Pager::default();
         #[cfg(feature = "counters")]
         let bases = crate::Phase::enter("feed: bases read");
         for held in &tail.rows {
-            let named = Reading::writer(&held.row).map_err(|_| corrupt("a feed's row"))?;
+            let named = Pager::writer(&held.row).map_err(|_| corrupt("a feed's row"))?;
             if !reading.holds(&named) {
                 let base = self
                     .driver

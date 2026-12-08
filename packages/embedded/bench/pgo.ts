@@ -51,7 +51,7 @@ const UNSEEN: Shape = {
  * watched (`typing`), and a paper's blocks grown and typed into under a paginated watch (`growth`).
  * Nothing here is measured; the run's only product is the profile the addon writes as the process ends.
  */
-export class Training {
+export class Trainer {
   private readonly device: Replica;
 
   constructor(
@@ -134,4 +134,4 @@ export class Training {
 
 const [directory, which] = process.argv.slice(2);
 if (directory === undefined) throw new Error("usage: pgo.mjs <store directory> [unseen]");
-await new Training(directory, which === "unseen" ? UNSEEN : TRAINED).run();
+await new Trainer(directory, which === "unseen" ? UNSEEN : TRAINED).run();

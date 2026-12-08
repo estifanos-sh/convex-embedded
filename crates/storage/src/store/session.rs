@@ -13,9 +13,9 @@ use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn
 use crate::keyspace::session::{
     Base, Cell, Chain, Clock, Did, Head, Prior, ROW, Rank, Signature, Turn,
 };
-use crate::outbox::{Frame as OutboxFrame, Framing};
+use crate::outbox::{Frame as OutboxFrame, Signer};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
-use crate::types::{IdMapping, IdMappingContent};
+use crate::types::{IdMap, IdMappingContent};
 
 /// What one placement did, counted.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -681,7 +681,7 @@ impl Txn<'_> {
                     .drew(frame.draw, self.fields_replica()?.draw);
                 self.driver.outbox_stage(OutboxFrame::Framed {
                     id,
-                    framing: Framing {
+                    framing: Signer {
                         writer: frame.author,
                         frame: frame.counter,
                         stamp: frame.stamp,
@@ -2000,7 +2000,7 @@ impl Txn<'_> {
                         })?;
                     }
                     None => {
-                        self.id_write(&IdMapping {
+                        self.id_write(&IdMap {
                             table: table.clone(),
                             local_id: minted.clone(),
                             mapping: IdMappingContent::Mapped {

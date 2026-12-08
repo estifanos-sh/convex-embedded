@@ -10,7 +10,7 @@ import { Wasi } from "../../src/browser/wasi";
 import { Hex } from "../../src/lib/digest";
 import { getTimerTime, getWallTime } from "../../src/lib/time";
 import { NativeStore } from "../../src/storage/native";
-import { Keying } from "../keying";
+import { Keyer } from "../keying";
 import { DEPLOYMENT, NEARBY, type Runtime } from "../spoken";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -98,7 +98,7 @@ class Device {
       getWallTime(),
     );
     key.fill(0);
-    await new Keying(slot, DEPLOYMENT, store.room).run((inputs) =>
+    await new Keyer(slot, DEPLOYMENT, store.room).run((inputs) =>
       store.exchange(getTimerTime(), getWallTime(), inputs),
     );
     return new Device(store, heap);

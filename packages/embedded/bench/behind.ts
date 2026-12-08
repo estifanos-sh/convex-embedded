@@ -10,7 +10,7 @@ import { InsertsCheck } from "./inserts";
 import { Calls } from "./linear/convex/calls";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import { Stopper } from "./stopper";
 import type { Idle, Listed, Tail } from "../../../docs/spec/fields/log.yaml";
@@ -53,7 +53,7 @@ interface Measured {
 /** `bench/SPEC.md`, `behind` and `behind-limit`: {@link Listed}, {@link Tail}. */
 export class BehindCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly limit = false,
   ) {}
 

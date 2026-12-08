@@ -3,7 +3,7 @@
 //! costs the shim alone and a device holds the state of the modules its calls reached.
 
 use super::{Call, Entry, Fault, Text, entry};
-use crate::engine::{self, Ending, Failed, state};
+use crate::engine::{self, Abort, Failed, state};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"evaluate", 1, evaluate)];
@@ -133,7 +133,7 @@ pub(super) fn unlinked(ctx: *mut JSContext) -> Fault {
         sys::JS_FreeValue(ctx, thrown);
         message
     };
-    let ending = Ending {
+    let ending = Abort {
         code: Some(MISSING),
         message,
     };

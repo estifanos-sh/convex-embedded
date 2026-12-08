@@ -1,4 +1,4 @@
-use super::{IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
+use super::{IdMap, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
 
 impl Txn<'_> {
     pub(super) fn schedule_transition(
@@ -126,7 +126,7 @@ impl Txn<'_> {
 
     pub(super) fn schedule_remote_complete(
         &self,
-        mappings: &[crate::types::RemoteScheduleMapping],
+        mappings: &[crate::types::RemoteScheduleMap],
         now_ms: i64,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
         let table = "_scheduled_functions";
@@ -171,7 +171,7 @@ impl Txn<'_> {
             }
 
             if existing_mapping.is_none() {
-                let mapping = IdMapping {
+                let mapping = IdMap {
                     table: table.to_owned(),
                     local_id: job_id.clone(),
                     mapping: IdMappingContent::Mapped {

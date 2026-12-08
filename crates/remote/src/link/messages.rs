@@ -1,8 +1,8 @@
 //! What a link says: the messages received, the holds they set, and the custody of a record until it is decided.
 
 use super::{
-    BTreeMap, Effect, EmbeddedStore, Entry, Event, Fault, Frame, Given, Hello, Image, Link, Links,
-    Message, Proof, Push, Record, Replica, Signature, StorageError, Turn, Up, Verdict, Waiting,
+    Arrival, BTreeMap, Effect, EmbeddedStore, Entry, Event, Fault, Frame, Given, Hello, Image,
+    Link, Links, Message, Proof, Push, Record, Replica, Signature, StorageError, Turn, Up, Verdict,
     Waits, told,
 };
 
@@ -71,7 +71,7 @@ impl Links {
                             .arrived
                             .entry((frame.author, frame.turn()))
                             .or_default() += 1;
-                        open.waiting.frames.push(Waiting {
+                        open.waiting.frames.push(Arrival {
                             frame,
                             given,
                             signature,
@@ -310,7 +310,7 @@ impl Links {
     /// Takes from frames that arrived in order those that may be placed, the rest kept waiting: a
     /// frame waits until this end holds its barrier and every frame before it with a lesser
     /// stamp, so each wait is on a frame of a lesser stamp and none is circular.
-    pub(super) fn ready(&mut self, waits: &mut Waits) -> Vec<Waiting> {
+    pub(super) fn ready(&mut self, waits: &mut Waits) -> Vec<Arrival> {
         if waits.epoch != self.epoch {
             *waits = Waits {
                 frames: std::mem::take(&mut waits.frames),
@@ -350,7 +350,7 @@ impl Links {
         &mut self,
         store: &EmbeddedStore,
         link: Option<u32>,
-        ready: Vec<Waiting>,
+        ready: Vec<Arrival>,
     ) -> Result<(), StorageError> {
         let given: Vec<Given> = ready.iter().filter_map(|waiting| waiting.given).collect();
         let signatures: Vec<Signature> = ready.iter().map(|waiting| waiting.signature).collect();

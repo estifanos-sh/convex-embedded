@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Session, type SessionState } from "../src/peer/session";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Members, Placed, Return } from "../../../docs/spec/sync/peers.yaml";
 
@@ -101,7 +101,7 @@ function token(answer: unknown): Tokens {
  */
 export class SharedCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly plain = false,
   ) {}
 

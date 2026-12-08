@@ -33,7 +33,7 @@ import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** One node of a tree as it renders: its key, its item and its parent (none: a root). */
-export interface Standing {
+export interface Vertex {
   readonly key: Span;
   readonly item: Item;
   readonly parent: ItemId | undefined;
@@ -359,7 +359,7 @@ class Viewed implements Standings {
 class Reduced implements Standings {
   readonly #at = new Map<string, number>();
 
-  constructor(readonly nodes: readonly Standing[]) {
+  constructor(readonly nodes: readonly Vertex[]) {
     nodes.forEach((node, at) => this.#at.set(node.item.id.name, at));
   }
 
@@ -603,7 +603,7 @@ interface Matched {
 
 /** What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
  * far and the ids it minted, by their place in the write. */
-class Placing {
+class Placer {
   readonly ops: Op[] = [];
   readonly #fresh = new Map<number, ItemId>();
   /** Each array's scratch, kept from one array to the next so the arrays allocate once. */
@@ -720,7 +720,7 @@ export class Tree {
   /** A tree's standing nodes in pre-order, siblings in key order, from its chunks in router order
    * and its index chunks. A node an ancestor of which holds no entry is retracted, and renders
    * nowhere. */
-  static render(this: void, chunks: readonly Chunk[], ids: readonly Ids[]): Standing[] {
+  static render(this: void, chunks: readonly Chunk[], ids: readonly Ids[]): Vertex[] {
     const parents = new Map<string, ItemId | undefined>();
     for (const each of ids)
       for (const entry of each.entries)
@@ -734,7 +734,7 @@ export class Tree {
       if (kids === undefined) children.set(name, [at]);
       else kids.push(at);
     });
-    const out: Standing[] = [];
+    const out: Vertex[] = [];
     const stack: number[] = [];
     const push = (parent: string): void => {
       const kids = children.get(parent) ?? [];
@@ -780,7 +780,7 @@ export class Tree {
    * took, in pre-order, each naming its parent by its place there. */
   static corrected(
     this: void,
-    view: readonly Standing[],
+    view: readonly Vertex[],
     written: readonly Value[],
     author: Author,
     tie: Tie,
@@ -809,7 +809,7 @@ export class Tree {
     } catch (error) {
       throw Tree.#refused(written, view, keeps, declared) ?? error;
     }
-    const placing = new Placing(view, order, author, tie, counter, router, matched.kept, declared);
+    const placing = new Placer(view, order, author, tie, counter, router, matched.kept, declared);
     const arrays = Tree.#arrays(order, view, matched.dirty);
     for (let from = 0; from < arrays.length;) {
       const slot = arrays[from]?.[0];

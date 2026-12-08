@@ -9,7 +9,7 @@ import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { NoLoss } from "../../../docs/spec/principles.yaml";
 import type { Named } from "../../../docs/spec/storage/ids.md";
@@ -56,7 +56,7 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * ({@link Unheld}). It writes `PREFIX.backend.SCALE.blocks.json` and exits 1 when red.
  */
 export class BlocksCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

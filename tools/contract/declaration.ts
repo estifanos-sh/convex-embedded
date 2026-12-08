@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { Binding } from "./binding.ts";
+import { Exchange } from "./binding.ts";
 import { Digests, canonical, mask } from "./digests.ts";
 
 type Json = Record<string, any>;
@@ -27,8 +27,8 @@ export const VIEWED: Record<string, string> = { push: "Push" };
 const bound = (value: unknown): boolean =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;
 
-const codec = (record: Json): Binding | undefined => {
-  const binding = Binding.decode({ types: record.types, operations: {} });
+const codec = (record: Json): Exchange | undefined => {
+  const binding = Exchange.decode({ types: record.types, operations: {} });
   if (binding === undefined || !binding.shapes.some((shape) => shape.name === record.root)) {
     return undefined;
   }
@@ -110,7 +110,7 @@ export class Declaration {
         Array.isArray(data.refusals) &&
         data.refusals.every((refusal: unknown) => /^[a-z][A-Za-z]*$/.test(String(refusal))) &&
         Digests.decode(data.digest) !== undefined &&
-        Binding.decode(data.binding) !== undefined &&
+        Exchange.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);
       return valid ? new Declaration(data) : undefined;
     } catch {
@@ -150,7 +150,7 @@ export class Declaration {
   }
 
   /** Each declared record's types, by name. */
-  get records(): Array<[string, Binding]> {
+  get records(): Array<[string, Exchange]> {
     return Object.keys(RECORDS).map((name) => {
       const binding = codec(this.data[name]);
       if (binding === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
@@ -164,8 +164,8 @@ export class Declaration {
     return digests;
   }
 
-  get binding(): Binding {
-    const binding = Binding.decode(this.data.binding);
+  get binding(): Exchange {
+    const binding = Exchange.decode(this.data.binding);
     if (binding === undefined) throw new Error(`${PATH}: not a valid binding declaration`);
     return binding;
   }

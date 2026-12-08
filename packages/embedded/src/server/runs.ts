@@ -25,7 +25,7 @@ import { Marks } from "./marks";
 import { Lineage, type Named } from "../component/sequenced/lineage";
 import { Lineages } from "./lineage";
 import {
-  type Pending,
+  type Postponed,
   type Ran,
   ranValidator,
   type Replayed,
@@ -39,7 +39,7 @@ import { Mutation } from "./mutation";
 import { Overtaken } from "./overtaken";
 import { Unjudged } from "./unjudged";
 import { Untried } from "./untried";
-import { type Logging, type Logs, Replays } from "./replays";
+import { type LogEntry, type Logs, Replays } from "./replays";
 import { Stands } from "./stands";
 import { Transport } from "./transport";
 import type {
@@ -114,7 +114,7 @@ export class Runs {
     const guarded = Meter.guard(this.ctx, loads, opened, settles);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
-    const pending: Pending[] = [];
+    const pending: Postponed[] = [];
     let { named, numbers, unmetered, admission } = common;
     const load = first === undefined ? {} : loads.of(first.installation.component.fields.push);
     /** {@link Replay}: the fences the log of the records the run defers inserts ({@link Fence}). */
@@ -172,7 +172,7 @@ export class Runs {
         if (Runs.#refuses(tail)) unshown.add(field);
       }
     };
-    const log = async (record?: Logging): Promise<Logs> => {
+    const log = async (record?: LogEntry): Promise<Logs> => {
       const held = pending.splice(0);
       fences = {};
       const pushed = [
@@ -469,7 +469,7 @@ export class Runs {
    * otherwise or a field whose head its push compiled: the run ends after it, for the records
    * after it were prepared on the field as its ops left it; the call prepares them again
    * ({@link Turn}). A respelled write left it as its ops would ({@link Respelled}). */
-  static #replaced(this: void, replayed: Replayed | Pending): boolean {
+  static #replaced(this: void, replayed: Replayed | Postponed): boolean {
     return (
       ("outcome" in replayed && replayed.outcome === "head") ||
       (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)

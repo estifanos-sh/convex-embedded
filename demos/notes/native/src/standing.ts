@@ -11,7 +11,7 @@ import { client, linked } from "./client";
  * Where this device's writes stand (§8.7 Offline, Syncing, Linked), from the connection and the
  * session: said in words, never in a colour.
  */
-export interface Standing {
+export interface Stance {
   readonly kind: "synced" | "syncing" | "connecting" | "offline" | "stopped" | "outdated";
   /** Writes this device holds that the deployment has not answered, while offline or stopped. */
   readonly unsent: number | null;
@@ -26,9 +26,9 @@ export function standing(
   protocol: "current" | "mismatched",
   failure: EmbeddedConnectionError | null,
   session: SessionState,
-): Standing {
+): Stance {
   const links = session.kind === "open" ? session.links : 0;
-  const shown = (kind: Standing["kind"], unsent: number | null = null): Standing => ({
+  const shown = (kind: Stance["kind"], unsent: number | null = null): Stance => ({
     kind,
     unsent,
     links,
@@ -57,7 +57,7 @@ function useFailure(): EmbeddedConnectionError | null {
   );
 }
 
-export function useStanding(): Standing {
+export function useStanding(): Stance {
   const connection = useConvexConnectionState();
   const protocol = useProtocol();
   const failure = useFailure();
@@ -74,7 +74,7 @@ export function edits(count: number): string {
  * The standing as the one line a screen sets under its title, or `null` while there is nothing to
  * say: synced, sending, or still connecting are quiet.
  */
-export function sentence(state: Standing): string | null {
+export function sentence(state: Stance): string | null {
   const linkedTo =
     state.links === 0
       ? null
@@ -96,7 +96,7 @@ export function sentence(state: Standing): string | null {
 }
 
 /** The standing for a screen reader, always said. */
-export function spoken(state: Standing): string {
+export function spoken(state: Stance): string {
   switch (state.kind) {
     case "synced":
       return "Synced";
@@ -110,6 +110,6 @@ export function spoken(state: Standing): string {
 }
 
 /** Why sync stopped, in the deployment's own words. */
-export function explain(state: Standing): void {
+export function explain(state: Stance): void {
   if (state.failure !== null) Alert.alert("Why sync stopped", state.failure.message);
 }

@@ -75,7 +75,7 @@ type Cipher =
     };
 
 /** What `sign` and `verify` read an algorithm as (Convex's `SignVerifyAlgorithm`). */
-type Signing =
+type Scheme =
   | { kind: "RSASSA-PKCS1-v1_5" | "RSA-PSS"; salt: number }
   | { kind: "ecdsa"; hash: Hash }
   | { kind: "hmac" | "ed25519" };
@@ -424,7 +424,7 @@ export class Subtle {
     return material.kind === "aes" ? material : invalid();
   }
 
-  private signing(value: unknown): Signing {
+  private signing(value: unknown): Scheme {
     const name = Subtle.named(value);
     if (name === "rsassa-pkcs1-v1_5") return { kind: "RSASSA-PKCS1-v1_5", salt: 0 };
     if (name === "rsa-pss") {

@@ -24,13 +24,13 @@ declare global {
   /** The open `?open=` started as the page loaded: its refusal, or `undefined` once open. */
   var opening: Promise<string | undefined> | undefined;
   /** The bench page's session of its store, which the `shared` check drives. */
-  var sharing: Sharing;
+  var sharing: Share;
   /** Each state the tab's session moved to. */
   function tabShared(state: SessionState): Promise<void>;
 }
 
 /** What the `shared` check calls on a bench page's tab: one session of its store. */
-export interface Sharing {
+export interface Share {
   share(): Promise<void>;
   unshare(): Promise<void>;
 }
@@ -53,7 +53,7 @@ export interface Driver {
  * an application's page holds it. Every tab of a device shares its origin's one store, led by one
  * tab's worker and followed by the others' ({@link Leader}).
  */
-export class Tab implements Driver, Sharing {
+export class Tab implements Driver, Share {
   private client: ConvexEmbeddedClient | undefined;
   private session: Session | undefined;
   private readonly watches = new Map<number, () => void>();

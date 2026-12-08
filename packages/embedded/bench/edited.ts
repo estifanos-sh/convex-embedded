@@ -11,7 +11,7 @@ import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Frames } from "./touched";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
 import type { Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
 
@@ -94,7 +94,7 @@ class Answers {
  * offline and sent at once make one component call a record, its settle.
  */
 export class EditedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;

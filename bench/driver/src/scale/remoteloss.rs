@@ -19,7 +19,7 @@ use crate::fixture::device::schema;
 const ROUNDS: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Failing {
+enum Fault {
     Nothing,
     PostRefused,
     PostInternal,
@@ -33,7 +33,7 @@ enum Failing {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Throwing {
+enum Throw {
     Nothing,
     For(usize),
     Always,
@@ -61,8 +61,8 @@ struct Played {
     told: BTreeMap<String, i64>,
     past: usize,
     spoil_past: Option<i64>,
-    failing: Failing,
-    throwing: Throwing,
+    failing: Fault,
+    throwing: Throw,
     answers: usize,
     receipted: usize,
     threw: usize,
@@ -83,8 +83,8 @@ impl Played {
             told: BTreeMap::new(),
             past: 0,
             spoil_past: None,
-            failing: Failing::Nothing,
-            throwing: Throwing::Nothing,
+            failing: Fault::Nothing,
+            throwing: Throw::Nothing,
             answers: usize::MAX,
             receipted: 0,
             threw: 0,
@@ -145,7 +145,7 @@ impl Played {
         let id = frame["requestId"].as_u64()?;
         let request = &frame["args"][0]["request"];
         if let Some(records) = request["records"].as_array()
-            && self.throwing == Throwing::Conflicted
+            && self.throwing == Throw::Conflicted
             && records.len() > 1
         {
             self.batches += 1;
@@ -154,11 +154,11 @@ impl Played {
             return Some(Reply::Closed);
         }
         Some(Reply::Frame(match request["kind"].as_str()? {
-            "upload" if self.failing == Failing::ReserveUntyped => Self::untyped(id),
+            "upload" if self.failing == Fault::ReserveUntyped => Self::untyped(id),
             "upload" => Self::mutation(id, r#"{"uploadUrl":"http://127.0.0.1:9/post"}"#),
             "uploaded" => match self.failing {
-                Failing::BindRefused => Self::typed(id, "EMBEDDED_INVALID_ARGUMENT"),
-                Failing::BindUntyped => Self::untyped(id),
+                Fault::BindRefused => Self::typed(id, "EMBEDDED_INVALID_ARGUMENT"),
+                Fault::BindUntyped => Self::untyped(id),
                 _ => {
                     let stored = request["storageId"].as_str()?.to_owned();
                     let local = request["localStorageId"].as_str()?.to_owned();
@@ -180,29 +180,29 @@ impl Played {
 
     fn throws(&self, records: &[Json]) -> bool {
         match self.throwing {
-            Throwing::Always => true,
-            Throwing::For(at) => Self::carries(records, at),
-            Throwing::Nothing
-            | Throwing::Timed(_)
-            | Throwing::TimedOnce(_)
-            | Throwing::TimedFor(_)
-            | Throwing::Conflicted => false,
+            Throw::Always => true,
+            Throw::For(at) => Self::carries(records, at),
+            Throw::Nothing
+            | Throw::Timed(_)
+            | Throw::TimedOnce(_)
+            | Throw::TimedFor(_)
+            | Throw::Conflicted => false,
         }
     }
 
     fn times(&mut self, records: &[Json]) -> bool {
         match self.throwing {
-            Throwing::Timed(over) => records.len() > over,
-            Throwing::TimedFor(at) => Self::carries(records, at),
-            Throwing::TimedOnce(at) if Self::carries(records, at) => {
-                self.throwing = Throwing::Nothing;
+            Throw::Timed(over) => records.len() > over,
+            Throw::TimedFor(at) => Self::carries(records, at),
+            Throw::TimedOnce(at) if Self::carries(records, at) => {
+                self.throwing = Throw::Nothing;
                 true
             }
-            Throwing::Nothing
-            | Throwing::For(_)
-            | Throwing::Always
-            | Throwing::TimedOnce(_)
-            | Throwing::Conflicted => false,
+            Throw::Nothing
+            | Throw::For(_)
+            | Throw::Always
+            | Throw::TimedOnce(_)
+            | Throw::Conflicted => false,
         }
     }
 
@@ -335,22 +335,19 @@ impl Played {
             })
         };
         match self.failing {
-            Failing::PostRefused => reply(
+            Fault::PostRefused => reply(
                 400,
                 r#"{"code":"InvalidStoreFileToken","message":"the token expired"}"#,
             ),
-            Failing::PostInternal => reply(
+            Fault::PostInternal => reply(
                 500,
                 r#"{"code":"InternalServerError","message":"Your request couldn't be completed"}"#,
             ),
-            Failing::PostGarbled => reply(200, "<html>sign in to the network</html>"),
-            Failing::PostForbidden => reply(403, "<html>blocked by the network</html>"),
-            Failing::PostUnavailable => reply(503, "unavailable"),
-            Failing::PostLost => Err("socket closed".to_owned()),
-            Failing::Nothing
-            | Failing::BindRefused
-            | Failing::BindUntyped
-            | Failing::ReserveUntyped => {
+            Fault::PostGarbled => reply(200, "<html>sign in to the network</html>"),
+            Fault::PostForbidden => reply(403, "<html>blocked by the network</html>"),
+            Fault::PostUnavailable => reply(503, "unavailable"),
+            Fault::PostLost => Err("socket closed".to_owned()),
+            Fault::Nothing | Fault::BindRefused | Fault::BindUntyped | Fault::ReserveUntyped => {
                 let stored = self.hosted();
                 reply(200, &format!(r#"{{"storageId":"{stored}"}}"#))
             }
@@ -718,7 +715,7 @@ struct Uploaded {
     twice: u64,
 }
 
-fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uploaded, String> {
+fn uploading(dir: &Path, n: usize, failing: Fault, label: &str) -> Result<Uploaded, String> {
     let (held, mut entropy) = store(dir, &format!("uploading-{label}-{n}"))?;
     prepare(&held, &schema()).map_err(|error| error.to_string())?;
     let id = file(&held).map_err(|error| error.to_string())?;
@@ -744,12 +741,9 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
     let early = count(n).saturating_sub(stalled);
     if matches!(
         failing,
-        Failing::PostLost
-            | Failing::PostUnavailable
-            | Failing::PostGarbled
-            | Failing::PostForbidden
+        Fault::PostLost | Fault::PostUnavailable | Fault::PostGarbled | Fault::PostForbidden
     ) {
-        played.failing = Failing::Nothing;
+        played.failing = Fault::Nothing;
         device.clocks(&mut played, ROUNDS)?;
     }
     let settled = device.told.applied.len() + device.told.refused.len();
@@ -773,7 +767,7 @@ struct Thrown {
     ended: bool,
 }
 
-fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Thrown, String> {
+fn thrown(dir: &Path, n: usize, throwing: Throw, label: &str) -> Result<Thrown, String> {
     let (held, mut entropy) = store(dir, &format!("thrown-{label}-{n}"))?;
     prepare(&held, &schema()).map_err(|error| error.to_string())?;
     for at in 0..n {
@@ -830,7 +824,7 @@ fn conflicted(dir: &Path, n: usize) -> Result<Conflicted, String> {
     let (held, mut entropy) = store(dir, &format!("conflicted-{n}"))?;
     prepare(&held, &schema()).map_err(|error| error.to_string())?;
     let mut played = Played::new();
-    played.throwing = Throwing::Conflicted;
+    played.throwing = Throw::Conflicted;
     let mut device = Device::open(Arc::clone(&held), entropy.read())?;
     device.turn(&mut played)?;
     for wave in 0..2 {
@@ -1033,11 +1027,11 @@ fn throughs(dir: &Path, n: usize) -> Result<bool, String> {
 fn uploads(dir: &Path, n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (failing, label) in [
-        (Failing::PostRefused, "post-refused"),
-        (Failing::PostInternal, "post-500"),
-        (Failing::BindRefused, "bind-refused"),
-        (Failing::ReserveUntyped, "reserve-untyped"),
-        (Failing::BindUntyped, "bind-untyped"),
+        (Fault::PostRefused, "post-refused"),
+        (Fault::PostInternal, "post-500"),
+        (Fault::BindRefused, "bind-refused"),
+        (Fault::ReserveUntyped, "reserve-untyped"),
+        (Fault::BindUntyped, "bind-untyped"),
     ] {
         let (small, large) = (
             uploading(dir, n, failing, label)?,
@@ -1102,10 +1096,10 @@ fn uploads(dir: &Path, n: usize) -> Result<bool, String> {
 fn outages(dir: &Path, n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (failing, label) in [
-        (Failing::PostUnavailable, "outage-503"),
-        (Failing::PostLost, "outage-network"),
-        (Failing::PostGarbled, "portal-200"),
-        (Failing::PostForbidden, "proxy-403"),
+        (Fault::PostUnavailable, "outage-503"),
+        (Fault::PostLost, "outage-network"),
+        (Fault::PostGarbled, "portal-200"),
+        (Fault::PostForbidden, "proxy-403"),
     ] {
         let (small, large) = (
             uploading(dir, n, failing, label)?,
@@ -1149,8 +1143,8 @@ fn outages(dir: &Path, n: usize) -> Result<bool, String> {
 
 fn throws(dir: &Path, n: usize) -> Result<bool, String> {
     let (small, large) = (
-        thrown(dir, n, Throwing::For(n / 2), "record")?,
-        thrown(dir, 10 * n, Throwing::For(5 * n), "record")?,
+        thrown(dir, n, Throw::For(n / 2), "record")?,
+        thrown(dir, 10 * n, Throw::For(5 * n), "record")?,
     );
     let mut pass = super::none(
         "S5",
@@ -1197,8 +1191,8 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
     );
     pass &= rest;
     let (small, large) = (
-        thrown(dir, n, Throwing::Always, "call")?,
-        thrown(dir, 10 * n, Throwing::Always, "call")?,
+        thrown(dir, n, Throw::Always, "call")?,
+        thrown(dir, 10 * n, Throw::Always, "call")?,
     );
     pass &= super::none(
         "S5",
@@ -1244,19 +1238,9 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
 fn timeouts(dir: &Path, n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (label, small, large, refused) in [
-        ("batch", Throwing::Timed(8), Throwing::Timed(8), 0),
-        (
-            "once",
-            Throwing::TimedOnce(n / 2),
-            Throwing::TimedOnce(5 * n),
-            0,
-        ),
-        (
-            "record",
-            Throwing::TimedFor(n / 2),
-            Throwing::TimedFor(5 * n),
-            1,
-        ),
+        ("batch", Throw::Timed(8), Throw::Timed(8), 0),
+        ("once", Throw::TimedOnce(n / 2), Throw::TimedOnce(5 * n), 0),
+        ("record", Throw::TimedFor(n / 2), Throw::TimedFor(5 * n), 1),
     ] {
         let (small, large) = (
             thrown(dir, n, small, &format!("timed-{label}"))?,

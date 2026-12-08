@@ -1,4 +1,4 @@
-import type { StoreBinding } from "../storage/port";
+import type { StorePort } from "../storage/port";
 import type { CallRequest } from "../storage/call";
 import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
@@ -62,7 +62,7 @@ export class CoreRunner implements Runner {
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
 
   private constructor(
-    private readonly store: StoreBinding,
+    private readonly store: StorePort,
     functions: Functions,
     schema: () => Promise<StoreSchema>,
     options: Omit<CoreOptions, "functions">,
@@ -122,7 +122,7 @@ export class CoreRunner implements Runner {
 
   /** Installs the application's pack in the store's core and reads the functions it registers. */
   static async open(
-    store: StoreBinding,
+    store: StorePort,
     schema: () => Promise<StoreSchema>,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
@@ -207,7 +207,7 @@ export class CoreRunner implements Runner {
     for (const stop of this.stops) stop();
   }
 
-  private partition(): StoreBinding["identity"] {
+  private partition(): StorePort["identity"] {
     return this.store.identity;
   }
 

@@ -64,14 +64,14 @@ const ended = (a: Kept | undefined, b: Kept | undefined): number => (a?.[0] ?? 0
 const [SAME, RISE, FALL] = [0, 1, 2] as const;
 
 /** {@link Seed} */
-interface Sowing {
+interface Sown {
   readonly writer: number;
   readonly first: number;
   len: number;
   step: number | undefined;
 }
 
-const takes = (run: Sowing, writer: number, counter: number, gap: number): boolean => {
+const takes = (run: Sown, writer: number, counter: number, gap: number): boolean => {
   const offset = run.len + gap;
   const at = (step: number): number =>
     step === SAME ? run.first : step === RISE ? run.first + offset : run.first - offset;
@@ -168,7 +168,7 @@ export class Text {
   encode(rows: Rows, out: Bytes, ids: Writers): void {
     this.pos.encode(out, ids);
     const live: string[] = [];
-    const sown: Sowing[] = [];
+    const sown: Sown[] = [];
     const marks = new Map<string, Marked>();
     const open = new Map<string, readonly [number, Mark]>();
     const close = (key: string, [start, held]: readonly [number, Mark], end: number): void => {

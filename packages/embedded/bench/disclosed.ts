@@ -8,7 +8,7 @@ import type { GenericId } from "convex/values";
 import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Capability, Returned } from "../../../docs/spec/fields/disclosure.yaml";
 
@@ -41,7 +41,7 @@ const Zero: Seen = { disclosed: 0, carried: 0 };
  * It writes `PREFIX.backend.SCALE.disclosed.json` and exits 1 when red.
  */
 export class DisclosedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;

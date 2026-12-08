@@ -14,7 +14,7 @@ import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
 import { Ring, WRAPPED, type Wrapped } from "./ring";
 import { Signer } from "./signer";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type {
   Added,
@@ -150,7 +150,7 @@ class Account {
  * account's entry a device its `Reset` dismissed signs ({@link Attributed}).
  */
 export class KeyringsCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   /**
    * {@link Paged}, {@link Staged}: an audience of {@link AUDIENCE} members, past what one call

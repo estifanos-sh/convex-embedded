@@ -102,7 +102,7 @@ import { SharedCheck } from "./shared";
 import { CarryCheck } from "./carry";
 import { SharingCheck } from "./sharing";
 import { Device } from "./device";
-import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
+import { BrowserReplica, type Exit, type Promotion, Stranded } from "./tabs/replica";
 import { WrittenCheck } from "./written";
 import { Verdict, type Row } from "./verdict";
 import type { Start } from "../../../docs/spec/runtime/thread.yaml";
@@ -392,7 +392,7 @@ const host = browser ?? "node";
 const built = env.EMBEDDED_CHECKS_PAGE;
 /** Keystrokes of `failover`'s first device between the ends of its leader tab. */
 const FAILOVER = 25;
-const ENDINGS: readonly Ending[] = ["close", "crash", "suspend"];
+const ENDINGS: readonly Exit[] = ["close", "crash", "suspend"];
 
 /** How each check's devices type. */
 interface Spec {

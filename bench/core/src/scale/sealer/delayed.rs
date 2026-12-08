@@ -222,7 +222,7 @@ fn delayed(seed: Digest, n: usize, dir: &Path) -> Result<Delayed, String> {
 /// What a delete delivered before the log read the deleted user's `Add` left: the values the
 /// deleted user opens, and the `Remove`s the device that held the delete appended.
 #[derive(Clone, Copy, Default)]
-struct Lagging {
+struct Lag {
     exposed: u64,
     removed: u64,
 }
@@ -230,7 +230,7 @@ struct Lagging {
 /// arch/review-seal-3.md, H1: the owner's device added `invited`, then deleted its membership row
 /// and went offline before its `Remove`; member1's device, its log read before that `Add`, is
 /// delivered the delete, then reads the `Add`, seals, takes a turn and seals again.
-fn lagging(seed: Digest, n: usize, dir: &Path) -> Result<Lagging, String> {
+fn lagging(seed: Digest, n: usize, dir: &Path) -> Result<Lag, String> {
     let vault_row = super::super::store::numbered_id(232, 0);
     let member_row = super::super::store::numbered_id(233, 0);
     let mut v = vault(seed, &vault_row, n)?;
@@ -285,7 +285,7 @@ fn lagging(seed: Digest, n: usize, dir: &Path) -> Result<Lagging, String> {
         sealed.push((vault_row.clone(), envelope));
     }
     rotated.ordered(&mut observer, None)?;
-    Ok(Lagging {
+    Ok(Lag {
         exposed: exposed(
             &mut v.entropy,
             (&accounts, &invited),

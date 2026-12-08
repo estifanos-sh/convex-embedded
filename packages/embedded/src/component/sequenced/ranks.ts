@@ -5,7 +5,7 @@ import type { Absorbed } from "./absorbed";
 import type { Field } from "./field";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import { Keys } from "./keys";
-import { Placing, type Interval, type Unit } from "./placed";
+import { Placer, type Interval, type Unit } from "./placed";
 import type { Hit, Tree } from "./tree";
 import type { View } from "./view";
 import type { Dead, Located } from "../../../../../docs/spec/fields/log.yaml";
@@ -300,7 +300,7 @@ export class Ranks {
         if (form.kind === "insert") span.count += Scalars.count(form.text);
         else if (form.kind === "delete")
           span.count -= span.fragment.shown(form.first, form.last, this.#knows);
-        Placing.put(span.fragment, unit);
+        Placer.put(span.fragment, unit);
         return;
       }
       const [low, high] = ends.map((id) => this.#holding([id])?.lo);

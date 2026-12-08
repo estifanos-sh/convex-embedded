@@ -25,8 +25,8 @@ use std::sync::Arc;
 use storage::EmbeddedStore;
 
 use crate::{
-    ConvexArgs, Paused, RemoteError, RemoteExit, RemoteMutationCause, RemotePending, RemoteResult,
-    RemoteTick,
+    ConvexArgs, Paused, RemoteError, RemoteExit, RemoteMutationCause, RemoteResult, RemoteTick,
+    RemoteWork,
     config::RemoteConfig,
     store::Store,
     sync::{
@@ -63,7 +63,7 @@ use crate::sync::{Asked, Timestamp};
 pub use carried::{CarriedAnswer, Carry};
 use clock::{Cause, Close, Wake};
 use directory::Directory;
-pub use directory::{Home, Listing};
+pub use directory::{Card, Home};
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
@@ -398,7 +398,7 @@ pub struct RemoteDriver {
     /// Where the identity reads stand with the reconnect clock.
     attach: Retry,
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
-    last_observed_pending: Option<RemotePending>,
+    last_observed_pending: Option<RemoteWork>,
     attempts_checked: bool,
     /// docs/spec/fields/feeds.yaml, Tail
     landed: bool,
@@ -481,7 +481,7 @@ impl RemoteDriver {
 
     /// docs/spec/sync/peers.yaml, Members: what the device's directory row says, none while its
     /// endpoint is closed or its key unheld.
-    pub fn list(&mut self, now: value::Time, listing: Option<&Listing>) {
+    pub fn list(&mut self, now: value::Time, listing: Option<&Card>) {
         if self.directory.list(listing) {
             self.event(now, Event::Listed);
         }
@@ -1328,7 +1328,7 @@ impl RemoteDriver {
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
         self.hosted.ended(&mut self.session);
-        let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Ending::Mismatch);
+        let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Halt::Mismatch);
         self.session.ops.mismatched |= mismatched;
         if ended.is_err() && !mismatched {
             // The client started in this one's place waits for the backoff, as a reconnect does.
@@ -1926,14 +1926,14 @@ impl RemoteDriver {
         Ok(())
     }
 
-    fn pending_read(&mut self) -> RemoteResult<RemotePending> {
+    fn pending_read(&mut self) -> RemoteResult<RemoteWork> {
         let durable = self
             .session
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
         let lagging = self.pushes.lagging(&self.session)?;
-        Ok(RemotePending {
+        Ok(RemoteWork {
             inflight: self.pushes.inflight() + self.pulls.feeds.owing(),
             mutations: durable.mutations,
             refused,
@@ -2150,7 +2150,7 @@ impl RemoteDriver {
     fn complete_unit(
         &mut self,
         generation: u64,
-        pages: Vec<subscription::Settling>,
+        pages: Vec<subscription::Settle>,
         written: storage::HeldWritten,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();

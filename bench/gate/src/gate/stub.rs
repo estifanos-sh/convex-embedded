@@ -58,7 +58,7 @@ pub(crate) enum Settled {
 
 /// An effect a run awaits, which the harness completes.
 #[derive(Debug, Clone)]
-pub(crate) struct Waiting {
+pub(crate) struct Parked {
     pub(crate) effect: Effect,
     pub(crate) op: u32,
     pub(crate) argument: Value,
@@ -93,7 +93,7 @@ pub(crate) struct Stub {
     pub(crate) now_ms: f64,
     pub(crate) settled: Vec<(RunId, Settled)>,
     pub(crate) logs: Vec<String>,
-    pub(crate) waiting: Vec<Waiting>,
+    pub(crate) waiting: Vec<Parked>,
     pub(crate) trace: Option<Vec<Traced>>,
     /// The Convex path of the function the harness runs, which its metadata names.
     pub(crate) function: String,
@@ -619,7 +619,7 @@ impl Port for Stub {
         effect: Effect,
     ) -> Result<(), runtime::Rejected<'_>> {
         let argument = Value::decode(args).unwrap_or(Value::Null);
-        self.waiting.push(Waiting {
+        self.waiting.push(Parked {
             effect,
             op,
             argument,

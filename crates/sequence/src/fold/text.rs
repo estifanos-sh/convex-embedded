@@ -45,14 +45,14 @@ const RISE: u64 = 1;
 const FALL: u64 = 2;
 
 /// docs/spec/fields/merge.yaml, Seed
-struct Sowing {
+struct Sown {
     writer: u32,
     first: u64,
     len: u64,
     step: Option<u64>,
 }
 
-impl Sowing {
+impl Sown {
     const fn new((writer, first): Dot) -> Self {
         Self {
             writer,
@@ -186,9 +186,9 @@ impl Text {
         &'s self,
         rows: &'s Rows,
         holds: &Holds<'h>,
-    ) -> (String, Vec<Sowing>, BTreeMap<&'s str, Marked<'s>>) {
+    ) -> (String, Vec<Sown>, BTreeMap<&'s str, Marked<'s>>) {
         let mut live = String::new();
-        let mut sown: Vec<Sowing> = Vec::new();
+        let mut sown: Vec<Sown> = Vec::new();
         let mut marks: BTreeMap<&str, Marked<'_>> = BTreeMap::new();
         let mut open: BTreeMap<&str, (u64, Cover, Option<&Value>)> = BTreeMap::new();
         let mut changed = Vec::new();
@@ -203,7 +203,7 @@ impl Text {
             live.push(scalars.get(node));
             let minted = self.minted(rows, node);
             if !sown.last_mut().is_some_and(|run| run.takes(minted, gap)) {
-                sown.push(Sowing::new(minted));
+                sown.push(Sown::new(minted));
             }
             gap = 0;
             changed.clear();

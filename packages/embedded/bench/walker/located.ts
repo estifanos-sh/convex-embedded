@@ -19,7 +19,7 @@ import { fold, hosted, compile } from "../../src/component/fields";
 import { Field } from "../../src/component/sequenced/field";
 import { Fragment, type Known } from "../../src/component/sequenced/fragment";
 import { Log } from "../../src/component/sequenced/log";
-import { Placing, type Unit } from "../../src/component/sequenced/placed";
+import { Placer, type Unit } from "../../src/component/sequenced/placed";
 import { Routes } from "../../src/component/sequenced/route";
 import type { Ranks } from "../../src/component/sequenced/ranks";
 import { Tail } from "../../src/component/sequenced/tail";
@@ -98,7 +98,7 @@ class Oracle implements Resolver {
       const [low, high] = [this.#run(form.first)?.page, this.#run(form.last)?.page];
       if (low !== undefined && high !== undefined && low !== high) this.spanning += 1;
     }
-    Placing.put(this.fragment, unit);
+    Placer.put(this.fragment, unit);
   }
 }
 
@@ -141,8 +141,8 @@ export class Spent {
       if (Spent.#at !== undefined) Spent.#at.parses += bodies.length;
       return load(bodies);
     });
-    const put = Placing.put;
-    Reflect.set(Placing, "put", (...args: Parameters<typeof Placing.put>) => {
+    const put = Placer.put;
+    Reflect.set(Placer, "put", (...args: Parameters<typeof Placer.put>) => {
       if (Spent.#at !== undefined) Spent.#at.units += 1;
       put(...args);
     });

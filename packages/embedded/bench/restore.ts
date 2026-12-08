@@ -8,7 +8,7 @@ import { WARNING } from "../src/component/meter";
 import { FOREIGN } from "./linear/tamper";
 import { Marks } from "./marks";
 import { ResetCheck } from "./reset";
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Cost, Kept as KeptLaw, Slices } from "../../../docs/spec/sync/reset.md";
 
@@ -58,7 +58,7 @@ interface Measured {
  * ({@link KeptLaw}).
  */
 export class RestoreCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(private readonly setting: Venue) {}
 
   async run(): Promise<void> {
     const { url, scale, out, guardMs } = this.setting;

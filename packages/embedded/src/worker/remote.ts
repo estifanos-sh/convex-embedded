@@ -1,5 +1,5 @@
 import { UploadToken } from "../client/upload-token";
-import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
+import { gather, type Inbound, type Outbound, type Transfer } from "../storage/transfer";
 import type { Line } from "../storage/socket";
 import type { ConnectionFrame } from "../client/connection";
 import { EmbeddedError } from "../lib/error";
@@ -215,7 +215,7 @@ export class WorkerRemote {
   }
 
   /** An embedded upload URL hands the file's Blob to the runner, answering as the deployment would. */
-  private async upload(upload: Outgoing): Promise<{ status: number; body: string }> {
+  private async upload(upload: Outbound): Promise<{ status: number; body: string }> {
     const { transfer } = this.host.store;
     if (UploadToken.decode(upload.uploadUrl) !== undefined) {
       const stored = await this.host.runner.upload(
@@ -227,7 +227,7 @@ export class WorkerRemote {
     return await this.transfer.upload(transfer, upload);
   }
 
-  private async download(download: Incoming): Promise<number> {
+  private async download(download: Inbound): Promise<number> {
     const abort = new AbortController();
     this.downloads.set(download.op, abort);
     try {

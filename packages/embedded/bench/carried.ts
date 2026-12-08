@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Page } from "playwright";
 
-import type { Setting } from "./search";
+import type { Venue } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict, type Row } from "./verdict";
 import type { Stranded, Suspended } from "../../../docs/spec/runtime/tabs.yaml";
@@ -150,7 +150,7 @@ const LEFTS: readonly (readonly [number, Left["role"], boolean])[] = [
 /** {@link Depart} {@link Suspended} {@link Stranded} */
 export class CarriedCheck {
   constructor(
-    private readonly setting: Setting,
+    private readonly setting: Venue,
     private readonly browser: string,
     private readonly built: string,
   ) {}

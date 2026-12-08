@@ -1,7 +1,7 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
 // call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
-import { type Binding, Expression, type Fields, type Operation, type Shape } from "./binding.ts";
+import { type Exchange, Expression, type Fields, type Operation, type Shape } from "./binding.ts";
 import { constant } from "./digests.ts";
 
 const KEYWORDS = new Set([
@@ -149,12 +149,12 @@ export const pascal = (name: string): string =>
     .join("");
 
 export class Rust {
-  readonly binding: Binding;
+  readonly binding: Exchange;
   readonly header: string;
   readonly #recursive: Set<string>;
   readonly #lent: Set<string>;
 
-  constructor(binding: Binding, header: string) {
+  constructor(binding: Exchange, header: string) {
     this.binding = binding;
     this.header = header;
     this.#recursive = binding.recursive;
@@ -202,7 +202,7 @@ export class Rust {
    * The shapes that hold a `text`, which the decoder lends from the input buffer: each carries the
    * lifetime of that buffer, and one that names such a shape carries it too.
    */
-  static lending(binding: Binding): Set<string> {
+  static lending(binding: Exchange): Set<string> {
     const lent = new Set<string>();
     const fieldsOf = (shape: Shape): Fields => [
       ...shape.fields,

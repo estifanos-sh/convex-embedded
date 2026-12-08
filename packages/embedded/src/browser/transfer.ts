@@ -2,8 +2,8 @@ import { EmbeddedError } from "../lib/error";
 import {
   appendBody,
   gather,
-  type Incoming,
-  type Outgoing,
+  type Inbound,
+  type Outbound,
   type Transfer,
 } from "../storage/transfer";
 import type { TransferSurface } from "../storage/types";
@@ -17,7 +17,7 @@ import type { TransferSurface } from "../storage/types";
 export class BrowserTransfer implements Transfer {
   async upload(
     store: TransferSurface,
-    upload: Outgoing,
+    upload: Outbound,
   ): Promise<{ status: number; body: string }> {
     const body = await gather(store, upload);
     try {
@@ -33,7 +33,7 @@ export class BrowserTransfer implements Transfer {
     }
   }
 
-  async download(store: TransferSurface, download: Incoming, signal: AbortSignal): Promise<number> {
+  async download(store: TransferSurface, download: Inbound, signal: AbortSignal): Promise<number> {
     try {
       return await appendBody(store, download, await fetch(download.url, { signal }));
     } catch (cause) {

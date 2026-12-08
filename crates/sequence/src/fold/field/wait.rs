@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{Container, Fold, Held, Standing, ordinal};
+use super::{Container, Fold, Held, Stood, ordinal};
 
 impl Fold {
     /// docs/spec/fields/merge.yaml, Withheld
@@ -33,7 +33,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
-    pub(super) fn waiters(&mut self, dot: Dot, into: &mut BTreeSet<Standing>) {
+    pub(super) fn waiters(&mut self, dot: Dot, into: &mut BTreeSet<Stood>) {
         let answered = self.rows.answered(self.rows.named(dot.0));
         self.work.waited += self.waiting(dot, answered, into);
     }
@@ -43,7 +43,7 @@ impl Fold {
         &self,
         (slot, counter): Dot,
         answered: u64,
-        into: &mut BTreeSet<Standing>,
+        into: &mut BTreeSet<Stood>,
     ) -> u64 {
         let mut steps = 0;
         let mut add = |by: Dot| {
@@ -78,7 +78,7 @@ impl Fold {
         &mut self,
         (slot, counter): Dot,
         below: u64,
-        into: &mut BTreeSet<Standing>,
+        into: &mut BTreeSet<Stood>,
     ) {
         let mut steps = 0;
         let mut add = |by: Dot| {
@@ -110,7 +110,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
-    pub(super) fn answer(&mut self, frontier: &Frontier, jobs: &mut BTreeSet<Standing>) {
+    pub(super) fn answer(&mut self, frontier: &Frontier, jobs: &mut BTreeSet<Stood>) {
         for (writer, through) in frontier.entries() {
             let Some(slot) = self.rows.known(writer) else {
                 continue;
@@ -127,7 +127,7 @@ impl Fold {
         self.rows.answer(frontier);
     }
 
-    pub(super) fn rejoin(&mut self, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
+    pub(super) fn rejoin(&mut self, jobs: &mut BTreeSet<Stood>) -> Result<(), Error> {
         self.rejoin_refusing(jobs, false)
     }
 
@@ -135,7 +135,7 @@ impl Fold {
     /// rather than holding out what stands behind it.
     pub(super) fn rejoin_refusing(
         &mut self,
-        jobs: &mut BTreeSet<Standing>,
+        jobs: &mut BTreeSet<Stood>,
         refusing: bool,
     ) -> Result<(), Error> {
         let mut failed = None;

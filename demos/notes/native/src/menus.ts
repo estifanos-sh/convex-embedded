@@ -1,6 +1,6 @@
 import { ActionSheetIOS, Alert } from "react-native";
 
-import type { Meaning } from "./icon";
+import type { Sense } from "./icon";
 import { ios } from "./theme";
 
 import { Signal } from "../../lib/signal";
@@ -8,7 +8,7 @@ import { Signal } from "../../lib/signal";
 /** One action of a menu. */
 export interface Choice {
   readonly label: string;
-  readonly glyph?: Meaning;
+  readonly glyph?: Sense;
   readonly destructive?: boolean;
   readonly run: () => void;
 }

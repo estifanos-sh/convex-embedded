@@ -6,7 +6,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
 use crate::keyspace::{Keys, engine};
-use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restoring};
+use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restorer};
 
 #[cfg(feature = "counters")]
 mod cuts;
@@ -1004,7 +1004,7 @@ impl Driver {
     pub(crate) fn outbox_restoring(
         &self,
         identity: &str,
-        work: Restoring<'_>,
+        work: Restorer<'_>,
     ) -> Result<Restored, StorageError> {
         self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
         self.outbox_land()?;
@@ -1328,14 +1328,14 @@ pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, St
 
 /// Armed, every write fails, or with `growing` one past the file's size, landing all but a byte.
 #[cfg(feature = "counters")]
-struct Failing {
+struct Breaker {
     io: Arc<lsm::MemoryIo>,
     armed: Arc<AtomicBool>,
     growing: bool,
 }
 
 #[cfg(feature = "counters")]
-impl lsm::Io for Failing {
+impl lsm::Io for Breaker {
     fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
         Ok(Arc::new(FailingFile {
             file: lsm::Io::open(self.io.as_ref(), name)?,
@@ -1420,7 +1420,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         ])
     };
     let failing = Arc::new(AtomicBool::new(false));
-    let io: Arc<dyn lsm::Io> = Arc::new(Failing {
+    let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
         io: Arc::clone(&memory),
         armed: Arc::clone(&failing),
         growing: false,
@@ -1510,7 +1510,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());
     let full = Arc::new(AtomicBool::new(false));
     let open = || -> Result<Driver, StorageError> {
-        let io: Arc<dyn lsm::Io> = Arc::new(Failing {
+        let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
             io: Arc::clone(&memory),
             armed: Arc::clone(&full),
             growing: true,

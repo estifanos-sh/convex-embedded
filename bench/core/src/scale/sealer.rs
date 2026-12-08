@@ -21,9 +21,9 @@ use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
 use storage::{
     AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
-    KeyringsHeld, Membership, RemoteIdMapping, RemoteMember, RemotePageWrite,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
-    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    KeyringsHeld, Membership, RemoteIdMap, RemoteMember, RemotePageWrite, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
+    StorageError, StoreSchema, TableDef, TablePlacement,
 };
 use value::{Digest, Hex, Value, Writer};
 
@@ -554,12 +554,12 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
 struct Deployment {
     root: Digest,
     entries: Vec<KeyringEntry>,
-    staged: BTreeMap<String, Staging>,
+    staged: BTreeMap<String, Staged>,
 }
 
 /// A generation staged ahead of its `Key`: the wraps its pages filed, and its run of `Remove`s with
 /// the head it chains from.
-struct Staging {
+struct Staged {
     wraps: Vec<Value>,
     base: Digest,
     run: Vec<KeyringEntry>,
@@ -607,7 +607,7 @@ impl Deployment {
     /// head, starting the next run, or from its run's tip.
     fn stage(&mut self, key: &str, wraps: &[Value], run: &[Value]) -> Result<(), String> {
         let head = self.head()?;
-        let staging = self.staged.entry(key.to_owned()).or_insert(Staging {
+        let staging = self.staged.entry(key.to_owned()).or_insert(Staged {
             wraps: Vec::new(),
             base: head,
             run: Vec::new(),
@@ -1760,7 +1760,7 @@ fn created_store(
         effects: RunEffects::default(),
         changes: false,
     })?;
-    let mapping = |table: &str, local: &str, server: &str| RemoteIdMapping {
+    let mapping = |table: &str, local: &str, server: &str| RemoteIdMap {
         table: table.to_owned(),
         server_document_id: server.to_owned(),
         local_document_id: local.to_owned(),

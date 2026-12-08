@@ -478,7 +478,7 @@ pub struct WriteBatch<'a> {
     pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowKey>,
     pub data_only_ids: Vec<RowKey>,
-    pub id_mappings: Vec<IdMapping>,
+    pub id_mappings: Vec<IdMap>,
     pub schedules: Vec<super::ScheduledJob>,
     /// The scheduled job this batch is the mutation of, completed in the batch's own commit.
     pub completes: Option<super::JobCompletion>,
@@ -581,7 +581,7 @@ pub enum RowChangeOp {
 
 /// Durable mapping between a locally-created id and the eventual Convex server id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdMapping {
+pub struct IdMap {
     pub table: String,
     pub local_id: String,
     pub mapping: IdMappingContent,
@@ -634,7 +634,7 @@ impl IdMappingContent {
     }
 }
 
-impl IdMapping {
+impl IdMap {
     #[must_use]
     pub fn convex_id(&self) -> Option<&str> {
         self.mapping.convex_id()

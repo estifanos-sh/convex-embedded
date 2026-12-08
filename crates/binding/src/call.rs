@@ -304,7 +304,7 @@ impl IdState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct IdMapping {
+pub struct IdMap {
     pub table: String,
     pub local_id: String,
     pub convex_id: Option<String>,
@@ -313,7 +313,7 @@ pub struct IdMapping {
     pub updated_time: i64,
 }
 
-impl IdMapping {
+impl IdMap {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
         out.str(&self.local_id);
@@ -1954,7 +1954,7 @@ impl Settlement {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pending {
+pub struct Backlog {
     pub inflight: u32,
     pub mutations: u32,
     pub refused: u32,
@@ -1964,7 +1964,7 @@ pub struct Pending {
     pub paused: Option<Paused>,
 }
 
-impl Pending {
+impl Backlog {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.inflight);
         out.u32(self.mutations);
@@ -2717,7 +2717,7 @@ pub struct Tick {
     pub store_jobs: u32,
     pub push_hosted_ms_max: f64,
     pub stale: u32,
-    pub pending: Option<Pending>,
+    pub pending: Option<Backlog>,
 }
 
 impl Tick {
@@ -2769,7 +2769,7 @@ impl Tick {
             store_jobs: input.u32()?,
             push_hosted_ms_max: input.f64()?,
             stale: input.u32()?,
-            pending: input.option(&mut |input| Pending::decode(input))?,
+            pending: input.option(&mut |input| Backlog::decode(input))?,
         })
     }
 }
@@ -6351,7 +6351,7 @@ impl Settlement {
     }
 }
 
-impl Pending {
+impl Backlog {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.u32()?;
         input.u32()?;
@@ -6651,7 +6651,7 @@ impl Tick {
         input.f64()?;
         input.u32()?;
         if input.bool()? {
-            Pending::skip(input)?;
+            Backlog::skip(input)?;
         }
         Ok(())
     }
@@ -6780,14 +6780,14 @@ pub fn mode(op: u64) -> Option<Mode> {
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn identity_read(&self) -> Result<IdentityState, Failure>;
-    fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure>;
+    fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMap>, Failure>;
     fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure>;
     fn id_list(
         &self,
         table: String,
         after: Option<String>,
         limit: u32,
-    ) -> Result<Vec<IdMapping>, Failure>;
+    ) -> Result<Vec<IdMap>, Failure>;
 }
 
 /// The reply `handler` gives the store call `request` encodes.

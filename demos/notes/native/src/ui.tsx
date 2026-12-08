@@ -10,7 +10,7 @@ import {
   type TextInputProps,
 } from "react-native";
 
-import { Icon, type Meaning } from "./icon";
+import { Icon, type Sense } from "./icon";
 import {
   caret,
   corner,
@@ -41,7 +41,7 @@ export function Button({
   label: string;
   onPress: () => void;
   kind?: "primary" | "secondary" | "tonal" | "plain";
-  glyph?: Meaning;
+  glyph?: Sense;
   busy?: boolean;
   disabled?: boolean;
 }) {
@@ -174,7 +174,7 @@ export function IconButton({
   color,
   size = icon.lg,
 }: {
-  glyph: Meaning;
+  glyph: Sense;
   label: string;
   onPress: () => void;
   color?: string;
