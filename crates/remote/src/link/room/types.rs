@@ -143,6 +143,14 @@ impl Principal {
         }
     }
 
+    /// The record whose room frame of `room` is the signed header `header`, where it decodes.
+    #[must_use]
+    pub fn framed(room: &str, header: &[u8]) -> Option<Self> {
+        Header::decode(header, super::digest(room, header))
+            .ok()
+            .map(|header| Self::of(&header))
+    }
+
     pub(super) const fn of(header: &Header) -> Self {
         Self {
             writer: header.writer,

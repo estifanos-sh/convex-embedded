@@ -1,6 +1,6 @@
 //! The claims on a room's cells until their push settles, and the routes of its authors.
 
-use super::types::{Claim, Motion, Named, Place, Principal};
+use super::types::{Claim, Motion, Named, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeMap, BTreeSet, Route, Stream, packed};
 
@@ -16,7 +16,7 @@ impl Stream {
     /// one that stands for none on to the writer's next such record.
     pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
         self.unclaim();
-        let mut claimed: BTreeMap<(Author, u32), Vec<Place>> = BTreeMap::new();
+        let mut claimed: BTreeMap<(Author, u32), Vec<(u32, &Named)>> = BTreeMap::new();
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
             .filter(|write| matches!(write.motion, Motion::Arrive(_)))
@@ -35,36 +35,46 @@ impl Stream {
             else {
                 continue;
             };
-            let place = (write.table.clone(), write.row.clone(), write.field.clone());
             for (author, turn) in self.room.placed(cell) {
                 if author.account != self.me.account
-                    && !self.claimants.contains_key(&(author, turn, place.clone()))
+                    && !self.claimants.contains_key(&(author, turn, cell))
                 {
                     claimed
                         .entry((author, turn))
                         .or_default()
-                        .push(place.clone());
+                        .push((cell, write));
                 }
             }
         }
-        let mut made = Vec::new();
+        if claimed.is_empty() {
+            return Vec::new();
+        }
+        let next = self.claiming;
+        let (number, held) = self
+            .claimed
+            .entry(push.to_owned())
+            .or_insert_with(|| (next, Vec::new()));
+        if *number == next {
+            self.claiming = self.claiming.wrapping_add(1);
+        }
+        let mut made = Vec::with_capacity(claimed.len());
         for ((author, turn), cells) in claimed {
             let Some((header, signature)) = self.room.header(author, turn) else {
                 continue;
             };
-            let claim = Claim {
+            for (cell, _) in &cells {
+                self.claimants.insert((author, turn, *cell), *number);
+                held.push((author, turn, *cell));
+            }
+            made.push(Claim {
                 principal: Principal::of(header),
                 header: header_bytes(header),
                 signature: *signature,
-                cells: cells.clone(),
-            };
-            let held = self.claimed.entry(push.to_owned()).or_default();
-            for place in cells {
-                self.claimants
-                    .insert((author, turn, place.clone()), push.to_owned());
-                held.push((author, turn, place));
-            }
-            made.push(claim);
+                cells: cells
+                    .into_iter()
+                    .map(|(_, write)| (write.table.clone(), write.row.clone(), write.field.clone()))
+                    .collect(),
+            });
         }
         made
     }
@@ -73,15 +83,14 @@ impl Stream {
     /// refused, the foreign cells it claimed are free again, and the next own record over each
     /// claims what stands placed there.
     pub fn settled(&mut self, push: &str, rejected: bool) {
-        let Some(claimed) = self.claimed.remove(push) else {
+        let Some((number, claimed)) = self.claimed.remove(push) else {
             return;
         };
         if !rejected {
             return;
         }
-        for (author, turn, place) in claimed {
-            let key = (author, turn, place);
-            if self.claimants.get(&key).is_some_and(|by| by == push) {
+        for key in claimed {
+            if self.claimants.get(&key) == Some(&number) {
                 self.claimants.remove(&key);
             }
         }

@@ -394,6 +394,31 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Released, Superseded: every queued push whose commit built a
+    /// room frame, by mutation id, with the frames and claims it carries: one range over those
+    /// records, never the queue.
+    pub(in super::super) fn queued_framed(
+        &self,
+    ) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
+        let identity = self.identity_key.read();
+        let records = self.driver.keys(&mut |keys| {
+            keys.origin_records(keys.generation, &identity, OriginKind::PushFrames as i64)
+        })?;
+        drop(identity);
+        let mut framed = Vec::with_capacity(records.len());
+        for record in records {
+            let Ok(mutation_id) = String::from_utf8(record.record_key) else {
+                continue;
+            };
+            if let crate::types::Origin::PushFrames(frames) =
+                crate::types::Origin::decode(record.kind, &record.payload)?
+            {
+                framed.push((mutation_id, frames));
+            }
+        }
+        Ok(framed)
+    }
+
     /// docs/spec/sync/peers.yaml, Departed: the sealed fields the run of the push `mutation_id`
     /// sealed again, none where it moved no sealed row.
     pub(in super::super) fn queued_swaps(

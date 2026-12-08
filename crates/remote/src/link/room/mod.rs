@@ -333,11 +333,20 @@ pub struct Stream {
     /// on a link whose far end holds its frame.
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
     /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
-    /// by the push of the first own record that overwrote it, which alone claims it.
-    claimants: BTreeMap<(Author, u32, Place), String>,
-    /// The claims each own push not yet settled made, so a refused push's claims are free again.
-    claimed: BTreeMap<String, Vec<(Author, u32, Place)>>,
+    /// by the record's author, its turn and the cell's number, which the record's undecided write
+    /// keeps, with the push of the first own record that overwrote it, which alone claims it, by
+    /// the number `claimed` gives that push.
+    claimants: BTreeMap<Claimed, u64>,
+    /// The claims each own push not yet settled made, by its mutation id, under the push's number,
+    /// so a refused push's claims are free again.
+    claimed: BTreeMap<String, (u64, Vec<Claimed>)>,
+    /// The number the next push to claim takes.
+    claiming: u64,
 }
+
+/// docs/spec/sync/peers.yaml, Superseded: a foreign record's cell an own record claimed: the
+/// record's author and turn, and the cell's number.
+type Claimed = (Author, u32, u32);
 
 fn packed(author: Author) -> u64 {
     (u64::from(author.account) << 32) | u64::from(author.device)
@@ -400,6 +409,7 @@ impl Stream {
             told: BTreeMap::new(),
             claimants: BTreeMap::new(),
             claimed: BTreeMap::new(),
+            claiming: 0,
         };
         stream.seat(me, members);
         stream

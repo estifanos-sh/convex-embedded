@@ -210,8 +210,11 @@ impl Rooms {
     ) -> Result<(), StorageError> {
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
+        let mut queued = None;
         if self.pushing.is_none() && !seated.is_empty() {
-            self.pushing = Some(Self::queue(store)?);
+            let pushes = store.rooms().pushes()?;
+            self.pushing = Some(Self::queue(&pushes));
+            queued = Some(pushes);
         }
         let mut kept = BTreeMap::new();
         for mut seat in seated {
@@ -244,11 +247,11 @@ impl Rooms {
                             .iter()
                             .flat_map(|pushing| pushing.values().copied()),
                     );
-                    for push in self.pushing.iter().flat_map(BTreeMap::keys) {
-                        for frame in store.rooms().pushed(push)? {
-                            if frame.room != seat.audience.1 {
-                                continue;
-                            }
+                    if queued.is_none() {
+                        queued = Some(store.rooms().pushes()?);
+                    }
+                    for (push, frames) in queued.iter().flatten() {
+                        for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
                             for claim in &frame.claims {
                                 stream.reclaim(push, &claim.header, &claim.cells);
                             }
@@ -331,25 +334,17 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the principal record of each queued push that carries
-    /// a room frame, which its settle finds its frames by.
-    fn queue(store: &EmbeddedStore) -> Result<BTreeMap<String, Principal>, StorageError> {
-        let queue = store.remote().envelope();
-        let mut pushing = BTreeMap::new();
-        let mut cursor: Option<(i64, String)> = None;
-        while let Some(queued) =
-            queue.after(cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
-        {
-            let push = queued.push;
-            if !queued.frames.is_empty() {
-                let replica = store.replica().writer_of(push.commit_seq)?;
-                pushing.insert(
-                    push.mutation_id.clone(),
-                    Principal::replica(&replica, push.counter),
-                );
-            }
-            cursor = Some((push.commit_seq, push.mutation_id));
-        }
-        Ok(pushing)
+    /// a room frame, which its settle finds its frames by, as its frames' signed headers state it.
+    fn queue(pushes: &[(String, Vec<storage::room::Pushed>)]) -> BTreeMap<String, Principal> {
+        pushes
+            .iter()
+            .filter_map(|(push, frames)| {
+                let principal = frames
+                    .iter()
+                    .find_map(|frame| Principal::framed(&frame.room, &frame.header))?;
+                Some((push.clone(), principal))
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment decided this device's record

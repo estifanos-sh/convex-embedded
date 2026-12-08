@@ -67,12 +67,10 @@ impl Stream {
     /// the cells the undecided foreign records write.
     pub(super) fn unclaim(&mut self) {
         for (author, turn) in self.room.left() {
-            let claimed: Vec<(Author, u32, Place)> = self
+            let claimed: Vec<(Author, u32, u32)> = self
                 .claimants
-                .range((author, turn, Place::default())..)
-                .map(|(key, _)| key)
-                .take_while(|(held, at, _)| *held == author && *at == turn)
-                .cloned()
+                .range((author, turn, 0)..=(author, turn, u32::MAX))
+                .map(|(key, _)| *key)
                 .collect();
             for key in claimed {
                 self.claimants.remove(&key);
@@ -87,11 +85,38 @@ impl Stream {
         let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
             return;
         };
-        let held = self.claimed.entry(push.to_owned()).or_default();
-        for cell in cells {
-            self.claimants
-                .insert((header.author, header.turn, cell.clone()), push.to_owned());
-            held.push((header.author, header.turn, cell.clone()));
+        let (author, turn) = (header.author, header.turn);
+        let Some((_, _, Some(writes))) = self.room.held(author, turn) else {
+            return;
+        };
+        let numbers: Vec<u32> = writes
+            .iter()
+            .filter(|write| {
+                self.cells
+                    .names
+                    .get(&write.cell)
+                    .is_some_and(|(table, row, field, _, _)| {
+                        cells
+                            .iter()
+                            .any(|cell| cell.0 == *table && cell.1 == *row && cell.2 == *field)
+                    })
+            })
+            .map(|write| write.cell)
+            .collect();
+        if numbers.is_empty() {
+            return;
+        }
+        let next = self.claiming;
+        let (number, held) = self
+            .claimed
+            .entry(push.to_owned())
+            .or_insert_with(|| (next, Vec::new()));
+        if *number == next {
+            self.claiming = self.claiming.wrapping_add(1);
+        }
+        for cell in numbers {
+            self.claimants.insert((author, turn, cell), *number);
+            held.push((author, turn, cell));
         }
     }
 

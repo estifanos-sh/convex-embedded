@@ -107,6 +107,16 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
+    /// docs/spec/sync/peers.yaml, Released, Superseded: each queued push whose commit built a room
+    /// frame, by mutation id, with the frames and claims it carries.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn pushes(&self) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
+        self.store.read(|txn| txn.queued_framed())
+    }
+
     /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Marker: one taken
     /// batch of the room `room` in one commit: the frame records, facts and landings it changed
     /// (`keep`), and what it shows at the cells of each row of `rows`, written into the rows the
