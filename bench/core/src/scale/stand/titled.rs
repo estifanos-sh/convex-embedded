@@ -46,6 +46,9 @@ pub(super) struct Titled {
     pub(in super::super) signed: Option<(&'static str, &'static str)>,
     /// Each writer a `titles:edit` push's held records went under.
     pub(in super::super) writers: BTreeSet<String>,
+    /// The first counter of each writer's held records a `merge` answer left unfolded in the log
+    /// until a settle flips them, which a `status` read of the writer answers.
+    pub(in super::super) unfolded: BTreeMap<String, i64>,
 }
 
 impl Titled {
@@ -89,6 +92,7 @@ impl Titled {
             opens: Vec::new(),
             signed: None,
             writers: BTreeSet::new(),
+            unfolded: BTreeMap::new(),
         }
     }
 
@@ -216,6 +220,17 @@ impl Titled {
                     self.markers.push((query, writer.to_owned()));
                     r#"{"markers":[]}"#.to_owned()
                 }
+                // No title's log holds a write: an edit of one compiles on its row's value.
+                (Some("chunks"), _) => r#"{"kind":"unstarted","row":{"digest":"0"}}"#.to_owned(),
+                (Some("status"), _) => {
+                    match self
+                        .unfolded
+                        .get(request["writer"].as_str().unwrap_or_default())
+                    {
+                        Some(counter) => format!(r#"{{"status":{{"counter":{counter}}}}}"#),
+                        None => r#"{"status":null}"#.to_owned(),
+                    }
+                }
                 (Some("open"), Some("titles:refs")) => {
                     self.refs.push(query);
                     self.refs()
@@ -273,6 +288,10 @@ impl Titled {
             if self.flipping && edit {
                 if self.flipped.is_none() {
                     self.flipped = request["held"]["writer"].as_str().map(str::to_owned);
+                }
+                if let Some(writer) = request["held"]["writer"].as_str() {
+                    let first = self.unfolded.entry(writer.to_owned()).or_insert(counter);
+                    *first = (*first).min(counter);
                 }
                 answers.push(format!(
                     r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
@@ -415,6 +434,9 @@ impl Titled {
     /// flip.
     pub(super) fn flip(&mut self, driven: &mut Driven) -> Result<(), String> {
         let field = storage::reference("titles", &Self::id(0), "title");
+        if let Some(writer) = &self.flipped {
+            self.unfolded.remove(writer);
+        }
         let mut updates: Vec<String> = self
             .markers
             .iter()

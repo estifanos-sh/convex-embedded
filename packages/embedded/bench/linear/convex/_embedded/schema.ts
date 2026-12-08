@@ -108,6 +108,7 @@ export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/history": 31,
   "_embedded/transport/joined": 31,
   "_embedded/transport/kinds": 31,
+  "_embedded/transport/later": 31,
   "_embedded/transport/lates": 32,
   "_embedded/transport/logs": 31,
   "_embedded/transport/nests": 31,

@@ -437,6 +437,12 @@ impl Alone {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let call = self.sent(kind, name, args)?;
+        self.result(call, name)
+    }
+
+    /// The call of `name`, sent under the device's provider: its number.
+    pub(super) fn sent(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<u32, String> {
         let mut asked = request(kind, name, args);
         asked.stand = Stand::Provider {
             provider: self.provider,
@@ -446,6 +452,11 @@ impl Alone {
             call,
             request: asked,
         }])?;
+        Ok(call)
+    }
+
+    /// What the call `call` of `name` answered.
+    pub(super) fn result(&mut self, call: u32, name: &str) -> Result<Value, String> {
         match self.driven.settled(call) {
             Some(CoreAnswer::Returned { value }) => Value::decode(&value)
                 .map_err(|_| format!("stand: {name} returned bytes that are not a value")),
@@ -580,9 +591,10 @@ pub(super) fn scheduled(
             },
         ])?;
         played.exchange(driven)?;
-        let listed = alone.call(CallKind::Query, "titles:list", &object(Vec::new()))?;
+        let call = alone.sent(CallKind::Query, "titles:list", &object(Vec::new()))?;
         played.exchange(&mut alone.driven)?;
-        listed
+        alone
+            .result(call, "titles:list")?
             .as_array()
             .and_then(|rows| {
                 rows.iter()
