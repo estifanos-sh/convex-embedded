@@ -90,9 +90,9 @@ impl Chars {
             return Ok(Anchor::Start);
         };
         let (piece, item) = self.view.piece(handle)?;
-        Ok(match &piece.cell {
-            Cell::Keyed { run, off } => Anchor::Key(Run::clone(run), off + i64::from(item)),
-            Cell::Local { record, index } => Anchor::Local(*record, index + item),
+        Ok(match self.view.cell(piece)? {
+            Cell::Keyed { run, off } => Anchor::Key(run, off + i64::from(item)),
+            Cell::Local { record, index } => Anchor::Local(record, index + item),
         })
     }
 
@@ -102,21 +102,24 @@ impl Chars {
             let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
                 continue;
             };
-            match &piece.cell {
-                Cell::Keyed { .. } if piece.state == State::Gap => {}
+            let Ok(cell) = self.view.cell(piece) else {
+                continue;
+            };
+            match cell {
+                Cell::Keyed { .. } if piece.state() == State::Gap => {}
                 Cell::Keyed { run, off } => {
                     let off = off + i64::from(item);
                     if let Some(Target::Key(last, from, len)) = out.last_mut()
-                        && *last == *run
+                        && *last == run
                         && *from + i64::try_from(*len).unwrap_or(0) == off
                     {
                         *len += 1;
                         continue;
                     }
-                    out.push(Target::Key(Run::clone(run), off, 1));
+                    out.push(Target::Key(run, off, 1));
                 }
                 Cell::Local { record, index } => {
-                    out.push(Target::Local(*record, index + item, 1));
+                    out.push(Target::Local(record, index + item, 1));
                 }
             }
         }
@@ -128,21 +131,21 @@ impl Chars {
         if record.phase == Phase::Local {
             for insert in &record.inserts {
                 inserts.push((
-                    self.anchor(insert.after)?,
+                    self.anchor(insert.after())?,
                     self.view.text(insert.handle, insert.len),
                 ));
             }
         }
         let mut gone = Vec::new();
         if record.phase != Phase::Local {
-            for insert in &record.inserts {
+            for (index, insert) in record.inserts.indexed() {
                 for k in 0..insert.len {
                     let shown = self
                         .view
                         .piece(insert.handle + k)
-                        .is_ok_and(|(piece, _)| piece.state != State::Gap);
+                        .is_ok_and(|(piece, _)| piece.state() != State::Gap);
                     if !shown {
-                        gone.push(insert.index + k);
+                        gone.push(index + k);
                     }
                 }
             }
@@ -178,7 +181,7 @@ impl Chars {
                     continue;
                 };
                 let n = (piece.len - item).min(end - handle);
-                if let Cell::Keyed { run, off } = &piece.cell {
+                if let Some((run, off)) = self.view.key(piece) {
                     let off = off + i64::from(item);
                     let text = if chars {
                         self.view.text(handle, n)
@@ -318,11 +321,11 @@ impl Chars {
     pub fn save(&self) -> Result<Saved, StorageError> {
         let mut chunks: Vec<Chunk> = Vec::new();
         for piece in self.view.pieces() {
-            let (Cell::Keyed { run, off }, State::Head) = (&piece.cell, piece.state) else {
+            let (Some((run, off)), State::Head) = (self.view.key(piece), piece.state()) else {
                 continue;
             };
             let inc = inc_of(run)?;
-            let seg = Seg::new(Run::clone(run), *off, String::from(&*piece.text));
+            let seg = Seg::new(Run::clone(run), off, String::from(&*piece.text));
             match chunks.last_mut() {
                 Some(chunk) if chunk.inc == inc => chunk.text.segs.push(seg),
                 _ => chunks.push(Chunk::new(inc, Text::new(vec![seg]))),
@@ -403,13 +406,12 @@ impl Chars {
                             Some(handle) => field.view.locate(handle)? + 1,
                         };
                         let index = record.chars();
-                        let handle = field.view.place_local(items, record.counter, index, text);
-                        record.inserts.push(Insert {
+                        let handle = field.view.place_local(items, record.counter, index, text)?;
+                        record.inserts.push(Insert::new(
                             after,
-                            index,
-                            len: u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
+                            u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
                             handle,
-                        });
+                        ));
                     }
                 }
             }
@@ -466,7 +468,7 @@ impl Chars {
                 continue;
             };
             let mut rest = text.as_str();
-            let (mut index, mut first, mut len) = (record.chars(), None, 0u32);
+            let (mut first, mut len) = (None, 0u32);
             for span in spans {
                 let cut = sequence::chunk::text::byte(rest, span.len);
                 let (head, tail) = rest.split_at(cut);
@@ -486,13 +488,7 @@ impl Chars {
                             .ok_or_else(|| lost("minted char"))?;
                         let expected = first.map(|first: Handle| first + len);
                         if let Some(handle) = first.filter(|_| expected != Some(keyed.handle)) {
-                            record.inserts.push(Insert {
-                                after: None,
-                                index,
-                                len,
-                                handle,
-                            });
-                            index += len;
+                            record.inserts.push(Insert::new(None, len, handle));
                             first = None;
                             len = 0;
                         }
@@ -502,12 +498,7 @@ impl Chars {
                 }
             }
             if let Some(handle) = first {
-                record.inserts.push(Insert {
-                    after: None,
-                    index,
-                    len,
-                    handle,
-                });
+                record.inserts.push(Insert::new(None, len, handle));
             }
         }
         Ok(())

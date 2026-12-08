@@ -13,14 +13,14 @@
     "harness": "chunk laws",
     "gate": "20 keystroke",
     "owner": "wkeystroke",
-    "cause": "red since added (67e49a84): 261/283 B a keystroke (335 at 1M before wchunk 12-08, which caps a view leaf's growth at 33 runs and the run index's last chunk at 129 entries) = pieces 141/147 B + records 120 B against 1.6 x 80 B. A keystroke inside a keyed piece leaves two 64 B pieces in the view (the cut tail and the local), so its resident growth alone is 128 B, and a leaf split allocates 33 x 64 B once per 8 keystrokes into that leaf; the record slot is 96 B (Record 88 + its last counter 8), the window's 120 B being 3 pages of 8 slots for 20 records plus the deque. The floor of 80 B (floors.md E1) is the deployment fold's, not a held view's: below it needs a smaller Piece (Cell and Slice 24 B each) and Record, or a floor ruling"
+    "cause": "red since added (67e49a84): 151/167 B a keystroke (261/283 before wpiece 12-08) = pieces 69/69 B + records 82/82 B, and 16 B at 1M outside the named phases (there before wpiece too; cause not measured), against 1.6 x 80 B. wpiece packed a held view's Piece from 64 to 40 B (a keyed piece names a run in the view's origin table, a local its record, its state and a local's index in one word; a slice's text inline up to 7 B or a shared range, 16 B) and a Record from 88 to 56 B (an Insert 12 B, its index the sum of the lengths before it; Inserts 16 B; deletes one pointer), so a record's slot is 64 B and 20 records take 3 pages of 8 (1,536 B) and the deque's 96 B. A keystroke inside a keyed piece still leaves two pieces (the cut tail and the local), 80 B resident; below 128 B needs a 32 B piece (a local's record found from Records by handle, so one piece can also span a run of keystrokes) and a smaller slot, or a floor ruling"
   },
   {
     "side": "scale",
     "harness": "chunk laws",
     "gate": "20 seeded keystroke",
     "owner": "wkeystroke",
-    "cause": "red since added (67e49a84): 522/336 B a keystroke (621/363 before wchunk 12-08: a leaf no longer doubles to 64 runs past the 33 that split it) = pieces 386/200 B + records 120 B against 1.6 x 80 B. The seed's 25 (100k) or 245 (1M) keyed pieces take 40 more in 20 keystrokes, so at 100k one leaf grows to 33 runs and splits about three times (2,112 B each); the rest as 20 keystroke"
+    "cause": "red since added (67e49a84): 333/220 B a keystroke (522/336 before wpiece 12-08) = pieces 235/123 B + records 82 B (and 16 B at 1M outside the named phases, cause not measured) against 1.6 x 80 B. The seed's 25 (100k) or 245 (1M) keyed pieces take 40 more in 20 keystrokes, so at 100k one leaf grows to 33 runs and splits about three times (33 x 40 B = 1,320 B each); the rest as 20 keystroke"
   },
   {
     "side": "scale",

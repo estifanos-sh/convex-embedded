@@ -8,7 +8,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Change;
 use sequence::Diff;
-use sequence::chunk::key::Run;
 use value::Value;
 
 use super::Chars;
@@ -69,9 +68,10 @@ impl<'a> Runs<'a> {
     }
 
     fn shows(&self, handle: Handle) -> bool {
-        let unhidden = match self.piece.cell {
-            Cell::Local { .. } => 0,
-            Cell::Keyed { .. } => self.unseen.shown.get(&handle).copied().unwrap_or(0),
+        let unhidden = if self.piece.keyed() {
+            self.unseen.shown.get(&handle).copied().unwrap_or(0)
+        } else {
+            0
         };
         (self.own || !self.unseen.excluded.contains(&handle)) && self.piece.hidden <= unhidden
     }
@@ -156,11 +156,10 @@ impl Chars {
     /// Whether `cell` is a row of this device's writer, which every base holds landed or not
     /// (docs/spec/fields/base.yaml, Device): a local cell, or a key the writer's run names. Only
     /// the writer takes a local cell out, so a base never shows one again.
-    fn owns(&self, cell: &Cell) -> bool {
-        match cell {
-            Cell::Local { .. } => true,
-            Cell::Keyed { run, .. } => self.authored(run),
-        }
+    fn owns(&self, piece: &Piece) -> bool {
+        self.view
+            .key(piece)
+            .is_none_or(|(run, _)| self.authored(run))
     }
 
     /// What B(`version`, `client`) does not see of the view.
@@ -214,7 +213,7 @@ impl Chars {
         unseen: &'a Unseen,
         back: bool,
     ) -> Box<dyn Iterator<Item = (&'a str, Handle)> + 'a> {
-        let runs = move |piece: &'a Piece| Runs::new(piece, unseen, self.owns(&piece.cell), back);
+        let runs = move |piece: &'a Piece| Runs::new(piece, unseen, self.owns(piece), back);
         if back {
             Box::new(self.view.pieces_rev().flat_map(runs))
         } else {
@@ -357,13 +356,12 @@ impl Chars {
             let index = record.chars();
             let handle = self
                 .view
-                .place_local(items, record.counter, index, &edit.text);
-            record.inserts.push(Insert {
+                .place_local(items, record.counter, index, &edit.text)?;
+            record.inserts.push(Insert::new(
                 after,
-                index,
-                len: u32::try_from(edit.text.chars().count()).map_err(|_| lost("length"))?,
+                u32::try_from(edit.text.chars().count()).map_err(|_| lost("length"))?,
                 handle,
-            });
+            ));
         }
         let counter = record.counter;
         self.records.push(record)?;
@@ -380,11 +378,9 @@ impl Chars {
         len: u32,
     ) -> Result<(), StorageError> {
         let (piece, item) = self.view.piece(handle)?;
-        let target = match &piece.cell {
-            Cell::Keyed { run, off } => {
-                Target::Key(Run::clone(run), off + i64::from(item), u64::from(len))
-            }
-            Cell::Local { record, index } => Target::Local(*record, index + item, u64::from(len)),
+        let target = match self.view.cell(piece)? {
+            Cell::Keyed { run, off } => Target::Key(run, off + i64::from(item), u64::from(len)),
+            Cell::Local { record, index } => Target::Local(record, index + item, u64::from(len)),
         };
         self.view.change(
             handle,

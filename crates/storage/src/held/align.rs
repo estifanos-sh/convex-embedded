@@ -229,7 +229,7 @@ impl Chars {
             if !piece.keyed() {
                 continue;
             }
-            if piece.state != State::Head {
+            if piece.state() != State::Head {
                 gaps.extend(piece.first..piece.first + piece.len);
                 continue;
             }
@@ -316,20 +316,16 @@ impl Chars {
             .get(&counter)
             .ok_or_else(|| lost("record"))?
             .inserts
-            .iter()
-            .map(|insert| (insert.handle, insert.index, insert.len))
+            .indexed()
+            .map(|(index, insert)| (insert.handle, index, insert.len))
             .collect();
         self.unsaved.record(counter);
         for (handle, index, len) in inserts {
-            self.view.change(
+            self.view.unkey(
                 handle,
                 usize::try_from(len).map_err(|_| lost("length"))?,
-                &mut |piece| {
-                    piece.cell = Cell::Local {
-                        record: counter,
-                        index: index + (piece.first - handle),
-                    };
-                },
+                counter,
+                index,
             )?;
         }
         Ok(())
@@ -348,7 +344,7 @@ impl Chars {
         let local = record.phase == Phase::Sent
             && record.inserts.iter().any(|insert| {
                 self.view.piece(insert.handle).is_ok_and(|(piece, _)| {
-                    matches!(piece.cell, Cell::Local { record, .. } if record == counter)
+                    matches!(self.view.cell(piece), Ok(Cell::Local { record, .. }) if record == counter)
                 })
             });
         if local {
@@ -401,10 +397,10 @@ impl Chars {
                     kept.push(struck(delete, start, delete.len));
                 }
             }
-            record.deletes = kept;
+            record.deletes = kept.into();
             if record.phase == Phase::Local {
                 for (at, insert) in record.inserts.iter().enumerate() {
-                    if insert.after.is_some_and(|after| gone.contains(&after)) {
+                    if insert.after().is_some_and(|after| gone.contains(&after)) {
                         anchored.push((record.counter, at, insert.handle));
                     }
                 }
@@ -416,7 +412,7 @@ impl Chars {
             while let Some(before) = items.checked_sub(1) {
                 let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
                 let (piece, _) = self.view.piece(cell)?;
-                let later = matches!(piece.cell, Cell::Local { record, .. } if record >= counter);
+                let later = matches!(self.view.cell(piece)?, Cell::Local { record, .. } if record >= counter);
                 if !later {
                     after = Some(cell);
                     break;
@@ -428,7 +424,7 @@ impl Chars {
                 .get_mut(&counter)
                 .and_then(|record| record.inserts.iter_mut().nth(at))
             {
-                insert.after = after;
+                insert.follow(after);
             }
         }
         Ok(())

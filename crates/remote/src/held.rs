@@ -26,7 +26,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
-    Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, State, Unkeyed,
+    Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, State, Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -2845,7 +2845,7 @@ fn lay_text(
                     let text = field.view.text(handle, len);
                     for (k, c) in (0..len).zip(text.chars()) {
                         let (piece, _) = field.view.piece(handle + k)?;
-                        if piece.state == State::Head {
+                        if piece.state() == State::Head {
                             let key = (Run::clone(&run), off + i64::from(k));
                             shows.insert(key.clone(), c);
                             had.push(key);
@@ -3082,10 +3082,10 @@ fn unhead_unfolded(field: &mut Chars, done: &[i64]) -> Out<()> {
                 let Ok((piece, item)) = field.view.piece(insert.handle + k) else {
                     continue;
                 };
-                if piece.state != State::Own {
+                if piece.state() != State::Own {
                     continue;
                 }
-                if let Cell::Keyed { run, off } = &piece.cell {
+                if let Some((run, off)) = field.view.key(piece) {
                     spans.push(Span {
                         run: Run::clone(run),
                         off: off + i64::from(item),

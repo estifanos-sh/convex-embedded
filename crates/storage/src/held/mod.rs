@@ -302,17 +302,16 @@ impl Chars {
         drop(locating);
         #[cfg(feature = "counters")]
         let placing = crate::Phase::enter("insert pieces");
-        let handle = self.view.place_local(items, record.counter, index, text);
+        let handle = self.view.place_local(items, record.counter, index, text)?;
         #[cfg(feature = "counters")]
         drop(placing);
         #[cfg(feature = "counters")]
         let _inserts = crate::Phase::enter("insert Vec");
-        record.inserts.push(Insert {
+        record.inserts.push(Insert::new(
             after,
-            index,
-            len: u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
+            u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
             handle,
-        });
+        ));
         Ok(())
     }
 
@@ -332,9 +331,9 @@ impl Chars {
             let handle = self.view.shown(at).ok_or_else(|| lost("shown char"))?;
             let (piece, item) = self.view.piece(handle)?;
             let n = u64::from(piece.len - item).min(left);
-            let target = match &piece.cell {
-                Cell::Keyed { run, off } => Target::Key(Run::clone(run), off + i64::from(item), n),
-                Cell::Local { record, index } => Target::Local(*record, index + item, n),
+            let target = match self.view.cell(piece)? {
+                Cell::Keyed { run, off } => Target::Key(run, off + i64::from(item), n),
+                Cell::Local { record, index } => Target::Local(record, index + item, n),
             };
             let n = usize::try_from(n).map_err(|_| lost("length"))?;
             self.view
@@ -437,14 +436,14 @@ impl Chars {
     /// Whether the view holds a char the current writer keyed under its name (`Who::OWN`): one
     /// walk of its pieces, at a change of writer alone.
     fn unnamed_chars(&self) -> bool {
-        self.view.pieces().any(|piece| match &piece.cell {
-            Cell::Keyed { run, .. } => run.iter().any(|element| {
+        self.view.pieces().any(|piece| match self.view.key(piece) {
+            Some((run, _)) => run.iter().any(|element| {
                 element
                     .author()
                     .is_some_and(|author| author.who() == Who::OWN)
                     && element.tie() == Some(self.tie)
             }),
-            Cell::Local { .. } => false,
+            None => false,
         })
     }
 
@@ -882,7 +881,10 @@ impl Chars {
             let Ok((piece, _)) = self.view.piece(handle) else {
                 continue;
             };
-            if piece.state == State::Gap && piece.hidden == 1 && !self.view.local_follows(handle)? {
+            if piece.state() == State::Gap
+                && piece.hidden == 1
+                && !self.view.local_follows(handle)?
+            {
                 self.view.remove(handle, 1)?;
                 self.work.removed += 1;
             }
@@ -954,7 +956,7 @@ impl Chars {
                     }
                 }
                 self.view.change(keyed.handle, n32 as usize, &mut |piece| {
-                    piece.state = State::Gap;
+                    piece.set_state(State::Gap);
                     piece.hidden += 1;
                 })?;
                 hid.push((keyed.handle, n32));
@@ -991,9 +993,9 @@ impl Chars {
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view
             .pieces()
-            .filter_map(|piece| match &piece.cell {
-                Cell::Keyed { run, off } if run.iter().any(named) => {
-                    Some((piece.first, piece.len, Run::clone(run), *off))
+            .filter_map(|piece| match self.view.key(piece) {
+                Some((run, off)) if run.iter().any(named) => {
+                    Some((piece.first, piece.len, Run::clone(run), off))
                 }
                 _ => None,
             })
@@ -1100,15 +1102,15 @@ impl Chars {
         to: State,
     ) -> Result<bool, StorageError> {
         let (piece, _) = self.view.piece(handle)?;
-        let Cell::Keyed { run, .. } = &piece.cell else {
+        let Some((run, _)) = self.view.key(piece) else {
             return Ok(false);
         };
-        if piece.state != from {
+        if piece.state() != from {
             return Ok(false);
         }
         self.unsaved.changed(inc_of(run)?);
         self.view
-            .change(handle, cells(len)?, &mut |piece| piece.state = to)?;
+            .change(handle, cells(len)?, &mut |piece| piece.set_state(to))?;
         Ok(true)
     }
 
@@ -1139,7 +1141,7 @@ impl Chars {
                     handle += 1;
                     continue;
                 };
-                let (state, hidden) = (piece.state, piece.hidden);
+                let (state, hidden) = (piece.state(), piece.hidden);
                 let run = (piece.len - item).min(end - handle);
                 if state == State::Gap {
                     self.ungap(handle, run, hidden)?;
@@ -1216,14 +1218,14 @@ impl Chars {
                         self.work.removed += u64::from(last - handle);
                     } else {
                         self.view.change(handle, inner, &mut |piece| {
-                            piece.state = State::Gap;
+                            piece.set_state(State::Gap);
                             piece.hidden += 1;
                         })?;
                     }
                 }
                 if self.view.local_follows(last)? {
                     self.view.change(last, 1, &mut |piece| {
-                        piece.state = State::Gap;
+                        piece.set_state(State::Gap);
                         piece.hidden += 1;
                     })?;
                 } else {

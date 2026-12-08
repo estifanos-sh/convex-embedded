@@ -17,7 +17,6 @@
 //! held state adds, peak its high-water above them.
 
 use sequence::chunk::fold::Bound;
-use sequence::chunk::key::Run;
 use sequence::chunk::key::{Author, Key, Who, levels};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
@@ -277,19 +276,20 @@ fn refused(records: usize) -> Out<Value> {
 fn cells(field: &Chars) -> Vec<(Cell, u32)> {
     let mut out = Vec::new();
     for piece in field.view.pieces() {
-        if piece.state == State::Gap {
+        if piece.state() == State::Gap {
             continue;
         }
         for k in 0..piece.len {
-            let cell = match &piece.cell {
-                Cell::Keyed { run, off } => Cell::Keyed {
-                    run: Run::clone(run),
+            let cell = match field.view.cell(piece) {
+                Ok(Cell::Keyed { run, off }) => Cell::Keyed {
+                    run,
                     off: off + i64::from(k),
                 },
-                Cell::Local { record, index } => Cell::Local {
-                    record: *record,
+                Ok(Cell::Local { record, index }) => Cell::Local {
+                    record,
                     index: index + k,
                 },
+                Err(_) => continue,
             };
             out.push((cell, piece.hidden));
         }

@@ -27,21 +27,6 @@ pub enum Cell {
     Local { record: i64, index: u32 },
 }
 
-impl Cell {
-    fn at(&self, item: u32) -> Self {
-        match self {
-            Self::Keyed { run, off } => Self::Keyed {
-                run: Run::clone(run),
-                off: off + i64::from(item),
-            },
-            Self::Local { record, index } => Self::Local {
-                record: *record,
-                index: index + item,
-            },
-        }
-    }
-}
-
 /// What a keyed cell is to the view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
@@ -51,21 +36,38 @@ pub enum State {
     Gap,
 }
 
-/// The bytes a slice holds in its own footprint: what fits beside a `String`'s capacity, whose
-/// unused values carry the tag.
-const INLINE: usize = size_of::<String>() - size_of::<usize>() - 1;
+impl State {
+    const fn bits(self) -> u32 {
+        match self {
+            Self::Head => 0,
+            Self::Own => 1,
+            Self::Gap => 2,
+        }
+    }
 
-/// A piece's chars: in the slice itself while they fit (a typed char always does), else its own
-/// until it is cut, then a byte range of the text its pieces share, so a cut copies neither side.
-/// A join that is not one shared range is owned again, so a piece that grows by joins grows its
-/// own buffer rather than copying itself at each.
+    const fn of(word: u32) -> Self {
+        match word & 3 {
+            0 => Self::Head,
+            1 => Self::Own,
+            _ => Self::Gap,
+        }
+    }
+}
+
+/// The bytes a slice holds in its own footprint: the bytes beside a shared text's pointer, less
+/// the one that counts them.
+const INLINE: usize = 2 * size_of::<u32>() - 1;
+
+/// A piece's chars: in the slice itself while they fit (a typed char always does), else a byte
+/// range of a text its pieces share, so a cut copies neither side. A text no other piece holds
+/// grows in place when a join lands at its end, so a piece that grows by joins never copies
+/// itself at each.
 #[derive(Clone, Debug)]
 pub enum Slice {
     Inline {
         len: u8,
         bytes: [u8; INLINE],
     },
-    Own(String),
     Shared {
         text: Rc<String>,
         from: u32,
@@ -90,7 +92,7 @@ impl From<&str> for Slice {
                 into.copy_from_slice(text.as_bytes());
                 Self::Inline { len, bytes }
             }
-            _ => Self::Own(text.to_owned()),
+            _ => Self::own(text.to_owned()),
         }
     }
 }
@@ -104,7 +106,6 @@ impl std::ops::Deref for Slice {
                 .get(..usize::from(*len))
                 .and_then(|held| std::str::from_utf8(held).ok())
                 .unwrap_or_default(),
-            Self::Own(text) => text,
             Self::Shared { text, from, to } => {
                 text.get(*from as usize..*to as usize).unwrap_or_default()
             }
@@ -113,6 +114,15 @@ impl std::ops::Deref for Slice {
 }
 
 impl Slice {
+    fn own(text: String) -> Self {
+        let to = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        Self::Shared {
+            text: Rc::new(text),
+            from: 0,
+            to,
+        }
+    }
+
     /// Cuts it before scalar `at`, answering the rest.
     fn split(&mut self, at: usize) -> Self {
         let cut = byte(self, at);
@@ -120,10 +130,6 @@ impl Slice {
             inline @ Self::Inline { .. } => {
                 *self = Self::from(inline.get(..cut).unwrap_or_default());
                 return Self::from(inline.get(cut..).unwrap_or_default());
-            }
-            Self::Own(own) => {
-                let to = u32::try_from(own.len()).unwrap_or(u32::MAX);
-                (Rc::new(own), 0, to)
             }
             Self::Shared { text, from, to } => (text, from, to),
         };
@@ -142,13 +148,13 @@ impl Slice {
 
     fn join(&mut self, next: &Self) {
         match (&mut *self, next) {
-            (Self::Own(own), _) => own.push_str(next),
             (Self::Inline { len, bytes }, _) if usize::from(*len) + next.len() <= INLINE => {
                 let at = usize::from(*len);
                 if let Some(into) = bytes.get_mut(at..at + next.len()) {
                     into.copy_from_slice(next.as_bytes());
                     *len += u8::try_from(next.len()).unwrap_or(0);
                 }
+                return;
             }
             (
                 Self::Shared { text, to, .. },
@@ -157,32 +163,186 @@ impl Slice {
                     from,
                     to: end,
                 },
-            ) if Rc::ptr_eq(text, after) && to == from => *to = *end,
-            (Self::Inline { .. } | Self::Shared { .. }, _) => {
-                let mut own = String::with_capacity(self.len() + next.len());
-                own.push_str(self);
-                own.push_str(next);
-                *self = Self::Own(own);
+            ) if Rc::ptr_eq(text, after) && to == from => {
+                *to = *end;
+                return;
             }
+            (Self::Shared { text, from, to }, _) if *from == 0 => {
+                if let Some(own) = Rc::get_mut(text).filter(|own| own.len() == *to as usize) {
+                    own.push_str(next);
+                    *to = u32::try_from(own.len()).unwrap_or(u32::MAX);
+                    return;
+                }
+            }
+            _ => {}
         }
+        let mut own = String::with_capacity(self.len() + next.len());
+        own.push_str(self);
+        own.push_str(next);
+        *self = Self::own(own);
     }
 }
 
+/// A run of the view's cells, 40 bytes: its key is a run the view's `Origins` hold and an offset
+/// past theirs, or its record and index, so no piece holds a run's pointer of its own.
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub first: Handle,
     pub len: u32,
     /// The pending records deleting it, and one more for a gap.
     pub hidden: u32,
-    pub state: State,
-    pub cell: Cell,
+    /// Its state in the low two bits, whether it is keyed in the next, and a local's index of its
+    /// first cell above those.
+    word: u32,
+    /// A keyed piece's origin above its first cell's offset past the origin's; a local's record.
+    at: u64,
     pub text: Slice,
 }
 
+/// The bits of a piece's word below a local's index.
+const SHIFT: u32 = 3;
+const KEYED: u32 = 4;
+
 impl Piece {
+    fn new_keyed(
+        first: Handle,
+        len: u32,
+        state: State,
+        origin: u32,
+        past: u32,
+        text: Slice,
+    ) -> Self {
+        Self {
+            first,
+            len,
+            hidden: 0,
+            word: state.bits() | KEYED,
+            at: (u64::from(origin) << 32) | u64::from(past),
+            text,
+        }
+    }
+
+    fn new_local(first: Handle, len: u32, record: i64, index: u32, text: Slice) -> Self {
+        Self {
+            first,
+            len,
+            hidden: 0,
+            word: State::Own.bits() | (index << SHIFT),
+            at: u64::from_ne_bytes(record.to_ne_bytes()),
+            text,
+        }
+    }
+
     #[must_use]
     pub const fn keyed(&self) -> bool {
-        matches!(self.cell, Cell::Keyed { .. })
+        self.word & KEYED != 0
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> State {
+        State::of(self.word)
+    }
+
+    pub const fn set_state(&mut self, state: State) {
+        self.word = (self.word & !3) | state.bits();
+    }
+
+    /// A keyed piece's origin and its first cell's offset past the origin's.
+    const fn origin(&self) -> Option<(u32, u32)> {
+        if self.keyed() {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the two halves of the word it was packed from"
+            )]
+            Some(((self.at >> 32) as u32, self.at as u32))
+        } else {
+            None
+        }
+    }
+
+    /// A local piece's record and its first cell's index there.
+    const fn local(&self) -> Option<(i64, u32)> {
+        if self.keyed() {
+            None
+        } else {
+            Some((
+                i64::from_ne_bytes(self.at.to_ne_bytes()),
+                self.word >> SHIFT,
+            ))
+        }
+    }
+
+    /// Keyed by `origin`, its first cell `past` that origin's offset.
+    fn key_to(&mut self, origin: u32, past: u32) {
+        self.word = (self.word & 3) | KEYED;
+        self.at = (u64::from(origin) << 32) | u64::from(past);
+    }
+
+    /// Local, its first cell `index` of `record`.
+    fn unkey_to(&mut self, record: i64, index: u32) {
+        self.word = (self.word & 3) | (index << SHIFT);
+        self.at = u64::from_ne_bytes(record.to_ne_bytes());
+    }
+}
+
+/// The greatest index of a record's chars a local piece holds: the index is packed above a
+/// piece's state, and a record's chars are bounded far below it by the value a write carries
+/// (docs/spec/runtime/limits/documents.yaml, Document).
+const INDEXES: u32 = u32::MAX >> SHIFT;
+
+/// A run the view's keyed pieces name, and the offset they count theirs from.
+#[derive(Clone, Debug)]
+struct Origin {
+    run: Run,
+    off: i64,
+    /// The view's cells keyed by it: it goes with the last.
+    cells: u64,
+}
+
+/// The runs keyed pieces name, by the origin a piece holds: a piece cut, joined or changed keeps
+/// its origin, so a keystroke into a keyed piece copies no run's pointer.
+#[derive(Clone, Debug, Default)]
+struct Origins {
+    slots: Vec<Option<Origin>>,
+    free: Vec<u32>,
+}
+
+impl Origins {
+    fn get(&self, origin: u32) -> Option<&Origin> {
+        self.slots.get(origin as usize)?.as_ref()
+    }
+
+    /// An origin for `cells` cells of `run` from `off`.
+    fn add(&mut self, run: Run, off: i64, cells: u64) -> u32 {
+        let origin = Some(Origin { run, off, cells });
+        if let Some(at) = self.free.pop()
+            && let Some(slot) = self.slots.get_mut(at as usize)
+        {
+            *slot = origin;
+            return at;
+        }
+        self.slots.push(origin);
+        u32::try_from(self.slots.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    fn hold(&mut self, origin: u32, cells: u64) {
+        if let Some(Some(held)) = self.slots.get_mut(origin as usize) {
+            held.cells += cells;
+        }
+    }
+
+    /// `cells` of the origin's cells leave the view; the last leaving takes it out.
+    fn release(&mut self, origin: u32, cells: u64) {
+        let Some(slot) = self.slots.get_mut(origin as usize) else {
+            return;
+        };
+        if let Some(held) = slot {
+            held.cells = held.cells.saturating_sub(cells);
+            if held.cells == 0 {
+                *slot = None;
+                self.free.push(origin);
+            }
+        }
     }
 }
 
@@ -239,14 +399,18 @@ impl Unit for Piece {
 
     fn split(&mut self, at: u32) -> Self {
         let text = self.text.split(at as usize);
-        let tail = Self {
+        let mut tail = Self {
             first: self.first + at,
             len: self.len - at,
             hidden: self.hidden,
-            state: self.state,
-            cell: self.cell.at(at),
+            word: self.word,
+            at: self.at,
             text,
         };
+        match self.origin() {
+            Some((origin, past)) => tail.key_to(origin, past + at),
+            None => tail.word += at << SHIFT,
+        }
         self.len = at;
         tail
     }
@@ -254,8 +418,16 @@ impl Unit for Piece {
     fn continues(&self, next: &Self) -> bool {
         next.first == self.first + self.len
             && next.hidden == self.hidden
-            && next.state == self.state
-            && next.cell == self.cell.at(self.len)
+            && next.word & 3 == self.word & 3
+            && match (self.origin(), next.origin()) {
+                (Some((origin, past)), Some((after, from))) => {
+                    origin == after && past + self.len == from
+                }
+                (None, None) => {
+                    next.at == self.at && next.word >> SHIFT == (self.word >> SHIFT) + self.len
+                }
+                _ => false,
+            }
     }
 
     fn absorb(&mut self, next: &Self) {
@@ -294,6 +466,7 @@ pub struct View {
     /// hidden, shown again or given other chars since [`View::moved`] last answered. A view
     /// built afresh has not been shown.
     rendered: Flag<bool>,
+    origins: Origins,
 }
 
 #[cold]
@@ -432,9 +605,7 @@ impl View {
         while lo < hi {
             let mid = u64::midpoint(lo, hi);
             let (piece, item, _) = self.keyed(mid).ok_or_else(|| lost("keyed cell"))?;
-            let Cell::Keyed { run, off } = &piece.cell else {
-                return Err(lost("keyed cell"));
-            };
+            let (run, off) = self.key(piece).ok_or_else(|| lost("keyed cell"))?;
             compared += 1;
             match self
                 .router
@@ -465,7 +636,7 @@ impl View {
         let (piece, item, _) = self.keyed(index).ok_or_else(|| lost("keyed cell"))?;
         Ok(Some(Keyed {
             handle: piece.first + item,
-            state: piece.state,
+            state: piece.state(),
             hidden: piece.hidden,
             rest: piece.len - item - 1,
         }))
@@ -498,9 +669,12 @@ impl View {
                     .min(rest.len);
                 let raise = state == State::Head
                     && equal
-                    && (piece.state != State::Head
+                    && (piece.state() != State::Head
                         || scalars(&piece.text, item as usize, n) != scalars(&rest.text, 0, n));
-                (piece.first + item, n, raise, piece.cell.at(item), items)
+                let key = self
+                    .key(piece)
+                    .map(|(run, off)| (Run::clone(run), off + i64::from(item)));
+                (piece.first + item, n, raise, key, items)
             });
             let items = next
                 .as_ref()
@@ -510,7 +684,7 @@ impl View {
                 if raise {
                     let chars = scalars(&rest.text, 0, n);
                     self.change(start, n, &mut |piece| {
-                        piece.state = State::Head;
+                        piece.set_state(State::Head);
                         let from = (piece.first - start) as usize;
                         piece.text = Slice::from(scalars(chars, from, piece.len as usize));
                     })?;
@@ -520,10 +694,8 @@ impl View {
                 continue;
             }
             let n = match &next {
-                Some((_, _, _, cell, _)) => {
-                    let Cell::Keyed { run, off } = cell else {
-                        return Err(lost("keyed cell"));
-                    };
+                Some((_, _, _, key, _)) => {
+                    let (run, off) = key.as_ref().ok_or_else(|| lost("keyed cell"))?;
                     self.compared += 1;
                     rest.below(&self.router, &Key::char(run, *off))
                         .map_err(crate::fields::engine)?
@@ -534,21 +706,19 @@ impl View {
             let len = u32::try_from(n).map_err(|_| lost("length"))?;
             let first = self.alloc(len);
             cells.push((first, len));
+            let (origin, past) = self.origin(items, &rest.run, rest.off, u64::from(len));
             let at = self.at_items(items);
             self.stale();
             self.tree.insert(
                 at,
-                Piece {
+                Piece::new_keyed(
                     first,
                     len,
-                    hidden: 0,
                     state,
-                    cell: Cell::Keyed {
-                        run: Run::clone(&rest.run),
-                        off: rest.off,
-                    },
-                    text: Slice::from(rest.text.get(..byte(&rest.text, n)).unwrap_or_default()),
-                },
+                    origin,
+                    past,
+                    Slice::from(rest.text.get(..byte(&rest.text, n)).unwrap_or_default()),
+                ),
             );
             done += n;
             placed += n;
@@ -592,23 +762,85 @@ impl View {
 
     /// Places local cells of `record` from `index` at position `items`, answering the first
     /// one's handle.
-    pub fn place_local(&mut self, items: u64, record: i64, index: u32, text: &str) -> Handle {
-        let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    pub fn place_local(
+        &mut self,
+        items: u64,
+        record: i64,
+        index: u32,
+        text: &str,
+    ) -> Result<Handle, StorageError> {
+        let len = u32::try_from(text.chars().count()).map_err(|_| lost("length"))?;
+        if index.checked_add(len).is_none_or(|end| end > INDEXES) {
+            return Err(lost("index of a record's char"));
+        }
         let first = self.alloc(len);
         let at = self.at_items(items);
         self.stale();
         self.tree.insert(
             at,
-            Piece {
-                first,
-                len,
-                hidden: 0,
-                state: State::Own,
-                cell: Cell::Local { record, index },
-                text: Slice::from(text),
-            },
+            Piece::new_local(first, len, record, index, Slice::from(text)),
         );
-        first
+        Ok(first)
+    }
+
+    /// The origin `cells` cells of `run` from `off`, placed at position `items`, take, and the
+    /// offset of the first past it: the piece before them's, when it names the same run below
+    /// them, so cells placed in order share one.
+    fn origin(&mut self, items: u64, run: &Run, off: i64, cells: u64) -> (u32, u32) {
+        let shared = items
+            .checked_sub(1)
+            .and_then(|before| self.tree.seek(&|sum| sum.items, before))
+            .and_then(|found| self.tree.span(found.at).origin())
+            .and_then(|(origin, _)| {
+                let held = self.origins.get(origin)?;
+                let same = Rc::ptr_eq(&held.run, run) || held.run == *run;
+                let past = u32::try_from(off.checked_sub(held.off)?).ok()?;
+                same.then_some((origin, past))
+            });
+        if let Some((origin, past)) = shared {
+            self.origins.hold(origin, cells);
+            return (origin, past);
+        }
+        (self.origins.add(Run::clone(run), off, cells), 0)
+    }
+
+    /// The keyed cells among the `len` from `handle` leave their origins.
+    fn release(&mut self, handle: Handle, len: usize) {
+        let end = u64::from(handle) + u64::try_from(len).unwrap_or(u64::MAX);
+        let mut at = handle;
+        while u64::from(at) < end {
+            let Some(found) = self.tree.find(at) else {
+                return;
+            };
+            let piece = self.tree.span(found);
+            let n = u64::from(piece.len - found.item).min(end - u64::from(at));
+            if let Some((origin, _)) = piece.origin() {
+                self.origins.release(origin, n);
+            }
+            at += u32::try_from(n).unwrap_or(u32::MAX);
+        }
+    }
+
+    /// A keyed piece's run and its first cell's offset; none for a local.
+    #[must_use]
+    pub fn key(&self, piece: &Piece) -> Option<(&Run, i64)> {
+        let (origin, past) = piece.origin()?;
+        let held = self.origins.get(origin)?;
+        Some((&held.run, held.off + i64::from(past)))
+    }
+
+    /// The cell `piece` starts at.
+    pub fn cell(&self, piece: &Piece) -> Result<Cell, StorageError> {
+        match piece.local() {
+            Some((record, index)) => Ok(Cell::Local { record, index }),
+            None => self
+                .key(piece)
+                .map(|(run, off)| Cell::Keyed {
+                    run: Run::clone(run),
+                    off,
+                })
+                .ok_or_else(|| lost("origin of a keyed cell")),
+        }
     }
 
     /// Applies `change` to the `len` cells from `handle`, piece by piece. A piece it shows or
@@ -641,6 +873,7 @@ impl View {
         if self.shows(handle, len) {
             self.stale();
         }
+        self.release(handle, len);
         self.each(handle, len, &mut Write::Remove)
     }
 
@@ -728,9 +961,7 @@ impl View {
         })?;
         let mut out = Vec::new();
         while let Some((piece, item, _)) = self.keyed(index) {
-            let Cell::Keyed { run, off } = &piece.cell else {
-                return Err(lost("keyed cell"));
-            };
+            let (run, off) = self.key(piece).ok_or_else(|| lost("keyed cell"))?;
             if inc_of(run)? != inc {
                 break;
             }
@@ -753,14 +984,39 @@ impl View {
         run: &Run,
         off: i64,
     ) -> Result<(), StorageError> {
+        self.release(handle, len);
+        let origin = self.origins.add(
+            Run::clone(run),
+            off,
+            u64::try_from(len).map_err(|_| lost("length"))?,
+        );
         self.each(
             handle,
             len,
             &mut Write::Change(&mut |piece: &mut Piece| {
-                piece.cell = Cell::Keyed {
-                    run: Run::clone(run),
-                    off: off + i64::from(piece.first - handle),
-                };
+                piece.key_to(origin, piece.first - handle);
+            }),
+        )
+    }
+
+    /// The `len` cells from `handle` local again: chars `index..` of `record`.
+    pub fn unkey(
+        &mut self,
+        handle: Handle,
+        len: usize,
+        record: i64,
+        index: u32,
+    ) -> Result<(), StorageError> {
+        let cells = u32::try_from(len).map_err(|_| lost("length"))?;
+        if index.checked_add(cells).is_none_or(|end| end > INDEXES) {
+            return Err(lost("index of a record's char"));
+        }
+        self.release(handle, len);
+        self.each(
+            handle,
+            len,
+            &mut Write::Change(&mut |piece: &mut Piece| {
+                piece.unkey_to(record, index + (piece.first - handle));
             }),
         )
     }

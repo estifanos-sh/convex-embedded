@@ -16,7 +16,7 @@ use sequence::chunk::map::Map;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
-use storage::held::{Cell, Chars, Saved, State};
+use storage::held::{Chars, Saved, State};
 
 use super::world::{Container, Out, Random, TIE, char_id, fault, id_char, writer};
 
@@ -370,15 +370,13 @@ fn cells(field: &Chars) -> Vec<Shown> {
     for piece in field
         .view
         .pieces()
-        .filter(|piece| piece.state != State::Gap)
+        .filter(|piece| piece.state() != State::Gap)
     {
         for (k, c) in piece.text.chars().enumerate() {
-            let key = match &piece.cell {
-                Cell::Keyed { run, off } => {
-                    Some((Run::clone(run), off + i64::try_from(k).unwrap_or(0)))
-                }
-                Cell::Local { .. } => None,
-            };
+            let key = field
+                .view
+                .key(piece)
+                .map(|(run, off)| (Run::clone(run), off + i64::try_from(k).unwrap_or(0)));
             out.push((c, key, piece.hidden == 0));
         }
     }
@@ -600,7 +598,7 @@ impl Contract {
                     .field
                     .records
                     .get(&counter)
-                    .map_or_else(Vec::new, |record| record.deletes.clone());
+                    .map_or_else(Vec::new, |record| record.deletes.to_vec());
                 for delete in deletes {
                     for k in 0..delete.len {
                         let gone = device.field.view.piece(delete.handle + k).is_err();
@@ -793,8 +791,8 @@ impl Contract {
                 if piece.hidden > 0 {
                     continue;
                 }
-                match &piece.cell {
-                    Cell::Keyed { run, off } if piece.state != State::Gap => {
+                match device.field.view.key(piece) {
+                    Some((run, off)) if piece.state() != State::Gap => {
                         for k in 0..piece.len {
                             keys.push((Run::clone(run), off + i64::from(k)));
                         }

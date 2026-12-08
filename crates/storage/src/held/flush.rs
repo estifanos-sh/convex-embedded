@@ -427,7 +427,7 @@ impl Chars {
     fn chunk_of(&mut self, inc: Inc) -> Result<Chunk, StorageError> {
         let mut segs: Vec<Seg> = Vec::new();
         for (handle, run, off, len) in self.view.of(inc)? {
-            if self.view.piece(handle)?.0.state != State::Head {
+            if self.view.piece(handle)?.0.state() != State::Head {
                 continue;
             }
             let text = self.view.text(handle, len);

@@ -1,6 +1,9 @@
 //! A pending record of the held field: the inserts it placed, each by the cell its first char
 //! followed, and the cells it deletes, by identity (wmint2.md C1).
 
+use std::num::NonZeroU32;
+use std::ops::{Deref, DerefMut};
+
 use sequence::chunk::key::Run;
 
 use super::view::Handle;
@@ -17,29 +20,60 @@ pub enum Anchor {
 
 #[derive(Clone, Debug)]
 pub struct Insert {
-    /// The cell its first char followed when it was authored, none at the start; its anchor is
-    /// that cell's identity as it stands.
-    pub after: Option<Handle>,
-    /// The record's index of its first char.
-    pub index: u32,
+    /// One past the cell its first char followed when it was authored, none at the start; its
+    /// anchor is that cell's identity as it stands. Held one past so an insert takes 12 bytes.
+    after: Option<NonZeroU32>,
     pub len: u32,
     /// Its first char's cell in the view, which holds its text.
     pub handle: Handle,
 }
 
-/// A record's inserts: a keystroke's one held in the record itself, as a short slice of text is
-/// (`Slice::Inline`), more than one in a vector of their own.
+impl Insert {
+    #[must_use]
+    pub fn new(after: Option<Handle>, len: u32, handle: Handle) -> Self {
+        Self {
+            after: Self::past(after),
+            len,
+            handle,
+        }
+    }
+
+    fn past(after: Option<Handle>) -> Option<NonZeroU32> {
+        after
+            .and_then(|handle| handle.checked_add(1))
+            .and_then(NonZeroU32::new)
+    }
+
+    /// The cell its first char followed, none at the start.
+    #[must_use]
+    pub fn after(&self) -> Option<Handle> {
+        self.after.map(|past| past.get() - 1)
+    }
+
+    /// Its first char follows `after` from now on.
+    pub fn follow(&mut self, after: Option<Handle>) {
+        self.after = Self::past(after);
+    }
+}
+
+/// A record's inserts in the order of their chars, each holding the record's chars after those of
+/// the ones before it: a keystroke's one held in the record itself, as a short slice of text is
+/// (`Slice::Inline`), more than one in a vector of their own behind one pointer.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::box_collection,
+    reason = "the vector behind a pointer leaves a keystroke's one insert 16 bytes, not 32"
+)]
 pub enum Inserts {
     Few(Option<Insert>),
-    Many(Vec<Insert>),
+    Many(Box<Vec<Insert>>),
 }
 
 impl Inserts {
     pub fn push(&mut self, insert: Insert) {
         match self {
             Self::Few(few @ None) => *few = Some(insert),
-            Self::Few(Some(first)) => *self = Self::Many(vec![first.clone(), insert]),
+            Self::Few(Some(first)) => *self = Self::Many(Box::new(vec![first.clone(), insert])),
             Self::Many(many) => many.push(insert),
         }
     }
@@ -54,6 +88,15 @@ impl Inserts {
 
     pub fn iter(&self) -> std::slice::Iter<'_, Insert> {
         self.as_slice().iter()
+    }
+
+    /// Each insert with the record's index of its first char.
+    pub fn indexed(&self) -> impl Iterator<Item = (u32, &Insert)> {
+        self.iter().scan(0, |index, insert| {
+            let at = *index;
+            *index += insert.len;
+            Some((at, insert))
+        })
     }
 
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Insert> {
@@ -91,6 +134,59 @@ pub struct Delete {
     pub handle: Handle,
     pub len: u32,
     pub target: Target,
+}
+
+/// A record's deletes: none in the record's own footprint, as a keystroke that types has, else a
+/// vector of their own behind one pointer.
+#[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::box_collection,
+    reason = "a record without deletes holds one null pointer, not an empty vector's 24 bytes"
+)]
+pub struct Deletes(Option<Box<Vec<Delete>>>);
+
+impl Deletes {
+    pub fn push(&mut self, delete: Delete) {
+        self.0.get_or_insert_with(Box::default).push(delete);
+    }
+}
+
+impl From<Vec<Delete>> for Deletes {
+    fn from(deletes: Vec<Delete>) -> Self {
+        Self((!deletes.is_empty()).then(|| Box::new(deletes)))
+    }
+}
+
+impl Deref for Deletes {
+    type Target = [Delete];
+
+    fn deref(&self) -> &[Delete] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl DerefMut for Deletes {
+    fn deref_mut(&mut self) -> &mut [Delete] {
+        self.0.as_deref_mut().map_or(&mut [], Vec::as_mut_slice)
+    }
+}
+
+impl<'a> IntoIterator for &'a Deletes {
+    type Item = &'a Delete;
+    type IntoIter = std::slice::Iter<'a, Delete>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Deletes {
+    type Item = &'a mut Delete;
+    type IntoIter = std::slice::IterMut<'a, Delete>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
 }
 
 /// A field's version: the control's fold counter and that fold's own random bits, an identity
@@ -251,7 +347,7 @@ pub struct Record {
     pub client: u32,
     pub sequence: u64,
     pub inserts: Inserts,
-    pub deletes: Vec<Delete>,
+    pub deletes: Deletes,
     pub phase: Phase,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
@@ -273,7 +369,7 @@ impl Record {
             client: 0,
             sequence: 0,
             inserts: Inserts::Few(None),
-            deletes: Vec::new(),
+            deletes: Deletes::default(),
             phase: Phase::Local,
             emptied: Emptied::No,
             answered: false,
@@ -325,9 +421,8 @@ impl Record {
     /// The handle of its char `index`.
     #[must_use]
     pub fn handle(&self, index: u32) -> Option<Handle> {
-        self.inserts.iter().find_map(|insert| {
-            (index >= insert.index && index < insert.index + insert.len)
-                .then(|| insert.handle + (index - insert.index))
+        self.inserts.indexed().find_map(|(at, insert)| {
+            (index >= at && index < at + insert.len).then(|| insert.handle + (index - at))
         })
     }
 }

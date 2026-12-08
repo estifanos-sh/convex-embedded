@@ -13,7 +13,7 @@ use sequence::chunk::text::Span;
 
 use super::Chars;
 use super::record::{Pair, Phase};
-use super::view::{Cell, Handle, State, lost};
+use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
 /// What a sweep keyed: the records it minted, the cells it keyed, and the writer's counter before
@@ -156,9 +156,7 @@ impl Chars {
         let Some((piece, item, _)) = index.and_then(|index| self.view.keyed_at(index)) else {
             return Ok(None);
         };
-        let Cell::Keyed { run, off } = &piece.cell else {
-            return Err(lost("keyed cell"));
-        };
+        let (run, off) = self.view.key(piece).ok_or_else(|| lost("keyed cell"))?;
         Ok(Some((Run::clone(run), off + i64::from(item))))
     }
 
@@ -240,14 +238,9 @@ impl Chars {
                 .take_while(|((_, cell), next)| *cell == *next)
                 .count();
             let off = made.off + i64::try_from(k).map_err(|_| lost("length"))?;
-            let keyed = Run::clone(&made.run);
-            self.view.change(handle, run, &mut |piece| {
-                piece.cell = Cell::Keyed {
-                    run: Run::clone(&keyed),
-                    off: off + i64::from(piece.first - handle),
-                };
-                piece.state = State::Own;
-            })?;
+            self.view.rekey(handle, run, &made.run, off)?;
+            self.view
+                .change(handle, run, &mut |piece| piece.set_state(State::Own))?;
             sweep
                 .keyed
                 .extend(handle..handle + u32::try_from(run).map_err(|_| lost("length"))?);
@@ -267,10 +260,11 @@ impl Chars {
                 let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
                     continue;
                 };
-                let Cell::Keyed { run, off } = &piece.cell else {
-                    return Err(lost("key of a delete's target"));
-                };
-                if piece.state == State::Gap {
+                let (run, off) = self
+                    .view
+                    .key(piece)
+                    .ok_or_else(|| lost("key of a delete's target"))?;
+                if piece.state() == State::Gap {
                     continue;
                 }
                 push(&mut dels, run, off + i64::from(item));
@@ -283,9 +277,10 @@ impl Chars {
             let mut spans: Vec<Span> = Vec::new();
             for k in 0..insert.len {
                 let (piece, item) = self.view.piece(insert.handle + k)?;
-                let Cell::Keyed { run, off } = &piece.cell else {
-                    return Err(lost("key of a minted char"));
-                };
+                let (run, off) = self
+                    .view
+                    .key(piece)
+                    .ok_or_else(|| lost("key of a minted char"))?;
                 push(&mut spans, run, off + i64::from(item));
             }
             ops.push(Op::Insert {
@@ -355,8 +350,8 @@ impl Chars {
         }
         let inserts: Vec<(Handle, u32, u32)> = record
             .inserts
-            .iter()
-            .map(|insert| (insert.handle, insert.index, insert.len))
+            .indexed()
+            .map(|(index, insert)| (insert.handle, index, insert.len))
             .collect();
         let mut anchors = Vec::with_capacity(inserts.len());
         let own: Vec<(Handle, Handle)> = inserts
@@ -391,22 +386,15 @@ impl Chars {
             pushed.pair = Pair::default();
         }
         for (insert, after) in record.inserts.iter_mut().zip(anchors) {
-            insert.after = after;
+            insert.follow(after);
         }
         self.unsaved
             .records_from(self.records.range(counter..).map(|(counter, _)| *counter));
         for (handle, index, len) in inserts {
-            self.view.change(
-                handle,
-                usize::try_from(len).map_err(|_| lost("length"))?,
-                &mut |piece| {
-                    piece.cell = Cell::Local {
-                        record: counter,
-                        index: index + (piece.first - handle),
-                    };
-                    piece.state = State::Own;
-                },
-            )?;
+            let len = usize::try_from(len).map_err(|_| lost("length"))?;
+            self.view.unkey(handle, len, counter, index)?;
+            self.view
+                .change(handle, len, &mut |piece| piece.set_state(State::Own))?;
         }
         Ok(())
     }
