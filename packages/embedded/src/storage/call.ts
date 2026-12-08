@@ -776,7 +776,7 @@ function readIdState(input: Reader): IdState {
       return "deleted";
   }
 }
-function readIdMapping(input: Reader): IdMap {
+function readIdMap(input: Reader): IdMap {
   const $table = input.str();
   const $localId = input.str();
   const $convexId = input.bool() ? input.str() : undefined;
@@ -1418,7 +1418,7 @@ function readSettlement(input: Reader): Settlement {
   if ($cause !== undefined) result.cause = $cause;
   return result;
 }
-function readPending(input: Reader): Backlog {
+function readBacklog(input: Reader): Backlog {
   const $inflight = input.u32();
   const $mutations = input.u32();
   const $refused = input.u32();
@@ -1729,7 +1729,7 @@ function readTick(input: Reader): Tick {
   const $storeJobs = input.u32();
   const $pushHostedMsMax = input.f64();
   const $stale = input.u32();
-  const $pending = input.bool() ? readPending(input) : undefined;
+  const $pending = input.bool() ? readBacklog(input) : undefined;
   const result: Tick = {
     tables: $tables,
     rowsChanged: $rowsChanged,
@@ -2815,7 +2815,7 @@ class IdCalls implements NativeId {
     const out = new Writer();
     requestIdRead(out, table, localId);
     return reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readIdMapping(input) : null,
+      input.bool() ? readIdMap(input) : null,
     );
   }
   async pending(table: string, localId: string): Promise<boolean> {
@@ -2827,7 +2827,7 @@ class IdCalls implements NativeId {
     const out = new Writer();
     requestIdList(out, table, after, limit);
     return reply(await this.transport.call(out.finish()), (input) =>
-      input.list(() => readIdMapping(input)),
+      input.list(() => readIdMap(input)),
     );
   }
 }

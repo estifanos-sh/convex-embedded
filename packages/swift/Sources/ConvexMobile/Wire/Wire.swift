@@ -45,7 +45,7 @@ extension Wire {
     case deleted = "deleted"
   }
 
-  struct IdMapping {
+  struct IdMap {
     var table: String
     var localId: String
     var convexId: String?
@@ -530,7 +530,7 @@ extension Wire {
     }
   }
 
-  struct Pending {
+  struct Backlog {
     var inflight: UInt32
     var mutations: UInt32
     var refused: UInt32
@@ -851,9 +851,9 @@ extension Wire {
     var storeJobs: UInt32
     var pushHostedMsMax: Double
     var stale: UInt32
-    var pending: Pending?
+    var pending: Backlog?
 
-    init(tables: [String], rowsChanged: UInt32, events: [TickEvent], rowsApplied: UInt32, pullAttempted: UInt32, pullChangesApplied: UInt32, pullSnapshots: UInt32, pullDiagnostics: UInt32, pushAccepted: UInt32, pushAttempted: UInt32, pushRebases: UInt32, pushFailed: UInt32, pushed: UInt32, received: UInt32, sent: UInt32, storeJobs: UInt32, pushHostedMsMax: Double, stale: UInt32, pending: Pending? = nil) {
+    init(tables: [String], rowsChanged: UInt32, events: [TickEvent], rowsApplied: UInt32, pullAttempted: UInt32, pullChangesApplied: UInt32, pullSnapshots: UInt32, pullDiagnostics: UInt32, pushAccepted: UInt32, pushAttempted: UInt32, pushRebases: UInt32, pushFailed: UInt32, pushed: UInt32, received: UInt32, sent: UInt32, storeJobs: UInt32, pushHostedMsMax: Double, stale: UInt32, pending: Backlog? = nil) {
       self.tables = tables
       self.rowsChanged = rowsChanged
       self.events = events
@@ -1293,7 +1293,7 @@ extension Wire {
     }
   }
 
-  static func writeIdMapping(_ out: Writer, _ value: IdMapping) throws {
+  static func writeIdMap(_ out: Writer, _ value: IdMap) throws {
     out.str(value.table)
     out.str(value.localId)
     try out.option(value.convexId) { o0 in out.str(o0) }
@@ -1302,14 +1302,14 @@ extension Wire {
     out.i64(value.updatedTime)
   }
 
-  static func readIdMapping(_ input: Reader) throws -> IdMapping {
+  static func readIdMap(_ input: Reader) throws -> IdMap {
     let f_table = try input.str()
     let f_localId = try input.str()
     let f_convexId = try input.option { try input.str() }
     let f_state = try Wire.readIdState(input)
     let f_createdTime = try input.i64()
     let f_updatedTime = try input.i64()
-    return IdMapping(table: f_table, localId: f_localId, convexId: f_convexId, state: f_state, createdTime: f_createdTime, updatedTime: f_updatedTime)
+    return IdMap(table: f_table, localId: f_localId, convexId: f_convexId, state: f_state, createdTime: f_createdTime, updatedTime: f_updatedTime)
   }
 
   static func writeFunctionKind(_ out: Writer, _ value: FunctionKind) throws {
@@ -2105,7 +2105,7 @@ extension Wire {
     return Settlement(mutationId: f_mutationId, functionName: f_functionName, outcome: f_outcome, code: f_code, refusal: f_refusal, cause: f_cause, retainedRevisions: f_retainedRevisions, hostedMs: f_hostedMs, rows: f_rows)
   }
 
-  static func writePending(_ out: Writer, _ value: Pending) throws {
+  static func writeBacklog(_ out: Writer, _ value: Backlog) throws {
     out.u32(value.inflight)
     out.u32(value.mutations)
     out.u32(value.refused)
@@ -2115,7 +2115,7 @@ extension Wire {
     try out.option(value.paused) { o0 in try Wire.writePaused(out, o0) }
   }
 
-  static func readPending(_ input: Reader) throws -> Pending {
+  static func readBacklog(_ input: Reader) throws -> Backlog {
     let f_inflight = try input.u32()
     let f_mutations = try input.u32()
     let f_refused = try input.u32()
@@ -2123,7 +2123,7 @@ extension Wire {
     let f_settlements = try input.u32()
     let f_uploads = try input.u32()
     let f_paused = try input.option { try Wire.readPaused(input) }
-    return Pending(inflight: f_inflight, mutations: f_mutations, refused: f_refused, scope: f_scope, settlements: f_settlements, uploads: f_uploads, paused: f_paused)
+    return Backlog(inflight: f_inflight, mutations: f_mutations, refused: f_refused, scope: f_scope, settlements: f_settlements, uploads: f_uploads, paused: f_paused)
   }
 
   static func writePaused(_ out: Writer, _ value: Paused) throws {
@@ -2497,7 +2497,7 @@ extension Wire {
     out.u32(value.storeJobs)
     out.f64(value.pushHostedMsMax)
     out.u32(value.stale)
-    try out.option(value.pending) { o0 in try Wire.writePending(out, o0) }
+    try out.option(value.pending) { o0 in try Wire.writeBacklog(out, o0) }
   }
 
   static func readTick(_ input: Reader) throws -> Tick {
@@ -2519,7 +2519,7 @@ extension Wire {
     let f_storeJobs = try input.u32()
     let f_pushHostedMsMax = try input.f64()
     let f_stale = try input.u32()
-    let f_pending = try input.option { try Wire.readPending(input) }
+    let f_pending = try input.option { try Wire.readBacklog(input) }
     return Tick(tables: f_tables, rowsChanged: f_rowsChanged, events: f_events, rowsApplied: f_rowsApplied, pullAttempted: f_pullAttempted, pullChangesApplied: f_pullChangesApplied, pullSnapshots: f_pullSnapshots, pullDiagnostics: f_pullDiagnostics, pushAccepted: f_pushAccepted, pushAttempted: f_pushAttempted, pushRebases: f_pushRebases, pushFailed: f_pushFailed, pushed: f_pushed, received: f_received, sent: f_sent, storeJobs: f_storeJobs, pushHostedMsMax: f_pushHostedMsMax, stale: f_stale, pending: f_pending)
   }
 
@@ -3666,10 +3666,10 @@ extension Wire {
   struct IdCalls {
     let transport: Transport
 
-    func read(table: String, localId: String) async throws -> IdMapping? {
+    func read(table: String, localId: String) async throws -> IdMap? {
       let out = Writer()
       try Wire.requestIdRead(out, table: table, localId: localId)
-      return try Reply.read(try await transport.call(out.finish()), { input in try input.option { try Wire.readIdMapping(input) } })
+      return try Reply.read(try await transport.call(out.finish()), { input in try input.option { try Wire.readIdMap(input) } })
     }
 
     func pending(table: String, localId: String) async throws -> Bool {
@@ -3678,10 +3678,10 @@ extension Wire {
       return try Reply.read(try await transport.call(out.finish()), { input in try input.bool() })
     }
 
-    func list(table: String, after: String?, limit: UInt32) async throws -> [IdMapping] {
+    func list(table: String, after: String?, limit: UInt32) async throws -> [IdMap] {
       let out = Writer()
       try Wire.requestIdList(out, table: table, after: after, limit: limit)
-      return try Reply.read(try await transport.call(out.finish()), { input in try input.list { try Wire.readIdMapping(input) } })
+      return try Reply.read(try await transport.call(out.finish()), { input in try input.list { try Wire.readIdMap(input) } })
     }
   }
 

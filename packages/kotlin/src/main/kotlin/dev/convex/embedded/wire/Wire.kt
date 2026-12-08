@@ -40,7 +40,7 @@ enum class IdState(val text: String) {
   }
 }
 
-data class IdMapping(val table: String, val localId: String, val state: dev.convex.embedded.wire.IdState, val createdTime: Long, val updatedTime: Long, val convexId: String? = null)
+data class IdMap(val table: String, val localId: String, val state: dev.convex.embedded.wire.IdState, val createdTime: Long, val updatedTime: Long, val convexId: String? = null)
 
 enum class FunctionKind(val text: String) {
   Mutation("mutation"),
@@ -199,7 +199,7 @@ enum class Outcome(val text: String) {
 
 data class Settlement(val mutationId: String, val functionName: String, val outcome: dev.convex.embedded.wire.Outcome, val retainedRevisions: List<dev.convex.embedded.wire.Reroot>, val hostedMs: Double, val rows: Long, val code: String? = null, val refusal: String? = null, val cause: dev.convex.embedded.wire.Cause? = null)
 
-data class Pending(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long, val paused: dev.convex.embedded.wire.Paused? = null)
+data class Backlog(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long, val paused: dev.convex.embedded.wire.Paused? = null)
 
 enum class Paused(val text: String) {
   Token("token"),
@@ -257,7 +257,7 @@ data class KeysRing(val principal: String, val length: Long, val generations: Lo
 
 data class KeysReport(val state: String, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val pending: Long)
 
-data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Pending? = null)
+data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Backlog? = null)
 
 enum class ReplicationPhase(val text: String) {
   Starting("starting"),
@@ -579,7 +579,7 @@ internal fun readIdState(input: Reader): IdState {
   }
 }
 
-internal fun writeIdMapping(out: Writer, value: IdMapping) {
+internal fun writeIdMap(out: Writer, value: IdMap) {
   out.str(value.table)
   out.str(value.localId)
   out.option(value.convexId) { o0 -> out.str(o0) }
@@ -588,14 +588,14 @@ internal fun writeIdMapping(out: Writer, value: IdMapping) {
   out.i64(value.updatedTime)
 }
 
-internal fun readIdMapping(input: Reader): IdMapping {
+internal fun readIdMap(input: Reader): IdMap {
   val f_table = input.str()
   val f_localId = input.str()
   val f_convexId = input.option { input.str() }
   val f_state = readIdState(input)
   val f_createdTime = input.i64()
   val f_updatedTime = input.i64()
-  return IdMapping(table = f_table, localId = f_localId, convexId = f_convexId, state = f_state, createdTime = f_createdTime, updatedTime = f_updatedTime)
+  return IdMap(table = f_table, localId = f_localId, convexId = f_convexId, state = f_state, createdTime = f_createdTime, updatedTime = f_updatedTime)
 }
 
 internal fun writeFunctionKind(out: Writer, value: FunctionKind) {
@@ -1434,7 +1434,7 @@ internal fun readSettlement(input: Reader): Settlement {
   return Settlement(mutationId = f_mutationId, functionName = f_functionName, outcome = f_outcome, code = f_code, refusal = f_refusal, cause = f_cause, retainedRevisions = f_retainedRevisions, hostedMs = f_hostedMs, rows = f_rows)
 }
 
-internal fun writePending(out: Writer, value: Pending) {
+internal fun writeBacklog(out: Writer, value: Backlog) {
   out.u32(value.inflight)
   out.u32(value.mutations)
   out.u32(value.refused)
@@ -1444,7 +1444,7 @@ internal fun writePending(out: Writer, value: Pending) {
   out.option(value.paused) { o0 -> writePaused(out, o0) }
 }
 
-internal fun readPending(input: Reader): Pending {
+internal fun readBacklog(input: Reader): Backlog {
   val f_inflight = input.u32()
   val f_mutations = input.u32()
   val f_refused = input.u32()
@@ -1452,7 +1452,7 @@ internal fun readPending(input: Reader): Pending {
   val f_settlements = input.u32()
   val f_uploads = input.u32()
   val f_paused = input.option { readPaused(input) }
-  return Pending(inflight = f_inflight, mutations = f_mutations, refused = f_refused, scope = f_scope, settlements = f_settlements, uploads = f_uploads, paused = f_paused)
+  return Backlog(inflight = f_inflight, mutations = f_mutations, refused = f_refused, scope = f_scope, settlements = f_settlements, uploads = f_uploads, paused = f_paused)
 }
 
 internal fun writePaused(out: Writer, value: Paused) {
@@ -1831,7 +1831,7 @@ internal fun writeTick(out: Writer, value: Tick) {
   out.u32(value.storeJobs)
   out.f64(value.pushHostedMsMax)
   out.u32(value.stale)
-  out.option(value.pending) { o0 -> writePending(out, o0) }
+  out.option(value.pending) { o0 -> writeBacklog(out, o0) }
 }
 
 internal fun readTick(input: Reader): Tick {
@@ -1853,7 +1853,7 @@ internal fun readTick(input: Reader): Tick {
   val f_storeJobs = input.u32()
   val f_pushHostedMsMax = input.f64()
   val f_stale = input.u32()
-  val f_pending = input.option { readPending(input) }
+  val f_pending = input.option { readBacklog(input) }
   return Tick(tables = f_tables, rowsChanged = f_rowsChanged, events = f_events, rowsApplied = f_rowsApplied, pullAttempted = f_pullAttempted, pullChangesApplied = f_pullChangesApplied, pullSnapshots = f_pullSnapshots, pullDiagnostics = f_pullDiagnostics, pushAccepted = f_pushAccepted, pushAttempted = f_pushAttempted, pushRebases = f_pushRebases, pushFailed = f_pushFailed, pushed = f_pushed, received = f_received, sent = f_sent, storeJobs = f_storeJobs, pushHostedMsMax = f_pushHostedMsMax, stale = f_stale, pending = f_pending)
 }
 
@@ -3178,10 +3178,10 @@ class IdentityCalls internal constructor(private val transport: Transport) {
 }
 
 class IdCalls internal constructor(private val transport: Transport) {
-  suspend fun read(table: String, localId: String): dev.convex.embedded.wire.IdMapping? {
+  suspend fun read(table: String, localId: String): dev.convex.embedded.wire.IdMap? {
     val out = Writer()
     requestIdRead(out, table, localId)
-    return Reply.read(transport.call(out.finish()), { input -> input.option { readIdMapping(input) } })
+    return Reply.read(transport.call(out.finish()), { input -> input.option { readIdMap(input) } })
   }
 
   suspend fun pending(table: String, localId: String): Boolean {
@@ -3190,10 +3190,10 @@ class IdCalls internal constructor(private val transport: Transport) {
     return Reply.read(transport.call(out.finish()), { input -> input.bool() })
   }
 
-  suspend fun list(table: String, after: String?, limit: Long): List<dev.convex.embedded.wire.IdMapping> {
+  suspend fun list(table: String, after: String?, limit: Long): List<dev.convex.embedded.wire.IdMap> {
     val out = Writer()
     requestIdList(out, table, after, limit)
-    return Reply.read(transport.call(out.finish()), { input -> input.list { readIdMapping(input) } })
+    return Reply.read(transport.call(out.finish()), { input -> input.list { readIdMap(input) } })
   }
 }
 
