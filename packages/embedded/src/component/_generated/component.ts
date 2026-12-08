@@ -1106,6 +1106,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 cells: Array<{ cell: string; rowId: string; table: string }>;
                 counter: number;
                 frame: {
+                  arrivals?: Array<{ rowId: string; table: string }>;
                   header: ArrayBuffer;
                   room: string;
                   signature: ArrayBuffer;
@@ -1113,6 +1114,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writer: string;
               }>;
               frames?: Array<{
+                arrivals?: Array<{ rowId: string; table: string }>;
                 header: ArrayBuffer;
                 room: string;
                 signature: ArrayBuffer;
@@ -1366,6 +1368,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cells: Array<{ cell: string; rowId: string; table: string }>;
             counter: number;
             frame: {
+              arrivals?: Array<{ rowId: string; table: string }>;
               header: ArrayBuffer;
               room: string;
               signature: ArrayBuffer;
