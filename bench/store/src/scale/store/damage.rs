@@ -340,7 +340,7 @@ pub fn owed(path: &str) -> Result<u64, StorageError> {
 /// partition whose queue an emptying took leaves its calls to the carry.
 pub fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
     let (path, store, seqs) = unanswered(dir, &format!("scale-cleared-{held}"), held)?;
-    store.identity().clear()?;
+    store.identity().clear(&[])?;
     let again = store
         .outbox()
         .carry()?
@@ -359,7 +359,7 @@ pub fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
-    store.identity().clear()?;
+    store.identity().clear(&[])?;
     Ok(Cleared {
         requeued: again,
         queued,
@@ -390,7 +390,7 @@ pub fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     let mut kept = outboxes(&path)?;
     applied(&store, "done", seq)?;
     let ordered = outbox_ordered();
-    store.identity().clear()?;
+    store.identity().clear(&[])?;
     if outbox_ordered() > ordered {
         kept = outboxes(&path)?;
     }

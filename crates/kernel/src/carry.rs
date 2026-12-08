@@ -201,7 +201,8 @@ impl Core {
                     if ended {
                         Err(self.refused())
                     } else {
-                        self.stored(&mut |store| store.identity().clear())
+                        let anchors = self.peers.cleared();
+                        self.stored(&mut |store| store.identity().clear(&anchors))
                     }
                     .map(|()| {
                         self.schedule.cleared();

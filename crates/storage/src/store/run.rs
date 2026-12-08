@@ -1359,14 +1359,13 @@ impl Txn<'_> {
         batch.id_mappings = std::mem::take(&mut run.mappings);
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
+        let mut queued = None;
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserts)?;
             if self.rooms_rowed()? {
                 push.written = written.clone();
             }
-            self.store()
-                .written
-                .write(Some((push.record.mutation_id.clone(), written)));
+            queued = Some(written);
         }
         if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
             framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;
@@ -1417,6 +1416,7 @@ impl Txn<'_> {
             changes: changed,
             changed_tables,
             maintenance: 0,
+            written: queued,
         })
     }
 

@@ -117,8 +117,9 @@ impl Identity<'_> {
     /// for its unsent writes, which its outbox keeps for a carry to replay.
     /// docs/spec/storage/outbox.md, Stale. A partition whose queue holds pushes keeps the queue
     /// and its replica instead, which takes a new one once they are answered
-    /// (docs/spec/sync/auth/partitions.yaml, Clear).
-    pub fn clear(&self) -> Result<(), StorageError> {
+    /// (docs/spec/sync/auth/partitions.yaml, Clear). Each room of `rooms` keeps the device's own
+    /// last header, so its chain resumes past it (docs/spec/sync/peers.yaml, Forked).
+    pub fn clear(&self, rooms: &[(String, crate::room::Keep)]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             if txn.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
@@ -162,7 +163,11 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;
-                    keys.origin_identity_clear(&identity_key)
+                    keys.origin_identity_clear(&identity_key)?;
+                    for (room, kept) in rooms {
+                        keys.room_keep(&identity_key, room, kept)?;
+                    }
+                    Ok(())
                 })?;
                 txn.holds_release_identity(&identity_key)?;
                 txn.write_replica_for_identity(&identity_key, &replica)?;

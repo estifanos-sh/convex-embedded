@@ -183,7 +183,7 @@ fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, Stri
         drop(driver);
     }
     let before = counted(&store);
-    store.identity().clear().map_err(failed)?;
+    store.identity().clear(&[]).map_err(failed)?;
     let after = counted(&store);
     Ok(Flying {
         kept: store.remote().pending().read().map_err(failed)?.mutations,
@@ -198,7 +198,7 @@ fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, Stri
 /// A second clear of the partition `flown` cleared, before its push is answered: whether it kept
 /// the replica, the queue and the reclaimed counter the first left.
 fn again(flown: &Flying) -> Result<bool, String> {
-    flown.store.identity().clear().map_err(failed)?;
+    flown.store.identity().clear(&[]).map_err(failed)?;
     Ok(replica(&flown.store)? == flown.left
         && flown
             .store

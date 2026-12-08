@@ -48,6 +48,9 @@ mod types;
 mod wired;
 
 pub use self::cells::{Cells, Framer, Ours, Record, Rendered, frames};
+#[cfg(feature = "counters")]
+pub use self::moves::orders;
+pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
 };

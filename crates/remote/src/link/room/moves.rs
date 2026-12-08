@@ -33,11 +33,13 @@ impl Moves {
 
 /// docs/spec/sync/peers.yaml, Departed: what the decided moves of one row leave, each as it stood
 /// when its frame was decided: the arrivals no departure closed or its author withdrew, by epoch
-/// and rank; whether an arrival stood that a departure closed since; the departures that closed
-/// none held, or closed one since a later arrival opened (`true`), by the epoch they left and their
-/// rank, the greatest an epoch; and the withdrawals naming no arrival held, by its digest and the
-/// withdrawing author. A move a later one closes leaves nothing past the next arrival, so the
-/// record holds the row's current epoch and the moves undecided beside it, never its history.
+/// and rank; whether an arrival stood that a departure closed and a later arrival let go
+/// (`arrived`); the departures, by the epoch they left and their rank, the greatest an epoch, and
+/// whether they closed an arrival (`true`); and the withdrawals, by the arrival's digest and its
+/// author, which outlive the arrival and the departures of its epoch, so one withdrawn arrival and
+/// a departure of its epoch leave one record in whatever order they are decided. A move a later
+/// arrival closes leaves nothing past it, so the record holds the row's current epoch and the
+/// moves undecided beside it, never its history.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Decided {
     pub(super) arrived: bool,
@@ -51,29 +53,36 @@ impl Decided {
         !self.arrived && self.open.is_empty() && self.left.is_empty() && self.withdrawn.is_empty()
     }
 
+    /// Whether an arrival of the row stood that a departure closed.
+    pub(super) fn arrived(&self) -> bool {
+        self.arrived || self.left.iter().any(|(.., closed)| *closed)
+    }
+
     fn arrive(&mut self, epoch: Epoch, rank: Rank) {
-        if let Some(at) = self
-            .withdrawn
-            .iter()
-            .position(|(digest, author)| *digest == epoch.digest && *author == epoch.author)
-        {
-            self.withdrawn.swap_remove(at);
-            return;
-        }
         if let Some(closed) = self.left.iter_mut().find(|(left, ..)| *left == Some(epoch)) {
             closed.2 = true;
-            self.arrived = true;
             return;
         }
-        self.left.retain(|(.., closed)| !closed);
-        self.open.push((epoch, rank));
+        // docs/spec/sync/peers.yaml, Departed: the arrival opens the row's current epoch, so a
+        // closed arrival before it leaves only that one stood, and a departure ranked below it
+        // that closed none leaves nothing.
+        if self.left.iter().any(|(.., closed)| *closed) {
+            self.arrived = true;
+        }
+        self.left
+            .retain(|(_, left, closed)| !closed && *left > rank);
+        if !self.withdrew(&epoch.digest, epoch.author) {
+            self.open.push((epoch, rank));
+        }
     }
 
     fn depart(&mut self, epoch: Option<Epoch>, rank: Rank) {
+        if epoch.is_some_and(|epoch| self.withdrew(&epoch.digest, epoch.author)) {
+            return;
+        }
         let closed = match self.open.iter().position(|(open, _)| Some(*open) == epoch) {
             Some(at) => {
                 self.open.swap_remove(at);
-                self.arrived = true;
                 true
             }
             None => false,
@@ -88,14 +97,10 @@ impl Decided {
     }
 
     fn withdraw(&mut self, digest: [u8; 32], author: Author) {
-        if let Some(at) = self
-            .open
-            .iter()
-            .position(|(epoch, _)| epoch.digest == digest && epoch.author == author)
-        {
-            self.open.swap_remove(at);
-            return;
-        }
+        let named = |epoch: &Epoch| epoch.digest == digest && epoch.author == author;
+        self.open.retain(|(epoch, _)| !named(epoch));
+        self.left
+            .retain(|(epoch, ..)| !epoch.as_ref().is_some_and(named));
         if !self.withdrawn.contains(&(digest, author)) {
             self.withdrawn.push((digest, author));
         }
@@ -371,4 +376,47 @@ impl Moved {
             + self.decided.len()
             + self.unrecalled.len()
     }
+}
+
+/// docs/spec/sync/peers.yaml, Departed: the record an arrival, a departure of its epoch and its
+/// author's withdrawal of it leave, decided in each of their six orders, by the order's name, with
+/// whether the row's arrival stood; one record and `false` in every order.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn orders() -> Vec<(String, Vec<u8>, bool)> {
+    let (mover, other) = (
+        Author {
+            account: 1,
+            device: 1,
+        },
+        Author {
+            account: 2,
+            device: 1,
+        },
+    );
+    let epoch = Epoch {
+        author: mover,
+        turn: 3,
+        digest: [9; 32],
+    };
+    let rank = |author: Author, turn: u32| Rank {
+        era: sequence::room::Era::default(),
+        depth: u64::from(turn),
+        author,
+        turn,
+        op: 0,
+    };
+    let mut orders = Vec::new();
+    for order in ["ADW", "DAW", "AWD", "WAD", "WDA", "DWA"] {
+        let mut decided = Decided::default();
+        for step in order.chars() {
+            match step {
+                'A' => decided.arrive(epoch, rank(mover, 3)),
+                'D' => decided.depart(Some(epoch), rank(other, 7)),
+                _ => decided.withdraw(epoch.digest, mover),
+            }
+        }
+        orders.push((order.to_owned(), decided.encode(), decided.arrived()));
+    }
+    orders
 }

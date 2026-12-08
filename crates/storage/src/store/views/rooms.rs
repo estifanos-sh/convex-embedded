@@ -8,8 +8,13 @@ impl Rooms<'_> {
     /// Keeps the frame records `frames`, the facts `facts` and the unit landings `units` of the
     /// room `room` (its audience row's id), each written or dropped in place, in one commit.
     pub fn keep(&self, room: &str, keep: &crate::room::Keep) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.driver.keys(&mut |keys| keys.room_keep(room, keep))))
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                txn.driver
+                    .keys(&mut |keys| keys.room_keep(&identity, room, keep))
+            })
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Departed: what the decided moves of each row of `rows` leave in
@@ -20,27 +25,37 @@ impl Rooms<'_> {
         rows: &[(String, String)],
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
         self.store.read(|txn| {
+            let identity = txn.identity_key.read();
             txn.driver
-                .keys(&mut |keys| keys.room_moves_read(room, rows))
+                .keys(&mut |keys| keys.room_moves_read(&identity, room, rows))
         })
     }
 
     /// docs/spec/sync/peers.yaml, Departed: whether `room` keeps what any decided move left.
     pub fn moved(&self, room: &str) -> Result<bool, StorageError> {
-        self.store
-            .read(|txn| txn.driver.keys(&mut |keys| keys.room_moved(room)))
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.room_moved(&identity, room))
+        })
     }
 
     /// Every frame record, fact and unit landing kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
-        self.store
-            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room, true)))
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.room_read(&identity, room, true))
+        })
     }
 
     /// Every frame record and fact kept of `room`, which its reopen takes again; no landing.
     pub fn frames(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
-        self.store
-            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room, false)))
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.room_read(&identity, room, false))
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the last landing `room` keeps of each fold unit `units`
@@ -51,8 +66,9 @@ impl Rooms<'_> {
         units: &[(String, String, String)],
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
         self.store.read(|txn| {
+            let identity = txn.identity_key.read();
             txn.driver
-                .keys(&mut |keys| keys.room_units_read(room, units))
+                .keys(&mut |keys| keys.room_units_read(&identity, room, units))
         })
     }
 
@@ -129,7 +145,10 @@ impl Rooms<'_> {
     ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                txn.driver.keys(&mut |keys| keys.room_keep(room, keep))?;
+                let identity = txn.identity_key.read();
+                txn.driver
+                    .keys(&mut |keys| keys.room_keep(&identity, room, keep))?;
+                drop(identity);
                 txn.room_render(rows)
             })
         })
@@ -160,9 +179,17 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.atomic(|| txn.room_rows()))
     }
 
-    /// The device left `room`: its frames go.
-    pub fn clear(&self, room: &str) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.driver.keys(&mut |keys| keys.rooms_clear(room))))
+    /// docs/spec/sync/peers.yaml, Room, Forked: the device left `room`: all the partition kept of
+    /// it goes but `kept`, the device's own last header, kept in the same commit.
+    pub fn clear(&self, room: &str, kept: &crate::room::Keep) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                txn.driver.keys(&mut |keys| {
+                    keys.rooms_clear(&identity, room)?;
+                    keys.room_keep(&identity, room, kept)
+                })
+            })
+        })
     }
 }

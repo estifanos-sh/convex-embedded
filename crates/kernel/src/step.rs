@@ -359,7 +359,9 @@ impl Core {
             match turned {
                 // The driver takes a moved listing in the turn this one owes.
                 Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
-                Ok(_) if self.outbox.sealer.keyed() => step = Step::Busy,
+                Ok(_) if self.outbox.sealer.keyed() || self.peers.rooms.owes() => {
+                    step = Step::Busy;
+                }
                 Ok(_) => {}
                 Err(error) => {
                     self.failure.get_or_insert_with(|| error.into());

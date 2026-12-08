@@ -83,6 +83,65 @@ impl Bench {
         })
     }
 
+    /// The room seated again on the logs' root `root` (a successor where it differs), `me` among
+    /// `members`, the logs ordering the `Remove` of each account root of `removed`, as a turn's
+    /// end stands the rooms.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn seated(
+        &mut self,
+        store: &EmbeddedStore,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        removed: Vec<Digest>,
+    ) -> Result<(), StorageError> {
+        let tables = self.outbox.sealer.tables(&audience.0);
+        let seated = Seated {
+            audience,
+            root,
+            me,
+            members,
+            users: BTreeMap::new(),
+            withheld: Vec::new(),
+            removed,
+            log: Vec::new(),
+            before: Vec::new(),
+            read: false,
+            deleted: Vec::new(),
+            tables,
+        };
+        self.rooms.stand(store, vec![seated], key, secret)
+    }
+
+    /// The logs seat this device in no room now.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn unseated(
+        &mut self,
+        store: &EmbeddedStore,
+        (key, secret): (&[u8; 32], &[u8; 32]),
+    ) -> Result<(), StorageError> {
+        self.rooms.stand(store, Vec::new(), key, secret)
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Clear: `client.clear()`, as the core runs it: the rooms
+    /// close and the store lets go of the partition, each room's own last header kept.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn cleared(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        let anchors = self.rooms.clear();
+        store.identity().clear(&anchors)
+    }
+
+    /// Whether a render is owed, which the turn's end answers with another turn.
+    #[must_use]
+    pub fn owes(&self) -> bool {
+        self.rooms.owes()
+    }
+
     /// The commit of `push`, whose run wrote `written`, written by the replica `replica`.
     ///
     /// # Errors

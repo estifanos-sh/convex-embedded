@@ -1,6 +1,7 @@
 //! What a room shows: the render of each row and field and the order of the records placed in it.
 
 use super::cells::Rendered;
+use super::moves::Decided;
 use super::types::{Epoch, Motion, Named, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeSet, Carries, Header, Op, Presence, Stream, Value, Write};
@@ -451,7 +452,7 @@ impl Stream {
                         .is_some_and(|by| by.contains(&epoch.author))
                 })
         };
-        let mut arrived = decided.is_some_and(|decided| decided.arrived);
+        let mut arrived = decided.is_some_and(Decided::arrived);
         let mut open: Vec<(bool, Option<sequence::room::Rank>, Epoch)> = Vec::new();
         for (epoch, rank) in decided.iter().flat_map(|decided| &decided.open) {
             if withdrawn(epoch) {
@@ -513,4 +514,22 @@ impl Stream {
                 .next()
                 .is_some_and(|((held, at, _, _), _)| held == table && at == row)
     }
+}
+
+/// docs/spec/sync/peers.yaml, Projected: whether the row a render of `cells` reaches is the
+/// room's, as `ours` answers given the row's value: the row the store holds (`stored`) decides,
+/// and the image a standing insert carries only for a row the store holds none of, so no member's
+/// frame names another room's row as its own.
+pub fn projected(
+    cells: &[(String, storage::room::Shown)],
+    stored: Option<&Value>,
+    ours: &dyn Fn(Option<&Value>) -> bool,
+) -> bool {
+    let inserted = || {
+        cells.iter().find_map(|(field, shown)| match shown {
+            storage::room::Shown::Value(Some(image)) if field.is_empty() => Some(image),
+            _ => None,
+        })
+    };
+    ours(stored.or_else(inserted))
 }

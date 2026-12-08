@@ -103,7 +103,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         .after(None)
         .map_err(err)?
         .is_some();
-    store.identity().clear().map_err(err)?;
+    store.identity().clear(&[]).map_err(err)?;
     store.session().open(ME).map_err(err)?;
     queue(&store, "second", None).map_err(err)?;
     let after = turns(&store)?;

@@ -53,7 +53,9 @@ Clear:
     sent and settled from (its queued pushes, the field replica their counters run in, the held
     state of each field a queued record writes, and the mappings of the minted ids the queue
     names), and its unsent writes stay in the outbox and land under their own principal
-    (Unpushed). With nothing queued it takes a new replica at once; else its replica is reclaimed
+    (Unpushed). Its rooms' records go with it, but for each room's own last header, so the
+    device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
+    With nothing queued it takes a new replica at once; else its replica is reclaimed
     through the queue's last counter, so the queued records go under it until answered, a push
     the clear met on the wire landing once, and it then takes a new replica (sync/reclaim.yaml,
     Settled, Rotate). It returns at once, online or offline. No watch keeps what it showed of the

@@ -1245,6 +1245,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (turn, frame, verdict) in [(3, Some(vec![1, 2, 3]), None), (4, None, Some([4; 64]))]
             {
                 keys.room_frame_write(
+                    IDENTITY,
                     ROW,
                     &crate::room::Kept {
                         author: (1 << 32) | 2,
@@ -1256,6 +1257,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::RoomUnits => keys.room_unit_write(
+            IDENTITY,
             ROW,
             &crate::room::Landed {
                 table: TABLE.to_owned(),
@@ -1265,6 +1267,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             },
         )?,
         Table::RoomMoves => keys.room_moves_write(
+            IDENTITY,
             ROW,
             &crate::room::Departed {
                 table: TABLE.to_owned(),
@@ -1273,6 +1276,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             },
         )?,
         Table::RoomFacts => keys.room_fact_write(
+            IDENTITY,
             ROW,
             &crate::room::Fact {
                 kind: 1,

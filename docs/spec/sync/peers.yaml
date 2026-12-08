@@ -545,7 +545,10 @@ Released:
     floors and names they write: a unit no held body writes goes, its landing kept in the store
     (a row a landing's source inserted under its minted id keeps the marks under that id too),
     unless a cell of it stays, as one whose landed source a held frame or this end's next `top`
-    names does, for a unit and its cells go together; and a frame that later writes there, a late
+    names does, or one whose render an input moved since the last render, a landing or an ordered
+    `Remove` after a turn's render among them, which stays until the render it owes, run in the
+    turn that input's turn owes, makes it, for a unit and its cells go together; and a frame that
+    later writes there, a late
     relay among them, has that landing read and landed over it before it renders, one read a unit,
     so a frame its marks decided never shows; the
     queries reading a row it
@@ -1233,7 +1236,15 @@ Room:
     entry, its room leaves in the turn that takes it and dials the removed-from members no more,
     its unsent writes stay in its outbox and are pushed with the frames their commits built,
     applied or kept `rejected` (principles.NoLoss), and its reads answer online as the deployment
-    answers it, as a removed member's do in Convex. A device a
+    answers it, as a removed member's do in Convex. A room the logs no longer seat a device in
+    closes in the turn that takes the logs: its stream keeps what it took and sends what it
+    queued, its verdicts among them, every row it met renders as a row whose answer landed does,
+    the deployment's copy under this device's own writes (Released), and the store lets go of all
+    it kept of the room but this device's own last header (Forked); a stream a successor root
+    replaces keeps what it took and sends what it queued before its successor opens from the store
+    (sync/keys.yaml, Succeeded). The room's records are the partition's, so `clear()` lets go of
+    the partition's rooms alone, each but this device's own last header
+    (sync/auth/partitions.yaml, Clear). A device a
     proof convicts leaves the room at every end holding the proof (Checked, Forked), its own account
     then removing it (sync/keys.yaml, Leave). Every account a trusted audience adds was pinned by
     the device that added it under a pin that fits the audience, its own act or an introducer the
@@ -1644,7 +1655,11 @@ Forked:
     namer (Link), a frame the far end's vector shows decided as its signed header alone; a room
     frame is never coalesced, and goes only once the fence of its send burst holds it
     (storage/durability.md, Marker), so a store's cut never takes back a room frame another end
-    holds and its author's turns continue across its writers. A fork is two room frames, or signed
+    holds and its author's turns continue across its writers; an end that lets go of a room's
+    records, as its logs unseat it or a clear empties its partition, keeps its own last header,
+    and a room opening takes again as headers the own frames its queued pushes carry that the
+    store kept no record of, so its next own frame takes the turn past every frame it signed. A
+    fork is two room frames, or signed
     headers, of one room author validly signed at one turn, or a frame and its author's next whose
     stated chain is not the chain through the first: it
     proves itself to any end, needing no word of the relayer or the deployment. An end detects one
@@ -1750,9 +1765,10 @@ Projected:
     as the deployment last answered it, never as another member's cell shows it, so a move another
     member wrote offline discloses nothing to the room it names; a move frames as Departed states.
     A receiving end holds the boundary too: it renders a room's frames only into a row that room's
-    rule answers is the room's, given the image the frames insert it with or else the row its store
-    holds, so no member's frame shows a value in, deletes or withholds a row of another room or of a
-    table naming no audience (Checked refuses the frame writing such a table at the wire).
+    rule answers is the room's, given the row its store holds, or, for a row it holds none of, the
+    image the frames insert it with, so no member's frame, an insert image it forged among them,
+    shows a value in, deletes or withholds a row of another room or of a table naming no audience
+    (Checked refuses the frame writing such a table at the wire).
     An audience row is its own room's row: its writes frame in that room, the deployment renders
     its fold units as a room table's, and its answers carry them, so its frames are decided by
     their marks as every room row's are.

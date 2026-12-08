@@ -73,7 +73,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use remote::link::room::{Author, Claim, Device, Member, Message, Out, Principal, Stream, frames};
+use remote::link::room::{
+    Author, Claim, Device, Member, Message, Out, Principal, Stream, frames, projected,
+};
 use sequence::room::Marks;
 use storage::push::{FieldRow, Image, Insert, Push, Runtime};
 use storage::{
@@ -494,7 +496,25 @@ impl Room {
         end.recall(store).map_err(held)?;
         let (mut rows, mut cells) = (0, 0);
         let mut renders = Vec::new();
-        for (table, id, shown) in end.shown(again, &|_, id| switched.contains(id)) {
+        let shown = end.shown(again, &|_, id| switched.contains(id));
+        let named: Vec<(String, String)> = shown
+            .iter()
+            .map(|(table, id, _)| (table.clone(), id.clone()))
+            .collect();
+        let states = if named.is_empty() {
+            Vec::new()
+        } else {
+            store.rooms().states(&named).map_err(held)?
+        };
+        let left = self.left.first().cloned().unwrap_or_default();
+        for ((table, id, shown), state) in shown.into_iter().zip(states) {
+            let stored = state.as_ref().and_then(|state| state.image.as_ref());
+            if !projected(&shown, stored, &|_| {
+                (table == NOTES && !left.contains(&id)) || table == SPACES
+            }) {
+                end.unshown(&table, &id);
+                continue;
+            }
             rows += 1;
             cells += shown.len();
             self.offered += shown
@@ -1221,7 +1241,7 @@ fn queued_in(
             &Value::Object(patch).encode(),
         )
         .map_err(held)?;
-    store
+    let finished = store
         .run()
         .finish(RunFinish::Returned {
             result: None,
@@ -1233,7 +1253,7 @@ fn queued_in(
     store
         .remote()
         .envelope()
-        .written(mutation)
+        .written(mutation, finished.written.unwrap_or_default())
         .map_err(held)?
         .ok_or_else(|| format!("{mutation} queued no push"))
 }

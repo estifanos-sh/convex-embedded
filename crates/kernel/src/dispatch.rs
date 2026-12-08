@@ -397,8 +397,8 @@ impl Core {
             waits,
             commits,
         } = advanced;
-        for commit in commits {
-            self.landed(&commit);
+        for mut commit in commits {
+            self.landed(&mut commit);
         }
         for wait in waits {
             self.wait(&wait);
@@ -410,11 +410,11 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Ranked: the record `mutation` committed, and each room it wrote
     /// rows of frames it in this commit.
-    fn framed(&mut self, mutation: &str) {
+    fn framed(&mut self, mutation: &str, written: storage::Writes) {
         if !self.peers.rooms.framing() {
             return;
         }
-        match self.store.remote().envelope().written(mutation) {
+        match self.store.remote().envelope().written(mutation, written) {
             Ok(Some((push, written))) => {
                 let (store, sealer) = (&self.store, &self.outbox.sealer);
                 let replica = match store.replica().writer_of(push.commit_seq) {
@@ -441,7 +441,7 @@ impl Core {
         }
     }
 
-    fn landed(&mut self, commit: &Commit) -> u64 {
+    fn landed(&mut self, commit: &mut Commit) -> u64 {
         self.outbox.sealer.committed(
             &self.store,
             commit.pushed.as_deref(),
@@ -450,7 +450,7 @@ impl Core {
             &commit.moved,
         );
         if let Some(mutation) = commit.pushed.as_deref() {
-            self.framed(mutation);
+            self.framed(mutation, commit.written.take().unwrap_or_default());
         }
         if commit.scheduled {
             self.schedule.stale();
@@ -469,9 +469,9 @@ impl Core {
         });
     }
 
-    fn settled(&mut self, now: Time, call: u32, ran: Ran) {
+    fn settled(&mut self, now: Time, call: u32, mut ran: Ran) {
         if call == JOB {
-            if let Some(commit) = &ran.commit {
+            if let Some(commit) = ran.commit.as_mut() {
                 self.landed(commit);
             }
             self.job_ended(now, &ran);
@@ -485,8 +485,8 @@ impl Core {
         }
         let answer = answer_of(done);
         match commit {
-            Some(commit) => {
-                let at = self.landed(&commit);
+            Some(mut commit) => {
+                let at = self.landed(&mut commit);
                 self.outbox
                     .settle_at(call, answer, at, On::Device(commit.pushed));
                 #[cfg(feature = "counters")]

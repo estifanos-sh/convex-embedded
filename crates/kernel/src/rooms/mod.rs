@@ -25,7 +25,9 @@ use binding::{
 };
 use remote::Home;
 use remote::link::fingers::Route;
-use remote::link::room::{Author, Era, Member, Out, Principal, Stream, Unit, frames, units};
+use remote::link::room::{
+    Author, Era, Member, Out, Principal, Stream, Unit, frames, projected, units,
+};
 use storage::push::Push;
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
@@ -210,6 +212,12 @@ impl Rooms {
         self.seed.is_some() && !self.held.is_empty()
     }
 
+    /// docs/spec/sync/peers.yaml, Released: whether an input after the turn's last render (a
+    /// landing, an ordered `Remove`) moved a cell, so the render is owed in the turn this one owes.
+    pub(crate) fn owes(&self) -> bool {
+        !self.ranked.is_empty() || self.held.values().any(|room| room.stream.room().owes())
+    }
+
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
     /// kept of it taken again, its members followed as the logs move them, a delete it holds
     /// withholding at once and each ordered `Remove` deciding its account's frames; a room it is no
@@ -245,43 +253,29 @@ impl Rooms {
                     room.users = seat.users;
                     room
                 }
-                _ => {
+                replaced => {
+                    // docs/spec/sync/peers.yaml, Forked, Released: the stream on the old root keeps
+                    // what it took and sends what it queued, its own turns and verdicts among them,
+                    // before its successor opens from the store.
+                    if let Some(mut old) = replaced {
+                        Self::release(
+                            store,
+                            &mut old.stream,
+                            &self.carried,
+                            &mut self.effects,
+                            &mut self.unsent,
+                        )?;
+                    }
                     self.told = None;
-                    let mut stream = Stream::new(
-                        &seat.audience.1,
-                        seat.root,
-                        *key,
-                        seat.me,
-                        secret,
-                        &seat.members,
-                        std::mem::take(&mut seat.tables),
-                    );
-                    Self::logged(&mut stream, &seat.before, &seat.log);
-                    stream.restore(store)?;
-                    stream.owing(
-                        &mut self
-                            .pushing
-                            .iter()
-                            .flat_map(|pushing| pushing.values().copied()),
-                    );
                     if queued.is_none() {
                         queued = Some(store.rooms().pushes()?);
                     }
-                    for (push, frames) in queued.iter().flatten() {
-                        for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
-                            for claim in &frame.claims {
-                                stream.reclaim(push, &claim.header, &claim.cells);
-                            }
-                        }
-                    }
-                    for (handle, carried) in &self.carried {
-                        if carried.audience == seat.audience
-                            && let Some((far, _)) = self.links.get(&carried.link)
-                        {
-                            stream.linked(*handle, far);
-                        }
-                    }
-                    stream.dial();
+                    let stream = self.opened(
+                        store,
+                        &mut seat,
+                        (key, secret),
+                        queued.as_deref().unwrap_or_default(),
+                    )?;
                     Room {
                         root: seat.root,
                         me: seat.me,
@@ -302,7 +296,9 @@ impl Rooms {
             room.stream.order().answer(seat.read);
             kept.insert(seat.audience, room);
         }
-        self.held = kept;
+        for (audience, mut room) in std::mem::replace(&mut self.held, kept) {
+            self.unseat(store, &audience, &mut room)?;
+        }
         self.ask(key);
         self.moved = true;
         self.rehome(store)?;
@@ -319,6 +315,146 @@ impl Rooms {
         }
         self.unpark();
         Ok(())
+    }
+
+    /// The stream of the room `seat` opens at the device `key`, whose seed is `secret`: what the
+    /// store kept of it taken again, then the own frames and claims the queued pushes `queued`
+    /// carry, and the streams its links already carry.
+    fn opened(
+        &self,
+        store: &EmbeddedStore,
+        seat: &mut Seated,
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        queued: &[(String, Vec<storage::room::Pushed>)],
+    ) -> Result<Stream, StorageError> {
+        let mut stream = Stream::new(
+            &seat.audience.1,
+            seat.root,
+            *key,
+            seat.me,
+            secret,
+            &seat.members,
+            std::mem::take(&mut seat.tables),
+        );
+        Self::logged(&mut stream, &seat.before, &seat.log);
+        stream.restore(store)?;
+        stream.owing(
+            &mut self
+                .pushing
+                .iter()
+                .flat_map(|pushing| pushing.values().copied()),
+        );
+        for (push, frames) in queued {
+            for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
+                stream.resume(&frame.header, frame.signature);
+                for claim in &frame.claims {
+                    stream.reclaim(push, &claim.header, &claim.cells);
+                }
+            }
+        }
+        for (handle, carried) in &self.carried {
+            if carried.audience == seat.audience
+                && let Some((far, _)) = self.links.get(&carried.link)
+            {
+                stream.linked(*handle, far);
+            }
+        }
+        stream.dial();
+        Ok(stream)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Released: a room the logs no longer seat this device in
+    /// closes: its stream keeps what it took and sends what it queued; then, where the device's
+    /// key stands, every row it met renders as the deployment's copy under this device's own
+    /// writes (a switched row's render, the room's writes held by no row) and the store lets go of
+    /// all it kept of the room but this device's own last header, so a later seat resumes its
+    /// chain.
+    fn unseat(
+        &mut self,
+        store: &EmbeddedStore,
+        audience: &Audience,
+        room: &mut Room,
+    ) -> Result<(), StorageError> {
+        Self::release(
+            store,
+            &mut room.stream,
+            &self.carried,
+            &mut self.effects,
+            &mut self.unsent,
+        )?;
+        if self.seed.is_none() {
+            return Ok(());
+        }
+        let again = room.stream.met();
+        let (rows, rendered) =
+            Self::rendered(store, audience, room, &again, true, &|_, _, _, _| true)?;
+        self.pending.extend(rendered.placed);
+        self.left.extend(rendered.left);
+        self.ranked.extend(rows);
+        store
+            .rooms()
+            .clear(room.stream.name(), &room.stream.anchor())
+    }
+
+    /// docs/spec/storage/durability.md, Marker: what `stream` took or wrote since the store last
+    /// took it kept, the store synced where it fenced a burst carrying its own before the bytes
+    /// queued after the fence, and each message it asked put on its room's stream on its link
+    /// (`carried`); answers the dials it asked.
+    fn release(
+        store: &EmbeddedStore,
+        stream: &mut Stream,
+        carried: &BTreeMap<u32, Carried>,
+        effects: &mut Vec<CoreEffect>,
+        unsent: &mut u64,
+    ) -> Result<Vec<[u8; 32]>, StorageError> {
+        stream.persist(store)?;
+        let mut dials = Vec::new();
+        let outs: Vec<Out> = stream.effects().collect();
+        for out in outs {
+            match out {
+                Out::Fence => store.replica().fence()?,
+                Out::Send { link, message } => match carried.get(&link) {
+                    Some(carried) => effects.push(CoreEffect::Transmit {
+                        link: carried.link,
+                        channel: carried.stream,
+                        bytes: stream.encode(&message),
+                    }),
+                    None => *unsent = unsent.saturating_add(1),
+                },
+                Out::Refuse { link } | Out::Fault { link } => {
+                    if let Some(carried) = carried.get(&link) {
+                        effects.push(CoreEffect::Unlink {
+                            link: carried.link,
+                            refusal: Some("identity".to_owned()),
+                        });
+                    }
+                }
+                Out::Dial { key } => dials.push(key),
+            }
+        }
+        Ok(dials)
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/sync/peers.yaml, Forked: the store
+    /// is about to let go of the partition, so every room closes without keeping what it holds,
+    /// answering each room's own last header, which the clear keeps so the own chain resumes past
+    /// it as the logs seat the device again.
+    pub(crate) fn clear(&mut self) -> Vec<(String, storage::room::Keep)> {
+        let anchors = self
+            .held
+            .values()
+            .map(|room| (room.stream.name().to_owned(), room.stream.anchor()))
+            .collect();
+        self.held.clear();
+        self.pushing = None;
+        self.unlanded.clear();
+        self.landing.clear();
+        self.ranked.clear();
+        self.pending.clear();
+        self.left.clear();
+        self.told = None;
+        self.reported = None;
+        anchors
     }
 
     /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays, this

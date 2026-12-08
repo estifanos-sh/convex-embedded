@@ -309,6 +309,21 @@ impl Stream {
                 self.room.land(unit, &[], marks.clone());
             }
         }
+        // docs/spec/sync/peers.yaml, Departed: an end that never held the arrival that opened
+        // the row's epoch lands under the epoch it stands in, so the marks decide the frames it
+        // holds stating another epoch of the row too, which no landing names otherwise.
+        let field = own.then(|| unit.clone());
+        let others: Vec<u32> = self
+            .cells
+            .units
+            .range((table.clone(), row.clone(), field.clone(), None)..)
+            .take_while(|((at, id, named, _), _)| at == table && id == row && *named == field)
+            .filter(|((.., held), _)| *held != epoch)
+            .map(|(_, unit)| *unit)
+            .collect();
+        for other in others {
+            self.room.land(other, &[], marks.clone());
+        }
         self.room.land(number, &landed, marks.clone());
     }
 

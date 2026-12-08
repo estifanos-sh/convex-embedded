@@ -185,7 +185,6 @@ impl EmbeddedStore {
                 landed: Guarded::new(super::session::Landed::default()),
                 answered: Guarded::new(Vec::new()),
                 rowed: Guarded::new(None),
-                written: Guarded::new(None),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),
@@ -434,7 +433,6 @@ impl EmbeddedStore {
         *self.landed.lock() = super::session::Landed::default();
         self.peers.write(super::session::Peers::Unread);
         self.rowed.write(None);
-        self.written.write(None);
         self.lease.write(self.entropy.lock().uuid());
     }
 

@@ -613,6 +613,18 @@ impl Room {
         std::mem::take(&mut self.moved)
     }
 
+    /// Whether a cell's render moved since [`Room::changed`] last took them, so a render is owed.
+    #[must_use]
+    pub fn owes(&self) -> bool {
+        !self.moved.is_empty()
+    }
+
+    /// The turn this end's next own frame takes.
+    #[must_use]
+    pub const fn turn(&self) -> u32 {
+        self.turn
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the writes placed at `cell` (`true`) or taken out of
     /// it (`false`) since the last render, or, where its last render reached no store or took
     /// back what it offered ([`Room::unoffer`]), none: its render then offers every write
@@ -663,6 +675,13 @@ impl Room {
         let mut named = BTreeSet::new();
         for cell in std::mem::take(&mut self.idle) {
             if self.refs.contains_key(&cell) {
+                continue;
+            }
+            // docs/spec/sync/peers.yaml, Released: a cell whose render moved since the last one
+            // stays, its name with it, until a render makes it, so an input that decides a frame
+            // after a turn's render (a landing, an ordered `Remove`) is never evicted unrendered.
+            if self.moved.contains(&cell) || self.changes.contains_key(&cell) {
+                named.insert(cell);
                 continue;
             }
             // docs/spec/sync/peers.yaml, Observed: a source a held frame names, or that this

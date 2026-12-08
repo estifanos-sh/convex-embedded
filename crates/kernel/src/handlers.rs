@@ -253,6 +253,8 @@ pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
     pub(crate) pushed: Option<String>,
+    /// docs/spec/sync/peers.yaml, Effects: what the run wrote, where it queued a push.
+    pub(crate) written: Option<storage::Writes>,
     /// [`crate::handlers::state::State::removed`].
     pub(crate) removed: Vec<(String, Value)>,
     /// [`crate::handlers::state::State::moved`].
@@ -1544,6 +1546,7 @@ impl Handlers {
                 change,
                 scheduled,
                 pushed,
+                written: finished.written,
                 removed: std::mem::take(&mut state.removed),
                 moved: std::mem::take(&mut state.moved),
             }),
@@ -2154,6 +2157,7 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
+            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });
@@ -2181,6 +2185,7 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
+            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });
@@ -2245,6 +2250,7 @@ impl Handlers {
             },
             scheduled: false,
             pushed: None,
+            written: None,
             removed: Vec::new(),
             moved: Vec::new(),
         });

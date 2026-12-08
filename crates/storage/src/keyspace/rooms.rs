@@ -1,8 +1,10 @@
 //! What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked,
-//! Released; docs/spec/storage/durability.md, Marker), each room under the ordinal of its id, its
-//! audience row's:
+//! Released; docs/spec/storage/durability.md, Marker), each room under the partition's identity
+//! ordinal, as every partition's table is, so a clear lets go of exactly the partition's rooms
+//! (docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience
+//! row's:
 //!
-//! - frames: `[RoomFrames][room][author][turn]` → whether the record holds a frame, then the
+//! - frames: `[RoomFrames][identity][room][author][turn]` → whether the record holds a frame, then the
 //!   frame's wire form (its signed header's bytes, its signature, and its writes by name where it
 //!   holds its body) and its author's signature of the `rejected` verdict that names it, each
 //!   where held. A frame decided is rewritten as its header or dropped in place, and a verdict
@@ -11,15 +13,15 @@
 //!   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a
 //!   reopen reads what the room holds undecided and the headers its chains still need, never its
 //!   history.
-//! - facts: `[RoomFacts][room][kind][key]` → one signed fact the room holds, overwritten in place
+//! - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
 //!   and dropped as the fact goes: a membership delete by its statement's digest and an author's
 //!   proof of least cut by the author;
-//! - units: `[RoomUnits][room][table][row][unit]` → a fold unit's last landing in the room (its
+//! - units: `[RoomUnits][identity][room][table][row][unit]` → a fold unit's last landing in the room (its
 //!   marks, its cells' sources, the rows it minted and the row's epoch it landed in), `table` the
 //!   table's name ordinal, `row` packed as a document id is and `unit` empty for the row's plain
 //!   fields or the collaborative field's name, overwritten in place as the unit lands again, so a
 //!   landing writes one record however many came before it (docs/spec/sync/peers.yaml, Ranked);
-//! - moves: `[RoomMoves][room][table][row]` → what the decided moves of a row leave in the room
+//! - moves: `[RoomMoves][identity][room][table][row]` → what the decided moves of a row leave in the room
 //!   (its epochs that stand, the departures and withdrawals naming none held yet), `table` and
 //!   `row` as a unit's, overwritten in place as another move of the row is decided and read only
 //!   for the rows a commit, a landing or a render names, so the frames that moved a row go once
@@ -47,32 +49,57 @@ fn corrupt() -> StorageError {
 }
 
 impl Keys<'_> {
-    fn room_prefix(&self, table: Table, room: &str) -> Result<Key, StorageError> {
-        Ok(self.table(table).ordinal(self.ordinal(Kind::Room, room)?))
+    fn room_prefix(&self, table: Table, identity: &str, room: &str) -> Result<Key, StorageError> {
+        Ok(self
+            .scoped(table, identity)?
+            .ordinal(self.ordinal(Kind::Room, room)?))
+    }
+
+    /// `table`'s prefix of `room` in `identity`'s partition, none where no record names the room.
+    fn room_held(
+        &self,
+        table: Table,
+        identity: &str,
+        room: &str,
+    ) -> Result<Option<Key>, StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.scoped(table, identity)?.ordinal(ordinal)))
     }
 
     /// Writes what `room` changed since the store last took it, each record in place.
-    pub(crate) fn room_keep(&mut self, room: &str, keep: &Keep) -> Result<(), StorageError> {
+    pub(crate) fn room_keep(
+        &mut self,
+        identity: &str,
+        room: &str,
+        keep: &Keep,
+    ) -> Result<(), StorageError> {
         for kept in &keep.frames {
-            self.room_frame_write(room, kept)?;
+            self.room_frame_write(identity, room, kept)?;
         }
         for fact in &keep.facts {
-            self.room_fact_write(room, fact)?;
+            self.room_fact_write(identity, room, fact)?;
         }
         for landed in &keep.units {
-            self.room_unit_write(room, landed)?;
+            self.room_unit_write(identity, room, landed)?;
         }
         for departed in &keep.departed {
-            self.room_moves_write(room, departed)?;
+            self.room_moves_write(identity, room, departed)?;
         }
         Ok(())
     }
 
     /// Writes `kept`'s frame record of `room`, or drops it where it holds neither a frame nor a
     /// verdict.
-    pub(crate) fn room_frame_write(&mut self, room: &str, kept: &Kept) -> Result<(), StorageError> {
+    pub(crate) fn room_frame_write(
+        &mut self,
+        identity: &str,
+        room: &str,
+        kept: &Kept,
+    ) -> Result<(), StorageError> {
         let key = self
-            .room_prefix(Table::RoomFrames, room)?
+            .room_prefix(Table::RoomFrames, identity, room)?
             .ordinal(kept.author)
             .ordinal(u64::from(kept.turn));
         if kept.frame.is_none() && kept.verdict.is_none() {
@@ -89,9 +116,14 @@ impl Keys<'_> {
     }
 
     /// Writes `fact` of `room` in place, or drops it.
-    pub(crate) fn room_fact_write(&mut self, room: &str, fact: &Fact) -> Result<(), StorageError> {
+    pub(crate) fn room_fact_write(
+        &mut self,
+        identity: &str,
+        room: &str,
+        fact: &Fact,
+    ) -> Result<(), StorageError> {
         let key = self
-            .room_prefix(Table::RoomFacts, room)?
+            .room_prefix(Table::RoomFacts, identity, room)?
             .tag(fact.kind)
             .bytes(&fact.key);
         match &fact.entry {
@@ -107,11 +139,12 @@ impl Keys<'_> {
     /// Writes `landed`, a fold unit's last landing in `room`, in place.
     pub(crate) fn room_unit_write(
         &mut self,
+        identity: &str,
         room: &str,
         landed: &Landed,
     ) -> Result<(), StorageError> {
         let key = self
-            .room_prefix(Table::RoomUnits, room)?
+            .room_prefix(Table::RoomUnits, identity, room)?
             .ordinal(self.ordinal(Kind::Table, &landed.table)?)
             .packed(&landed.row)
             .text(&landed.unit);
@@ -123,11 +156,12 @@ impl Keys<'_> {
     /// Writes `departed`, what the decided moves of a row leave in `room`, in place, or drops it.
     pub(crate) fn room_moves_write(
         &mut self,
+        identity: &str,
         room: &str,
         departed: &Departed,
     ) -> Result<(), StorageError> {
         let key = self
-            .room_prefix(Table::RoomMoves, room)?
+            .room_prefix(Table::RoomMoves, identity, room)?
             .ordinal(self.ordinal(Kind::Table, &departed.table)?)
             .packed(&departed.row);
         match &departed.entry {
@@ -144,10 +178,11 @@ impl Keys<'_> {
     /// nothing: a point read a row.
     pub(crate) fn room_moves_read(
         &self,
+        identity: &str,
         room: &str,
         rows: &[(String, String)],
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
+        let Some(prefix) = self.room_held(Table::RoomMoves, identity, room)? else {
             return Ok(vec![None; rows.len()]);
         };
         let mut read = Vec::with_capacity(rows.len());
@@ -156,11 +191,7 @@ impl Keys<'_> {
                 read.push(None);
                 continue;
             };
-            let key = self
-                .table(Table::RoomMoves)
-                .ordinal(ordinal)
-                .ordinal(table)
-                .packed(row);
+            let key = prefix.clone().ordinal(table).packed(row);
             read.push(match self.read(key)? {
                 Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
                 None => None,
@@ -170,21 +201,15 @@ impl Keys<'_> {
     }
 
     /// Whether `room` keeps what a decided move left: one seek.
-    pub(crate) fn room_moved(&self, room: &str) -> Result<bool, StorageError> {
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
+    pub(crate) fn room_moved(&self, identity: &str, room: &str) -> Result<bool, StorageError> {
+        let Some(prefix) = self.room_held(Table::RoomMoves, identity, room)? else {
             return Ok(false);
         };
         let mut moved = false;
-        self.range(
-            self.table(Table::RoomMoves).ordinal(ordinal),
-            None,
-            lsm::Order::Asc,
-            1,
-            &mut |_, _| {
-                moved = true;
-                Ok(false)
-            },
-        )?;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            moved = true;
+            Ok(false)
+        })?;
         Ok(moved)
     }
 
@@ -192,10 +217,11 @@ impl Keys<'_> {
     /// and its name, none where it keeps none: a point read a unit.
     pub(crate) fn room_units_read(
         &self,
+        identity: &str,
         room: &str,
         units: &[(String, String, String)],
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
+        let Some(prefix) = self.room_held(Table::RoomUnits, identity, room)? else {
             return Ok(vec![None; units.len()]);
         };
         let mut read = Vec::with_capacity(units.len());
@@ -204,12 +230,7 @@ impl Keys<'_> {
                 read.push(None);
                 continue;
             };
-            let key = self
-                .table(Table::RoomUnits)
-                .ordinal(ordinal)
-                .ordinal(table)
-                .packed(row)
-                .text(unit);
+            let key = prefix.clone().ordinal(table).packed(row).text(unit);
             read.push(match self.read(key)? {
                 Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
                 None => None,
@@ -220,12 +241,16 @@ impl Keys<'_> {
 
     /// Every frame record and fact kept of `room`, and, where `units`, every unit landing: its
     /// frames by author and turn, its facts by kind, its landings by row.
-    pub(crate) fn room_read(&self, room: &str, units: bool) -> Result<Stored, StorageError> {
+    pub(crate) fn room_read(
+        &self,
+        identity: &str,
+        room: &str,
+        units: bool,
+    ) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
+        let Some(frames) = self.room_held(Table::RoomFrames, identity, room)? else {
             return Ok(stored);
         };
-        let frames = self.table(Table::RoomFrames).ordinal(ordinal);
         self.range(
             frames,
             None,
@@ -252,7 +277,9 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        let facts = self.table(Table::RoomFacts).ordinal(ordinal);
+        let Some(facts) = self.room_held(Table::RoomFacts, identity, room)? else {
+            return Ok(stored);
+        };
         self.range(
             facts,
             None,
@@ -268,7 +295,9 @@ impl Keys<'_> {
         if !units {
             return Ok(stored);
         }
-        let units = self.table(Table::RoomUnits).ordinal(ordinal);
+        let Some(units) = self.room_held(Table::RoomUnits, identity, room)? else {
+            return Ok(stored);
+        };
         self.range(units, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
             stored.units.push(Values::new(bytes).bytes()?.to_vec());
             Ok(true)
@@ -276,19 +305,17 @@ impl Keys<'_> {
         Ok(stored)
     }
 
-    /// Drops every record kept of `room`.
-    pub(crate) fn rooms_clear(&mut self, room: &str) -> Result<(), StorageError> {
-        let Some(ordinal) = self.name(Kind::Room, room)? else {
-            return Ok(());
-        };
+    /// Drops every record kept of `room` in `identity`'s partition.
+    pub(crate) fn rooms_clear(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
         for table in [
             Table::RoomFrames,
             Table::RoomFacts,
             Table::RoomUnits,
             Table::RoomMoves,
         ] {
-            let prefix = self.table(table).ordinal(ordinal);
-            self.clear(&prefix);
+            if let Some(prefix) = self.room_held(table, identity, room)? {
+                self.clear(&prefix);
+            }
         }
         Ok(())
     }

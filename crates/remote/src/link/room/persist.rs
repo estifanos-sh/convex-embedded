@@ -442,11 +442,72 @@ impl Stream {
             self.verdicted(key.0, key.1);
         }
         let recalled = self.recall(store)?;
+        // docs/spec/sync/peers.yaml, Released: a verdict kept for a device the logs no longer
+        // seat retires as the room opens, as one does when the logs move.
+        let verdicts: Vec<(Author, u32)> = self.rejections.keys().copied().collect();
+        for key in verdicts {
+            self.retire(key);
+        }
         // The proofs taken again are kept already, and each goes to a link whose `hello` names
         // its author.
         self.room.proved();
         Ok(u64::try_from(stored.records())
             .unwrap_or(u64::MAX)
             .saturating_add(recalled))
+    }
+
+    /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked: a frame of
+    /// this end's own a queued push carries, `header` its signed header's bytes, as the room opens:
+    /// held as its header where the store kept no record of it, so the own turn resumes past every
+    /// frame a push carries, never at one already signed.
+    pub fn resume(&mut self, header: &[u8], signature: [u8; 64]) {
+        let Ok(header) = Header::decode(header, digest(&self.name, header)) else {
+            return;
+        };
+        if header.author == self.me && self.room.header(header.author, header.turn).is_none() {
+            self.room.take_header(&header, signature);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked: this end's own last frame as its signed header alone,
+    /// which a store emptied of the room keeps so the own chain resumes past it; nothing before
+    /// this end's first own frame.
+    #[must_use]
+    pub fn anchor(&self) -> Keep {
+        let Some(turn) = self.room.turn().checked_sub(1) else {
+            return Keep::default();
+        };
+        let Some((header, signature)) = self.room.header(self.me, turn) else {
+            return Keep::default();
+        };
+        Keep {
+            frames: vec![Record {
+                author: packed(self.me),
+                turn,
+                frame: Some(
+                    Wired::Frame {
+                        header: header.clone(),
+                        signature: *signature,
+                        writes: None,
+                    }
+                    .encode(),
+                ),
+                verdict: None,
+            }],
+            ..Keep::default()
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: every row this room holds a cell or a move of, by
+    /// table and the id its frames name it by.
+    #[must_use]
+    pub fn met(&self) -> BTreeSet<(String, String)> {
+        self.cells
+            .names
+            .values()
+            .map(|(table, row, ..)| (table.clone(), row.clone()))
+            .chain(self.moved.rows.keys().cloned())
+            .chain(self.moved.decided.keys().cloned())
+            .collect()
     }
 }

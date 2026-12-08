@@ -463,23 +463,12 @@ impl Txn<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: what the run of the push `mutation_id` queued wrote,
-    /// as its commit left it in memory or the store kept it, each id it names read through its
-    /// lineage as the push's are; nothing where neither holds it.
+    /// docs/spec/sync/peers.yaml, Effects: `written`, what the run of a queued push wrote as its
+    /// commit answered it, each id it names read through its lineage as the push's are.
     pub(in super::super) fn queued_writes(
         &self,
-        mutation_id: &str,
+        mut written: crate::types::Writes,
     ) -> Result<crate::types::Writes, StorageError> {
-        let kept = self
-            .store()
-            .written
-            .lock()
-            .as_ref()
-            .filter(|(id, _)| id == mutation_id)
-            .map(|(_, written)| written.clone());
-        let Some(mut written) = kept else {
-            return Ok(self.queued_written(mutation_id)?.unwrap_or_default());
-        };
         let identity = self.identity_key.read();
         self.images_named(
             self.driver.generation(),

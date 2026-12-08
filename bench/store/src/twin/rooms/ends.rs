@@ -799,7 +799,12 @@ impl Drop for Product {
         let Some(store) = self.store.take() else {
             return;
         };
-        if self.fault.is_none() && store.rooms().clear(NAME).is_ok() {
+        if self.fault.is_none()
+            && store
+                .rooms()
+                .clear(NAME, &storage::room::Keep::default())
+                .is_ok()
+        {
             let home = std::mem::take(&mut self.home);
             IDLE.with_borrow_mut(|idle| idle.push((home, store)));
         } else {

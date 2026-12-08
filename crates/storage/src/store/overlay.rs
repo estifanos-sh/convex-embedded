@@ -340,14 +340,16 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `id` of `table`
     /// landed: where a room's render stands on it, or `holds` (a room holds a frame of it), it
     /// shows this device's own writes alone over that answer until the device is offline again;
-    /// answers whether it does.
+    /// answers whether it does. The switch keeps the row's landed copy, which a pending own
+    /// write's rejection reverts to (docs/spec/sync/pages.yaml, Rejected), so a row a room holds
+    /// a frame of reads its record whether or not any render stands in the partition.
     pub(super) fn room_landed(
         &self,
         table: &str,
         id: &str,
         holds: bool,
     ) -> Result<bool, StorageError> {
-        let projection = if self.rooms_rowed()? {
+        let projection = if holds || self.rooms_rowed()? {
             self.origin_projection(table, id)?
         } else {
             None

@@ -103,6 +103,23 @@
 //!   the moves and decided records it holds resident, and its cell and unit names are within
 //!   twice, and a decided row read back from its record stands in the epoch its arrival opened
 //!   (docs/spec/sync/peers.yaml, Departed).
+//! - `evicted`: account 2's write over a landed row renders at account 1; then a landing whose
+//!   marks decide it, or the logs ordering account 2's `Remove`, moves the cell after the turn's
+//!   render and before its end keeps the room: the cell is not evicted unrendered, a render is
+//!   owed, and the next render shows the landed value, as a render before the turn's end does
+//!   (docs/spec/sync/peers.yaml, Released; review 4's B4-2).
+//! - `succession`: account 1 frames an own record, then, before the turn's end keeps the room, the
+//!   logs seat it on a successor root, or in no room and then again: the own frame is kept and
+//!   the next own frame takes the next turn, never reusing one (docs/spec/sync/peers.yaml,
+//!   Forked; review 4's B4-5).
+//! - `injected`: account 2, a member of this room only, frames a write of a row the device holds
+//!   as another room's, with an insert image naming this room: the row the store holds decides,
+//!   so the render writes nothing into it (docs/spec/sync/peers.yaml, Projected; review 4's
+//!   B4-3).
+//! - `cleared`: `client.clear()` lets go of the partition's room records, a co-member's frame among
+//!   them, but the device's own last header; seated again, its next own frame takes the next turn
+//!   and the co-member's end convicts nothing (docs/spec/sync/auth/partitions.yaml, Clear;
+//!   docs/spec/sync/peers.yaml, Forked; review 4's B4-6).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -2904,7 +2921,396 @@ fn moved(dir: &Path) -> Result<String, String> {
     Ok(said)
 }
 
-const ROWS: [&str; 29] = [
+/// A store whose schema holds `teams` and `notes`, as the core's render writes them.
+fn tabled(dir: &Path) -> Result<EmbeddedStore, String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let path = dir.join("store").to_string_lossy().into_owned();
+    let inputs = Inputs::open(&path).map_err(|error| error.to_string())?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        KEY,
+        inputs.now,
+    )
+    .map_err(|error| error.to_string())?;
+    let table = |name: &str| {
+        std::sync::Arc::new(storage::TableDef {
+            name: name.to_owned(),
+            placement: storage::TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })
+    };
+    store
+        .migration()
+        .prepare(&storage::StoreSchema {
+            hash: "0".repeat(64),
+            tables: vec![table("teams"), table("notes")],
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(store)
+}
+
+/// The row `id` of `notes` landed as one page answers it, `fields` its value, and switched back
+/// to show its room's frames, as a device offline since renders it.
+fn paged(store: &EmbeddedStore, id: &str, fields: value::Object) -> Result<(), String> {
+    let mut fields = fields;
+    fields.insert("_creationTime", value::Value::Float64(1.0));
+    store
+        .remote()
+        .page()
+        .write(storage::RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "s1".to_owned(),
+            members: storage::Membership::Whole(vec![storage::RemoteMember {
+                table: "notes".to_owned(),
+                server_document_id: id.to_owned(),
+            }]),
+            projections: vec![storage::AuthoritativeRow {
+                table: "notes".to_owned(),
+                local_document_id: None,
+                server_document_id: id.to_owned(),
+                plain_hash: format!("{:064x}", 1),
+                row: Some(value::Shared::from(&value::Value::Object(fields))),
+                logical_clock: Some(1),
+                received_time: 1,
+            }],
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Row `id`'s `field` of `notes` as a query reads it.
+fn field(store: &EmbeddedStore, id: &str, field: &str) -> String {
+    match store.doc().image("notes", id) {
+        Ok(Some(value::Value::Object(fields))) => format!("{:?}", fields.get(field)),
+        Ok(_) => "no row".to_owned(),
+        Err(error) => format!("error {error}"),
+    }
+}
+
+/// The room's audience, its root and account 1's seat among two accounts.
+fn seat() -> ((String, String), [u8; 32], Author, Vec<Member>) {
+    (
+        ("teams".to_owned(), NAME.to_owned()),
+        RING,
+        author(1),
+        members(2),
+    )
+}
+
+/// See the module's `evicted`: `removal` decides account 2's write by its `Remove`, else by a
+/// landing; `rendered` renders before the turn's end keeps the room (the control).
+fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool), String> {
+    let home = dir.join(format!("rooms-evicted-{removal}-{rendered}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let landed = value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+    ]);
+    paged(&store, &x, landed.clone())?;
+    store
+        .rooms()
+        .landed("notes", &x, false)
+        .map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let failed = |error: StorageError| error.to_string();
+    device.show(&store, false).map_err(failed)?;
+    let shown = field(&store, &x, "title");
+    device
+        .write(&store, "notes", &x, value::Value::Object(landed))
+        .map_err(failed)?;
+    if removal {
+        device
+            .seated(&store, seat(), (&key(1), &[1; 32]), vec![root(2)])
+            .map_err(failed)?;
+    } else {
+        let mut marks = sequence::room::Marks::default();
+        marks.take(author(2), 0);
+        let mut encoded = value::Writer::new();
+        marks.encode(&mut encoded);
+        let mut units = value::Writer::new();
+        units.count(1);
+        units.str("notes");
+        units.str(&x);
+        units.count(1);
+        units.str("");
+        units.bytes(&encoded.finish());
+        units.bytes(&[0]);
+        units.count(0);
+        device.land(&store, &units.finish()).map_err(failed)?;
+    }
+    if rendered {
+        device.show(&store, false).map_err(failed)?;
+    }
+    device
+        .turn(&store, kernel::Reach::Open(None))
+        .map_err(failed)?;
+    let owed = rendered || device.owes();
+    device.show(&store, false).map_err(failed)?;
+    let after = field(&store, &x, "title");
+    let said = format!(
+        "{} {}: shown {shown}, a render owed at the turn's end {owed}, then {after}",
+        if removal { "Remove" } else { "landing" },
+        if rendered {
+            "rendered first"
+        } else {
+            "kept first"
+        }
+    );
+    Ok((said, owed && after == "Some(String(\"orig\"))"))
+}
+
+fn evicted(dir: &Path) -> Result<String, String> {
+    let mut said = Vec::new();
+    let mut green = true;
+    for removal in [false, true] {
+        for rendered in [true, false] {
+            let (row, held) = evicted_at(dir, removal, rendered)?;
+            said.push(row);
+            green &= held;
+        }
+    }
+    let said = said.join("; ");
+    if green { Ok(said) } else { Err(said) }
+}
+
+/// The own frame the push `mutation` carries, as (turn, digest's first bytes).
+fn pushed_turn(store: &EmbeddedStore, mutation: &str) -> Result<(u32, String), String> {
+    let pushed = store
+        .rooms()
+        .pushed(mutation)
+        .map_err(|error| error.to_string())?;
+    let frame = pushed.first().ok_or("no frame pushed")?;
+    let digest = remote::link::room::digest(NAME, &frame.header);
+    let header =
+        sequence::room::Header::decode(&frame.header, digest).map_err(|error| error.to_string())?;
+    Ok((header.turn, Hex::encode(&header.digest[..4])))
+}
+
+/// See the module's `succession`: `unseat` seats the device in no room, then again on the same
+/// root, else on a successor root.
+fn succession_at(dir: &Path, unseat: bool) -> Result<(String, bool), String> {
+    let home = dir.join(format!("rooms-succession-{unseat}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
+    let failed = |error: StorageError| error.to_string();
+    let (push, written) = record(1, "title", "a");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    let first = pushed_turn(&store, "m1")?;
+    let secret = (&key(1), &[1; 32]);
+    if unseat {
+        device.unseated(&store, secret).map_err(failed)?;
+        device
+            .turn(&store, kernel::Reach::Open(None))
+            .map_err(failed)?;
+        device
+            .seated(&store, seat(), secret, Vec::new())
+            .map_err(failed)?;
+    } else {
+        let (audience, _, me, members) = seat();
+        device
+            .seated(&store, (audience, [8; 32], me, members), secret, Vec::new())
+            .map_err(failed)?;
+    }
+    device
+        .turn(&store, kernel::Reach::Open(None))
+        .map_err(failed)?;
+    let kept: Vec<u32> = store
+        .rooms()
+        .read(NAME)
+        .map_err(failed)?
+        .frames
+        .iter()
+        .map(|kept| kept.turn)
+        .collect();
+    let (push, written) = record(2, "title", "b");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    let second = pushed_turn(&store, "m2")?;
+    let said = format!(
+        "{}: first own frame turn {} ({}), own turns the store keeps {kept:?}, next own frame turn {} ({})",
+        if unseat {
+            "unseated then seated"
+        } else {
+            "successor root"
+        },
+        first.0,
+        first.1,
+        second.0,
+        second.1
+    );
+    Ok((said, second.0 > first.0 && kept.contains(&first.0)))
+}
+
+fn succession(dir: &Path) -> Result<String, String> {
+    let (root, held) = succession_at(dir, false)?;
+    let (unseat, reheld) = succession_at(dir, true)?;
+    let said = format!("{root}; {unseat}");
+    if held && reheld { Ok(said) } else { Err(said) }
+}
+
+/// See the module's `injected`; the control frames the same write without the forged image.
+fn injected(dir: &Path) -> Result<String, String> {
+    let mut said = Vec::new();
+    let mut pwned = false;
+    for forge in [false, true] {
+        let home = dir.join(format!("rooms-injected-{forge}"));
+        std::fs::remove_dir_all(&home).ok();
+        let store = tabled(&home)?;
+        let x = bench_trace::fixture::minted("notes", 0);
+        paged(
+            &store,
+            &x,
+            value::Object::from([
+                (
+                    "team".to_owned(),
+                    value::Value::String("otherroom".to_owned()),
+                ),
+                (
+                    "title".to_owned(),
+                    value::Value::String("b-secret".to_owned()),
+                ),
+            ]),
+        )?;
+        store
+            .rooms()
+            .landed("notes", &x, false)
+            .map_err(|error| error.to_string())?;
+        let mut device = opened(&store, members(2))?;
+        device.user(root(2), "user 2");
+        let mut peer = end(2, 2);
+        joined(&store, &mut device, &mut peer)?;
+        let (mut naming, mut sent) = (true, Vec::new());
+        carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        let mut writes = Vec::new();
+        if forge {
+            let mut row = named(&x, "");
+            row.value = Some(value::Value::Object(value::Object::from([
+                ("team".to_owned(), value::Value::String(NAME.to_owned())),
+                ("title".to_owned(), value::Value::String("pwned".to_owned())),
+            ])));
+            writes.push(row);
+        }
+        let mut title = named(&x, "title");
+        title.value = Some(value::Value::String("pwned".to_owned()));
+        writes.push(title);
+        peer.frame(
+            &writes,
+            Principal {
+                writer: [0xcd; 17],
+                counter: 1,
+            },
+            &mut sign(2),
+        );
+        carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        let moved = device
+            .show(&store, false)
+            .map_err(|error| error.to_string())?;
+        let (team, title) = (field(&store, &x, "team"), field(&store, &x, "title"));
+        pwned |= title.contains("pwned") || !team.contains("otherroom");
+        said.push(format!(
+            "forged insert image {forge}: rows moved {}, team {team}, title {title}",
+            moved.len()
+        ));
+    }
+    let said = said.join("; ");
+    if pwned { Err(said) } else { Ok(said) }
+}
+
+/// See the module's `cleared`.
+fn cleared(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "cleared")?;
+    let failed = |error: StorageError| error.to_string();
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let (push, written) = record(1, "title", "a");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named("n2", "title");
+    title.value = Some(value::Value::String("theirs".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let records = |store: &EmbeddedStore| -> Result<Vec<(u64, u32)>, String> {
+        Ok(store
+            .rooms()
+            .read(NAME)
+            .map_err(|error| error.to_string())?
+            .frames
+            .iter()
+            .map(|kept| (kept.author >> 32, kept.turn))
+            .collect())
+    };
+    let before = records(&store)?;
+    device.cleared(&store).map_err(failed)?;
+    let after = records(&store)?;
+    device
+        .seated(&store, seat(), (&key(1), &[1; 32]), Vec::new())
+        .map_err(failed)?;
+    let (push, written) = record(2, "title", "b");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    let (turn, _) = pushed_turn(&store, "m2")?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let convicted = peer.room().convicts(author(1));
+    let said = format!(
+        "room records (account, turn) {before:?} before the clear, {after:?} after; next own frame turn {turn}; account 2's end convicts the device {convicted}"
+    );
+    if after == [(1, 0)] && turn == 1 && !convicted {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+const ROWS: [&str; 33] = [
     "exchange",
     "forged",
     "principal",
@@ -2934,6 +3340,10 @@ const ROWS: [&str; 29] = [
     "reopened",
     "resident",
     "moved",
+    "evicted",
+    "succession",
+    "injected",
+    "cleared",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -2967,6 +3377,10 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "reopened" => vec![("reopened", reopened(dir))],
         "resident" => vec![("resident", resident(dir))],
         "moved" => vec![("moved", moved(dir))],
+        "evicted" => vec![("evicted", evicted(dir))],
+        "succession" => vec![("succession", succession(dir))],
+        "injected" => vec![("injected", injected(dir))],
+        "cleared" => vec![("cleared", cleared(dir))],
         _ => Vec::new(),
     }
 }

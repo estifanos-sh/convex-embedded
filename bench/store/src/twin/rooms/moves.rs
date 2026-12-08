@@ -19,7 +19,11 @@
 //!   and the end renders the winner's;
 //! - **sealed**: a move of a row whose sealed field the mover's run sealed again to the new room
 //!   carries that envelope in the arrival alone, no byte of the old one in either frame; the
-//!   sealing again and the deployment's swap are `bench-core scale paired`'s `relocated`.
+//!   sealing again and the deployment's swap are `bench-core scale paired`'s `relocated`;
+//! - **orders**: an arrival, a departure of its epoch and the arrival's withdrawal, decided in each
+//!   of their six orders, leave one record;
+//! - **late**: an end holding a row's arrival as its header alone decides a write stated in the
+//!   arrival's epoch at the row's landing, as an end holding the arrival whole does.
 
 use std::collections::BTreeMap;
 
@@ -159,6 +163,21 @@ impl World {
             header: frame.header.clone(),
             signature: frame.signature,
             writes: Some(frame.writes.clone()),
+        };
+        let bytes = self.stream(from, room)?.encode(&message);
+        let stream = self.stream(to, room)?;
+        stream.bytes(1 + u32::from(from), &bytes);
+        stream.effects().for_each(drop);
+        Ok(())
+    }
+
+    /// `frame`'s signed header alone carried from `from` to `to`, as an end that pruned its body
+    /// sends a decided frame (docs/spec/sync/peers.yaml, Forked).
+    fn header(&mut self, from: u8, to: u8, room: &str, frame: &Frame) -> Result<(), String> {
+        let message = Message::Frame {
+            header: frame.header.clone(),
+            signature: frame.signature,
+            writes: None,
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
@@ -517,6 +536,67 @@ fn concurrent() -> Result<String, String> {
     ))
 }
 
+/// An arrival, a departure of its epoch and its author's withdrawal of it, decided in each of
+/// their six orders, leave one record, the row's arrival never standing (review 1208's wmoved 1).
+fn orders() -> Result<String, String> {
+    let orders = remote::link::room::orders();
+    let first = orders.first().ok_or("no order")?;
+    let split: Vec<&str> = orders
+        .iter()
+        .filter(|(_, record, arrived)| *record != first.1 || *arrived)
+        .map(|(name, ..)| name.as_str())
+        .collect();
+    if !split.is_empty() {
+        return Err(format!(
+            "the orders {split:?} leave another record than {} or an arrival standing",
+            first.0
+        ));
+    }
+    Ok(format!(
+        "{} orders leave one {}-byte record, no arrival standing",
+        orders.len(),
+        first.1.len()
+    ))
+}
+
+/// A device that holds a row's arrival as its signed header alone (it joined after the arrival
+/// was decided) takes a co-member's write stated in the arrival's epoch; the row's landing then
+/// decides that write there as at an end that held the arrival whole, and both render the row
+/// alike (review 1208's wmoved 2).
+fn late() -> Result<String, String> {
+    let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 2, 3])]);
+    let (_, arrival) = world.moved(1, "sA", "sB", &["title"])?;
+    world.carry(1, 2, "sB", &arrival)?;
+    world.header(1, 3, "sB", &arrival)?;
+    let written = world.frame(2, "sB", &[write("title")])?;
+    world.carry(2, 3, "sB", &written)?;
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(1), arrival.header.turn);
+    marks.take(author(2), written.header.turn);
+    let mut decided = Vec::new();
+    for end in [2, 3] {
+        let stream = world.stream(end, "sB")?;
+        stream.land(TABLE, ROW, "", &[], marks.clone());
+        let pruned = stream
+            .order()
+            .prune(&mut |_, _| storage::room::Hold::Free)
+            .iter()
+            .any(|(by, turn, _)| *by == author(2) && *turn == written.header.turn);
+        decided.push(pruned);
+    }
+    let shown = [
+        world.standing(2, "sB", "title")?,
+        world.standing(3, "sB", "title")?,
+    ];
+    if decided != [true, true] || shown[0] != shown[1] {
+        return Err(format!(
+            "the landing decided account 2's write at the whole end {}, at the late end {}; the title stands {:?} and {:?}",
+            decided[0], decided[1], shown[0], shown[1]
+        ));
+    }
+    Ok("the landing decided the write stated in an epoch the late end never held, and both ends render the row alike".to_owned())
+}
+
 /// A record committing the row into `room` with its sealed field `pay` holding `envelope`, as the
 /// device's run leaves it: the move's swap staged over the envelope the run met.
 fn sealed_push(counter: u64, room: &str, envelope: &[u8]) -> Push {
@@ -624,6 +704,8 @@ pub(super) fn run() -> bool {
         ("epoch", epoch()),
         ("concurrent", concurrent()),
         ("sealed", sealed()),
+        ("orders", orders()),
+        ("late", late()),
     ];
     for (name, outcome) in seeds {
         match outcome {

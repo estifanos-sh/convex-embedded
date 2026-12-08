@@ -1,8 +1,9 @@
 //! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Out, Outbox,
-    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Outbox,
+    Principal, Push, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, projected,
+    units,
 };
 
 impl Rooms {
@@ -225,9 +226,8 @@ impl Rooms {
     /// switched shows its room's frames again. A row a landing wrote renders again over that
     /// answer. The documents are a cache of the landed copies and the frames, kept in the commit
     /// that keeps the frames, so no crash cuts a render off. What the store holds of the rows a
-    /// render reads is one read a room. A row renders only in a room `ours` answers it is, given
-    /// the image its frames insert or else the one the store holds, so no member's frame reaches
-    /// a row of another room (docs/spec/sync/peers.yaml, Projected).
+    /// render reads is one read a room. A row renders only in a room `ours` answers it is
+    /// ([`projected`]), so no member's frame reaches a row of another room.
     pub(crate) fn show(
         &mut self,
         store: &EmbeddedStore,
@@ -247,67 +247,78 @@ impl Rooms {
         self.offline = !online;
         let mut moved = std::mem::take(&mut self.ranked);
         for (audience, room) in &mut self.held {
-            room.stream.recall(store)?;
-            let named: Vec<(&str, &str)> = again
-                .iter()
-                .map(|(table, id)| (table.as_str(), id.as_str()))
-                .collect();
-            room.stream.recall_rows(store, &named)?;
-            let again: BTreeSet<(String, String)> = again
-                .iter()
-                .filter(|(table, id)| room.stream.holds(table, id))
-                .cloned()
-                .collect();
-            let rows = room.stream.rows(&again);
-            let named: Vec<(&str, &str)> = rows
-                .iter()
-                .map(|(table, id)| (table.as_str(), id.as_str()))
-                .collect();
-            room.stream.recall_rows(store, &named)?;
-            let states = if rows.is_empty() {
-                Vec::new()
-            } else {
-                store.rooms().states(&rows)?
-            };
-            let mut renders = Vec::with_capacity(rows.len());
-            for ((table, row), state) in rows.into_iter().zip(states) {
-                let Some(state) = state else {
-                    room.stream.unshown(&table, &row);
-                    continue;
-                };
-                let cells = room.stream.row_shown(&table, &row, state.switched);
-                let inserted = cells.iter().find_map(|(field, shown)| match shown {
-                    storage::room::Shown::Value(Some(image)) if field.is_empty() => Some(image),
-                    _ => None,
-                });
-                if !ours(
-                    audience,
-                    &table,
-                    &state.id,
-                    inserted.or(state.image.as_ref()),
-                ) {
-                    room.stream.unshown(&table, &row);
-                    continue;
-                }
-                renders.push(storage::room::Render {
-                    table,
-                    id: state.id,
-                    cells,
-                });
-            }
-            room.stream.rendered();
-            let keep = room.stream.kept(store)?;
-            if renders.is_empty() && keep.is_empty() {
-                room.stream.evict();
-                continue;
-            }
-            let (rows, rendered) = store.rooms().render(room.stream.name(), &keep, &renders)?;
-            room.stream.evict();
+            let (rows, rendered) = Self::rendered(store, audience, room, &again, false, ours)?;
             self.pending.extend(rendered.placed);
             self.left.extend(rendered.left);
             moved.extend(rows);
         }
         Ok(moved)
+    }
+
+    /// One room's batch taken since its last render, and each row of `again` it met, rendered in
+    /// one commit with the frame records, facts and landings it changed ([`Self::show`]);
+    /// `closing` renders every row as one whose answer landed, this device's own writes alone over
+    /// it. Answers the rows that moved and the room records their held fields took and let go.
+    pub(super) fn rendered(
+        store: &EmbeddedStore,
+        audience: &Audience,
+        room: &mut super::Room,
+        again: &BTreeSet<(String, String)>,
+        closing: bool,
+        ours: Ours<'_>,
+    ) -> Result<(Vec<(String, String)>, storage::Rendered), StorageError> {
+        room.stream.recall(store)?;
+        let named: Vec<(&str, &str)> = again
+            .iter()
+            .map(|(table, id)| (table.as_str(), id.as_str()))
+            .collect();
+        room.stream.recall_rows(store, &named)?;
+        let again: BTreeSet<(String, String)> = again
+            .iter()
+            .filter(|(table, id)| room.stream.holds(table, id))
+            .cloned()
+            .collect();
+        let rows = room.stream.rows(&again);
+        let named: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(table, id)| (table.as_str(), id.as_str()))
+            .collect();
+        room.stream.recall_rows(store, &named)?;
+        let states = if rows.is_empty() {
+            Vec::new()
+        } else {
+            store.rooms().states(&rows)?
+        };
+        let mut renders = Vec::with_capacity(rows.len());
+        for ((table, row), state) in rows.into_iter().zip(states) {
+            let Some(state) = state else {
+                room.stream.unshown(&table, &row);
+                continue;
+            };
+            let cells = room
+                .stream
+                .row_shown(&table, &row, state.switched || closing);
+            if !projected(&cells, state.image.as_ref(), &|value| {
+                ours(audience, &table, &state.id, value)
+            }) {
+                room.stream.unshown(&table, &row);
+                continue;
+            }
+            renders.push(storage::room::Render {
+                table,
+                id: state.id,
+                cells,
+            });
+        }
+        room.stream.rendered();
+        let keep = room.stream.kept(store)?;
+        if renders.is_empty() && keep.is_empty() {
+            room.stream.evict();
+            return Ok((Vec::new(), storage::Rendered::default()));
+        }
+        let rendered = store.rooms().render(room.stream.name(), &keep, &renders)?;
+        room.stream.evict();
+        Ok(rendered)
     }
 
     /// docs/spec/sync/peers.yaml, Released: the room records the renders placed in held fields
@@ -351,9 +362,6 @@ impl Rooms {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         self.tell(outbox)?;
-        for effect in self.effects.drain(..) {
-            outbox.effect(&effect);
-        }
         if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
             for room in self.held.values_mut() {
                 room.stream.dial();
@@ -362,33 +370,18 @@ impl Rooms {
         self.withdraw(store)?;
         let mut asked = false;
         for room in self.held.values_mut() {
-            room.stream.persist(store)?;
-            let effects: Vec<Out> = room.stream.effects().collect();
-            for effect in effects {
-                match effect {
-                    Out::Fence => store.replica().fence()?,
-                    Out::Send { link, message } => match self.carried.get(&link) {
-                        Some(carried) => outbox.effect(&CoreEffect::Transmit {
-                            link: carried.link,
-                            channel: carried.stream,
-                            bytes: room.stream.encode(&message),
-                        }),
-                        None => self.unsent = self.unsent.saturating_add(1),
-                    },
-                    Out::Refuse { link } | Out::Fault { link } => {
-                        if let Some(carried) = self.carried.get(&link) {
-                            outbox.effect(&CoreEffect::Unlink {
-                                link: carried.link,
-                                refusal: Some("identity".to_owned()),
-                            });
-                        }
-                    }
-                    Out::Dial { key } => {
-                        self.wanted.insert(key);
-                        asked = true;
-                    }
-                }
-            }
+            let dials = Self::release(
+                store,
+                &mut room.stream,
+                &self.carried,
+                &mut self.effects,
+                &mut self.unsent,
+            )?;
+            asked |= !dials.is_empty();
+            self.wanted.extend(dials);
+        }
+        for effect in self.effects.drain(..) {
+            outbox.effect(&effect);
         }
         if asked && let Reach::Open(relay) = endpoint {
             self.dial(store, relay, principal, outbox)?;

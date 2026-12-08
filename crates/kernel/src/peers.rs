@@ -574,6 +574,14 @@ impl Peers {
         Ok(moved)
     }
 
+    /// docs/spec/sync/auth/partitions.yaml, Clear: the store is about to let go of the partition:
+    /// the rooms close without keeping what they hold, answering each one's own last header for
+    /// the clear to keep, and the logs seat them again from the emptied store at the next turn.
+    pub(crate) fn cleared(&mut self) -> Vec<(String, storage::room::Keep)> {
+        self.seated = None;
+        self.rooms.clear()
+    }
+
     /// docs/spec/sync/peers.yaml, Room: the rooms the verified logs seat the slot's key in, read
     /// again only when the key or a keyring moved.
     fn seat(
