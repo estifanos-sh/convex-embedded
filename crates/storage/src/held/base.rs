@@ -194,12 +194,12 @@ impl Chars {
             ) {
                 continue;
             }
-            for insert in &record.inserts {
+            for insert in record.inserts() {
                 unseen
                     .excluded
                     .extend(insert.handle..insert.handle + insert.len);
             }
-            for delete in &record.deletes {
+            for delete in record.deletes() {
                 for handle in delete.handle..delete.handle + delete.len {
                     *unseen.shown.entry(handle).or_default() += 1;
                 }
@@ -346,7 +346,7 @@ impl Chars {
             return Ok(None);
         }
         fits(edit.text.chars().count())?;
-        let mut record = self.commit(client, mutation);
+        let (counter, mut record) = self.commit(client, mutation);
         for (handle, len) in &edit.struck {
             self.strike_cells(&mut record, *handle, *len)?;
         }
@@ -357,14 +357,13 @@ impl Chars {
                 Some(handle) => self.view.locate(handle)? + 1,
             };
             let handle = self.view.place_local(items, &edit.text)?;
-            record.inserts.push(Insert::new(
+            record.push_insert(Insert::new(
                 after,
                 u32::try_from(edit.text.chars().count()).map_err(|_| lost("length"))?,
                 handle,
             ));
         }
-        let counter = record.counter;
-        self.records.push(record)?;
+        self.records.push(counter, record)?;
         Ok(Some(counter))
     }
 
@@ -392,14 +391,14 @@ impl Chars {
                 &mut |piece| piece.hidden += 1,
             )?;
             self.work.hidden += u64::from(len);
-            match record.deletes.last_mut() {
+            match record.deletes_mut().last_mut() {
                 Some(last)
                     if last.handle + last.len == handle && continues(&last.target, &target) =>
                 {
                     last.len += len;
                     grow(&mut last.target, u64::from(len));
                 }
-                _ => record.deletes.push(Delete {
+                _ => record.push_delete(Delete {
                     handle,
                     len,
                     target,

@@ -598,7 +598,7 @@ impl Contract {
                     .field
                     .records
                     .get(&counter)
-                    .map_or_else(Vec::new, |record| record.deletes.to_vec());
+                    .map_or_else(Vec::new, |record| record.deletes().to_vec());
                 for delete in deletes {
                     for k in 0..delete.len {
                         let gone = device.field.view.piece(delete.handle + k).is_err();

@@ -59,7 +59,7 @@ impl Chars {
         let Some(lowest) = self
             .records
             .range(counter + 1..)
-            .map(|(each, _)| *each)
+            .map(|(each, _)| each)
             .find(|each| imaged.next() != Some(*each))
         else {
             return;
@@ -74,8 +74,8 @@ impl Chars {
         for (each, record) in self.records.range(lowest..).rev() {
             self.since(&mut later, record.sequence, above);
             above = record.sequence;
-            if !self.images.contains_key(each) {
-                kept.push((*each, self.shown(&later)));
+            if !self.images.contains_key(&each) {
+                kept.push((each, self.shown(&later)));
             }
             Self::past(&mut later, record);
         }
@@ -86,12 +86,12 @@ impl Chars {
     }
 
     fn past(later: &mut Later, record: &Record) {
-        for insert in &record.inserts {
+        for insert in record.inserts() {
             later
                 .chars
                 .extend(insert.handle..insert.handle + insert.len);
         }
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             for handle in delete.handle..delete.handle + delete.len {
                 *later.hides.entry(handle).or_default() += 1;
             }

@@ -198,8 +198,12 @@ fn pending(records: usize) -> Out<Value> {
     done?;
     let stored: usize = field
         .records
-        .values()
-        .map(|record| field.encode(record).map_or_default(|bytes| bytes.len()))
+        .iter()
+        .map(|(counter, record)| {
+            field
+                .encode(counter, record)
+                .map_or_default(|bytes| bytes.len())
+        })
         .sum();
     let records_bytes = usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0);
     let tree_bytes = field.view.tree.heap() - tree0;
@@ -255,8 +259,8 @@ fn refused(records: usize) -> Out<Value> {
     }
     let counters: Vec<i64> = field
         .records
-        .values()
-        .map(|record| record.counter)
+        .iter()
+        .map(|(counter, _)| counter)
         .step_by(10)
         .collect();
     let (steps0, compared0) = (steps(&field), field.view.compared);
@@ -421,8 +425,8 @@ fn reopen(records: usize) -> Out<Value> {
     let pending = |field: &Chars| -> Vec<(i64, storage::held::Phase, Vec<Op>)> {
         field
             .records
-            .values()
-            .map(|record| (record.counter, record.phase, record.row().to_vec()))
+            .iter()
+            .map(|(counter, record)| (counter, record.phase, record.row().to_vec()))
             .collect()
     };
     let same = opened.render() == field.render()
@@ -538,8 +542,8 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
     }
     let held_bytes: usize = field
         .records
-        .values()
-        .map(|record| {
+        .iter()
+        .map(|(counter, record)| {
             if authoring {
                 Row {
                     ops: record.row().to_vec(),
@@ -547,7 +551,9 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 .encode(Row::OWN, Some(me.tie()))
                 .map_or_default(|bytes| bytes.len())
             } else {
-                field.encode(record).map_or_default(|bytes| bytes.len())
+                field
+                    .encode(counter, record)
+                    .map_or_default(|bytes| bytes.len())
             }
         })
         .sum();

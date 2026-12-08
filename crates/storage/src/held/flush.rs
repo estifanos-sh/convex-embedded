@@ -507,7 +507,7 @@ impl Chars {
         counters.extend(
             self.records
                 .range(self.unsaved.saved + 1..)
-                .map(|(counter, _)| *counter),
+                .map(|(counter, _)| counter),
         );
         counters.sort_unstable();
         counters.dedup();
@@ -515,7 +515,7 @@ impl Chars {
         for counter in counters {
             let bytes = match self.records.get(&counter) {
                 Some(record) => {
-                    let kept = self.kept(record)?;
+                    let kept = self.kept(counter, record)?;
                     self.unsaved.named(&kept);
                     Some(kept.encode()?)
                 }

@@ -2,7 +2,6 @@
 //! followed, and the cells it deletes, by identity (wmint2.md C1).
 
 use std::num::NonZeroU32;
-use std::ops::{Deref, DerefMut};
 
 use sequence::chunk::key::Run;
 
@@ -56,71 +55,6 @@ impl Insert {
     }
 }
 
-/// A record's inserts in the order of their chars, each holding the record's chars after those of
-/// the ones before it: a keystroke's one held in the record itself, as a short slice of text is
-/// (`Slice::Inline`), more than one in a vector of their own behind one pointer.
-#[derive(Clone, Debug)]
-#[expect(
-    clippy::box_collection,
-    reason = "the vector behind a pointer leaves a keystroke's one insert 16 bytes, not 32"
-)]
-pub enum Inserts {
-    Few(Option<Insert>),
-    Many(Box<Vec<Insert>>),
-}
-
-impl Inserts {
-    pub fn push(&mut self, insert: Insert) {
-        match self {
-            Self::Few(few @ None) => *few = Some(insert),
-            Self::Few(Some(first)) => *self = Self::Many(Box::new(vec![first.clone(), insert])),
-            Self::Many(many) => many.push(insert),
-        }
-    }
-
-    #[must_use]
-    pub fn as_slice(&self) -> &[Insert] {
-        match self {
-            Self::Few(few) => few.as_slice(),
-            Self::Many(many) => many,
-        }
-    }
-
-    pub fn iter(&self) -> std::slice::Iter<'_, Insert> {
-        self.as_slice().iter()
-    }
-
-    /// Each insert with the record's index of its first char.
-    pub fn indexed(&self) -> impl Iterator<Item = (u32, &Insert)> {
-        self.iter().scan(0, |index, insert| {
-            let at = *index;
-            *index += insert.len;
-            Some((at, insert))
-        })
-    }
-
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Insert> {
-        match self {
-            Self::Few(few) => few.as_mut_slice().iter_mut(),
-            Self::Many(many) => many.iter_mut(),
-        }
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-}
-
-impl<'a> IntoIterator for &'a Inserts {
-    type Item = &'a Insert;
-    type IntoIter = std::slice::Iter<'a, Insert>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
 /// Consecutive cells a delete names: keys of one run, or local chars of one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -134,59 +68,6 @@ pub struct Delete {
     pub handle: Handle,
     pub len: u32,
     pub target: Target,
-}
-
-/// A record's deletes: none in the record's own footprint, as a keystroke that types has, else a
-/// vector of their own behind one pointer.
-#[derive(Clone, Debug, Default)]
-#[expect(
-    clippy::box_collection,
-    reason = "a record without deletes holds one null pointer, not an empty vector's 24 bytes"
-)]
-pub struct Deletes(Option<Box<Vec<Delete>>>);
-
-impl Deletes {
-    pub fn push(&mut self, delete: Delete) {
-        self.0.get_or_insert_with(Box::default).push(delete);
-    }
-}
-
-impl From<Vec<Delete>> for Deletes {
-    fn from(deletes: Vec<Delete>) -> Self {
-        Self((!deletes.is_empty()).then(|| Box::new(deletes)))
-    }
-}
-
-impl Deref for Deletes {
-    type Target = [Delete];
-
-    fn deref(&self) -> &[Delete] {
-        self.0.as_deref().map_or(&[], Vec::as_slice)
-    }
-}
-
-impl DerefMut for Deletes {
-    fn deref_mut(&mut self) -> &mut [Delete] {
-        self.0.as_deref_mut().map_or(&mut [], Vec::as_mut_slice)
-    }
-}
-
-impl<'a> IntoIterator for &'a Deletes {
-    type Item = &'a Delete;
-    type IntoIter = std::slice::Iter<'a, Delete>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut Deletes {
-    type Item = &'a mut Delete;
-    type IntoIter = std::slice::IterMut<'a, Delete>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
 }
 
 /// A field's version: the control's fold counter and that fold's own random bits, an identity
@@ -270,7 +151,7 @@ pub struct Mutation {
 }
 
 /// What a record carries once a call made or minted it, which a local keystroke never does: boxed
-/// apart so a keystroke's record holds only its edits.
+/// apart so a record that only deletes holds no room for it.
 #[derive(Clone, Debug, Default)]
 pub struct Pushed {
     pub mutation: Mutation,
@@ -340,14 +221,29 @@ impl Emptied {
 
 const RETRACTED: u8 = 4;
 
+/// What a record holds past its first insert and outside a keystroke's footprint: its other
+/// inserts, its deletes and what a call carries, behind the one pointer a record keeps for them.
+#[derive(Clone, Debug, Default)]
+struct More {
+    /// Every insert, the first included, once it holds more than one.
+    inserts: Vec<Insert>,
+    deletes: Vec<Delete>,
+    pushed: Option<Box<Pushed>>,
+}
+
+/// A pending record. Its counter is its place in [`super::Records`], so it holds none; a
+/// keystroke's one insert lies in its own footprint, and everything else behind one pointer, so
+/// a keystroke's record takes 40 bytes.
 #[derive(Clone, Debug)]
 pub struct Record {
-    pub counter: i64,
     /// The client whose call authored it, and the landing sequence its local commit took.
     pub client: u32,
+    /// Its slot's path link in [`super::Records`], which nothing else reads.
+    pub(super) link: std::cell::Cell<u32>,
     pub sequence: u64,
-    pub inserts: Inserts,
-    pub deletes: Deletes,
+    /// Its one insert while it holds one, else of no chars.
+    first: Insert,
+    more: Option<Box<More>>,
     pub phase: Phase,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
@@ -358,71 +254,159 @@ pub struct Record {
     /// The deployment answered it retracted: it stays in the view until the rows its call wrote
     /// are released, across a reopen (docs/spec/fields/log.yaml, Prepared).
     pub retracted: bool,
-    pub pushed: Option<Box<Pushed>>,
 }
+
+const _: () = assert!(size_of::<Record>() <= 40);
+
+const NO_INSERT: Insert = Insert {
+    after: None,
+    len: 0,
+    handle: 0,
+};
 
 impl Record {
     #[must_use]
-    pub fn new(counter: i64, mutation: Mutation) -> Self {
+    pub fn new(mutation: Mutation) -> Self {
         Self {
-            counter,
             client: 0,
+            link: std::cell::Cell::new(0),
             sequence: 0,
-            inserts: Inserts::Few(None),
-            deletes: Deletes::default(),
+            first: NO_INSERT,
+            more: (mutation != Mutation::default()).then(|| {
+                Box::new(More {
+                    pushed: Some(Box::new(Pushed {
+                        mutation,
+                        ..Pushed::default()
+                    })),
+                    ..More::default()
+                })
+            }),
             phase: Phase::Local,
             emptied: Emptied::No,
             answered: false,
             retracted: false,
-            pushed: (mutation != Mutation::default()).then(|| {
-                Box::new(Pushed {
-                    mutation,
-                    ..Pushed::default()
-                })
-            }),
         }
+    }
+
+    fn more(&mut self) -> &mut More {
+        self.more.get_or_insert_with(Box::default)
+    }
+
+    fn pushed(&self) -> Option<&Pushed> {
+        self.more.as_ref()?.pushed.as_deref()
     }
 
     #[must_use]
     pub fn mutation(&self) -> &Mutation {
-        self.pushed
-            .as_ref()
-            .map_or(&UNPUSHED, |pushed| &pushed.mutation)
+        self.pushed().map_or(&UNPUSHED, |pushed| &pushed.mutation)
     }
 
     #[must_use]
     pub fn row(&self) -> &[sequence::chunk::op::Op] {
-        self.pushed.as_ref().map_or(&[], |pushed| &pushed.row)
+        self.pushed().map_or(&[], |pushed| &pushed.row)
     }
 
     #[must_use]
     pub fn writer(&self) -> Option<sequence::Writer> {
-        self.pushed.as_ref().and_then(|pushed| pushed.writer)
+        self.pushed().and_then(|pushed| pushed.writer)
     }
 
     #[must_use]
     pub fn pair(&self) -> Pair {
-        self.pushed
-            .as_ref()
+        self.pushed()
             .map_or_else(Pair::default, |pushed| pushed.pair)
     }
 
     /// What it carries, made on the first write.
     pub fn carried(&mut self) -> &mut Pushed {
-        self.pushed.get_or_insert_with(Box::default)
+        self.more().pushed.get_or_insert_with(Box::default)
+    }
+
+    /// What it carries, once a call made or minted it.
+    pub fn carried_mut(&mut self) -> Option<&mut Pushed> {
+        self.more.as_mut()?.pushed.as_deref_mut()
+    }
+
+    /// Its inserts in the order of their chars, each holding the record's chars after those of
+    /// the ones before it.
+    #[must_use]
+    pub fn inserts(&self) -> &[Insert] {
+        match &self.more {
+            Some(more) if !more.inserts.is_empty() => &more.inserts,
+            _ if self.first.len > 0 => std::slice::from_ref(&self.first),
+            _ => &[],
+        }
+    }
+
+    pub fn inserts_mut(&mut self) -> &mut [Insert] {
+        match &mut self.more {
+            Some(more) if !more.inserts.is_empty() => &mut more.inserts,
+            _ if self.first.len > 0 => std::slice::from_mut(&mut self.first),
+            _ => &mut [],
+        }
+    }
+
+    /// Holds `insert` after its other inserts; one of no chars holds nothing.
+    pub fn push_insert(&mut self, insert: Insert) {
+        if insert.len == 0 {
+            return;
+        }
+        let held = self.more.as_ref().map_or_default(|more| more.inserts.len());
+        if held == 0 && self.first.len == 0 {
+            self.first = insert;
+            return;
+        }
+        let first = std::mem::replace(&mut self.first, NO_INSERT);
+        let more = self.more();
+        if first.len > 0 {
+            more.inserts.reserve_exact(2);
+            more.inserts.push(first);
+        }
+        more.inserts.push(insert);
+    }
+
+    /// Each insert with the record's index of its first char.
+    pub fn indexed(&self) -> impl Iterator<Item = (u32, &Insert)> {
+        self.inserts().iter().scan(0, |index, insert| {
+            let at = *index;
+            *index += insert.len;
+            Some((at, insert))
+        })
+    }
+
+    /// The cells it deletes, by identity.
+    #[must_use]
+    pub fn deletes(&self) -> &[Delete] {
+        self.more.as_ref().map_or(&[], |more| &more.deletes)
+    }
+
+    pub fn deletes_mut(&mut self) -> &mut [Delete] {
+        self.more.as_mut().map_or(&mut [], |more| &mut more.deletes)
+    }
+
+    pub fn push_delete(&mut self, delete: Delete) {
+        self.more().deletes.push(delete);
+    }
+
+    /// Its deletes from now on.
+    pub fn set_deletes(&mut self, deletes: Vec<Delete>) {
+        if deletes.is_empty() && self.more.is_none() {
+            return;
+        }
+        self.more().deletes = deletes;
     }
 
     /// Chars its inserts hold.
     #[must_use]
     pub fn chars(&self) -> u32 {
-        self.inserts.iter().map(|insert| insert.len).sum()
+        self.inserts().iter().map(|insert| insert.len).sum()
     }
 
     /// The index of the char its insert holds at `handle`, and the cells from it to that insert's
     /// end.
     #[must_use]
     pub fn index(&self, handle: Handle) -> Option<(u32, u32)> {
-        self.inserts.indexed().find_map(|(at, insert)| {
+        self.indexed().find_map(|(at, insert)| {
             let past = handle.checked_sub(insert.handle)?;
             (past < insert.len).then(|| (at + past, insert.len - past))
         })
@@ -431,7 +415,7 @@ impl Record {
     /// The handle of its char `index`.
     #[must_use]
     pub fn handle(&self, index: u32) -> Option<Handle> {
-        self.inserts.indexed().find_map(|(at, insert)| {
+        self.indexed().find_map(|(at, insert)| {
             (index >= at && index < at + insert.len).then(|| insert.handle + (index - at))
         })
     }

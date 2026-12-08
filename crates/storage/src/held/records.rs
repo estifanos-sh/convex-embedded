@@ -16,13 +16,52 @@ const PAGE: usize = 4;
 /// No record: below every counter.
 const NONE: i64 = i64::MIN;
 
+/// A counter's slot: its record, or the path link of one that left or never came. A held
+/// record keeps its slot's link itself (`Record::link`), so a slot takes a record's 40 bytes.
+///
+/// A link is the distance back from the slot to the record holding inserts it answers to: none
+/// while its own record holds inserts, else to a lower counter with none holding inserts between
+/// (through records that left since, which answer to the one before them). A link past the first
+/// page's first slot answers to no record.
 #[derive(Clone, Debug)]
-struct Slot {
-    record: Option<Record>,
-    /// The record holding inserts this slot answers to: its own counter while its record holds
-    /// inserts, else a lower counter with none holding inserts between it and this slot (through
-    /// records that left since, which answer to the one before them).
-    last: Cell<i64>,
+enum Slot {
+    Held(Record),
+    Left(Cell<u32>),
+}
+
+const _: () = assert!(size_of::<Slot>() <= 40);
+
+impl Slot {
+    const fn link(&self) -> &Cell<u32> {
+        match self {
+            Self::Held(record) => &record.link,
+            Self::Left(link) => link,
+        }
+    }
+
+    const fn record(&self) -> Option<&Record> {
+        match self {
+            Self::Held(record) => Some(record),
+            Self::Left(_) => None,
+        }
+    }
+
+    const fn record_mut(&mut self) -> Option<&mut Record> {
+        match self {
+            Self::Held(record) => Some(record),
+            Self::Left(_) => None,
+        }
+    }
+}
+
+/// The distance back from `counter` to `to`, saturated: a link that long passes every slot held.
+fn distance(counter: i64, to: i64) -> u32 {
+    u32::try_from(counter.saturating_sub(to)).unwrap_or(u32::MAX)
+}
+
+/// The counter of the slot `at` past `base`.
+fn counter(base: i64, at: usize) -> i64 {
+    base.saturating_add(i64::try_from(at).unwrap_or(i64::MAX))
 }
 
 /// Records by counter, from the first page a held one stands in to the last record pushed.
@@ -52,11 +91,6 @@ impl Records {
         self.held == 0
     }
 
-    /// The counter past the last slot.
-    const fn end(&self) -> i64 {
-        self.end
-    }
-
     fn slot(&self, counter: i64) -> Option<&Slot> {
         if counter >= self.end {
             return None;
@@ -75,37 +109,31 @@ impl Records {
 
     #[must_use]
     pub fn get(&self, counter: &i64) -> Option<&Record> {
-        self.slot(*counter)?.record.as_ref()
+        self.slot(*counter)?.record()
     }
 
     pub fn get_mut(&mut self, counter: &i64) -> Option<&mut Record> {
-        self.slot_mut(*counter)?.record.as_mut()
+        self.slot_mut(*counter)?.record_mut()
     }
 
-    /// Holds `record`, whose counter stands above every record held.
-    pub fn push(&mut self, record: Record) -> Result<(), StorageError> {
-        let counter = record.counter;
+    /// Holds `record` at `counter`, which stands above every record held.
+    pub fn push(&mut self, counter: i64, record: Record) -> Result<(), StorageError> {
         if self.pages.is_empty() {
             (self.base, self.end) = (counter, counter);
         }
-        let end = self.end();
+        let end = self.end;
         if counter < end {
             return Err(lost("record above every record held"));
         }
         let mut last = self.find(end - 1);
-        for _ in end..counter {
-            self.append(Slot {
-                record: None,
-                last: Cell::new(last),
-            });
+        for each in end..counter {
+            self.append(Slot::Left(Cell::new(distance(each, last))));
         }
-        if !record.inserts.as_slice().is_empty() {
+        if !record.inserts().is_empty() {
             last = counter;
         }
-        self.append(Slot {
-            record: Some(record),
-            last: Cell::new(last),
-        });
+        record.link.set(distance(counter, last));
+        self.append(Slot::Held(record));
         self.held += 1;
         Ok(())
     }
@@ -113,9 +141,8 @@ impl Records {
     fn append(&mut self, slot: Slot) {
         let at = usize::try_from(self.end - self.base).unwrap_or(usize::MAX) % PAGE;
         if at == 0 {
-            self.pages.push_back(Box::new(std::array::from_fn(|_| Slot {
-                record: None,
-                last: Cell::new(NONE),
+            self.pages.push_back(Box::new(std::array::from_fn(|_| {
+                Slot::Left(Cell::new(u32::MAX))
             })));
         }
         if let Some(into) = self.pages.back_mut().and_then(|page| page.get_mut(at)) {
@@ -128,16 +155,20 @@ impl Records {
     pub fn remove(&mut self, counter: &i64) -> Option<Record> {
         let before = self.find(counter - 1);
         let slot = self.slot_mut(*counter)?;
-        let record = slot.record.take()?;
-        if slot.last.get() == *counter {
-            slot.last.set(before);
-        }
+        let link = match slot {
+            Slot::Held(record) if record.link.get() == 0 => distance(*counter, before),
+            Slot::Held(record) => record.link.get(),
+            Slot::Left(_) => return None,
+        };
+        let Slot::Held(record) = std::mem::replace(slot, Slot::Left(Cell::new(link))) else {
+            return None;
+        };
         self.held -= 1;
         while self.base + i64::try_from(PAGE).unwrap_or(i64::MAX) <= self.end
             && self
                 .pages
                 .front()
-                .is_some_and(|page| page.iter().all(|slot| slot.record.is_none()))
+                .is_some_and(|page| page.iter().all(|slot| slot.record().is_none()))
         {
             self.pages.pop_front();
             self.base += i64::try_from(PAGE).unwrap_or(i64::MAX);
@@ -149,47 +180,53 @@ impl Records {
         Some(record)
     }
 
+    /// The counter `counter`'s slot answers to through its link, or [`NONE`].
+    fn target(&self, counter: i64) -> i64 {
+        self.slot(counter)
+            .map_or(NONE, |slot| counter - i64::from(slot.link().get()))
+    }
+
     /// The greatest counter at or below `counter` whose record is held and holds inserts, or
     /// [`NONE`]. Each slot it passes through answers to that record from then on.
     fn find(&self, counter: i64) -> i64 {
-        let Some(slot) = self.slot(counter.min(self.end() - 1)) else {
+        let from = counter.min(self.end - 1);
+        if self.slot(from).is_none() {
             return NONE;
-        };
-        let mut at = slot.last.get();
+        }
+        let mut at = self.target(from);
         loop {
-            let Some(target) = self.slot(at) else {
-                return NONE;
-            };
-            let next = target.last.get();
+            if self.slot(at).is_none() {
+                at = NONE;
+                break;
+            }
+            let next = self.target(at);
             if next == at {
                 break;
             }
             at = next;
         }
-        let mut each = slot.last.replace(at);
+        let mut each = from;
         while each > at {
             let Some(passed) = self.slot(each) else {
                 break;
             };
-            each = passed.last.replace(at);
+            let next = each - i64::from(passed.link().get());
+            passed.link().set(distance(each, at));
+            each = next;
         }
         at
     }
 
     fn first(&self, counter: i64) -> Option<Handle> {
-        let record = self.slot(counter)?.record.as_ref()?;
-        record
-            .inserts
-            .as_slice()
-            .first()
-            .map(|insert| insert.handle)
+        let record = self.slot(counter)?.record()?;
+        record.inserts().first().map(|insert| insert.handle)
     }
 
     /// The record whose insert holds `handle`, when one may: the last holding inserts whose first
     /// handle is at or below it.
     #[must_use]
     pub fn owner(&self, handle: Handle) -> Option<i64> {
-        let (mut low, mut high) = (self.base, self.end());
+        let (mut low, mut high) = (self.base, self.end);
         while low < high {
             let mid = low + (high - low) / 2;
             let at = self.find(mid);
@@ -215,25 +252,30 @@ impl Records {
             .ok_or_else(|| lost("record of a local cell"))
     }
 
-    fn slots(&self, from: i64) -> impl DoubleEndedIterator<Item = &Slot> {
+    /// The slots from `from` on, each with its counter.
+    fn slots(&self, from: i64) -> impl DoubleEndedIterator<Item = (i64, &Slot)> {
         let at = usize::try_from(from.saturating_sub(self.base)).unwrap_or(0);
         let (page, within) = (at / PAGE, at % PAGE);
+        let base = self.base;
         self.pages
             .range(page.min(self.pages.len())..)
             .enumerate()
             .flat_map(move |(k, slots)| {
+                let skip = if k == 0 { within } else { 0 };
+                let first = (page + k) * PAGE + skip;
                 slots
-                    .get(if k == 0 { within } else { 0 }..)
+                    .get(skip..)
                     .unwrap_or_default()
                     .iter()
+                    .enumerate()
+                    .map(move |(j, slot)| (counter(base, first + j), slot))
             })
     }
 
-    /// The records from `from.start` on, in counter order.
-    pub fn range(&self, from: RangeFrom<i64>) -> impl DoubleEndedIterator<Item = (&i64, &Record)> {
+    /// The records from `from.start` on, in counter order, each with its counter.
+    pub fn range(&self, from: RangeFrom<i64>) -> impl DoubleEndedIterator<Item = (i64, &Record)> {
         self.slots(from.start)
-            .filter_map(|slot| slot.record.as_ref())
-            .map(|record| (&record.counter, record))
+            .filter_map(|(counter, slot)| Some((counter, slot.record()?)))
     }
 
     pub fn range_mut(
@@ -242,26 +284,38 @@ impl Records {
     ) -> impl DoubleEndedIterator<Item = (i64, &mut Record)> {
         let at = usize::try_from(from.start.saturating_sub(self.base)).unwrap_or(0);
         let (page, within) = (at / PAGE, at % PAGE);
-        let pages = self.pages.len();
+        let (base, pages) = (self.base, self.pages.len());
         self.pages
             .range_mut(page.min(pages)..)
             .enumerate()
             .flat_map(move |(k, slots)| {
+                let skip = if k == 0 { within } else { 0 };
+                let first = (page + k) * PAGE + skip;
                 slots
-                    .get_mut(if k == 0 { within } else { 0 }..)
+                    .get_mut(skip..)
                     .unwrap_or_default()
                     .iter_mut()
+                    .enumerate()
+                    .map(move |(j, slot)| (counter(base, first + j), slot))
             })
-            .filter_map(|slot| slot.record.as_mut())
-            .map(|record| (record.counter, record))
+            .filter_map(|(counter, slot)| Some((counter, slot.record_mut()?)))
+    }
+
+    /// Every record, in counter order, each with its counter.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (i64, &Record)> {
+        self.range(self.base..)
+    }
+
+    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = (i64, &mut Record)> {
+        let base = self.base;
+        self.range_mut(base..)
     }
 
     pub fn values(&self) -> impl DoubleEndedIterator<Item = &Record> {
-        self.range(self.base..).map(|(_, record)| record)
+        self.iter().map(|(_, record)| record)
     }
 
     pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Record> {
-        let base = self.base;
-        self.range_mut(base..).map(|(_, record)| record)
+        self.iter_mut().map(|(_, record)| record)
     }
 }

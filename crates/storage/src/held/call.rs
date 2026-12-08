@@ -90,11 +90,10 @@ impl Chars {
         let chosen: Vec<i64> = self
             .records
             .range(from..)
-            .map(|(_, record)| record)
-            .filter(|record| record.phase != Phase::Sent)
+            .filter(|(_, record)| record.phase != Phase::Sent)
             .take(limit)
-            .filter(|record| record.phase == Phase::Local)
-            .map(|record| record.counter)
+            .filter(|(_, record)| record.phase == Phase::Local)
+            .map(|(counter, _)| counter)
             .collect();
         let mut groups: Vec<(Option<Writer>, Vec<i64>)> = Vec::new();
         for counter in &chosen {
@@ -136,7 +135,7 @@ impl Chars {
         let mut gaps: BTreeMap<u64, Vec<(u64, Handle)>> = BTreeMap::new();
         for counter in chosen {
             let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
-            for insert in &record.inserts {
+            for insert in record.inserts() {
                 for k in 0..insert.len {
                     let handle = insert.handle + k;
                     let items = self.view.locate(handle)?;
@@ -255,7 +254,7 @@ impl Chars {
         let record = self.records.get(&counter).ok_or_else(|| lost("record"))?;
         let mut ops = Vec::new();
         let mut dels: Vec<Span> = Vec::new();
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             for k in 0..delete.len {
                 let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
                     continue;
@@ -273,7 +272,7 @@ impl Chars {
         if !dels.is_empty() {
             ops.push(Op::Delete { spans: dels });
         }
-        for insert in &record.inserts {
+        for insert in record.inserts() {
             let mut spans: Vec<Span> = Vec::new();
             for k in 0..insert.len {
                 let (piece, item) = self.view.piece(insert.handle + k)?;
@@ -297,7 +296,7 @@ impl Chars {
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         let mut bytes = 0;
         let mut taken = 0;
-        for (_, record) in self.records.range(self.unsent..) {
+        for (counter, record) in self.records.range(self.unsent..) {
             match record.phase {
                 Phase::Sent => continue,
                 Phase::Local => break,
@@ -308,7 +307,7 @@ impl Chars {
             }
             .encode(
                 Row::OWN,
-                Some(self.author_as(self.owners.writer_of(record.counter)).1),
+                Some(self.author_as(self.owners.writer_of(counter)).1),
             )
             .map_err(crate::fields::engine)?
             .len()
@@ -349,7 +348,7 @@ impl Chars {
             return Ok(());
         }
         let inserts: Vec<(Handle, u32)> = record
-            .inserts
+            .inserts()
             .iter()
             .map(|insert| (insert.handle, insert.len))
             .collect();
@@ -380,16 +379,16 @@ impl Chars {
             .ok_or_else(|| lost("record"))?;
         record.phase = Phase::Local;
         self.unsent = self.unsent.min(counter);
-        if let Some(pushed) = &mut record.pushed {
+        if let Some(pushed) = record.carried_mut() {
             pushed.row.clear();
             pushed.writer = None;
             pushed.pair = Pair::default();
         }
-        for (insert, after) in record.inserts.iter_mut().zip(anchors) {
+        for (insert, after) in record.inserts_mut().iter_mut().zip(anchors) {
             insert.follow(after);
         }
         self.unsaved
-            .records_from(self.records.range(counter..).map(|(counter, _)| *counter));
+            .records_from(self.records.range(counter..).map(|(counter, _)| counter));
         for (handle, len) in inserts {
             let len = usize::try_from(len).map_err(|_| lost("length"))?;
             self.view.unkey(handle, len)?;
@@ -403,7 +402,7 @@ impl Chars {
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
         let mut out = Vec::new();
         let from = self.unsent();
-        for (_, record) in self.records.range_mut(from..) {
+        for (counter, record) in self.records.range_mut(from..) {
             if out.len() == count || record.phase == Phase::Local {
                 break;
             }
@@ -411,7 +410,7 @@ impl Chars {
                 continue;
             }
             record.phase = Phase::Sent;
-            out.push((record.counter, record.row().to_vec()));
+            out.push((counter, record.row().to_vec()));
         }
         out
     }
@@ -427,7 +426,7 @@ impl Chars {
             .range(self.unsent..)
             .inspect(|_| stepped += 1)
             .find(|(_, record)| record.phase != Phase::Sent)
-            .map_or(self.counter + 1, |(counter, _)| *counter);
+            .map_or(self.counter + 1, |(counter, _)| counter);
         self.work.stepped += stepped;
         self.unsent = first;
         first

@@ -42,7 +42,8 @@
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed: its
 //!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (floors.md
-//!   E1). `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
+//!   E1; the seeded text's bytes 119 B, what a keystroke into a keyed piece leaves resident).
+//!   `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
 //!   elements it weighs at most 1.6x the floor of 4, and its page steps. `typed at the end`:
 //!   keystrokes at the end of the device's own text, one local piece `n` chars long, each read
 //!   back as its store keeps it (`Chars::kept`): the chars walked to find a byte offset in a
@@ -720,6 +721,8 @@ struct KeystrokeCosts {
     phases: Vec<(&'static str, [u64; 3])>,
     /// The allocations of all the keystrokes together.
     blocks: u64,
+    /// The bytes the keystrokes left live, a keystroke.
+    resident: i64,
 }
 
 /// A text `long` chars long the device installed from the deployment's chunks under the bound,
@@ -739,7 +742,7 @@ fn keystrokes(long: usize, seeded: bool) -> Out<KeystrokeCosts> {
             .map_err(held)?;
     }
     let mut random = Random::new(37);
-    let (mut blocks, mut bytes) = (0, 0);
+    let (mut blocks, mut bytes, mut live) = (0, 0, 0);
     let weighed = sequence::chunk::pages::weighed();
     bench_trace::phased();
     bench_trace::phases::clear();
@@ -749,6 +752,7 @@ fn keystrokes(long: usize, seeded: bool) -> Out<KeystrokeCosts> {
         typed.map_err(held)?;
         blocks += usage.blocks;
         bytes += usage.allocated;
+        live += usage.live;
     }
     let phases = bench_trace::phases::take();
     Ok(KeystrokeCosts {
@@ -759,6 +763,7 @@ fn keystrokes(long: usize, seeded: bool) -> Out<KeystrokeCosts> {
         ],
         phases,
         blocks,
+        resident: live / 20,
     })
 }
 
@@ -777,7 +782,7 @@ fn typed_at_end(long: usize) -> Out<u64> {
             .records
             .get(&counter)
             .ok_or_else(|| "a typed record".to_owned())?;
-        field.kept(record).map_err(held)?;
+        field.kept(counter, record).map_err(held)?;
     }
     Ok((walked() - before).div_ceil(100))
 }
@@ -805,7 +810,11 @@ fn keystroke_folds(long: usize) -> Out<[u64; 2]> {
 
 /// The `keystroke` rows: a keystroke's bytes, allocations and elements weighed at most 1.6x their
 /// floors (floors.md E1: 80 B, 2 allocations, 4 elements an edit weighs), and flat from `n` to
-/// `10n`.
+/// `10n`. A keystroke into a seeded text's keyed piece leaves more resident than an edit's 80 B,
+/// which is its bytes' floor: the cut tail and the local piece (2 x 32 B) with their share of a
+/// full leaf's 92 B (its `Arc` and header 56 B, the slab's pointer 8 B, its parent's child and
+/// count 28 B, over 32 pieces: 5.75 B), the record's 40 B slot and its share of its page's
+/// pointer (2 B), and the index's entry for the local piece (8 B): 119.75 B, taken as 119.
 fn keystroke_lines() -> Out<Vec<String>> {
     let mut out = Vec::new();
     let sizes = (100_000, 1_000_000);
@@ -820,8 +829,12 @@ fn keystroke_lines() -> Out<Vec<String>> {
             5 * at.max(at_m) <= 8 * floor,
         )
     };
-    for (name, seeded) in [("keystroke", false), ("seeded keystroke", true)] {
+    for (name, seeded, floor) in [("keystroke", false, 80), ("seeded keystroke", true, 119)] {
         let (small, large) = (keystrokes(100_000, seeded)?, keystrokes(1_000_000, seeded)?);
+        println!(
+            "{name}: {} and {} bytes left resident a keystroke",
+            small.resident, large.resident
+        );
         for (size, split) in [(100_000, &small.phases), (1_000_000, &large.phases)] {
             for (phase, [entries, blocks, held]) in split {
                 println!(
@@ -860,7 +873,7 @@ fn keystroke_lines() -> Out<Vec<String>> {
             ],
         ));
         out.push(within(name, "allocations", (small[0], large[0]), 2));
-        out.push(within(name, "bytes allocated", (small[1], large[1]), 80));
+        out.push(within(name, "bytes allocated", (small[1], large[1]), floor));
         out.push(within(name, "elements weighed", (small[2], large[2]), 4));
     }
     let (small, large) = (typed_at_end(1_000)?, typed_at_end(10_000)?);

@@ -266,13 +266,13 @@ impl Chars {
 
     /// A record for a local commit of `client`'s call in `mutation`: the next counter, and the
     /// landing it takes.
-    fn commit(&mut self, client: u32, mutation: Mutation) -> Record {
+    fn commit(&mut self, client: u32, mutation: Mutation) -> (i64, Record) {
         self.counter += 1;
         self.sequence += 1;
-        let mut record = Record::new(self.counter, mutation);
+        let mut record = Record::new(mutation);
         record.client = client;
         record.sequence = self.sequence;
-        record
+        (self.counter, record)
     }
 
     /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
@@ -281,14 +281,13 @@ impl Chars {
         #[cfg(feature = "counters")]
         let started = crate::Phase::enter("insert record");
         fits(text.chars().count())?;
-        let mut record = self.commit(0, Mutation::default());
-        let counter = record.counter;
+        let (counter, mut record) = self.commit(0, Mutation::default());
         #[cfg(feature = "counters")]
         drop(started);
         self.put(&mut record, at, text)?;
         #[cfg(feature = "counters")]
         let _records = crate::Phase::enter("insert records");
-        self.records.push(record)?;
+        self.records.push(counter, record)?;
         Ok(counter)
     }
 
@@ -309,7 +308,7 @@ impl Chars {
         drop(placing);
         #[cfg(feature = "counters")]
         let _inserts = crate::Phase::enter("insert Vec");
-        record.inserts.push(Insert::new(
+        record.push_insert(Insert::new(
             after,
             u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
             handle,
@@ -320,10 +319,9 @@ impl Chars {
     /// Deletes the `len` shown chars from `at`: a record that hides each cell it names, that no
     /// pushed mutation carries.
     pub fn delete(&mut self, at: u64, len: u64) -> Result<i64, StorageError> {
-        let mut record = self.commit(0, Mutation::default());
-        let counter = record.counter;
+        let (counter, mut record) = self.commit(0, Mutation::default());
         self.strike(&mut record, at, len)?;
-        self.records.push(record)?;
+        self.records.push(counter, record)?;
         Ok(counter)
     }
 
@@ -341,7 +339,7 @@ impl Chars {
             self.view
                 .change(handle, n, &mut |piece| piece.hidden += 1)?;
             self.work.hidden += n as u64;
-            record.deletes.push(Delete {
+            record.push_delete(Delete {
                 handle,
                 len: u32::try_from(n).map_err(|_| lost("length"))?,
                 target,
@@ -433,9 +431,9 @@ impl Chars {
             Some(_) => {
                 if self
                     .records
-                    .values()
+                    .iter()
                     .next_back()
-                    .is_some_and(|record| self.owners.of(record.counter).is_none())
+                    .is_some_and(|(counter, _)| self.owners.of(counter).is_none())
                     || self.own.is_none() && self.unnamed_chars()
                 {
                     self.owners.retire(self.own, self.counter, i64::MIN)?;
@@ -473,9 +471,9 @@ impl Chars {
     pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         let sent = self
             .records
-            .values()
-            .filter(|record| record.phase == Phase::Sent || record.answered)
-            .map(|record| record.counter)
+            .iter()
+            .filter(|(_, record)| record.phase == Phase::Sent || record.answered)
+            .map(|(counter, _)| counter)
             .max();
         if self.owners.writer != Some(fresh)
             && let Some(through) = sent
@@ -507,7 +505,7 @@ impl Chars {
             records
                 .range(from..)
                 .next()
-                .is_some_and(|(counter, _)| *counter <= through)
+                .is_some_and(|(counter, _)| counter <= through)
         });
         if left {
             self.unsaved.owned();
@@ -1025,22 +1023,22 @@ impl Chars {
             self.unsaved.changed(inc_of(&run)?);
             self.view.rekey(handle, len as usize, &run, off)?;
         }
-        for record in self.records.values_mut() {
-            for delete in &mut record.deletes {
+        for (counter, record) in self.records.iter_mut() {
+            for delete in record.deletes_mut() {
                 if let Target::Key(run, _, _) = &mut delete.target
                     && run.iter().any(named)
                 {
                     *run = rename(run);
-                    self.unsaved.record(record.counter);
+                    self.unsaved.record(counter);
                 }
             }
             if record.phase != Phase::Minted {
                 continue;
             }
-            self.unsaved.record(record.counter);
+            self.unsaved.record(counter);
             for op in record
-                .pushed
-                .iter_mut()
+                .carried_mut()
+                .into_iter()
                 .flat_map(|pushed| pushed.row.iter_mut())
             {
                 for span in op.spans_mut() {
@@ -1073,7 +1071,7 @@ impl Chars {
         self.images.remove(&counter);
         self.unsaved.left(counter);
         let mut landing = Landed::default();
-        for insert in &record.inserts {
+        for insert in record.inserts() {
             let end = insert.handle + insert.len;
             let mut handle = insert.handle;
             while handle < end {
@@ -1085,7 +1083,7 @@ impl Chars {
             }
             landing.inserted.push((insert.handle, insert.len));
         }
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             let end = delete.handle + delete.len;
             let mut handle = delete.handle;
             while handle < end {
@@ -1142,7 +1140,7 @@ impl Chars {
         };
         self.images.remove(&counter);
         self.unsaved.left(counter);
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             for handle in delete.handle..delete.handle + delete.len {
                 if let Some(removals) = self.dead.get_mut(&handle) {
                     removals.push((record.sequence, Some(record.client)));
@@ -1153,7 +1151,7 @@ impl Chars {
     }
 
     fn unhide(&mut self, record: &Record) -> Result<(), StorageError> {
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             let end = delete.handle + delete.len;
             let mut handle = delete.handle;
             while handle < end {
@@ -1224,7 +1222,7 @@ impl Chars {
         self.unsaved.left(counter);
         self.unhide(&record)?;
         let mut gone = FxHashSet::default();
-        for insert in &record.inserts {
+        for insert in record.inserts() {
             let end = insert.handle + insert.len;
             let mut handle = insert.handle;
             while handle < end {
@@ -1268,13 +1266,13 @@ impl Chars {
     /// it.
     fn follow(&mut self, gone: &FxHashSet<Handle>) -> Result<(), StorageError> {
         let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
-        for record in self.records.values() {
+        for (counter, record) in self.records.iter() {
             if record.phase != Phase::Local {
                 continue;
             }
-            for (at, insert) in record.inserts.iter().enumerate() {
+            for (at, insert) in record.inserts().iter().enumerate() {
                 if insert.after().is_some_and(|after| gone.contains(&after)) {
-                    anchored.push((record.counter, at, insert.handle));
+                    anchored.push((counter, at, insert.handle));
                 }
             }
         }
@@ -1294,7 +1292,7 @@ impl Chars {
             if let Some(insert) = self
                 .records
                 .get_mut(&counter)
-                .and_then(|record| record.inserts.iter_mut().nth(at))
+                .and_then(|record| record.inserts_mut().get_mut(at))
             {
                 insert.follow(after);
             }

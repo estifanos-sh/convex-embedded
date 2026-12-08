@@ -640,8 +640,8 @@ impl Field {
     /// Its pending records, in counter order.
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {
-            Self::Text(chars) => Box::new(chars.records.values().map(|record| Recorded {
-                counter: record.counter,
+            Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {
+                counter,
                 mutation: record.mutation(),
                 phase: record.phase,
                 writer: record.writer(),
@@ -702,7 +702,7 @@ impl Field {
             Self::Text(chars) => chars
                 .records
                 .get(&counter)
-                .map_or_default(|record| record.inserts.len() + record.deletes.len()),
+                .map_or_default(|record| record.inserts().len() + record.deletes().len()),
             Self::Kinds(containers) => containers
                 .records
                 .get(&counter)
@@ -759,9 +759,8 @@ impl Field {
             Self::Text(chars) => match (made, moved) {
                 (Some(counter), _) => Some(counter),
                 (None, Some(mutation)) => {
-                    let record = chars.commit(client, mutation);
-                    let counter = record.counter;
-                    chars.records.push(record)?;
+                    let (counter, record) = chars.commit(client, mutation);
+                    chars.records.push(counter, record)?;
                     Some(counter)
                 }
                 (None, None) => None,

@@ -123,11 +123,11 @@ impl Chars {
         Ok(())
     }
 
-    /// A pending record's row.
-    pub fn kept(&self, record: &Record) -> Result<Kept, StorageError> {
-        let mut inserts = Vec::with_capacity(record.inserts.len());
+    /// The pending record `counter`'s row.
+    pub fn kept(&self, counter: i64, record: &Record) -> Result<Kept, StorageError> {
+        let mut inserts = Vec::with_capacity(record.inserts().len());
         if record.phase == Phase::Local {
-            for insert in &record.inserts {
+            for insert in record.inserts() {
                 inserts.push((
                     self.anchor(insert.after())?,
                     self.view.text(insert.handle, insert.len),
@@ -136,7 +136,7 @@ impl Chars {
         }
         let mut gone = Vec::new();
         if record.phase != Phase::Local {
-            for (index, insert) in record.inserts.indexed() {
+            for (index, insert) in record.indexed() {
                 for k in 0..insert.len {
                     let shown = self
                         .view
@@ -149,11 +149,11 @@ impl Chars {
             }
         }
         let mut deletes = Vec::new();
-        for delete in &record.deletes {
+        for delete in record.deletes() {
             self.targets(delete, &mut deletes)?;
         }
         Ok(Kept {
-            counter: record.counter,
+            counter,
             mutation: record.mutation().clone(),
             emptied: record.emptied,
             retracted: record.retracted,
@@ -164,7 +164,7 @@ impl Chars {
             pair: record.pair(),
             gone,
             sequence: record.sequence,
-            image: self.images.get(&record.counter).cloned(),
+            image: self.images.get(&counter).cloned(),
         })
     }
 
@@ -311,8 +311,8 @@ impl Chars {
     /// bool(removed) uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row) opt(writer) pair) uv(gone)
     /// u32* u64(sequence) opt(lp(image))`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's, then
     /// `opt(raw 16)` for its seed's digest).
-    pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
-        self.kept(record)?.encode()
+    pub fn encode(&self, counter: i64, record: &Record) -> Result<Vec<u8>, StorageError> {
+        self.kept(counter, record)?.encode()
     }
 
     /// The field as its store would hold it now.
@@ -330,8 +330,8 @@ impl Chars {
             }
         }
         let mut records = Vec::with_capacity(self.records.len());
-        for record in self.records.values() {
-            records.push(self.kept(record)?);
+        for (counter, record) in self.records.iter() {
+            records.push(self.kept(counter, record)?);
         }
         Ok(Saved {
             router: self.view.router.clone(),
@@ -379,7 +379,7 @@ impl Chars {
         field.origin = saved.origin;
         field.gaps(&saved.landings)?;
         for kept in &saved.records {
-            let mut record = Record::new(kept.counter, kept.mutation.clone());
+            let mut record = Record::new(kept.mutation.clone());
             record.emptied = kept.emptied;
             record.retracted = kept.retracted;
             record.sequence = kept.sequence;
@@ -404,7 +404,7 @@ impl Chars {
                             Some(handle) => field.view.locate(handle)? + 1,
                         };
                         let handle = field.view.place_local(items, text)?;
-                        record.inserts.push(Insert::new(
+                        record.push_insert(Insert::new(
                             after,
                             u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
                             handle,
@@ -419,7 +419,7 @@ impl Chars {
             if let Some(image) = &kept.image {
                 field.images.insert(kept.counter, image.clone());
             }
-            field.records.push(record)?;
+            field.records.push(kept.counter, record)?;
         }
         field.sequence = saved.sequence;
         field.shown_at = saved.shown;
@@ -485,7 +485,7 @@ impl Chars {
                             .ok_or_else(|| lost("minted char"))?;
                         let expected = first.map(|first: Handle| first + len);
                         if let Some(handle) = first.filter(|_| expected != Some(keyed.handle)) {
-                            record.inserts.push(Insert::new(None, len, handle));
+                            record.push_insert(Insert::new(None, len, handle));
                             first = None;
                             len = 0;
                         }
@@ -495,7 +495,7 @@ impl Chars {
                 }
             }
             if let Some(handle) = first {
-                record.inserts.push(Insert::new(None, len, handle));
+                record.push_insert(Insert::new(None, len, handle));
             }
         }
         Ok(())
@@ -522,7 +522,7 @@ impl Chars {
                         self.view
                             .change(keyed.handle, run, &mut |piece| piece.hidden += 1)?;
                         let len = u32::try_from(run).map_err(|_| lost("length"))?;
-                        record.deletes.push(Delete {
+                        record.push_delete(Delete {
                             handle: keyed.handle,
                             len,
                             target: Target::Key(Run::clone(&piece.run), off, u64::from(len)),
@@ -552,7 +552,7 @@ impl Chars {
                         usize::try_from(run).map_err(|_| lost("length"))?,
                         &mut |piece| piece.hidden += 1,
                     )?;
-                    record.deletes.push(Delete {
+                    record.push_delete(Delete {
                         handle,
                         len: run,
                         target: Target::Local(*of, index + k, u64::from(run)),

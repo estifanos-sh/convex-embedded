@@ -211,9 +211,9 @@ impl Chars {
     pub fn realign(&mut self, router: &Router, chunks: &[Chunk]) -> Result<(), StorageError> {
         let minted: Vec<(i64, Phase)> = self
             .records
-            .values()
-            .filter(|record| record.phase != Phase::Local)
-            .map(|record| (record.counter, record.phase))
+            .iter()
+            .filter(|(_, record)| record.phase != Phase::Local)
+            .map(|(counter, record)| (counter, record.phase))
             .collect();
         for (counter, phase) in minted {
             if phase == Phase::Sent {
@@ -304,7 +304,7 @@ impl Chars {
             self.unhold(&cells, &gone)?;
         }
         self.unsaved
-            .records_from(self.records.values().map(|record| record.counter));
+            .records_from(self.records.iter().map(|(counter, _)| counter));
         Ok(())
     }
 
@@ -315,7 +315,7 @@ impl Chars {
             .records
             .get(&counter)
             .ok_or_else(|| lost("record"))?
-            .inserts
+            .inserts()
             .iter()
             .map(|insert| (insert.handle, insert.len))
             .collect();
@@ -338,7 +338,7 @@ impl Chars {
             return Ok(false);
         };
         let local = record.phase == Phase::Sent
-            && record.inserts.iter().any(|insert| {
+            && record.inserts().iter().any(|insert| {
                 self.view
                     .piece(insert.handle)
                     .is_ok_and(|(piece, _)| !piece.keyed())
@@ -375,8 +375,8 @@ impl Chars {
                 .retain(|(cell, len)| !(*cell..*cell + *len).any(|cell| gone.contains(&cell)));
         }
         for record in self.records.values_mut() {
-            let mut kept = Vec::with_capacity(record.deletes.len());
-            for delete in &record.deletes {
+            let mut kept = Vec::with_capacity(record.deletes().len());
+            for delete in record.deletes() {
                 let mut from = None;
                 for (k, cell) in (0..delete.len).zip(delete.handle..) {
                     match (gone.contains(&cell), from) {
@@ -392,7 +392,7 @@ impl Chars {
                     kept.push(struck(delete, start, delete.len));
                 }
             }
-            record.deletes = kept.into();
+            record.set_deletes(kept);
         }
         self.follow(gone)
     }

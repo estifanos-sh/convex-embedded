@@ -3077,7 +3077,7 @@ fn unhead_unfolded(field: &mut Chars, done: &[i64]) -> Out<()> {
         let Some(record) = field.records.get(counter) else {
             continue;
         };
-        for insert in &record.inserts {
+        for insert in record.inserts() {
             for k in 0..insert.len {
                 let Ok((piece, item)) = field.view.piece(insert.handle + k) else {
                     continue;
