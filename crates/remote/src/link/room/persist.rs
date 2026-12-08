@@ -6,7 +6,7 @@ use super::moves::{Decided, Row};
 use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Landing, Wired, digest, undecoded};
 use super::{
-    Author, BTreeMap, BTreeSet, Deleted, EmbeddedStore, Frame, Header, Hold, Pruned, Reader,
+    Author, BTreeMap, BTreeSet, Deleted, EmbeddedStore, Frame, Header, Pruned, Reader,
     StorageError, Stream, packed, unpacked,
 };
 use sequence::room::Rank;
@@ -40,14 +40,10 @@ impl Stream {
     /// device's own records stays until its answer. A frame that moved rows leaves its moves to
     /// their rows' decided records (Departed), read first from `store`, where it still stood.
     pub(super) fn prune(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let (owed, me) = (&self.owed, self.me);
         let motions = &self.moved.motions;
         let mut stood: BTreeMap<(Author, u32), Rank> = BTreeMap::new();
         let pruned = self.room.prune(&mut |header, stands| {
             let (author, turn) = (header.author, header.turn);
-            if author.account == me.account && owed.contains(&(header.writer, header.counter)) {
-                return Hold::Owe;
-            }
             if stands
                 && motions
                     .range((author, turn, 0)..=(author, turn, u32::MAX))
@@ -56,7 +52,6 @@ impl Stream {
             {
                 stood.insert((author, turn), header.rank(0));
             }
-            Hold::Free
         });
         let rows: BTreeSet<Row> = pruned
             .iter()
@@ -165,7 +160,7 @@ impl Stream {
             author: packed(key.0),
             turn: key.1,
             frame,
-            verdict: self.rejections.get(&key).copied(),
+            verdict: self.rejections.get(&key).map(|(signature, _)| *signature),
         }
     }
 
@@ -174,15 +169,7 @@ impl Stream {
     /// in place under the room's id, in one commit, so a reopen takes the room again before any
     /// of its frames is sent; then what the room holds nothing at any more let go.
     pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        self.prune(store)?;
-        self.unclaim();
-        self.save(store)
-    }
-
-    /// What the room changed since the store last took it, kept, then what it holds nothing at
-    /// any more let go.
-    fn save(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let keep = self.records();
+        let keep = self.kept(store)?;
         if !keep.is_empty() {
             store.rooms().keep(&self.name, &keep)?;
         }
@@ -279,37 +266,30 @@ impl Stream {
         if units.is_empty() {
             return Ok(moved);
         }
-        let named: Vec<((String, String, String), Option<super::Epoch>)> = units
+        let keys: BTreeSet<(String, String, String)> = units
             .iter()
             .filter_map(|unit| {
-                let (table, row, field, epoch) = self.cells.unit_names.get(unit)?;
+                let (table, row, field, _) = self.cells.unit_names.get(unit)?;
                 Some((
-                    (
-                        table.clone(),
-                        row.clone(),
-                        field.clone().unwrap_or_default(),
-                    ),
-                    *epoch,
+                    table.clone(),
+                    row.clone(),
+                    field.clone().unwrap_or_default(),
                 ))
             })
             .collect();
-        let keys: Vec<(String, String, String)> =
-            named.iter().map(|(key, _)| key.clone()).collect();
+        let keys: Vec<(String, String, String)> = keys.into_iter().collect();
         let entries = store.rooms().units(&self.name, &keys)?;
         let mut read = 0;
-        for ((_, epoch), entry) in named.iter().zip(entries) {
-            let Some(entry) = entry else {
-                continue;
-            };
+        // A landing kept in another epoch of the row lands too: its marks decide the frames this
+        // unit's epoch holds, as a live landing's do (docs/spec/sync/peers.yaml, Departed).
+        for entry in entries.into_iter().flatten() {
             read += 1;
             let mut tagged = Reader::new(unframed(&entry)?);
             if !matches!(tagged.u64(), Ok(LANDED)) {
                 return Err(undecoded());
             }
             let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
-            if landing.epoch == *epoch {
-                self.landed(&landing);
-            }
+            self.landed(&landing);
         }
         Ok(read + moved)
     }
@@ -317,14 +297,6 @@ impl Stream {
     /// What the room changed since the store last took it, as the store keeps it.
     fn records(&mut self) -> Keep {
         let kept = std::mem::take(&mut self.kept);
-        if kept.frames.is_empty()
-            && kept.deletes.is_empty()
-            && kept.proofs.is_empty()
-            && kept.landings.is_empty()
-            && kept.departed.is_empty()
-        {
-            return Keep::default();
-        }
         let departed: Vec<storage::room::Departed> = kept
             .departed
             .into_iter()
@@ -437,7 +409,7 @@ impl Stream {
                 }
             }
             if let Some(signature) = kept.verdict {
-                self.rejections.insert(key, signature);
+                self.rejections.insert(key, (signature, BTreeSet::new()));
             }
             self.verdicted(key.0, key.1);
         }

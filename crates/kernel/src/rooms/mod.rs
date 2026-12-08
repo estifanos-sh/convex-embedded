@@ -66,8 +66,8 @@ pub(crate) fn stored(
     table: &str,
     row: &str,
 ) -> Result<Option<Value>, StorageError> {
-    match RowId::decode(row).and_then(|id| store.id().resolve(table, id).ok()) {
-        Some(filing) => store.doc().image(table, filing.id()),
+    match filed(store, table, row) {
+        Some(id) => store.doc().image(table, &id),
         None => Ok(None),
     }
 }
@@ -104,6 +104,11 @@ impl Room {
         })
     }
 
+    /// Whether its members name the device `key`.
+    fn seats(&self, key: &[u8; 32]) -> bool {
+        self.devices.values().any(|(_, device)| device == key)
+    }
+
     /// `members`' devices by their room authors.
     fn devices(members: &[Member]) -> BTreeMap<Author, (Digest, [u8; 32])> {
         members
@@ -126,12 +131,6 @@ struct Carried {
     audience: Audience,
 }
 
-/// A stream the far end opened whose first bytes have not yet named its room.
-#[derive(Default)]
-struct Naming {
-    bytes: Vec<u8>,
-}
-
 #[derive(Default)]
 pub(crate) struct Rooms {
     held: BTreeMap<Audience, Room>,
@@ -144,7 +143,8 @@ pub(crate) struct Rooms {
     carried: BTreeMap<u32, Carried>,
     handles: BTreeMap<(u32, u32), u32>,
     next: u32,
-    naming: BTreeMap<(u32, u32), Naming>,
+    /// The bytes of each stream the far end opened whose first bytes have not yet named its room.
+    naming: BTreeMap<(u32, u32), Vec<u8>>,
     /// Streams the far end named a room this end holds no seat in yet, by link and stream: the
     /// room's id and the bytes past it, left unread until the logs seat the room here, which
     /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room). What a link's parked streams
@@ -338,12 +338,6 @@ impl Rooms {
         );
         Self::logged(&mut stream, &seat.before, &seat.log);
         stream.restore(store)?;
-        stream.owing(
-            &mut self
-                .pushing
-                .iter()
-                .flat_map(|pushing| pushing.values().copied()),
-        );
         for (push, frames) in queued {
             for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
                 stream.resume(&frame.header, frame.signature);
@@ -352,6 +346,12 @@ impl Rooms {
                 }
             }
         }
+        stream.owing(
+            &mut self
+                .pushing
+                .iter()
+                .flat_map(|pushing| pushing.values().copied()),
+        );
         for (handle, carried) in &self.carried {
             if carried.audience == seat.audience
                 && let Some((far, _)) = self.links.get(&carried.link)
@@ -438,13 +438,38 @@ impl Rooms {
     /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/sync/peers.yaml, Forked: the store
     /// is about to let go of the partition, so every room closes without keeping what it holds,
     /// answering each room's own last header, which the clear keeps so the own chain resumes past
-    /// it as the logs seat the device again.
+    /// it as the logs seat the device again. Every link a room stream rode ends, so a room seated
+    /// again opens fresh streams rather than one its far end holds mid-message.
     pub(crate) fn clear(&mut self) -> Vec<(String, storage::room::Keep)> {
         let anchors = self
             .held
             .values()
             .map(|room| (room.stream.name().to_owned(), room.stream.anchor()))
             .collect();
+        let links: BTreeSet<u32> = self
+            .carried
+            .values()
+            .map(|carried| carried.link)
+            .chain(
+                self.naming
+                    .keys()
+                    .chain(self.parked.keys())
+                    .map(|(link, _)| *link),
+            )
+            .chain(self.opening.keys().copied())
+            .collect();
+        for link in links {
+            self.effects.push(CoreEffect::Unlink {
+                link,
+                refusal: None,
+            });
+        }
+        self.carried.clear();
+        self.handles.clear();
+        self.opening.clear();
+        self.naming.clear();
+        self.parked.clear();
+        self.parking.clear();
         self.held.clear();
         self.pushing = None;
         self.unlanded.clear();
@@ -478,13 +503,8 @@ impl Rooms {
                 })
             })
             .collect();
-        self.wanted.retain(|wanted| {
-            self.held.values().any(|room| {
-                room.members
-                    .iter()
-                    .any(|member| member.devices.iter().any(|device| device.key == *wanted))
-            })
-        });
+        self.wanted
+            .retain(|wanted| self.held.values().any(|room| room.seats(wanted)));
     }
 
     /// docs/spec/sync/peers.yaml, Released: the principal record of each queued push that carries
@@ -556,9 +576,7 @@ impl Rooms {
             .filter_map(|((link, stream), (name, _))| {
                 let (audience, room) = self.held.iter().find(|((_, row), _)| row == name)?;
                 let (key, _) = self.links.get(link)?;
-                room.members
-                    .iter()
-                    .any(|member| member.devices.iter().any(|device| device.key == *key))
+                room.seats(key)
                     .then(|| ((*link, *stream), audience.clone(), *key))
             })
             .collect();

@@ -23,7 +23,7 @@ pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::Writes;
 use storage::push::{Image, Push};
 pub use storage::room::Proof;
-use storage::room::{Effect, Frame, Hold, Pruned, Room, Sign, Taken, Write};
+use storage::room::{Effect, Frame, Pruned, Room, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -49,7 +49,7 @@ mod wired;
 
 pub use self::cells::{Cells, Framer, Ours, Record, Rendered, frames};
 #[cfg(feature = "counters")]
-pub use self::moves::orders;
+pub use self::moves::{epochs, orders};
 pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Epoch, Member, Message, Motion, Named, Place, Principal, statement,
@@ -212,11 +212,6 @@ pub struct Stream {
     cells: Cells,
     /// docs/spec/storage/durability.md, Marker: what the store keeps of the room.
     kept: Kept,
-    /// docs/spec/sync/peers.yaml, Released: this device's own records framed here whose answer has
-    /// not come, by `(writer, counter)`: a verdict may yet go round for them, so their frames stay
-    /// while it is owed.
-    owed: BTreeSet<([u8; 17], u64)>,
-    accounts: BTreeMap<u32, Vec<Key>>,
     roots: BTreeMap<Key, u32>,
     /// The account the witness's step in flight dialed.
     stepping: Option<u32>,
@@ -238,16 +233,10 @@ pub struct Stream {
     out: Vec<Out>,
     pub counts: Counts,
     moved: moves::Moved,
-    /// The values a frame's writes set between its decode off the wire and its take, which holds
-    /// them with the frame's body (`storage::room::Room::value`); empty past each read of a
-    /// link's bytes.
-    arriving: BTreeMap<(Author, u32), Vec<Option<Value>>>,
     /// docs/spec/sync/peers.yaml, Released: each `rejected` this end holds, its author's
-    /// signature, of a frame it holds or one pruned since, until every seated device may hold it.
-    rejections: BTreeMap<(Author, u32), [u8; 64]>,
-    /// docs/spec/sync/peers.yaml, Released: the seated devices each verdict went to, or came from,
-    /// on a link whose far end holds its frame.
-    told: BTreeMap<(Author, u32), BTreeSet<Author>>,
+    /// signature, of a frame it holds or one pruned since, until every seated device may hold it;
+    /// with the seated devices it went to, or came from, on a link whose far end holds its frame.
+    rejections: BTreeMap<(Author, u32), ([u8; 64], BTreeSet<Author>)>,
     /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
     /// by the record's author, its turn and the cell's number, which the record's undecided write
     /// keeps, with the push of the first own record that overwrote it, which alone claims it, by
@@ -304,8 +293,6 @@ impl Stream {
             keys: BTreeMap::new(),
             cells: Cells::default(),
             kept: Kept::default(),
-            owed: BTreeSet::new(),
-            accounts: BTreeMap::new(),
             roots: BTreeMap::new(),
             stepping: None,
             overlay: Overlay::new(ring, &[]),
@@ -320,9 +307,7 @@ impl Stream {
             out: Vec::new(),
             counts: Counts::default(),
             moved: moves::Moved::default(),
-            arriving: BTreeMap::new(),
             rejections: BTreeMap::new(),
-            told: BTreeMap::new(),
             claimants: BTreeMap::new(),
             claimed: BTreeMap::new(),
             claiming: 0,
@@ -352,7 +337,6 @@ impl Stream {
         let roots: Vec<Key> = members.iter().map(|member| member.root).collect();
         self.members.clear();
         self.keys.clear();
-        self.accounts.clear();
         self.roots.clear();
         for member in members {
             for device in &member.devices {
@@ -360,10 +344,6 @@ impl Stream {
                 self.keys.insert(device.author, device.key);
                 self.roots.insert(member.root, device.author.account);
                 self.places.insert(member.root, device.author.account);
-                self.accounts
-                    .entry(device.author.account)
-                    .or_default()
-                    .push(device.key);
             }
         }
         self.overlay.seat(&seats);
@@ -394,6 +374,16 @@ impl Stream {
     #[must_use]
     pub const fn room(&self) -> &Room {
         &self.room
+    }
+
+    /// The device keys the room's logs seat under `account`.
+    fn devices(&self, account: u32) -> impl Iterator<Item = &Key> + '_ {
+        let first = Author { account, device: 0 };
+        let last = Author {
+            account,
+            device: u32::MAX,
+        };
+        self.keys.range(first..=last).map(|(_, key)| key)
     }
 
     pub const fn order(&mut self) -> &mut Room {

@@ -21,7 +21,8 @@
 //!   carries that envelope in the arrival alone, no byte of the old one in either frame; the
 //!   sealing again and the deployment's swap are `bench-core scale paired`'s `relocated`;
 //! - **orders**: an arrival, a departure of its epoch and the arrival's withdrawal, decided in each
-//!   of their six orders, leave one record;
+//!   of their six orders, leave one record; two epochs, each departed, leave the row departed in
+//!   all 24 orders;
 //! - **late**: an end holding a row's arrival as its header alone decides a write stated in the
 //!   arrival's epoch at the row's landing, as an end holding the arrival whole does.
 
@@ -552,10 +553,22 @@ fn orders() -> Result<String, String> {
             first.0
         ));
     }
+    let epochs = remote::link::room::epochs();
+    let split: Vec<String> = epochs
+        .iter()
+        .filter(|(_, open, arrived)| !open.is_empty() || !*arrived)
+        .map(|(name, open, _)| format!("{name} open {open:?}"))
+        .collect();
+    if !split.is_empty() {
+        return Err(format!(
+            "two epochs each departed: the orders {split:?} leave the row not departed"
+        ));
+    }
     Ok(format!(
-        "{} orders leave one {}-byte record, no arrival standing",
+        "{} orders leave one {}-byte record, no arrival standing; two departed epochs depart in all {} orders",
         orders.len(),
-        first.1.len()
+        first.1.len(),
+        epochs.len()
     ))
 }
 
@@ -579,7 +592,7 @@ fn late() -> Result<String, String> {
         stream.land(TABLE, ROW, "", &[], marks.clone());
         let pruned = stream
             .order()
-            .prune(&mut |_, _| storage::room::Hold::Free)
+            .prune(&mut |_, _| {})
             .iter()
             .any(|(by, turn, _)| *by == author(2) && *turn == written.header.turn);
         decided.push(pruned);

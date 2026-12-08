@@ -1,8 +1,8 @@
 //! The rooms' links and streams: dials, the streams a link opens, and the bytes each carries.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Carried, CoreEffect, Digest, EmbeddedStore, Era, Listed, Naming,
-    Outbox, Reader, Room, Rooms, Seated, StorageError, Stream, VecDeque, Writer,
+    Audience, BTreeMap, BTreeSet, Carried, CoreEffect, Digest, EmbeddedStore, Era, Listed, Outbox,
+    Reader, Room, Rooms, Seated, StorageError, Stream, VecDeque, Writer,
 };
 
 impl Rooms {
@@ -49,11 +49,7 @@ impl Rooms {
 
     /// Whether a room's members name `key`.
     pub(crate) fn seats(&self, key: &[u8; 32]) -> bool {
-        self.held.values().any(|room| {
-            room.members
-                .iter()
-                .any(|member| member.devices.iter().any(|device| device.key == *key))
-        })
+        self.held.values().any(|room| room.seats(key))
     }
 
     /// The rooms whose members name `key` that `link` carries no stream of and asks none for: a
@@ -69,13 +65,7 @@ impl Rooms {
         let wanted: Vec<Audience> = self
             .held
             .iter()
-            .filter(|(audience, room)| {
-                !carried.contains(audience)
-                    && room
-                        .members
-                        .iter()
-                        .any(|member| member.devices.iter().any(|device| device.key == *key))
-            })
+            .filter(|(audience, room)| !carried.contains(audience) && room.seats(key))
             .map(|(audience, _)| audience.clone())
             .collect();
         for audience in wanted {
@@ -102,7 +92,7 @@ impl Rooms {
         self.reported = None;
         if !opened {
             if let Some(stream) = stream {
-                self.naming.insert((link, stream), Naming::default());
+                self.naming.insert((link, stream), Vec::new());
             }
             return;
         }
@@ -181,8 +171,8 @@ impl Rooms {
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
         self.reported = None;
         if let Some(naming) = self.naming.get_mut(&(link, stream)) {
-            naming.bytes.extend_from_slice(bytes);
-            let mut reader = Reader::new(&naming.bytes);
+            naming.extend_from_slice(bytes);
+            let mut reader = Reader::new(naming);
             // docs/spec/sync/peers.yaml, Bounded: the name's length is held against the longest
             // id as soon as it arrives, never once the bytes it declares have.
             let length = match reader.u64() {
@@ -199,15 +189,11 @@ impl Rooms {
                 return;
             }
             let start = reader.at();
-            let Some(name) = naming.bytes.get(start..start + length) else {
+            let Some(name) = naming.get(start..start + length) else {
                 return;
             };
             let name = String::from_utf8_lossy(name).into_owned();
-            let rest = naming
-                .bytes
-                .get(start + length..)
-                .unwrap_or_default()
-                .to_vec();
+            let rest = naming.get(start + length..).unwrap_or_default().to_vec();
             self.naming.remove(&(link, stream));
             let audience = self.held.keys().find(|(_, row)| *row == name).cloned();
             let (Some(audience), Some((key, _))) = (audience, self.links.get(&link).copied())

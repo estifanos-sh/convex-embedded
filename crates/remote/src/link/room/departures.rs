@@ -249,10 +249,8 @@ impl Stream {
         for minted in &landing.minted {
             let units: Vec<(Option<String>, Option<Epoch>)> = self
                 .cells
-                .units
-                .range((table.to_owned(), minted.clone(), None, None)..)
-                .take_while(|((at, id, _, _), _)| at == table && id == minted)
-                .map(|((_, _, field, epoch), _)| (field.clone(), *epoch))
+                .row_units(table, minted)
+                .map(|(field, epoch, _)| (field.clone(), epoch))
                 .collect();
             for (field, epoch) in units {
                 let unit = field.unwrap_or_default();
@@ -300,10 +298,8 @@ impl Stream {
         for minted in minted {
             let units: Vec<u32> = self
                 .cells
-                .units
-                .range((table.clone(), minted.clone(), None, None)..)
-                .take_while(|((at, id, _, _), _)| at == table && id == minted)
-                .map(|(_, unit)| *unit)
+                .row_units(table, minted)
+                .map(|(.., unit)| unit)
                 .collect();
             for unit in units {
                 self.room.land(unit, &[], marks.clone());
@@ -315,11 +311,9 @@ impl Stream {
         let field = own.then(|| unit.clone());
         let others: Vec<u32> = self
             .cells
-            .units
-            .range((table.clone(), row.clone(), field.clone(), None)..)
-            .take_while(|((at, id, named, _), _)| at == table && id == row && *named == field)
-            .filter(|((.., held), _)| *held != epoch)
-            .map(|(_, unit)| *unit)
+            .row_units(table, row)
+            .filter(|(named, held, _)| **named == field && *held != epoch)
+            .map(|(.., unit)| unit)
             .collect();
         for other in others {
             self.room.land(other, &[], marks.clone());
@@ -343,7 +337,7 @@ impl Stream {
                     .motions
                     .get(&(author, turn, *cell))
                     .is_none_or(|motion| *motion == Motion::Stay);
-                let image = self.payload(author, turn, u32::try_from(op).ok()?);
+                let image = self.room.value(author, turn, u32::try_from(op).ok()?);
                 (at == table
                     && field.is_empty()
                     && stays
@@ -414,7 +408,6 @@ impl Stream {
                     .own(write.cell, (frame.header.author, frame.header.turn, op));
             }
         }
-        self.owe(principal);
         self.sent(&frame);
         Some(frame)
     }

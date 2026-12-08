@@ -73,11 +73,8 @@ impl Rooms {
                 let through = |handle: u32| {
                     let carried = self.carried.get(&handle)?;
                     let (key, _) = self.links.get(&carried.link)?;
-                    let member = room
-                        .members
-                        .iter()
-                        .find(|member| member.devices.iter().any(|device| device.key == *key))?;
-                    room.users.get(&member.root)
+                    let (root, _) = room.devices.values().find(|(_, device)| device == key)?;
+                    room.users.get(root)
                 };
                 let members = room
                     .members

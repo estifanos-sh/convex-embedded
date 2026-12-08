@@ -550,7 +550,8 @@ Released:
     turn that input's turn owes, makes it, for a unit and its cells go together; and a frame that
     later writes there, a late
     relay among them, has that landing read and landed over it before it renders, one read a unit,
-    so a frame its marks decided never shows; the
+    whichever epoch of the row the landing was kept in, its marks deciding the unit in every
+    epoch as a live landing's do (Departed), so a frame its marks decided never shows; the
     queries reading a row it
     moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
@@ -1910,7 +1911,9 @@ Departed:
     fresh epoch, and no rank crosses rooms. A row's current epoch is its one standing arrival no
     standing departure of that epoch left and its unit's marks leave undecided, else its greatest
     such decided one; a row every arrival of which departed, or that never arrived and departed,
-    is withheld. Concurrent moves of one row rank as departures in A, so every A end picks one;
+    is withheld. What the decided moves leave is one in every order they are decided in: a
+    departure of an epoch whose arrival is not yet decided stays until that arrival is, so a late
+    arrival of an older epoch finds its departure. Concurrent moves of one row rank as departures in A, so every A end picks one;
     the losing mover, on placing the winner, signs a verdict withdrawing its arrival, a frame of its
     own in the arrival's room naming it, which an end honours only from the arrival's author; and
     an end holding two live arrivals of one row renders it in neither until a withdrawal or the

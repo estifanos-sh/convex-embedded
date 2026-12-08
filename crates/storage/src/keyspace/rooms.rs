@@ -126,14 +126,19 @@ impl Keys<'_> {
             .room_prefix(Table::RoomFacts, identity, room)?
             .tag(fact.kind)
             .bytes(&fact.key);
-        match &fact.entry {
+        self.room_entry(key, fact.entry.as_deref());
+        Ok(())
+    }
+
+    /// Writes `entry` at `key` in place, or drops the key.
+    fn room_entry(&mut self, key: Key, entry: Option<&[u8]>) {
+        match entry {
             Some(entry) => {
                 let record = Record::with_capacity(entry.len() + 9).bytes(entry);
                 self.write(key, record.into_bytes());
             }
             None => self.delete(key),
         }
-        Ok(())
     }
 
     /// Writes `landed`, a fold unit's last landing in `room`, in place.
@@ -148,8 +153,7 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Table, &landed.table)?)
             .packed(&landed.row)
             .text(&landed.unit);
-        let record = Record::with_capacity(landed.entry.len() + 9).bytes(&landed.entry);
-        self.write(key, record.into_bytes());
+        self.room_entry(key, Some(&landed.entry));
         Ok(())
     }
 
@@ -164,34 +168,33 @@ impl Keys<'_> {
             .room_prefix(Table::RoomMoves, identity, room)?
             .ordinal(self.ordinal(Kind::Table, &departed.table)?)
             .packed(&departed.row);
-        match &departed.entry {
-            Some(entry) => {
-                let record = Record::with_capacity(entry.len() + 9).bytes(entry);
-                self.write(key, record.into_bytes());
-            }
-            None => self.delete(key),
-        }
+        self.room_entry(key, departed.entry.as_deref());
         Ok(())
     }
 
-    /// What the decided moves of each row of `rows` leave in `room`, none where they leave
-    /// nothing: a point read a row.
-    pub(crate) fn room_moves_read(
+    /// What `room` keeps in `table` (`RoomMoves` or `RoomUnits`) of each row `rows` names by its
+    /// table and id, and, for a unit, its name: a point read each, none where it keeps none.
+    pub(crate) fn room_rows_read(
         &self,
+        table: Table,
         identity: &str,
         room: &str,
-        rows: &[(String, String)],
+        rows: &mut dyn ExactSizeIterator<Item = (&str, &str, Option<&str>)>,
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        let Some(prefix) = self.room_held(Table::RoomMoves, identity, room)? else {
+        let Some(prefix) = self.room_held(table, identity, room)? else {
             return Ok(vec![None; rows.len()]);
         };
         let mut read = Vec::with_capacity(rows.len());
-        for (table, row) in rows {
+        for (table, row, unit) in rows {
             let Some(table) = self.name(Kind::Table, table)? else {
                 read.push(None);
                 continue;
             };
             let key = prefix.clone().ordinal(table).packed(row);
+            let key = match unit {
+                Some(unit) => key.text(unit),
+                None => key,
+            };
             read.push(match self.read(key)? {
                 Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
                 None => None,
@@ -211,32 +214,6 @@ impl Keys<'_> {
             Ok(false)
         })?;
         Ok(moved)
-    }
-
-    /// The last landing `room` keeps of each fold unit `units` names by its row's table and id
-    /// and its name, none where it keeps none: a point read a unit.
-    pub(crate) fn room_units_read(
-        &self,
-        identity: &str,
-        room: &str,
-        units: &[(String, String, String)],
-    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        let Some(prefix) = self.room_held(Table::RoomUnits, identity, room)? else {
-            return Ok(vec![None; units.len()]);
-        };
-        let mut read = Vec::with_capacity(units.len());
-        for (table, row, unit) in units {
-            let Some(table) = self.name(Kind::Table, table)? else {
-                read.push(None);
-                continue;
-            };
-            let key = prefix.clone().ordinal(table).packed(row).text(unit);
-            read.push(match self.read(key)? {
-                Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
-                None => None,
-            });
-        }
-        Ok(read)
     }
 
     /// Every frame record and fact kept of `room`, and, where `units`, every unit landing: its

@@ -1,4 +1,5 @@
 use super::scoped;
+use crate::keyspace::table::Table;
 use crate::store::StorageError;
 
 scoped! { Rooms }
@@ -26,8 +27,12 @@ impl Rooms<'_> {
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.room_moves_read(&identity, room, rows))
+            txn.driver.keys(&mut |keys| {
+                let mut rows = rows
+                    .iter()
+                    .map(|(table, row)| (table.as_str(), row.as_str(), None));
+                keys.room_rows_read(Table::RoomMoves, &identity, room, &mut rows)
+            })
         })
     }
 
@@ -67,8 +72,12 @@ impl Rooms<'_> {
     ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.room_units_read(&identity, room, units))
+            txn.driver.keys(&mut |keys| {
+                let mut units = units
+                    .iter()
+                    .map(|(table, row, unit)| (table.as_str(), row.as_str(), Some(unit.as_str())));
+                keys.room_rows_read(Table::RoomUnits, &identity, room, &mut units)
+            })
         })
     }
 

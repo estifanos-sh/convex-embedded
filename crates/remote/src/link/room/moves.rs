@@ -64,13 +64,14 @@ impl Decided {
             return;
         }
         // docs/spec/sync/peers.yaml, Departed: the arrival opens the row's current epoch, so a
-        // closed arrival before it leaves only that one stood, and a departure ranked below it
-        // that closed none leaves nothing.
+        // closed arrival before it leaves only that one stood, and a departure of the row's
+        // first presence ranked below it leaves nothing. A departure of an epoch whose arrival is
+        // not decided yet stays until that arrival closes it, whatever the order.
         if self.left.iter().any(|(.., closed)| *closed) {
             self.arrived = true;
         }
         self.left
-            .retain(|(_, left, closed)| !closed && *left > rank);
+            .retain(|(epoch, left, closed)| !closed && (epoch.is_some() || *left > rank));
         if !self.withdrew(&epoch.digest, epoch.author) {
             self.open.push((epoch, rank));
         }
@@ -419,4 +420,57 @@ pub fn orders() -> Vec<(String, Vec<u8>, bool)> {
         orders.push((order.to_owned(), decided.encode(), decided.arrived()));
     }
     orders
+}
+
+/// docs/spec/sync/peers.yaml, Departed: two epochs of one row, each an arrival and its departure
+/// (ranks 3, 4 and 5, 6), decided in each of their 24 orders, by the order's name, with the
+/// epochs left open and whether the row's arrival stood; the same in every order.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn epochs() -> Vec<(String, Vec<u32>, bool)> {
+    let mover = Author {
+        account: 1,
+        device: 1,
+    };
+    let epoch = |turn: u32| Epoch {
+        author: mover,
+        turn,
+        digest: [u8::try_from(turn).unwrap_or(0); 32],
+    };
+    let rank = |turn: u32| Rank {
+        era: sequence::room::Era::default(),
+        depth: u64::from(turn),
+        author: mover,
+        turn,
+        op: 0,
+    };
+    let mut orders = Vec::new();
+    let mut steps = vec!['a', 'd', 'A', 'D'];
+    permute(&mut steps, 0, &mut |order| {
+        let mut decided = Decided::default();
+        for step in order {
+            match step {
+                'a' => decided.arrive(epoch(3), rank(3)),
+                'd' => decided.depart(Some(epoch(3)), rank(4)),
+                'A' => decided.arrive(epoch(5), rank(5)),
+                _ => decided.depart(Some(epoch(5)), rank(6)),
+            }
+        }
+        let open = decided.open.iter().map(|(epoch, _)| epoch.turn).collect();
+        orders.push((order.iter().collect(), open, decided.arrived()));
+    });
+    orders
+}
+
+#[cfg(feature = "counters")]
+fn permute(steps: &mut [char], at: usize, each: &mut dyn FnMut(&[char])) {
+    if at == steps.len() {
+        each(steps);
+        return;
+    }
+    for next in at..steps.len() {
+        steps.swap(at, next);
+        permute(steps, at + 1, each);
+        steps.swap(at, next);
+    }
 }

@@ -38,10 +38,11 @@ impl Stream {
             self.witness.ended();
             return;
         }
-        match self.accounts.get(&account).and_then(|keys| keys.first()) {
+        let key = self.devices(account).next().copied();
+        match key {
             Some(key) => {
                 self.stepping = Some(account);
-                self.out.push(Out::Dial { key: *key });
+                self.out.push(Out::Dial { key });
             }
             None => self.witness.ended(),
         }

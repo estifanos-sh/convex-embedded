@@ -2,7 +2,7 @@
 
 use super::types::{Message, Named};
 use super::wired::{Wired, body};
-use super::{BOUND, Next, Out, Stream};
+use super::{BOUND, Frame, Next, Out, Stream};
 
 impl Stream {
     /// `message` as the wire carries it: its length, then its body, a frame's writes named.
@@ -60,8 +60,8 @@ impl Stream {
         }
         far.inbound.settle(&mut self.counts.copied);
         for wired in messages {
-            let message = match wired {
-                Wired::Message(message) => message,
+            match wired {
+                Wired::Message(message) => self.received(link, message),
                 Wired::Frame {
                     header,
                     signature,
@@ -80,17 +80,26 @@ impl Stream {
                         fault = true;
                         break;
                     }
-                    let writes = writes.map(|writes| self.admit(&header, &writes));
-                    Message::Frame {
-                        writes,
+                    if !self.links.contains_key(&link) {
+                        continue;
+                    }
+                    let Some(named) = writes else {
+                        self.headed(&header, signature);
+                        self.proving();
+                        continue;
+                    };
+                    let values = named.iter().map(|write| write.value.clone()).collect();
+                    let writes = self.moved.admit(&mut self.cells, self.me, &header, &named);
+                    let frame = Frame {
                         header,
                         signature,
-                    }
+                        writes,
+                        values,
+                    };
+                    self.take(Some(link), &frame);
                 }
-            };
-            self.received(link, message);
+            }
         }
-        self.arriving.clear();
         if fault {
             self.out.push(Out::Fault { link });
             self.unlinked(link);

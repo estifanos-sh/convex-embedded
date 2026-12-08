@@ -1,7 +1,7 @@
 //! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
 
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, Frame, Header, Out, Stream, unpacked};
+use super::{Author, BTreeMap, BTreeSet, Frame, Header, Out, Stream, unpacked};
 
 impl Stream {
     /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
@@ -35,15 +35,11 @@ impl Stream {
                 writes,
             } => {
                 if let Some(writes) = writes {
-                    let values = self
-                        .arriving
-                        .remove(&(header.author, header.turn))
-                        .unwrap_or_default();
                     let frame = Frame {
                         header,
                         signature,
                         writes,
-                        values,
+                        values: Vec::new(),
                     };
                     self.taking(Some(link), &frame);
                 } else {
@@ -256,15 +252,12 @@ impl Stream {
         };
         let owed: Vec<(Author, u32)> = self
             .rejections
-            .keys()
-            .filter(|(author, turn)| {
+            .iter()
+            .filter(|((author, turn), (_, told))| {
                 far.vector.get(author).is_some_and(|held| turn < held)
-                    && !self
-                        .told
-                        .get(&(*author, *turn))
-                        .is_some_and(|told| told.contains(&far.author))
+                    && !told.contains(&far.author)
             })
-            .copied()
+            .map(|(key, _)| *key)
             .collect();
         for (author, turn) in owed {
             self.verdict(link, author, turn);
@@ -274,7 +267,7 @@ impl Stream {
     /// The verdict of `author`'s frame at `turn` sent on `link`; its far end's device counts told
     /// only once it says it holds it ([`Message::Holds`]), for a send may never arrive.
     pub(super) fn verdict(&mut self, link: u32, author: Author, turn: u32) {
-        let Some(signature) = self.rejections.get(&(author, turn)).copied() else {
+        let Some(&(signature, _)) = self.rejections.get(&(author, turn)) else {
             return;
         };
         if !self.reaches(link) {
@@ -337,19 +330,18 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Released: a verdict whose frame this end let go retires once
     /// every device the logs seat, its frame's author and this end aside, was told it.
     pub(super) fn retire(&mut self, key: (Author, u32)) {
-        if !self.rejections.contains_key(&key) || self.room.header(key.0, key.1).is_some() {
+        let Some((_, told)) = self.rejections.get(&key) else {
             return;
-        }
+        };
         let me = self.me;
-        let told = self.told.get(&key);
-        let owed = self.keys.keys().any(|device| {
-            *device != me && *device != key.0 && !told.is_some_and(|told| told.contains(device))
-        });
-        if owed {
+        let owed = self
+            .keys
+            .keys()
+            .any(|device| *device != me && *device != key.0 && !told.contains(device));
+        if owed || self.room.header(key.0, key.1).is_some() {
             return;
         }
         self.rejections.remove(&key);
-        self.told.remove(&key);
         self.kept.frames.insert(key);
     }
 
@@ -385,9 +377,8 @@ impl Stream {
         };
         let said = statement(&header.digest);
         let vouched = self
-            .accounts
-            .get(&author.account)
-            .is_some_and(|keys| keys.iter().any(|key| seal::said_by(key, &said, &signature)));
+            .devices(author.account)
+            .any(|key| seal::said_by(key, &said, &signature));
         if !vouched {
             self.counts.forged += 1;
             self.out.push(Out::Fault { link });
@@ -427,7 +418,8 @@ impl Stream {
             return false;
         }
         self.counts.verdicts += 1;
-        self.rejections.insert((author, turn), signature);
+        self.rejections
+            .insert((author, turn), (signature, BTreeSet::new()));
         if let Some(from) = from {
             self.told_by(from, author, turn);
         }
@@ -458,12 +450,11 @@ impl Stream {
     /// `link`'s far end sent the verdict of `author`'s frame at `turn`, or said it holds it: its
     /// device holds it.
     pub(super) fn told_by(&mut self, link: u32, author: Author, turn: u32) {
-        if !self.rejections.contains_key(&(author, turn)) {
+        let Some((_, told)) = self.rejections.get_mut(&(author, turn)) else {
             return;
-        }
+        };
         if let Some(far) = self.links.get(&link) {
-            let device = far.author;
-            self.told.entry((author, turn)).or_default().insert(device);
+            told.insert(far.author);
         }
         self.retire((author, turn));
     }

@@ -2,9 +2,9 @@
 
 use super::cells::Rendered;
 use super::moves::Decided;
-use super::types::{Epoch, Motion, Named, Principal};
+use super::types::{Epoch, Motion, Principal};
 use super::wired::header_bytes;
-use super::{Author, BTreeSet, Carries, Header, Op, Presence, Stream, Value, Write};
+use super::{Author, BTreeSet, Carries, Op, Presence, Stream, Value};
 use storage::room::Change;
 
 /// A write taken out of its cell since the last render: its key, whether its frame still stood
@@ -12,18 +12,6 @@ use storage::room::Change;
 type Left = (Op, bool, Option<Value>);
 
 impl Stream {
-    /// A frame's named writes numbered here, each in the epoch it states; the values they set wait
-    /// for the take that holds them with the frame's body.
-    pub(super) fn admit(&mut self, header: &Header, named: &[Named]) -> Vec<Write> {
-        if named.iter().any(|write| write.value.is_some()) {
-            self.arriving.insert(
-                (header.author, header.turn),
-                named.iter().map(|write| write.value.clone()).collect(),
-            );
-        }
-        self.moved.admit(&mut self.cells, self.me, header, named)
-    }
-
     /// The rows whose render moved since this was last asked, and each row of `again`, by table
     /// and the id each frame names it by.
     pub fn rows(&mut self, again: &BTreeSet<(String, String)>) -> Vec<(String, String)> {
@@ -106,7 +94,7 @@ impl Stream {
                         .motions
                         .get(&(author, turn, cell))
                         .is_some_and(|motion| *motion != Motion::Stay);
-                    let value = self.payload(author, turn, op).cloned();
+                    let value = self.room.value(author, turn, op).cloned();
                     match (field.is_empty(), moved, value) {
                         (true, true, _) => Shown::Landed,
                         (true, false, Some(image)) => Shown::Value(Some(image)),
@@ -184,7 +172,7 @@ impl Stream {
             return self.held_shown(&placed, &left);
         }
         let me = self.me.account;
-        let row = |key: &Op| match self.payload(key.0, key.1, key.2) {
+        let row = |key: &Op| match self.room.value(key.0, key.1, key.2) {
             Some(Value::Bytes(row)) => Some(row.clone()),
             _ => None,
         };
@@ -285,7 +273,7 @@ impl Stream {
         &self,
         key: &Op,
     ) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
-        Self::record_of(self.payload(key.0, key.1, key.2))
+        Self::record_of(self.room.value(key.0, key.1, key.2))
     }
 
     /// The held record `value` is: its writer, counter, rows and writer's dictionary index.
@@ -319,7 +307,7 @@ impl Stream {
 
     /// Whether a write carries another device's held record and another account's field-log row.
     pub(super) fn carries(&self, key: &Op) -> Carries {
-        self.carrying(key, self.payload(key.0, key.1, key.2))
+        self.carrying(key, self.room.value(key.0, key.1, key.2))
     }
 
     /// What the write `key`, setting `value`, carries.
@@ -330,29 +318,18 @@ impl Stream {
         }
     }
 
-    /// What `author`'s frame at `turn` writes at its op `op`, where this end holds its body.
-    pub(super) fn payload(&self, author: Author, turn: u32, op: u32) -> Option<&Value> {
-        self.room.value(author, turn, op)
-    }
-
     /// The cells of the row `(table, row)` this end numbered in `epoch`, its own cell among them,
     /// each by its field and whether it is a collaborative field's own.
-    pub(super) fn named_cells(
-        &self,
-        table: &str,
-        row: &str,
+    pub(super) fn named_cells<'a>(
+        &'a self,
+        table: &'a str,
+        row: &'a str,
         epoch: Option<Epoch>,
-    ) -> impl Iterator<Item = (String, u32, bool)> + '_ {
-        let (table, row) = (table.to_owned(), row.to_owned());
+    ) -> impl Iterator<Item = (String, u32, bool)> + 'a {
         self.cells
-            .numbers
-            .range((table.clone(), row.clone(), String::new(), None)..)
-            .take_while(move |((at, id, _, _), _)| *at == table && *id == row)
-            .filter(move |((_, _, _, at), _)| *at == epoch)
-            .filter_map(|((_, _, field, _), (_, cell))| {
-                let own = self.cells.names.get(cell)?.3;
-                Some((field.clone(), *cell, own))
-            })
+            .row_cells(table, row)
+            .filter(move |(_, at, ..)| *at == epoch)
+            .map(|(field, _, cell, own)| (field.clone(), cell, own))
     }
 
     /// docs/spec/sync/peers.yaml, Released: the render [`Self::row_shown`] gave the row
@@ -361,11 +338,9 @@ impl Stream {
     pub fn unshown(&mut self, table: &str, row: &str) {
         let cells: Vec<u32> = self
             .cells
-            .numbers
-            .range((table.to_owned(), row.to_owned(), String::new(), None)..)
-            .take_while(|((at, id, _, _), _)| at == table && id == row)
-            .filter(|(_, (_, cell))| self.cells.names.get(cell).is_some_and(|name| name.3))
-            .map(|(_, (_, cell))| *cell)
+            .row_cells(table, row)
+            .filter(|(.., own)| *own)
+            .map(|(_, _, cell, _)| cell)
             .collect();
         for cell in cells {
             self.room.unoffer(cell);
@@ -507,12 +482,7 @@ impl Stream {
         let key = (table.to_owned(), row.to_owned());
         self.moved.rows.contains_key(&key)
             || self.moved.decided.get(&key).is_some_and(Option::is_some)
-            || self
-                .cells
-                .units
-                .range((table.to_owned(), row.to_owned(), None, None)..)
-                .next()
-                .is_some_and(|((held, at, _, _), _)| held == table && at == row)
+            || self.cells.row_units(table, row).next().is_some()
     }
 }
 

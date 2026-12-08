@@ -18,40 +18,30 @@ impl Stream {
             return None;
         }
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
-        let frame = self.room.write(
-            writes,
+        let mut writes = Some(writes);
+        let frame = self.room.compose(
+            &mut |_| (writes.take().unwrap_or_default(), Vec::new()),
             body,
             (principal.writer, principal.counter),
             deletes,
             sign,
         );
-        self.owe(principal);
         self.sent(&frame);
         Some(frame)
-    }
-
-    /// This device's own record `principal`, framed here, is owed its answer.
-    pub(super) fn owe(&mut self, principal: Principal) {
-        if principal != Principal::default() {
-            self.owed.insert((principal.writer, principal.counter));
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Released: of this device's own records, those queued whose answer
     /// has not come, as a reopen finds its queue: the frames this room kept of any other are free
     /// to go once decided.
     pub fn owing(&mut self, queued: &mut dyn Iterator<Item = Principal>) {
-        self.owed = queued
-            .map(|principal| (principal.writer, principal.counter))
-            .collect();
+        self.room
+            .owing(&mut queued.map(|principal| (principal.writer, principal.counter)));
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
     /// `principal`, applied or rejected: its frame no longer waits on a verdict.
     pub fn answered(&mut self, principal: Principal) {
-        if self.owed.remove(&(principal.writer, principal.counter)) {
-            self.room.answered(&principal.writer, principal.counter);
-        }
+        self.room.answered(&principal.writer, principal.counter);
     }
 
     /// This end's own frame, written: kept, and crossed to every link.

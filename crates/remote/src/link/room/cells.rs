@@ -75,7 +75,9 @@ pub fn frames(
 /// plain fields one unit, each collaborative field its own. Each end numbers them in the order it
 /// meets them, so the wire names them and each end maps the names to its own numbers. A number
 /// and its name go once the room holds nothing at them ([`storage::room::Room::evict`]), so the
-/// names held are those of the cells undecided frames write, never the room's history.
+/// names held are those of the cells undecided frames write, never the room's history. Names
+/// stay strings, not `Names` ordinals: a take numbers its cells holding no store, and an ordinal is
+/// a store write.
 #[derive(Default)]
 pub struct Cells {
     pub(super) units: BTreeMap<UnitName, u32>,
@@ -124,6 +126,34 @@ impl Cells {
                 self.units.remove(&name);
             }
         }
+    }
+
+    /// The fold units of the row `(table, row)` it numbers, each by its collaborative field (none
+    /// for the row's plain fields) and epoch.
+    pub(super) fn row_units<'a>(
+        &'a self,
+        table: &'a str,
+        row: &'a str,
+    ) -> impl Iterator<Item = (&'a Option<String>, Option<Epoch>, u32)> + 'a {
+        self.units
+            .range((table.to_owned(), row.to_owned(), None, None)..)
+            .take_while(move |((at, id, ..), _)| at == table && id == row)
+            .map(|((.., field, epoch), unit)| (field, *epoch, *unit))
+    }
+
+    /// The cells of the row `(table, row)` it numbers, each by its field, epoch and number, and
+    /// whether its unit is a collaborative field's own.
+    pub(super) fn row_cells<'a>(
+        &'a self,
+        table: &'a str,
+        row: &'a str,
+    ) -> impl Iterator<Item = (&'a String, Option<Epoch>, u32, bool)> + 'a {
+        self.numbers
+            .range((table.to_owned(), row.to_owned(), String::new(), None)..)
+            .take_while(move |((at, id, ..), _)| at == table && id == row)
+            .filter_map(|((.., field, epoch), (_, cell))| {
+                Some((field, *epoch, *cell, self.names.get(cell)?.3))
+            })
     }
 
     /// How many cells and units it names.
