@@ -4,7 +4,8 @@
  * port to the page; every hop is a structured clone, counted with the bytes it serializes, and a
  * frame is cloned once a hop: two clones, whatever its size ({@link Channels}). Swap: an answer
  * of `rows` rows naming one file has its file URL swapped for a local one, counting the
- * containers the swap steps into, which is the files' count, not the answer's.
+ * places the decoder marked for the swap and the files it reads, which is the files' count, not
+ * the answer's; a swap that leaves the answer's URL unswapped counts `NaN`, which no bound passes.
  */
 import { serialize, deserialize } from "node:v8";
 
@@ -91,32 +92,25 @@ export class CloneCost {
   static async swap(rows: number): Promise<number> {
     const file = "https://device.example/__convex_embedded/file/kg2abc";
     const value = Writer.encode((out) => out.value(CloneCost.rows(rows, file)));
+    let read = 0;
     const core = {
       store: {
         decoder: new ScriptDecoder(),
-        file: { readMany: async (ids: string[]) => ids.map(() => ({})) },
+        file: {
+          readMany: async (ids: string[]) => {
+            read += ids.length;
+            return ids.map(() => ({}));
+          },
+        },
       },
       objects: { open: async () => "blob:local", delete: () => undefined },
     };
     const answers = new Answers(core as unknown as Core);
-    let stepped = 0;
-    const entries = Object.entries;
-    const isArray = Array.isArray;
-    Object.entries = (held: object) => {
-      stepped += 1;
-      return entries(held);
-    };
-    Array.isArray = (held: unknown): held is unknown[] => {
-      stepped += 1;
-      return isArray(held);
-    };
-    try {
-      await answers.value({ kind: "returned", value });
-    } finally {
-      Object.entries = entries;
-      Array.isArray = isArray;
-    }
-    return stepped;
+    const decoded = answers.plain({ kind: "returned", value });
+    const set = decoded.spots.length;
+    const swapped = await answers.swapped(decoded, undefined);
+    const first: unknown = Array.isArray(swapped) ? swapped[0] : undefined;
+    return Reflect.get(Object(first), "file") === "blob:local" ? set + read : Number.NaN;
   }
 
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
@@ -135,7 +129,7 @@ export class CloneCost {
       [
         "D5",
         "file swap",
-        "containers stepped an answer with one file",
+        "spots set and files read an answer with one file",
         200,
         await CloneCost.swap(200),
         await CloneCost.swap(2_000),

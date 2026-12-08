@@ -743,6 +743,12 @@ impl PushLane {
         Ok(held.lagging())
     }
 
+    /// docs/spec/sync/hosted.yaml, Resolved: whether a held field of a row that stands trails
+    /// the row its page showed, as [`Self::lagging`] last counted it.
+    pub(crate) fn trailing(&self) -> bool {
+        self.held.as_ref().is_some_and(Held::trailing)
+    }
+
     #[cfg(feature = "counters")]
     pub(crate) fn reads(&self) -> usize {
         self.watch.count()

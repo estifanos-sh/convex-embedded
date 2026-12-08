@@ -10,13 +10,6 @@
   },
   {
     "side": "scale",
-    "harness": "core refiled splits",
-    "gate": "every block a split created on the device leaves a held outline by its minted id once its push is answered, a forwarded split's block is named by the deployment's id, and the outline and page end holding the deployment's blocks",
-    "owner": "wkeystroke",
-    "cause": "eager coalesced and eager coalesced scheduled: the after split is forwarded beside the forced one (forwarded [forwarded, after]); 23/23/23 blocks, 0 torn. Counted (wregdeploy, 12-07): the after split's device run throws EMBEDDED_PENDING 'papers.body of <paper> is not held on this device; its state has not been loaded': the outline names the forwarded split's block before the device holds the state of the paper's body the hosted run wrote, so the split is the deployment's (fields/base.yaml, Trailing; dispatch.rs decides); a deployment answer carrying that field's state in the coalesced transition is the fix, not made"
-  },
-  {
-    "side": "scale",
     "harness": "core page keystroke",
     "gate": "S4 store commit allocations per keystroke, no page watched (floor 15, 1.6x)",
     "owner": "unassigned",

@@ -2297,6 +2297,13 @@ impl Held {
         self.lagged.len()
     }
 
+    /// docs/spec/sync/hosted.yaml, Resolved: whether a field counted lagging trails the row its
+    /// page showed, its chunks owed (docs/spec/fields/base.yaml, Trailing).
+    #[must_use]
+    pub fn trailing(&self) -> bool {
+        self.lagged.iter().any(|name| self.trails(name))
+    }
+
     /// Whether this writer holds any field, whose markers it then reads.
     #[must_use]
     pub fn occupied(&self) -> bool {

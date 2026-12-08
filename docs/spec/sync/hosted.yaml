@@ -35,8 +35,11 @@ Resolved:
     only once the query results that reflect it are visible: a transition has reached the
     timestamp it committed at, and every page a scope of this session holds has landed in the store
     an answer read at or after it, with nothing opening, untaken or to land (sync/pages.yaml,
-    Quiet). Its answer follows the tick that landed those rows, so every watch they moved answers
-    first (mutations/settlement.yaml, Answered). With no scope written, or while a mismatch stops
+    Quiet), and no held field of a row that stands trails the row a page showed, the chunk answer
+    that lands it being the event (fields/base.yaml, Trailing): so a write its client makes once
+    it resolves finds the state the run wrote and runs on the device, however the transitions
+    that brought its rows were coalesced. Its answer follows the tick that landed those rows, so
+    every watch they moved answers first (mutations/settlement.yaml, Answered). With no scope written, or while a mismatch stops
     the pages (sync/replication.yaml, Mismatch), no page waits, and the transition alone decides,
     for a mutation of the deployment's own runs on the session as online then
     (queries/watches.yaml, Mismatch). So a resolved mutation's writes are readable on the device
@@ -49,6 +52,7 @@ Resolved:
       principles.Convex,
       principles.Events,
       sync/pages.Quiet,
+      fields/base.Trailing,
       mutations/settlement.Answered,
       queries/watches.Mismatch,
     ]
