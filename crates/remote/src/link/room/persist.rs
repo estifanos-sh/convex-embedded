@@ -6,15 +6,13 @@ use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Landing, Wired, digest, undecoded};
 use super::{
     Author, Deleted, EmbeddedStore, Frame, Header, Hold, Pruned, Reader, StorageError, Stream,
-    Writer, packed, unpacked,
+    packed, unpacked,
 };
 
-/// The kinds of fact a room keeps, in the order a reopen takes them again: a membership delete
-/// by its statement's digest, an author's proof of least cut by the author, and a fold unit's last
-/// landing by its row and unit, which lands after the frames it decides.
+/// The kinds of fact a room keeps: a membership delete by its statement's digest, and an author's
+/// proof of least cut by the author.
 const DELETED: u8 = 0;
 const PROVED: u8 = 1;
-const LANDING: u8 = 2;
 
 /// The body of an entry kept as its length, then its body.
 fn unframed(bytes: &[u8]) -> Result<&[u8], StorageError> {
@@ -24,15 +22,6 @@ fn unframed(bytes: &[u8]) -> Result<&[u8], StorageError> {
         .ok()
         .and_then(|length| bytes.get(reader.at()..reader.at() + length))
         .ok_or_else(undecoded)
-}
-
-/// The key a unit's landing is kept under: its row and unit.
-pub(super) fn landing_key(table: &str, row: &str, unit: &str) -> Vec<u8> {
-    let mut out = Writer::new();
-    out.str(table);
-    out.str(row);
-    out.str(unit);
-    out.finish()
 }
 
 impl Stream {
@@ -154,8 +143,7 @@ impl Stream {
             return Ok(());
         }
         let frames: Vec<Record> = kept.frames.iter().map(|key| self.stored(*key)).collect();
-        let mut facts =
-            Vec::with_capacity(kept.deletes.len() + kept.proofs.len() + kept.landings.len());
+        let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
         for statement in kept.deletes {
             let entry = self.deletes.get(&statement).map(|(_, deletion)| {
                 Wired::Message(Message::Delete {
@@ -182,25 +170,19 @@ impl Stream {
                 entry,
             });
         }
-        for (key, entry) in kept.landings {
-            facts.push(Fact {
-                kind: LANDING,
-                key,
-                entry: Some(entry),
-            });
-        }
-        store.rooms().keep(&self.name, &frames, &facts)
+        store
+            .rooms()
+            .keep(&self.name, &frames, &facts, &kept.landings)
     }
 
     /// What `store` kept of this room, taken again: its membership deletes held, withholding
     /// their accounts again, and its proofs, convicting again; then its frames in author and turn
-    /// order, each decided again by the verdict kept beside it; then each unit's last landing,
-    /// landed again over the frames it decides in the epoch it landed in: the room order, its
+    /// order, each decided again by the verdict kept beside it; then each unit's last landing, by
+    /// row, landed again over the frames it decides in the epoch it landed in: the room order, its
     /// conviction index, its decided frames, its verdicts, its deletes and this end's own turns
     /// stand as they stood. Answers how many records it read.
     pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
         let stored = store.rooms().read(&self.name)?;
-        let mut landings = Vec::new();
         for (kind, entry) in &stored.facts {
             let body = unframed(entry)?;
             match (*kind, Wired::decode(body, &self.name)) {
@@ -220,7 +202,6 @@ impl Stream {
                         self.kept.proofs.insert(author);
                     }
                 }
-                (LANDING, _) => landings.push(body),
                 _ => return Err(undecoded()),
             }
         }
@@ -254,8 +235,8 @@ impl Stream {
             }
             self.verdicted(key.0, key.1);
         }
-        for body in landings {
-            let mut tagged = Reader::new(body);
+        for entry in &stored.units {
+            let mut tagged = Reader::new(unframed(entry)?);
             if !matches!(tagged.u64(), Ok(LANDED)) {
                 return Err(undecoded());
             }

@@ -5,13 +5,14 @@ scoped! { Rooms }
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
 impl Rooms<'_> {
-    /// Keeps the frame records `frames` and the facts `facts` of the room `room` (its audience
-    /// row's id), each written or dropped in place, in one commit.
+    /// Keeps the frame records `frames`, the facts `facts` and the unit landings `units` of the
+    /// room `room` (its audience row's id), each written or dropped in place, in one commit.
     pub fn keep(
         &self,
         room: &str,
         frames: &[crate::room::Kept],
         facts: &[crate::room::Fact],
+        units: &[crate::room::Landed],
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -22,13 +23,16 @@ impl Rooms<'_> {
                     for fact in facts {
                         keys.room_fact_write(room, fact)?;
                     }
+                    for landed in units {
+                        keys.room_unit_write(room, landed)?;
+                    }
                     Ok(())
                 })
             })
         })
     }
 
-    /// Every frame record and fact kept of `room`.
+    /// Every frame record, fact and unit landing kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store
             .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room)))

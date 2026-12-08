@@ -59,13 +59,14 @@ pub type Tables = BTreeMap<String, BTreeSet<String>>;
 /// docs/spec/storage/durability.md, Marker: the records of the room this end changed since the
 /// store last took them, each by its key: the frames taken, written, decided or let go and the
 /// verdicts taken or retired, the membership deletes held or ordered, the proofs taken, and each
-/// unit's landing with its stored form; a persist writes each as the room holds it then, in place.
+/// unit's landing with its stored form, in the order landed, so a unit's later landing overwrites
+/// its earlier one in the same commit; a persist writes each as the room holds it then, in place.
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
     deletes: BTreeSet<[u8; 32]>,
     proofs: BTreeSet<Author>,
-    landings: BTreeMap<Vec<u8>, Vec<u8>>,
+    landings: Vec<storage::room::Landed>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.

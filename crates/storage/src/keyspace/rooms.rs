@@ -12,8 +12,13 @@
 //!   reopen reads what the room holds undecided and the headers its chains still need, never its
 //!   history.
 //! - facts: `[RoomFacts][room][kind][key]` → one signed fact the room holds, overwritten in place
-//!   and dropped as the fact goes: a membership delete by its statement's digest, an author's
-//!   proof of least cut by the author, and a fold unit's last landing by its row and unit.
+//!   and dropped as the fact goes: a membership delete by its statement's digest and an author's
+//!   proof of least cut by the author;
+//! - units: `[RoomUnits][room][table][row][unit]` → a fold unit's last landing in the room (its
+//!   marks, its cells' sources, the rows it minted and the row's epoch it landed in), `table` the
+//!   table's name ordinal, `row` packed as a document id is and `unit` empty for the row's plain
+//!   fields or the collaborative field's name, overwritten in place as the unit lands again, so a
+//!   landing writes one record however many came before it (docs/spec/sync/peers.yaml, Ranked).
 //!
 //! How a room's render left each row is the row's Origin `RemoteProjection` record
 //! (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
@@ -24,7 +29,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Kept, Stored};
+use crate::room::{Fact, Kept, Landed, Stored};
 
 /// The record holds a frame.
 const FRAMED: i64 = 1;
@@ -77,8 +82,24 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every frame record and fact kept of `room`: its frames by author and turn, its facts by
-    /// kind.
+    /// Writes `landed`, a fold unit's last landing in `room`, in place.
+    pub(crate) fn room_unit_write(
+        &mut self,
+        room: &str,
+        landed: &Landed,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .room_prefix(Table::RoomUnits, room)?
+            .ordinal(self.ordinal(Kind::Table, &landed.table)?)
+            .packed(&landed.row)
+            .text(&landed.unit);
+        let record = Record::with_capacity(landed.entry.len() + 9).bytes(&landed.entry);
+        self.write(key, record.into_bytes());
+        Ok(())
+    }
+
+    /// Every frame record, fact and unit landing kept of `room`: its frames by author and turn,
+    /// its facts by kind, its landings by row.
     pub(crate) fn room_read(&self, room: &str) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
         let Some(ordinal) = self.name(Kind::Room, room)? else {
@@ -124,6 +145,11 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
+        let units = self.table(Table::RoomUnits).ordinal(ordinal);
+        self.range(units, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
+            stored.units.push(Values::new(bytes).bytes()?.to_vec());
+            Ok(true)
+        })?;
         Ok(stored)
     }
 
@@ -132,7 +158,7 @@ impl Keys<'_> {
         let Some(ordinal) = self.name(Kind::Room, room)? else {
             return Ok(());
         };
-        for table in [Table::RoomFrames, Table::RoomFacts] {
+        for table in [Table::RoomFrames, Table::RoomFacts, Table::RoomUnits] {
             let prefix = self.table(table).ordinal(ordinal);
             self.clear(&prefix);
         }

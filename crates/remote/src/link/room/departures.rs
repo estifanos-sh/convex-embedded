@@ -1,7 +1,6 @@
 //! Rows leaving and arriving, and the landing of a fold unit's answer.
 
 use super::cells::Record;
-use super::persist::landing_key;
 use super::types::{Motion, Named, Principal};
 use super::wired::{Landing, body, digest, header_bytes};
 use super::{
@@ -232,9 +231,12 @@ impl Stream {
             minted: minted.into_iter().collect(),
             epoch,
         };
-        self.kept
-            .landings
-            .insert(landing_key(table, row, unit), landing.encode());
+        self.kept.landings.push(storage::room::Landed {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            unit: unit.to_owned(),
+            entry: landing.encode(),
+        });
         self.landed(&landing);
     }
 

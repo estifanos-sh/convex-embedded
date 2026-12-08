@@ -2470,10 +2470,10 @@ fn touched(work: &mut dyn FnMut() -> Result<(), String>) -> Result<[u64; 3], Str
 /// What each path cost at account 2 after account 1's device wrote `n` frames of history to the
 /// row `n0`, each ten decided by the row's next landing, beside 4 undecided frames on rows of
 /// their own, account 2 persisting after each frame as a turn's drain does: room work and store
-/// writes a co-member frame, room work a landing, records kept, records read at the reopen with its
+/// writes a co-member frame, room work a landing and its persist's store writes, records kept, records read at the reopen with its
 /// room work and the store keys it read, the headers held of account 1 after it, its own next
 /// frame's room work, and the frames a link open's `hello` sends.
-fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 10], String> {
+fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
     let home = dir.join(format!("rooms-reopened-{n}"));
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
@@ -2484,7 +2484,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 10], String> {
         world.writes(0, 1, &format!("u{at}"));
         world.pump();
     }
-    let (mut framed, mut written, mut landed) = (0, 0, 0);
+    let (mut framed, mut written, mut landed, mut kept_landing) = (0, 0, 0, 0);
     for at in 0..n {
         let before = work();
         world.writes(0, 1, "n0");
@@ -2500,10 +2500,19 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 10], String> {
         }
         let [_, _, writes] =
             touched(&mut || taker.persist(&store).map_err(|error| error.to_string()))?;
-        written += writes;
+        if at % 10 == 9 {
+            kept_landing += writes;
+        } else {
+            written += writes;
+        }
     }
     let count = u64::try_from(n).unwrap_or(1).max(1);
-    let (framed, written, landed) = (framed / count, written / count, landed * 10 / count);
+    let (framed, written, landed, kept_landing) = (
+        framed / count,
+        written * 10 / (count * 9),
+        landed * 10 / count,
+        kept_landing * 10 / count,
+    );
     drop(store);
     let store = open(&home).map_err(|error| error.to_string())?;
     let mut reopened = end(2, 2);
@@ -2549,6 +2558,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 10], String> {
         framed,
         written,
         landed,
+        kept_landing,
         u64::try_from(kept.records()).unwrap_or(0),
         read,
         reopen,
@@ -2576,6 +2586,7 @@ fn reopened(dir: &Path) -> Result<String, String> {
         "work a co-member frame",
         "store writes a co-member frame",
         "work a landing",
+        "store writes a landing's persist",
         "records kept",
         "records read at reopen",
         "reopen work",
