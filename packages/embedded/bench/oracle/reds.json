@@ -10,24 +10,10 @@
   },
   {
     "side": "scale",
-    "harness": "core ceiling forwards",
-    "gate": "a nested call's ceiling: the device's meter and its dry run refuse exactly the calls the deployment's replay reads past Convex's index ranges",
-    "owner": "wflipped",
-    "cause": "never green since 26df995f: the dry ceilings:saves at 160 calls is forwarded (1 sent) where the device must refuse it; the deployment's replay reads 65 + 28 x 160 = 4,545 index ranges > 4,096, the device's live run admits it while meter_nested refuses past 96 calls"
-  },
-  {
-    "side": "scale",
     "harness": "core refiled splits",
     "gate": "every block a split created on the device leaves a held outline by its minted id once its push is answered, a forwarded split's block is named by the deployment's id, and the outline and page end holding the deployment's blocks",
     "owner": "wkeystroke",
-    "cause": "eager coalesced and eager coalesced scheduled: the after split is forwarded beside the forced one (forwarded [forwarded, after]); 23/23/23 blocks, 0 torn; consistent with fields/base.yaml Trailing (4d1af7d6), mechanism not counted"
-  },
-  {
-    "side": "scale",
-    "harness": "core roomless call",
-    "gate": "a later nested call starting with no room for its module's context is refused typed on both ports, never closing the socket; the device's most that fit, pushed, applies",
-    "owner": "wreadsunder",
-    "cause": "held-text write: the device fits 3,801 reads, the deployment applies at most 3,791 and refuses the push (limit 4,009): the device under-meters the text replay by >= 10; saves at 1 call 267/242 -> 369/347 device/replay since 9c5366aa (12-03); suspects ee50354a, 8571f6ff, 41115a5b not bisected"
+    "cause": "eager coalesced and eager coalesced scheduled: the after split is forwarded beside the forced one (forwarded [forwarded, after]); 23/23/23 blocks, 0 torn. Counted (wregdeploy, 12-07): the after split's device run throws EMBEDDED_PENDING 'papers.body of <paper> is not held on this device; its state has not been loaded': the outline names the forwarded split's block before the device holds the state of the paper's body the hosted run wrote, so the split is the deployment's (fields/base.yaml, Trailing; dispatch.rs decides); a deployment answer carrying that field's state in the coalesced transition is the fix, not made"
   },
   {
     "side": "scale",

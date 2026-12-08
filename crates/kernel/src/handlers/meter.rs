@@ -366,13 +366,19 @@ const RESUMED_KEYED: usize = 1;
 /// failed, held on the row's first field (`Meter.NARROWED`, `component/meter.ts`).
 const NARROWED: usize = 1;
 
-/// docs/spec/fields/log.yaml, Holding: what the trial of a held row's hold adds to the replay, a
-/// call of the component's `chunks/hold` that throws what it found: its load and its reads of the
-/// row's hold, which the push still holds back for the hold at the call's end. A cloud
-/// deployment's trial of one held text read 21 (2026-12-04, `ceilings:saves` and `ceilings:ends`
-/// at one call), the hold's own 21 (2026-11-30); a trial of more rows reads more of them, which
-/// each row's [`Hold`] term, past the replay's by 2.7 a row at 87, holds.
-const TRIAL: usize = 21;
+/// docs/spec/fields/log.yaml, Holding: what the trial of a held row's hold reads past the context
+/// of the component's `chunks` module its call spends, a call of `chunks/hold` that throws what it
+/// found: the field's heads by field and by id, its rows past the cursor and the row's control
+/// (`bench/oracle` `roomless`, 2026-12-07, 3 and 4 reads at one held text); a trial of more rows
+/// reads more of them, which each row's [`Hold`] term, past the replay's by 2.7 a row at 87, holds.
+const TRIAL: usize = 4;
+
+/// docs/spec/runtime/limits/transactions.yaml, Viewed: what a held field's check reads in the
+/// transaction past the contexts of the settle module's `checking` and the `chunks` module's view
+/// it calls, as the deployment holds it back (`Folds.#FIELD`, `server/folds.ts`): of a started
+/// field its stale snapshot left behind, its row, control, adoptions, the writer's dictionary
+/// entry and unfolded rows, and a map's entries.
+const CHECKED: usize = 6;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
 /// log as it starts the field (docs/spec/fields/log.yaml, Started): its maps, the writer's
@@ -565,7 +571,8 @@ struct Replay {
     /// again, its own call's context and each call's its run made, which Convex adds by count
     /// at each call while every read its handler made again merges with the first run's.
     rerun: usize,
-    /// The index ranges the trial and the run again are predicted at ([`Meter::judge`]).
+    /// The index ranges the check, the trial and the run again are predicted at
+    /// ([`Meter::judge`]).
     judged: usize,
     /// Whether the record renders, so its log makes the module's second call
     /// (docs/spec/fields/log.yaml, Deferred).
@@ -617,6 +624,10 @@ pub(crate) struct Meter {
     /// The context the component's `fields` module adds at each call, as the build counted it,
     /// none where it counted none.
     fields: usize,
+    /// The contexts the component's `chunks` module and the push's settle module add at each
+    /// call, as the build counted them, none where it counted none.
+    chunks: usize,
+    settle: usize,
 }
 
 impl Meter {
@@ -641,6 +652,8 @@ impl Meter {
             paged: [0; 2],
             loaded: FxHashSet::default(),
             fields: 0,
+            chunks: 0,
+            settle: 0,
         }
     }
 
@@ -688,13 +701,15 @@ impl Meter {
         &mut self,
         args: &Value,
         held: Held,
-        [context, fields, push]: [usize; 3],
+        [context, fields, push, chunks, settle]: [usize; 5],
     ) -> Result<(), StorageError> {
         self.replay = Some(Replay {
             rerun: context,
             ..Replay::default()
         });
         self.fields = fields;
+        self.chunks = chunks;
+        self.settle = settle;
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
@@ -1140,19 +1155,28 @@ impl Meter {
         self.judge()
     }
 
-    /// docs/spec/fields/log.yaml, Holding: the trial and the run again the call makes of the
-    /// record, as its first. A record writing a held field of a row its run did not insert is
-    /// tried, at [`TRIAL`]; one naming no other row's collaborative field and inserting no row is
-    /// judged only once its run, rendering, throws to ask for the trial, so the replay runs it
-    /// again, spending `rerun` once more. The device renders a record from its first
-    /// collaborative write ([`Self::render`]), so it holds both whenever they could be spent.
+    /// docs/spec/fields/log.yaml, Holding: the check, the trial and the run again the call makes
+    /// of the record, as its first. A record writing a held field of a row its run did not insert
+    /// is checked in the transaction where the push's stale snapshot leaves the field behind, a
+    /// call of the settle module's `checking` and of the `chunks` module's view, reading
+    /// [`CHECKED`] (docs/spec/runtime/limits/transactions.yaml, Viewed), which the device cannot
+    /// see, so it holds it always; and it is tried, a call of the `chunks` module reading
+    /// [`TRIAL`]; each call its module's context as the build counted it
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded). One naming no other row's
+    /// collaborative field and inserting no row is judged only once its run, rendering, throws to
+    /// ask for the trial, so the replay runs it again, spending `rerun` once more. The device
+    /// renders a record from its first collaborative write ([`Self::render`]), so it holds them
+    /// whenever they could be spent.
     fn judge(&mut self) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
         let tried = replay.tried > 0;
         let again = tried && replay.rows == 1 && replay.born.is_empty();
-        let judged = usize::from(tried) * TRIAL + usize::from(again) * replay.rerun;
+        let chunks = Self::reserved(self.chunks);
+        let checked = Self::reserved(self.settle) + chunks + CHECKED;
+        let judged =
+            usize::from(tried) * (checked + chunks + TRIAL) + usize::from(again) * replay.rerun;
         let charged = std::mem::replace(&mut replay.judged, judged);
         if judged >= charged {
             return self.predict(&[(Metric::DatabaseQueries, judged - charged)]);
@@ -1473,7 +1497,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0, 0],
+            [0; 5],
         )?;
         let mut page = Self::new(true);
         page.pages();
@@ -1506,7 +1530,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0, 0],
+            [0; 5],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),
@@ -1539,7 +1563,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [0, 0, 0],
+            [0; 5],
         )?;
         for at in 0..rows {
             let mut bits = [7u8; 16];
@@ -1574,7 +1598,7 @@ impl Meter {
         };
         let spent = |args: &Value| -> Result<[u64; 3], StorageError> {
             let mut replay = Self::new(true);
-            replay.replays(args, held(), [0, 0, 0])?;
+            replay.replays(args, held(), [0; 5])?;
             Ok([
                 Metric::DatabaseQueries,
                 Metric::DocumentsRead,
@@ -1613,7 +1637,7 @@ impl Meter {
                 epoch: true,
                 answered: true,
             },
-            [context, 0, 0],
+            [context, 0, 0, 0, 0],
         )?;
         let merged = [RunMerged {
             field: Arc::from("body"),

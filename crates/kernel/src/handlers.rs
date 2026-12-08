@@ -607,13 +607,14 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 /// Holds a run that pushes a record to its replay, by whether the store's pushes name an epoch and
 /// whether the deployment answered a record of its replica
 /// (docs/spec/runtime/limits/transactions.yaml, Replay), and the counted contexts of the record's
-/// own module, of the component's `fields` and of the push endpoint's module.
+/// own module, of the component's `fields`, of the push endpoint's module, of the component's
+/// `chunks` and of the push's settle module.
 #[inline(never)]
 fn replays(
     store: &EmbeddedStore,
     state: &mut State,
     args: &Value,
-    contexts: [usize; 3],
+    contexts: [usize; 5],
 ) -> Result<(), storage::StorageError> {
     if state.replay.is_none() {
         return Ok(());

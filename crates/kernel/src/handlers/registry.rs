@@ -35,6 +35,10 @@ const COMPONENT: &str = "_component/embedded/";
 
 /// The component module of the lookups and the collection pass a replay predicts.
 const FIELDS: &str = "_component/embedded/fields";
+/// The component module of a held field's check, trial, log and hold.
+const CHUNKS: &str = "_component/embedded/chunks";
+/// The push's settle module, whose `checking` reads a held field's check.
+const SETTLE: &str = "_settle";
 
 pub(crate) struct Function {
     pub(crate) kind: Kind,
@@ -77,8 +81,9 @@ pub(crate) struct Registry {
     /// mutation may schedule one, and the device runs none.
     hosted: FxHashMap<String, Kind>,
     /// The counted contexts of the deployment's modules a replay predicts and the device holds no
-    /// function of: the component's `fields` module and the push endpoint's ([`Self::replayed`]).
-    contexts: [usize; 2],
+    /// function of: the component's `fields` module, the push endpoint's, the component's `chunks`
+    /// module and the push's settle module ([`Self::replayed`]).
+    contexts: [usize; 4],
     /// The deployment's own tables, which the schema names and the device never holds.
     tables: FxHashSet<String>,
     /// The descriptions of the pack's own functions as it answered them, which hosts read.
@@ -198,7 +203,12 @@ impl Registry {
             None if replicated => Err(uncounted(module)),
             None => Ok(0),
         };
-        let contexts = [needed(FIELDS)?, needed(storage::WIRE_ENDPOINT_PUSH)?];
+        let contexts = [
+            needed(FIELDS)?,
+            needed(storage::WIRE_ENDPOINT_PUSH)?,
+            needed(CHUNKS)?,
+            needed(SETTLE)?,
+        ];
         Ok(Self {
             functions,
             hosted,
@@ -276,12 +286,13 @@ impl Registry {
     /// The counted contexts a replay of a record whose own module counted `context` predicts, as
     /// the build counted them, none where it counted none: `context`; the index ranges the reused
     /// context of the component's `fields` module, whose lookups and collection passes a replay
-    /// predicts, adds at each call (docs/spec/runtime/limits/transactions.yaml, Guarded); and those
+    /// predicts, adds at each call (docs/spec/runtime/limits/transactions.yaml, Guarded); those
     /// the push endpoint's module adds to every replay's transaction as the push starts
-    /// (docs/spec/runtime/limits/transactions.yaml, Replay).
-    pub(crate) const fn replayed(&self, context: usize) -> [usize; 3] {
-        let [fields, push] = self.contexts;
-        [context, fields, push]
+    /// (docs/spec/runtime/limits/transactions.yaml, Replay); and those the component's `chunks`
+    /// module and the push's settle module add at each call of a held field's check and trial.
+    pub(crate) const fn replayed(&self, context: usize) -> [usize; 5] {
+        let [fields, push, chunks, settle] = self.contexts;
+        [context, fields, push, chunks, settle]
     }
 
     /// The kind of the deployment's function at `name`, which the device never runs.
