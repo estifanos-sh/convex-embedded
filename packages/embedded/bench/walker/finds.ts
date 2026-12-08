@@ -5,7 +5,7 @@
  * `Cuts.apply` of a cut into `m` and `10m` mark stretches.
  */
 import { Cuts } from "../../src/component/sequenced/cut";
-import { Placing, type Unit } from "../../src/component/sequenced/placing";
+import { Placing, type Unit } from "../../src/component/sequenced/placed";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, Row } from "../../src/sequence/fold/row";
 import type { Ids } from "../../src/component/sequenced/ids";

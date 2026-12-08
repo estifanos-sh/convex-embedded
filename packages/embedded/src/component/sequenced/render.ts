@@ -4,7 +4,7 @@ import type { Path, Step } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Field } from "./field";
 import { Lists } from "./lists";
-import type { Unit } from "./placing";
+import type { Unit } from "./placed";
 import type { Logged } from "./log";
 import { Registers, type Write } from "./keyed";
 import { Routes } from "./route";

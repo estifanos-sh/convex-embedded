@@ -1,5 +1,5 @@
 import type { Value } from "convex/values";
-import type { StoreBinding } from "../storage/binding";
+import type { StoreBinding } from "../storage/port";
 import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";

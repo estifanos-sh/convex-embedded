@@ -9,7 +9,7 @@ import {
   type SearchFilter,
 } from "./expression";
 import { record } from "../../lib/record";
-import type { Disclosing } from "./disclosing";
+import type { Disclosing } from "./disclosed";
 import { Op, type Port } from "./port";
 
 /**

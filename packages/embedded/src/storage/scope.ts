@@ -1,5 +1,5 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import type { Attach, ScopeSurface } from "./binding";
+import type { Attach, ScopeSurface } from "./port";
 import type { Fate } from "./call";
 import type { Host } from "./host";
 import type { Lifecycle } from "./lifecycle";

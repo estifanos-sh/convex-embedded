@@ -17,7 +17,7 @@ import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
-import { PAGE_SCALARS, Placing, type Unit } from "./placing";
+import { PAGE_SCALARS, Placing, type Unit } from "./placed";
 import { Ranks } from "./ranks";
 import { Routes, type Route } from "./route";
 import { type Container, type Read as TreeRead, Tree } from "./tree";

@@ -79,7 +79,7 @@ import {
   tailsValidator,
 } from "./pushed";
 import { View } from "./sequenced/view";
-import { type Compiled, stamp, Writing } from "./sequenced/writing";
+import { type Compiled, stamp, Writing } from "./sequenced/author";
 import type {
   Adopted,
   Answered,

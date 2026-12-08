@@ -1,4 +1,4 @@
-import type { StoreBinding } from "../storage/binding";
+import type { StoreBinding } from "../storage/port";
 import type { CallRequest } from "../storage/call";
 import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";

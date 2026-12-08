@@ -13,7 +13,7 @@ import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../sr
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
 import { IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
-import type { Attach } from "../../src/storage/binding";
+import type { Attach } from "../../src/storage/port";
 import { BundleIdentity } from "../../src/worker/identity";
 import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";

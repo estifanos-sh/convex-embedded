@@ -15,7 +15,7 @@ import schema from "../../src/component/schema";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
-import { stamp, Writing } from "../../src/component/sequenced/writing";
+import { stamp, Writing } from "../../src/component/sequenced/author";
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";

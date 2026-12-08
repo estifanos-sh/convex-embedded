@@ -5,7 +5,7 @@ import type { Absorbed } from "./absorbed";
 import type { Field } from "./field";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import { Keys } from "./keys";
-import { Placing, type Interval, type Unit } from "./placing";
+import { Placing, type Interval, type Unit } from "./placed";
 import type { Hit, Tree } from "./tree";
 import type { View } from "./view";
 import type { Dead, Located } from "../../../../../docs/spec/fields/log.yaml";

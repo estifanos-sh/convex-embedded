@@ -79,7 +79,7 @@ composition root, `new ConvexEmbeddedClient(url, options)` (per host: `packages/
 constructors.
 
 Ports are interfaces and adapters are classes that `implements` them: `StoreBinding`
-(`packages/embedded/src/storage/binding.ts`) has one adapter, `NativeStore`
+(`packages/embedded/src/storage/port.ts`) has one adapter, `NativeStore`
 (`packages/embedded/src/storage/native.ts`), over the generated receiver table every artifact
 exports. What that table answers typed is consumed typed; never a hand-kept command table per
 transport.

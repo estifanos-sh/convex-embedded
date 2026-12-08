@@ -18,7 +18,7 @@ ignores:
   - packages/embedded/src/bundler/shell.ts # 1 hit
   - packages/embedded/src/component/sequenced/cut.ts # 2 hits
   - packages/embedded/src/component/sequenced/fragment.ts # 1 hit
-  - packages/embedded/src/component/sequenced/placing.ts # 1 hit
+  - packages/embedded/src/component/sequenced/placed.ts # 1 hit
   - packages/embedded/src/component/sequenced/sown.ts # 1 hit
   - packages/embedded/src/component/sequenced/view.ts # 1 hit
   - packages/embedded/src/sequence/chunk/items.ts # 1 hit

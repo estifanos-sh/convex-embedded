@@ -6,7 +6,7 @@ import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Fragment, type Known, type Run } from "./fragment";
 import type { Past } from "./log";
-import type { Unit } from "./placing";
+import type { Unit } from "./placed";
 import { View } from "./view";
 import type { Absorbed as AbsorbedLaw, Asked } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";

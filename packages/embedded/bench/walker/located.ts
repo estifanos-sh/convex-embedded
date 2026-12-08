@@ -19,7 +19,7 @@ import { fold, hosted, compile } from "../../src/component/fields";
 import { Field } from "../../src/component/sequenced/field";
 import { Fragment, type Known } from "../../src/component/sequenced/fragment";
 import { Log } from "../../src/component/sequenced/log";
-import { Placing, type Unit } from "../../src/component/sequenced/placing";
+import { Placing, type Unit } from "../../src/component/sequenced/placed";
 import { Routes } from "../../src/component/sequenced/route";
 import type { Ranks } from "../../src/component/sequenced/ranks";
 import { Tail } from "../../src/component/sequenced/tail";

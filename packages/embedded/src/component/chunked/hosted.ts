@@ -32,7 +32,7 @@ import { type Snap, Snapshot } from "./snapshot";
 import { type Reads, type Store, stored } from "./store";
 import { type Version, sameVersion, digest } from "./version";
 
-/** {@link Cursor}: a hosted row's key below every record's, as `sequenced/writing.ts` keys one. */
+/** {@link Cursor}: a hosted row's key below every record's, as `sequenced/author.ts` keys one. */
 const HOSTED = Number.MIN_SAFE_INTEGER;
 
 export interface Hosted {

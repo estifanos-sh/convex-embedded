@@ -1,6 +1,6 @@
 import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
-import type { StoreBinding } from "../storage/binding";
+import type { StoreBinding } from "../storage/port";
 import type { StoreSchema } from "../storage/types";
 import { getWallTime } from "../lib/time";
 import type { Functions } from "./described";

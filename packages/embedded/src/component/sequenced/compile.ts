@@ -13,7 +13,7 @@ import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
 import { Lists } from "./lists";
 import type { Logged } from "./log";
-import type { Unit } from "./placing";
+import type { Unit } from "./placed";
 import { Routes } from "./route";
 import { Scalars } from "./fragment";
 import type { Ranks } from "./ranks";

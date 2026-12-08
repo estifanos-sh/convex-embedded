@@ -1,6 +1,6 @@
 import { EmbeddedError, storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
-import type { StoreBinding } from "./binding";
+import type { StoreBinding } from "./port";
 import { CallBinding, type Transport } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";

@@ -26,7 +26,7 @@ import {
   encodeValidator,
 } from "./meta";
 import type { SealedValidator } from "./sealed";
-import { Sealing } from "./sealing";
+import { Sealing } from "./veil";
 import type { Audience, File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 export type { Opened, Sealed, SealedValidator } from "./sealed";

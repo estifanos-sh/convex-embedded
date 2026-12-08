@@ -14,7 +14,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, view } from "../../src/component/fields";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { stamp, Writing } from "../../src/component/sequenced/writing";
+import { stamp, Writing } from "../../src/component/sequenced/author";
 import { Counted, Store } from "./store";
 import type { Stated } from "../../../../docs/spec/fields/log.yaml";
 

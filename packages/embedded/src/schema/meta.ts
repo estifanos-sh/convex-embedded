@@ -2,7 +2,7 @@ import { convexToJson, v } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Container } from "./shape";
-import type { Sealing } from "./sealing";
+import type { Sealing } from "./veil";
 import type {
   GenericValidator,
   ObjectFieldType,

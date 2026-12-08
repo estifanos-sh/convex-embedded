@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
-import { Disclosing } from "./disclosing";
+import { Disclosing } from "./disclosed";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";

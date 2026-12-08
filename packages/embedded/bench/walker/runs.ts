@@ -4,7 +4,7 @@
  */
 import { Fragment } from "../../src/component/sequenced/fragment";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Placing } from "../../src/component/sequenced/placing";
+import { Placing } from "../../src/component/sequenced/placed";
 import { View } from "../../src/component/sequenced/view";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, type Op, Row } from "../../src/sequence/fold/row";

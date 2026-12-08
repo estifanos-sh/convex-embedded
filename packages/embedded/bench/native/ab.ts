@@ -7,7 +7,7 @@ import { MobileCrypto } from "../../src/native/crypto";
 import { MobileRuntime } from "../../src/native/runtime";
 import { tables } from "../../src/client/tables";
 import { ProcessClient } from "../../src/client/process";
-import type { StoreBinding } from "../../src/storage/binding";
+import type { StoreBinding } from "../../src/storage/port";
 import { CASES } from "../ab/cases";
 import { Pairs, type Meter } from "../ab/pairs";
 

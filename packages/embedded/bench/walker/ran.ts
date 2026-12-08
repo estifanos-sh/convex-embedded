@@ -7,7 +7,7 @@ import { Bytes } from "../../src/component/sequenced/bytes";
 import { Handed } from "../../src/component/sequenced/handed";
 import { Log } from "../../src/component/sequenced/log";
 import { Tail } from "../../src/component/sequenced/tail";
-import { stamp, Writing } from "../../src/component/sequenced/writing";
+import { stamp, Writing } from "../../src/component/sequenced/author";
 import { Writer } from "../../src/sequence/id";
 
 type Asked = Parameters<typeof viewed>[2];

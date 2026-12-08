@@ -2,7 +2,7 @@ import { record } from "../../lib/record";
 import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
-import type { Disclosing } from "./disclosing";
+import type { Disclosing } from "./disclosed";
 import { QueryInitializer } from "./query";
 
 /**

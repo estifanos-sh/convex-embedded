@@ -18,7 +18,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Field } from "../../src/component/sequenced/field";
 import { Handed } from "../../src/component/sequenced/handed";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
-import { Writing, type Step } from "../../src/component/sequenced/writing";
+import { Writing, type Step } from "../../src/component/sequenced/author";
 import { Store } from "./store";
 import type { Adopted } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../docs/spec/fields/ids.yaml";

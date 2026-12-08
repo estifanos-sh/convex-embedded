@@ -5,7 +5,7 @@ import { Replays } from "../../src/server/replays";
 import { type Cut, Cuts } from "../../src/component/sequenced/cut";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
-import { stamp, Writing } from "../../src/component/sequenced/writing";
+import { stamp, Writing } from "../../src/component/sequenced/author";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Domain } from "../../src/lib/domain";
 import { hashValue } from "../../src/lib/hash";
