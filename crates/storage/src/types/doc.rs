@@ -708,6 +708,16 @@ impl super::push::Image {
     }
 }
 
+impl super::push::ImageView<'_> {
+    /// The table and id of the row the image writes or deletes.
+    #[must_use]
+    pub fn row(&self) -> (&str, &str) {
+        match self {
+            Self::Value { table, row_id, .. } | Self::Deleted { table, row_id } => (table, row_id),
+        }
+    }
+}
+
 /// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bound {

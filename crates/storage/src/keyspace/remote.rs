@@ -274,6 +274,20 @@ impl Keys<'_> {
         self.decoded(key, Header::decode)
     }
 
+    /// Whether the push queued at `commit_seq` is `mutation_id`'s, read in place; `None` where no
+    /// push is queued there.
+    pub(crate) fn remote_queues(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+        mutation_id: &str,
+    ) -> Result<Option<bool>, StorageError> {
+        let key = self.envelope_key(identity, commit_seq)?;
+        self.decoded(key, |bytes| {
+            Ok(Values::new(bytes).text_ref()? == mutation_id)
+        })
+    }
+
     /// Queues the push `header` names at `commit_seq`, which no other push holds: each commit
     /// queues at most one.
     pub(crate) fn remote_write(

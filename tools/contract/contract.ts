@@ -10,7 +10,7 @@ import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConvexError } from "convex/values";
 
-import { Declaration, RECORDS, WRITTEN } from "./declaration.ts";
+import { Declaration, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
 import { canonical, constant, mask } from "./digests.ts";
 import { Kotlin } from "./kotlin.ts";
 import { Performer } from "./performer.ts";
@@ -111,7 +111,7 @@ const format = (declaration: Declaration): Record<string, string> => {
     [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes, declaration.data.refusals),
   };
   for (const [name, record] of declaration.records) {
-    sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name));
+    sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name), VIEWED[name]);
   }
   const out = mkdtempSync(join(tmpdir(), "embedded-binding-"));
   try {

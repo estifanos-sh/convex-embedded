@@ -21,42 +21,32 @@ impl Txn<'_> {
         if let Some(ts) = settlement.observed {
             self.commit_ts_observe(ts)?;
         }
-        let queued = self.queued_push_whole(&settlement.mutation_id)?;
-        let left = match (&settlement.rows, &queued) {
-            (Some(rows), Some(push)) if rows.archives() => self.fields_images(push)?,
-            _ => Vec::new(),
-        };
-        let settling = super::super::revision::Settling::new(queued.as_ref(), left);
+        let record = self.queued_record(&settlement.mutation_id)?;
+        let mut envelope = record
+            .as_deref()
+            .map(super::super::codec::push_view)
+            .transpose()?;
+        if let Some(envelope) = &mut envelope {
+            self.envelope_named(envelope)?;
+        }
+        let whole = std::cell::OnceCell::new();
+        let mut settling = super::super::revision::Settling::new(
+            &settlement.mutation_id,
+            record.as_deref().zip(envelope.as_ref()),
+            &whole,
+        );
+        if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope)
+            && rows.archives()
+            && !envelope.fields.is_empty()
+            && let Some(push) = settling.push(self)?
+        {
+            settling.left = self.fields_images(push)?;
+        }
         #[cfg(feature = "counters")]
         drop(read);
         #[cfg(feature = "counters")]
         let apply = crate::Phase::enter("store settle apply");
-        let mut projection = match &settlement.outcome {
-            RemoteSettlementOutcome::Applied {
-                ids,
-                dropped,
-                schedules,
-                projections,
-                revisions,
-                ..
-            } => self.remote_push_apply(
-                settlement,
-                &Applied {
-                    ids,
-                    dropped,
-                    schedules,
-                    projections,
-                    revisions,
-                },
-                &settling,
-            )?,
-            RemoteSettlementOutcome::Rejected {
-                rejection: _,
-                schedules,
-                targets,
-                projections,
-            } => self.remote_push_reject(settlement, schedules, targets, projections, &settling)?,
-        };
+        let mut projection = self.remote_push_outcome(settlement, &settling)?;
         #[cfg(feature = "counters")]
         drop(apply);
         #[cfg(feature = "counters")]
@@ -101,10 +91,12 @@ impl Txn<'_> {
             )?);
         }
         let mut flipped = respelled.kept;
-        if let (Some(rows), Some(push)) = (&settlement.rows, &queued) {
-            projection
-                .committed
-                .extend(self.fields_settle(push, rows, &mut flipped)?);
+        if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope) {
+            projection.committed.extend(self.fields_settle(
+                (&settlement.mutation_id, envelope),
+                rows,
+                &mut flipped,
+            )?);
         }
         Ok(RemoteSettlementWriteResult {
             projection,
@@ -113,25 +105,61 @@ impl Txn<'_> {
         })
     }
 
+    /// Applies or refuses the push as its answer's outcome says.
+    fn remote_push_outcome(
+        &self,
+        settlement: &RemoteSettlementWrite,
+        settling: &super::super::revision::Settling<'_>,
+    ) -> Result<AuthoritativeApplyResult, StorageError> {
+        match &settlement.outcome {
+            RemoteSettlementOutcome::Applied {
+                ids,
+                dropped,
+                schedules,
+                projections,
+                revisions,
+                ..
+            } => self.remote_push_apply(
+                settlement,
+                &Applied {
+                    ids,
+                    dropped,
+                    schedules,
+                    projections,
+                    revisions,
+                },
+                settling,
+            ),
+            RemoteSettlementOutcome::Rejected {
+                rejection: _,
+                schedules,
+                targets,
+                projections,
+            } => self.remote_push_reject(settlement, schedules, targets, projections, settling),
+        }
+    }
+
     #[inline(never)]
     pub(in super::super) fn remote_push_commit_seq(
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<i64, StorageError> {
         let commit_seq = settlement.expected_commit_seq;
-        let header = self.header_read(commit_seq)?.ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
+        let identity = self.identity_key.read();
+        let queues = self
+            .driver
+            .keys(&mut |keys| keys.remote_queues(&identity, commit_seq, &settlement.mutation_id))?;
+        match queues {
+            Some(true) => Ok(commit_seq),
+            Some(false) => Err(StorageError::Unsatisfiable(format!(
+                "push settlement commit sequence {commit_seq} queues another push than {}",
+                settlement.mutation_id
+            ))),
+            None => Err(StorageError::Unsatisfiable(format!(
                 "push envelope {} must exist before settlement",
                 settlement.mutation_id
-            ))
-        })?;
-        if header.mutation_id != settlement.mutation_id {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push settlement commit sequence {commit_seq} queues {}, not {}",
-                header.mutation_id, settlement.mutation_id
-            )));
+            ))),
         }
-        Ok(commit_seq)
     }
 
     pub(in super::super) fn remote_push_apply(
@@ -238,7 +266,7 @@ impl Txn<'_> {
         projections: &[AuthoritativeRow],
         settling: &super::super::revision::Settling<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(push) = settling.push else {
+        let Some(envelope) = settling.envelope else {
             return Ok(Vec::new());
         };
         let committed_at = match &settlement.outcome {
@@ -258,17 +286,23 @@ impl Txn<'_> {
         let wrote = written.as_ref().map(crate::types::Writes::rows);
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
-        for image in &push.after_images {
-            let (table, row_id) = image.row();
+        for (at, viewed) in envelope.after_images.iter().enumerate() {
+            let (table, row_id) = viewed.row();
             if table == super::super::revision::REVISIONS || carried.contains(&(table, row_id)) {
                 continue;
             }
+            let image = match (viewed, committed_at) {
+                (crate::push::ImageView::Value { .. }, Some(_)) => settling
+                    .push(self)?
+                    .and_then(|push| push.after_images.get(at)),
+                _ => None,
+            };
             if let (
-                Image::Value {
+                Some(Image::Value {
                     value,
                     creation_time,
                     ..
-                },
+                }),
                 Some(at),
             ) = (image, committed_at)
             {
@@ -364,10 +398,13 @@ impl Txn<'_> {
         let live = accepted.is_some();
         let restored =
             self.adopt_accepted_row(&member.table, local_id, accepted, head.updated_time)?;
-        if restored.rows.is_empty() {
+        if restored
+            .as_ref()
+            .is_none_or(|restored| restored.rows.is_empty())
+        {
             projection.kept.push(kept);
         }
-        projection.committed.push(restored);
+        projection.committed.extend(restored);
         if live {
             self.origin_base_forget(&member.table, local_id)?;
             self.remote_doc_write(&RowHead { held: true, ..head })?;
@@ -385,34 +422,37 @@ impl Txn<'_> {
         settlement: &RemoteSettlementWrite,
         settling: &super::super::revision::Settling<'_>,
     ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
-        let push = settling.push.ok_or_else(|| {
+        let envelope = settling.envelope.ok_or_else(|| {
             StorageError::Invariant("settled push envelope is missing".to_owned())
         })?;
         let mut retained = Vec::new();
-        for (at, image) in push.after_images.iter().enumerate() {
-            if let Image::Value {
+        for (at, image) in envelope.after_images.iter().enumerate() {
+            if let crate::push::ImageView::Value {
                 table,
                 row_id,
                 collaborative,
                 ..
             } = image
+                && !collaborative.is_empty()
             {
-                let named =
-                    push.fields
+                let (table, row_id) = (*table, row_id.as_str());
+                let named = envelope
+                    .fields
+                    .iter()
+                    .any(|field| field.table == table && field.row_id == row_id)
+                    || envelope
+                        .held
                         .iter()
-                        .any(|field| field.table == *table && field.row_id == *row_id)
-                        || push
-                            .held
-                            .iter()
-                            .any(|held| held.table == *table && held.row_id == *row_id)
-                        || push.unset.iter().any(|unset| {
-                            usize::try_from(unset.image).is_ok_and(|image| image == at)
-                        });
-                let inserted = push
+                        .any(|held| held.table == table && held.row_id == row_id)
+                    || envelope
+                        .unset
+                        .iter()
+                        .any(|unset| usize::try_from(unset.image).is_ok_and(|image| image == at));
+                let inserted = envelope
                     .inserts
                     .iter()
-                    .any(|insert| insert.table == *table && insert.local_id == *row_id);
-                if collaborative.is_empty() || (inserted && !named) {
+                    .any(|insert| insert.table == table && insert.local_id == row_id);
+                if inserted && !named {
                     continue;
                 }
                 retained.extend(self.archive_after_image(
@@ -580,7 +620,7 @@ impl Txn<'_> {
                 Ok(())
             })?;
         }
-        Ok((reroot, Some(restored)))
+        Ok((reroot, restored))
     }
 
     /// docs/spec/mutations/revisions.yaml, Archive: a rejected record's revision of a row a room's

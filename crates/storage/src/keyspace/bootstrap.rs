@@ -137,6 +137,16 @@ impl Keys<'_> {
         self.read(self.table(Table::Bootstrap).text(key))
     }
 
+    /// The number a bootstrap key holds as its text, read where the engine keeps it.
+    pub(crate) fn bootstrap_number(&mut self, key: &str) -> Result<Option<i64>, StorageError> {
+        self.decoded(self.table(Table::Bootstrap).text(key), |bytes| {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| unnumbered(key))
+        })
+    }
+
     /// [`Self::bootstrap_read`] of a key read every commit and rarely written ([`Keys::kept`]).
     pub(crate) fn bootstrap_kept(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.kept(self.table(Table::Bootstrap).text(key))
@@ -201,4 +211,11 @@ pub(crate) fn manifest() -> Vec<String> {
         .map(|line| format!("bootstrap:{line}")),
     );
     manifest
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unnumbered(key: &str) -> StorageError {
+    StorageError::IncompatibleStore(format!("bootstrap {key} is not an integer"))
 }

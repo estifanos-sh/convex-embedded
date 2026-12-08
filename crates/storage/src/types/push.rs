@@ -523,3 +523,249 @@ impl Push {
         })
     }
 }
+
+/// `Runtime`, read in place.
+#[derive(Debug)]
+pub struct RuntimeView<'a> {
+    pub schema_hash: &'a str,
+    pub module_graph_hash: &'a str,
+    pub contract_id: &'a str,
+}
+
+impl<'a> RuntimeView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            schema_hash: input.text()?,
+            module_graph_hash: input.text()?,
+            contract_id: input.text()?,
+        })
+    }
+}
+
+/// `Insert`, read in place.
+#[derive(Debug)]
+pub struct InsertView<'a> {
+    pub table: &'a str,
+    pub local_id: String,
+}
+
+impl<'a> InsertView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.text()?,
+            local_id: input.id()?,
+        })
+    }
+}
+
+/// `FieldRow`, read in place.
+#[derive(Debug)]
+pub struct FieldRowView<'a> {
+    pub table: &'a str,
+    pub row_id: String,
+    pub field: &'a str,
+    pub row: &'a [u8],
+    pub digest: &'a str,
+    pub argument: Option<&'a str>,
+    pub expected: Option<&'a [u8]>,
+}
+
+impl<'a> FieldRowView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.text()?,
+            row_id: input.id()?,
+            field: input.text()?,
+            row: input.slice()?,
+            digest: input.text()?,
+            argument: input.option(&mut |input| input.text())?,
+            expected: input.option(&mut |input| Value::span(input))?,
+        })
+    }
+}
+
+/// `HeldRow`, read in place.
+#[derive(Debug)]
+pub struct HeldRowView<'a> {
+    pub table: &'a str,
+    pub row_id: String,
+    pub name: &'a str,
+    pub field: &'a str,
+    pub counter: i64,
+    pub argument: Option<&'a str>,
+}
+
+impl<'a> HeldRowView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.text()?,
+            row_id: input.id()?,
+            name: input.text()?,
+            field: input.text()?,
+            counter: input.i64()?,
+            argument: input.option(&mut |input| input.text())?,
+        })
+    }
+}
+
+/// `Image`, read in place.
+#[derive(Debug)]
+pub enum ImageView<'a> {
+    Value {
+        table: &'a str,
+        row_id: String,
+        value: &'a [u8],
+        collaborative: Vec<&'a str>,
+        creation_time: f64,
+    },
+    Deleted {
+        table: &'a str,
+        row_id: String,
+    },
+}
+
+impl<'a> ImageView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Value {
+                table: input.text()?,
+                row_id: input.id()?,
+                value: Value::span(input)?,
+                collaborative: input.list(&mut |input| input.text())?,
+                creation_time: input.f64()?,
+            },
+            _ => Self::Deleted {
+                table: input.text()?,
+                row_id: input.id()?,
+            },
+        })
+    }
+}
+
+/// `Unset`, read in place.
+#[derive(Debug)]
+pub struct UnsetView<'a> {
+    pub image: u32,
+    pub fields: Vec<&'a str>,
+}
+
+impl<'a> UnsetView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            image: input.u32()?,
+            fields: input.list(&mut |input| input.text())?,
+        })
+    }
+}
+
+/// `Call`, read in place.
+#[derive(Debug)]
+pub struct CallView<'a> {
+    pub function: &'a str,
+    pub index: u32,
+}
+
+impl<'a> CallView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            function: input.text()?,
+            index: input.u32()?,
+        })
+    }
+}
+
+/// `File`, read in place.
+#[derive(Debug)]
+pub struct FileView<'a> {
+    pub ordinal: u32,
+    pub storage_id: &'a str,
+    pub frame: Vec<CallView<'a>>,
+}
+
+impl<'a> FileView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            ordinal: input.u32()?,
+            storage_id: input.text()?,
+            frame: input.list(&mut |input| CallView::read(input))?,
+        })
+    }
+}
+
+/// `Checkpoint`, read in place.
+#[derive(Debug)]
+pub struct CheckpointView<'a> {
+    pub frame: Vec<CallView<'a>>,
+    pub operation: &'a str,
+    pub table: &'a str,
+    pub row_id: String,
+    pub rev_id: Option<&'a str>,
+    pub revision: Option<&'a [u8]>,
+}
+
+impl<'a> CheckpointView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            frame: input.list(&mut |input| CallView::read(input))?,
+            operation: input.text()?,
+            table: input.text()?,
+            row_id: input.id()?,
+            rev_id: input.option(&mut |input| input.text())?,
+            revision: input.option(&mut |input| Value::span(input))?,
+        })
+    }
+}
+
+/// `Push`, read in place.
+#[derive(Debug)]
+pub struct PushView<'a> {
+    pub mutation_id: &'a str,
+    pub logical_fingerprint: &'a str,
+    pub commit_seq: i64,
+    pub runtime: RuntimeView<'a>,
+    pub runtime_at: u32,
+    pub function_name: &'a str,
+    pub args: &'a [u8],
+    pub id_paths: Vec<&'a str>,
+    pub mutation_time: f64,
+    pub local_schedules: Vec<&'a str>,
+    pub inserts: Vec<InsertView<'a>>,
+    pub counter: u64,
+    pub clock: i64,
+    pub minted: i64,
+    pub fields: Vec<FieldRowView<'a>>,
+    pub held: Vec<HeldRowView<'a>>,
+    pub uploads: u32,
+    pub files: Vec<FileView<'a>>,
+    pub after_images: Vec<ImageView<'a>>,
+    pub unset: Vec<UnsetView<'a>>,
+    pub revision_checkpoints: Vec<CheckpointView<'a>>,
+}
+
+impl<'a> PushView<'a> {
+    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self {
+            mutation_id: input.text()?,
+            logical_fingerprint: input.text()?,
+            commit_seq: input.i64()?,
+            runtime: RuntimeView::read(input)?,
+            runtime_at: input.u32()?,
+            function_name: input.text()?,
+            args: Value::span(input)?,
+            id_paths: input.list(&mut |input| input.text())?,
+            mutation_time: input.f64()?,
+            local_schedules: input.list(&mut |input| input.text())?,
+            inserts: input.list(&mut |input| InsertView::read(input))?,
+            counter: input.u64()?,
+            clock: input.i64()?,
+            minted: input.i64()?,
+            fields: input.list(&mut |input| FieldRowView::read(input))?,
+            held: input.list(&mut |input| HeldRowView::read(input))?,
+            uploads: input.u32()?,
+            files: input.list(&mut |input| FileView::read(input))?,
+            after_images: input.list(&mut |input| ImageView::read(input))?,
+            unset: input.list(&mut |input| UnsetView::read(input))?,
+            revision_checkpoints: input.list(&mut |input| CheckpointView::read(input))?,
+        })
+    }
+}

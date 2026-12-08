@@ -154,6 +154,15 @@ pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
         .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
 }
 
+/// The queued push record `bytes` hold, read in place: what a settlement reads of it without
+/// building its call, its arguments or its images' values.
+pub(super) fn push_view(bytes: &[u8]) -> Result<crate::push::PushView<'_>, StorageError> {
+    let mut input = value::Reader::new(bytes);
+    crate::push::PushView::read(&mut input)
+        .and_then(|push| input.finish().map(|()| push))
+        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
+}
+
 /// The mutation id a queued push's origin record is keyed by.
 pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageError> {
     std::str::from_utf8(&record.record_key).map_err(|_| unnamed_push())

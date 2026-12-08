@@ -139,9 +139,17 @@ impl Keys<'_> {
         }))
     }
 
-    /// Deletes the revision `key` when the row holds it.
-    pub(crate) fn rev_delete(&mut self, identity: &str, key: &RevKey) -> Result<(), StorageError> {
-        let key = self.rev_key(identity, key)?.into_bytes();
+    /// Deletes the revision `rev_id` of the row `document_id` of `table`, where one is held.
+    pub(crate) fn rev_delete(
+        &mut self,
+        identity: &str,
+        (table, document_id): (&str, &str),
+        rev_id: &str,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .rowed(Table::Revs, identity, table, document_id)?
+            .text(rev_id)
+            .into_bytes();
         self.delete_held(key)
     }
 

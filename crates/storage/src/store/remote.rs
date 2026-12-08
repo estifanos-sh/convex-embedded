@@ -3,7 +3,6 @@ use super::{
     RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, StorageError, TableDef, Txn,
     WriteBatch,
 };
-use crate::keyspace::remote::Header;
 
 use value::Value;
 
@@ -273,13 +272,6 @@ impl Txn<'_> {
         })?;
         self.driver.queued_note(commit_seq);
         Ok(())
-    }
-
-    #[inline(never)]
-    pub(super) fn header_read(&self, commit_seq: i64) -> Result<Option<Header>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.remote_read(&identity, commit_seq))
     }
 
     pub(super) fn header_delete(&self, commit_seq: i64) -> Result<(), StorageError> {

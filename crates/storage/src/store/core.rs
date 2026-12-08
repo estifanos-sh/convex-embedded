@@ -688,22 +688,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn bootstrap_i64_read(&self, key: &str) -> Result<Option<i64>, StorageError> {
-        self.bootstrap_read(key)?
-            .map(|bytes| {
-                std::str::from_utf8(&bytes)
-                    .map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "bootstrap {key} is not UTF-8: {error}"
-                        ))
-                    })?
-                    .parse::<i64>()
-                    .map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "bootstrap {key} is not an integer: {error}"
-                        ))
-                    })
-            })
-            .transpose()
+        self.driver.keys(&mut |keys| keys.bootstrap_number(key))
     }
 
     pub(super) fn bootstrap_contract_read(

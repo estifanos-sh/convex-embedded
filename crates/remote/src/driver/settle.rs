@@ -628,7 +628,7 @@ fn inserts(
         }
     }
     let mut mappings = Vec::with_capacity(answer.inserts.len());
-    let mut taken = vec![false; envelope.inserts.len()];
+    let mut dropped = Vec::new();
     let mut previous = None;
     let mut hosted = BTreeSet::new();
     for settled in &answer.inserts {
@@ -646,26 +646,34 @@ fn inserts(
                 "applied push contains a duplicate hosted insert ID",
             ));
         }
+        let from = previous.map_or_default(|previous| previous + 1);
+        dropped.extend(
+            envelope
+                .inserts
+                .iter()
+                .take(settled.ordinal)
+                .skip(from)
+                .map(unmade),
+        );
         previous = Some(settled.ordinal);
-        taken[settled.ordinal] = true;
         mappings.push(storage::RemoteIdMapping {
             table: settled.table.clone(),
             server_document_id: settled.id.clone(),
             local_document_id: envelope.id_allocations[settled.ordinal].clone(),
         });
     }
-    let dropped = envelope
-        .inserts
-        .iter()
-        .zip(taken)
-        .filter(|(_, taken)| !taken)
-        .map(|(declared, _)| storage::RemoteRowTarget {
-            table: declared.table.clone(),
-            local_document_id: declared.local_id.clone(),
-            retain: false,
-        })
-        .collect();
+    let from = previous.map_or_default(|previous| previous + 1);
+    dropped.extend(envelope.inserts.iter().skip(from).map(unmade));
     Ok((mappings, dropped))
+}
+
+/// The row an insert the deployment's run did not make leaves by.
+fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget {
+    storage::RemoteRowTarget {
+        table: declared.table.clone(),
+        local_document_id: declared.local_id.clone(),
+        retain: false,
+    }
 }
 
 /// An applied answer names each function the run scheduled, once, in ordinal order.

@@ -3925,13 +3925,13 @@ impl Txn<'_> {
 
     /// The writer the queued `push` was written under: a retired one's while the replica holds it
     /// retired, else the current one (docs/spec/sync/reclaim.yaml, Fresh).
-    fn fields_pushed(&self, push: &crate::push::Push) -> Result<Option<Writer>, StorageError> {
+    fn fields_pushed(&self, commit_seq: i64) -> Result<Option<Writer>, StorageError> {
         let identity = self.fields_identity();
         let current = self.fields_replica()?.writer;
         let Some(record) = self.read_replica_for_identity(&identity)? else {
             return Ok(current);
         };
-        let of = record.writer_of(push.commit_seq);
+        let of = record.writer_of(commit_seq);
         if of == record.id {
             return Ok(current);
         }
@@ -3942,15 +3942,16 @@ impl Txn<'_> {
     /// a head row, or is refused and spent; the document follows what its fold then renders.
     pub(super) fn fields_settle(
         &self,
-        push: &crate::push::Push,
+        (mutation_id, push): (&str, &crate::push::PushView<'_>),
         resolved: &SettledRows,
         flips: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(writer) = self.fields_pushed(push)? else {
+        let Some(writer) = self.fields_pushed(push.commit_seq)? else {
             return Ok(Vec::new());
         };
         let mut places = Vec::with_capacity(push.fields.len());
-        let moved = self.fields_answer((writer, push), resolved, flips, &mut places)?;
+        let moved =
+            self.fields_answer((writer, (mutation_id, push)), resolved, flips, &mut places)?;
         self.fields_answering((writer, push.counter + 1), &places)?;
         self.store()
             .fields
@@ -3963,7 +3964,7 @@ impl Txn<'_> {
 
     fn fields_answer(
         &self,
-        (writer, push): (Writer, &crate::push::Push),
+        (writer, (mutation_id, push)): (Writer, (&str, &crate::push::PushView<'_>)),
         resolved: &SettledRows,
         flips: &mut Vec<RetainedRevision>,
         places: &mut Vec<FieldPlace>,
@@ -3980,8 +3981,8 @@ impl Txn<'_> {
         let mut moved = Vec::new();
         let mut spent = FxHashSet::default();
         for wrote in &push.fields {
-            let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
-            let place = (wrote.table.clone(), row, wrote.field.clone());
+            let row = self.fields_row_now(wrote.table, &wrote.row_id)?;
+            let place = (wrote.table.to_owned(), row, wrote.field.to_owned());
             places.push(place.clone());
             let at = at_place(&identity, &place);
             let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
@@ -4002,7 +4003,7 @@ impl Txn<'_> {
                 SettledRows::Refused { .. } => Some(false),
             };
             let deferred = Deferred {
-                mutation_id: push.mutation_id.clone(),
+                mutation_id: mutation_id.to_owned(),
                 time: push.mutation_time,
             };
             match refused {
@@ -4031,7 +4032,7 @@ impl Txn<'_> {
                     }
                     self.fields_replaced(&place, (writer, dot), false, held.as_ref())?;
                     if reclaimed {
-                        self.fields_reclaim(&place, &kind, &mut meta, wrote, (&writer, dot))?;
+                        self.fields_reclaim(&place, &kind, &mut meta, wrote.row, (&writer, dot))?;
                     }
                     self.driver.keys(&mut |keys| {
                         if reclaimed {
@@ -4099,12 +4100,12 @@ impl Txn<'_> {
         place: &FieldPlace,
         kind: &Kind,
         meta: &mut Meta,
-        wrote: &crate::push::FieldRow,
+        wrote: &[u8],
         (writer, dot): (&Writer, u64),
     ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let row = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
+        let row = Row::decode(wrote).map_err(|_| corrupt("a queued row"))?;
         let first = meta.stood(writer).is_none();
         if first {
             meta.stood.push((*writer, row.frontier.get(writer)));
@@ -4184,7 +4185,7 @@ impl Txn<'_> {
         push: &crate::push::Push,
     ) -> Result<Vec<(FieldPlace, Value)>, StorageError> {
         let identity = self.fields_identity();
-        let Some(writer) = self.fields_pushed(push)? else {
+        let Some(writer) = self.fields_pushed(push.commit_seq)? else {
             return Ok(Vec::new());
         };
         let mut images = Vec::with_capacity(push.fields.len());

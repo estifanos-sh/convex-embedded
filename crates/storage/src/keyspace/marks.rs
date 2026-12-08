@@ -34,11 +34,9 @@ fn decode(bytes: &[u8]) -> Result<u64, StorageError> {
 }
 
 impl Keys<'_> {
-    fn mark_key(&self, mark: Mark, identity: &str) -> Result<Vec<u8>, StorageError> {
-        Ok(Key::new(MARKS)
-            .tag(mark as u8)
-            .ordinal(self.ordinal(Kind::Identity, identity)?)
-            .into_bytes())
+    fn mark_key(&self, mark: Mark, identity: &str) -> Result<Key, StorageError> {
+        let ordinal = self.ordinal(Kind::Identity, identity)?;
+        Ok(self.key(MARKS).tag(mark as u8).ordinal(ordinal))
     }
 
     pub(crate) fn mark_read(
@@ -46,9 +44,7 @@ impl Keys<'_> {
         mark: Mark,
         identity: &str,
     ) -> Result<Option<u64>, StorageError> {
-        self.read(&self.mark_key(mark, identity)?)?
-            .map(|bytes| decode(&bytes))
-            .transpose()
+        self.decoded(self.mark_key(mark, identity)?, decode)
     }
 
     pub(crate) fn mark_write(

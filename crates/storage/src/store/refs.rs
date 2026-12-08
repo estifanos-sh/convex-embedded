@@ -230,6 +230,36 @@ impl Txn<'_> {
         )
     }
 
+    /// What a settlement reads of a queued push in place, read through its lineage as
+    /// [`Self::push_named`] reads the push whole: each image's row and each field row, where it
+    /// names an id this device minted for a row settled since, by its hosted id.
+    pub(super) fn envelope_named(
+        &self,
+        envelope: &mut crate::push::PushView<'_>,
+    ) -> Result<(), StorageError> {
+        let generation = self.driver.generation();
+        let identity = self.identity_key.read();
+        let images = envelope.after_images.iter_mut().map(|image| match image {
+            crate::push::ImageView::Value { row_id, .. }
+            | crate::push::ImageView::Deleted { row_id, .. } => row_id,
+        });
+        let fields = envelope.fields.iter_mut().map(|row| &mut row.row_id);
+        for id in images.chain(fields) {
+            let Some(minted) =
+                Minted::decode(id).filter(|id| id.table != super::revision::REVISIONS)
+            else {
+                continue;
+            };
+            let hosted = self
+                .driver
+                .keys(&mut |keys| keys.lineage_read_at(generation, &identity, minted.table, id))?;
+            if let Some(hosted) = hosted {
+                *id = hosted;
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::push_named`] over a push's `images` and, with them, its field rows and revision
     /// checkpoints.
     pub(super) fn images_named(

@@ -21,6 +21,8 @@ export const RECORDS: Record<string, string> = {
 };
 /** The records the artifact writes as well as reads. */
 export const WRITTEN = new Set(["push", "seal"]);
+/** The records a reader reads in place, by the type whose view it reads. */
+export const VIEWED: Record<string, string> = { push: "Push" };
 
 const bound = (value: unknown): boolean =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;

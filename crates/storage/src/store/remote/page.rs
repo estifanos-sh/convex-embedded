@@ -454,7 +454,7 @@ impl Txn<'_> {
             };
             result
                 .committed
-                .push(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
+                .extend(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
         }
         for (table, local_id) in cleared {
             self.fields_kept_apply(table, &local_id)?;

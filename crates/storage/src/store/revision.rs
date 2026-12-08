@@ -2,7 +2,10 @@ use super::{
     AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap, FxHashSet,
     RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
 };
+use std::cell::OnceCell;
+
 use crate::data::Fields;
+use crate::push::PushView;
 use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
 
@@ -20,17 +23,6 @@ pub(super) struct Archive<'a> {
     pub(super) time: f64,
     pub(super) left: &'a [((String, String, String), value::Value)],
     pub(super) refused: Option<Refused<'a>>,
-}
-
-impl<'a> Archive<'a> {
-    pub(super) fn of(push: &'a Push, left: &'a [((String, String, String), value::Value)]) -> Self {
-        Self {
-            mutation_id: &push.mutation_id,
-            time: push.mutation_time,
-            left,
-            refused: None,
-        }
-    }
 }
 
 /// The after-images of a push by the row each names.
@@ -51,23 +43,69 @@ impl<'a> Images<'a> {
     }
 }
 
-/// The queued push a settlement settles, decoded once, its after-images indexed by row.
+/// The queued push a settlement settles: the rows it names, read in place from its record
+/// (`envelope`), and the push whole, its after-images indexed by row, decoded once a step reads
+/// an image.
 pub(super) struct Settling<'a> {
-    pub(super) push: Option<&'a Push>,
-    pub(super) images: Images<'a>,
+    pub(super) mutation_id: &'a str,
+    pub(super) envelope: Option<&'a PushView<'a>>,
+    record: Option<&'a [u8]>,
+    whole: &'a OnceCell<Push>,
+    images: OnceCell<Images<'a>>,
     pub(super) left: Vec<((String, String, String), value::Value)>,
 }
 
 impl<'a> Settling<'a> {
     pub(super) fn new(
-        push: Option<&'a Push>,
-        left: Vec<((String, String, String), value::Value)>,
+        mutation_id: &'a str,
+        queued: Option<(&'a [u8], &'a PushView<'a>)>,
+        whole: &'a OnceCell<Push>,
     ) -> Self {
         Self {
-            push,
-            images: Images::new(push.map_or(&[], |push| push.after_images.as_slice())),
-            left,
+            mutation_id,
+            envelope: queued.map(|(_, envelope)| envelope),
+            record: queued.map(|(record, _)| record),
+            whole,
+            images: OnceCell::new(),
+            left: Vec::new(),
         }
+    }
+
+    /// The push whole, decoded at the first step that reads an image of it.
+    pub(super) fn push(&self, txn: &Txn<'_>) -> Result<Option<&'a Push>, StorageError> {
+        if let Some(push) = self.whole.get() {
+            return Ok(Some(push));
+        }
+        let Some(record) = self.record else {
+            return Ok(None);
+        };
+        let push = txn.queued_push_whole(self.mutation_id, record)?;
+        Ok(Some(self.whole.get_or_init(|| push)))
+    }
+
+    /// The push's after-images by the row each names.
+    pub(super) fn images(&self, txn: &Txn<'_>) -> Result<&Images<'a>, StorageError> {
+        if let Some(images) = self.images.get() {
+            return Ok(images);
+        }
+        let images = Images::new(
+            self.push(txn)?
+                .map_or(&[], |push| push.after_images.as_slice()),
+        );
+        Ok(self.images.get_or_init(|| images))
+    }
+
+    /// The write its revisions are archived from.
+    fn archive(&self) -> Result<Archive<'_>, StorageError> {
+        let envelope = self.envelope.ok_or_else(|| {
+            StorageError::Invariant("rejected push envelope is missing".to_owned())
+        })?;
+        Ok(Archive {
+            mutation_id: self.mutation_id,
+            time: envelope.mutation_time,
+            left: &self.left,
+            refused: None,
+        })
     }
 }
 
@@ -122,14 +160,11 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
-        let push = settling.push.ok_or_else(|| {
-            StorageError::Invariant("rejected push envelope is missing".to_owned())
-        })?;
         let archive = Archive {
             refused,
-            ..Archive::of(push, &settling.left)
+            ..settling.archive()?
         };
-        self.rev_list_indexed(&archive, &settling.images, retained, now_ms)
+        self.rev_list_indexed(&archive, settling.images(self)?, retained, now_ms)
     }
 
     /// Lists the revisions `archive`'s write retained, as `rev_list_retained` does.
@@ -245,8 +280,13 @@ impl Txn<'_> {
         };
         let to = super::snapshot::refused_rev_id(mutation_id, table, hosted);
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.rev_delete(&identity, &state.key))?;
+        self.driver.keys(&mut |keys| {
+            keys.rev_delete(
+                &identity,
+                (&state.key.row.table, &state.key.row.document_id),
+                &state.key.rev_id,
+            )
+        })?;
         drop(identity);
         let updated = state.updated_time;
         self.rev_checkpoint_write(
@@ -388,7 +428,7 @@ impl Txn<'_> {
         made: &[crate::types::RemoteRevisionMapping],
         settling: &Settling<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(push) = settling.push else {
+        let Some(envelope) = settling.envelope else {
             return Ok(Vec::new());
         };
         let made: FxHashMap<usize, &str> = made
@@ -396,8 +436,8 @@ impl Txn<'_> {
             .map(|made| (made.ordinal, made.rev_id.as_str()))
             .collect();
         let mut committed = Vec::new();
-        for (ordinal, checkpoint) in push.revision_checkpoints.iter().enumerate() {
-            let Some(rev_id) = checkpoint.rev_id.as_deref() else {
+        for (ordinal, checkpoint) in envelope.revision_checkpoints.iter().enumerate() {
+            let Some(rev_id) = checkpoint.rev_id else {
                 continue;
             };
             if made.get(&ordinal) == Some(&rev_id) {
@@ -566,7 +606,7 @@ impl Txn<'_> {
                     },
                     projection,
                 )?,
-                None => projection.committed.push(self.adopt_accepted_row(
+                None => projection.committed.extend(self.adopt_accepted_row(
                     &row.table,
                     &row.document_id,
                     None,
@@ -789,17 +829,8 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let key = RevKey {
-            rev_id: "main".to_owned(),
-            row: RowKey {
-                table: table.to_owned(),
-                document_id: document_id.to_owned(),
-            },
-        };
-        self.driver.keys(&mut |keys| {
-            keys.rev_delete(&identity, &key)?;
-            Ok(())
-        })
+        self.driver
+            .keys(&mut |keys| keys.rev_delete(&identity, (table, document_id), "main"))
     }
 
     pub(super) fn read_rev(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {

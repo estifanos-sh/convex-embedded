@@ -23,8 +23,6 @@ pub(in super::super) enum Delivered {
 }
 
 impl Txn<'_> {
-    /// Writes the row as the deployment last answered it over whatever the device wrote: its
-    /// accepted value, or its deletion when the deployment holds none.
     /// The mapping of a row the device deleted that the deployment still holds, live again under
     /// the hosted id its deletion kept: a write of this device the deployment did not apply (a
     /// Head, a refusal) leaves the row as the deployment holds it, its id included, so a page
@@ -54,13 +52,16 @@ impl Txn<'_> {
         })
     }
 
+    /// Writes the row as the deployment last answered it over whatever the device wrote: its
+    /// accepted value, or its deletion when the deployment holds none. A row the documents
+    /// already hold as accepted, its mapping live, commits nothing.
     pub(in super::super) fn adopt_accepted_row(
         &self,
         table: &str,
         local_id: &str,
         accepted_row: Option<Value>,
         now_ms: i64,
-    ) -> Result<CommitResult, StorageError> {
+    ) -> Result<Option<CommitResult>, StorageError> {
         let accepted = accepted_row.is_some();
         let batch = match accepted_row {
             Some(row) => {
@@ -92,13 +93,20 @@ impl Txn<'_> {
                 ..WriteBatch::default()
             },
         };
-        let restored = self.commit(
-            batch,
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )?;
+        let restored = if batch.doc_writes.is_empty()
+            && batch.deletes.is_empty()
+            && batch.id_mappings.is_empty()
+        {
+            None
+        } else {
+            Some(self.commit(
+                batch,
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?)
+        };
         if accepted {
             self.clear_current_rev(table, local_id)?;
         } else {
@@ -124,7 +132,7 @@ impl Txn<'_> {
         now_ms: i64,
         settling: &super::super::revision::Settling<'_>,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        if settling.push.is_none() {
+        if settling.envelope.is_none() {
             return Err(StorageError::Unsatisfiable(
                 "rejected push envelope is missing".to_owned(),
             ));
@@ -135,15 +143,11 @@ impl Txn<'_> {
         } else {
             None
         };
-        self.archive_row_image(
-            mutation_id,
-            roomed
-                .as_ref()
-                .or_else(|| settling.images.get(table, local_id)),
-            table,
-            local_id,
-            now_ms,
-        )
+        let image = match &roomed {
+            Some(image) => Some(image),
+            None => settling.images(self)?.get(table, local_id),
+        };
+        self.archive_row_image(mutation_id, image, table, local_id, now_ms)
     }
 
     #[cold]

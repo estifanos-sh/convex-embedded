@@ -1,7 +1,7 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
 // call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
-import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
+import { type Binding, Expression, type Fields, type Operation, type Shape } from "./binding.ts";
 import { constant } from "./digests.ts";
 
 const KEYWORDS = new Set([
@@ -108,6 +108,18 @@ const SKIP: Record<string, string> = {
   b32: "input.take(32)?;",
   b48: "input.take(48)?;",
   b64: "input.take(64)?;",
+};
+// A record's view reads in place: a string borrowed from the buffer it was read from, a value or
+// bytes left as their encoding, an id rendered whole.
+const VIEWED: Record<string, [string, string]> = {
+  str: ["&'a str", "input.text()"],
+  text: ["&'a str", "input.text()"],
+  name: ["&'a str", "input.text()"],
+  id: ["String", "input.id()"],
+  value: ["&'a [u8]", "Value::span(input)"],
+  encoded: ["&'a [u8]", "Value::span(input)"],
+  bytes: ["&'a [u8]", "input.slice()"],
+  records: ["&'a [u8]", "input.slice()"],
 };
 // A store operation borrows its bytes from the call they arrived in rather than copying them.
 const BORROWED: Record<string, [string, string]> = { bytes: ["&[u8]", "input.slice()?"] };
@@ -566,9 +578,102 @@ export class Rust {
     }
   }
 
-  /** A declared record's codec module: its types, read, and written if `writes`. */
-  record(writes: boolean): string {
-    const shapes = this.binding.shapes.map((shape) => this.shape(shape, writes, true)).join("\n");
+  /**
+   * The view of `root` and of each type it reaches that holds a string, a value or bytes: what a
+   * record holds read in place, each string borrowed from the bytes it was read from and each value
+   * and byte string left as its encoding, so a reader that wants a few of its fields builds no
+   * value it never reads. A view reads the record in its declared order, so a change to the
+   * declaration changes the view with it. A type that holds none of these is read whole.
+   */
+  views(root: string): string {
+    const reached = this.binding.reached([new Expression("named", root)]);
+    const shapes = this.binding.shapes.filter(
+      (shape) => reached.has(shape.name) && shape.kind !== "enum",
+    );
+    const lends = new Set<string>();
+    const lent = (e: Expression): boolean =>
+      [...e.scalars].some((name) => VIEWED[name]?.[0].startsWith("&") === true) ||
+      [...e.names].some((name) => lends.has(name));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const shape of shapes) {
+        if (!lends.has(shape.name) && shape.expressions.some(lent)) {
+          lends.add(shape.name);
+          grew = true;
+        }
+      }
+    }
+    const type = (e: Expression): string => {
+      switch (e.kind) {
+        case "scalar":
+          return VIEWED[e.name]?.[0] ?? TYPES[e.name];
+        case "named":
+          return lends.has(e.name) ? `${e.name}View<'a>` : e.name;
+        case "list":
+          return `Vec<${type(e.wrapped)}>`;
+        case "option":
+          return `Option<${type(e.wrapped)}>`;
+        default:
+          throw new Error(`${root}'s view reaches a map, which it has no view of`);
+      }
+    };
+    const read = (e: Expression): string => {
+      switch (e.kind) {
+        case "scalar":
+          return VIEWED[e.name]?.[1] ?? READ[e.name];
+        case "named":
+          return lends.has(e.name) ? `${e.name}View::read(input)` : `${e.name}::decode(input)`;
+        default:
+          return `input.${e.kind}(&mut |input| ${read(e.wrapped)})`;
+      }
+    };
+    const members = (fields: Fields, prefix: string): string =>
+      fields.map(([name, e]) => `${prefix}${this.field(name)}: ${type(e)},\n`).join("");
+    const literal = (fields: Fields): string =>
+      fields.length === 0
+        ? ""
+        : ` { ${fields.map(([name, e]) => `${this.field(name)}: ${read(e)}?`).join(", ")} }`;
+    const reader = "    pub fn read(input: &mut Reader<'a>) -> Result<Self, Refusal> {\n";
+    return shapes
+      .filter((shape) => lends.has(shape.name))
+      .map((shape) => {
+        if (this.#recursive.has(shape.name)) {
+          throw new Error(`${shape.name} names itself and has no view`);
+        }
+        const name = `${shape.name}View`;
+        const head = `\n/// \`${shape.name}\`, read in place.\n#[derive(Debug)]\n`;
+        if (shape.kind === "struct") {
+          return (
+            `${head}pub struct ${name}<'a> {\n${members(shape.fields, "    pub ")}}\n\n` +
+            `impl<'a> ${name}<'a> {\n${reader}        Ok(Self${literal(shape.fields)})\n    }\n}\n`
+          );
+        }
+        const variants = shape.variants
+          .map(([variant, fields]) => {
+            const body = fields.length === 0 ? "" : ` {\n${members(fields, "        ")}    }`;
+            return `    ${pascal(variant)}${body},\n`;
+          })
+          .join("");
+        const arms = Rust.arms(
+          shape.variants.map(([variant, fields]) => [pascal(variant), literal(fields)]),
+        );
+        return (
+          `${head}pub enum ${name}<'a> {\n${variants}}\n\n` +
+          `impl<'a> ${name}<'a> {\n${reader}` +
+          `        Ok(match input.tag(${shape.variants.length})? {\n${arms}        })\n    }\n}\n`
+        );
+      })
+      .join("");
+  }
+
+  /**
+   * A declared record's codec module: its types, read, and written if `writes`, and the view of
+   * `viewed` and the types it reaches, where a reader reads that record in place.
+   */
+  record(writes: boolean, viewed?: string): string {
+    const shapes =
+      this.binding.shapes.map((shape) => this.shape(shape, writes, true)).join("\n") +
+      (viewed === undefined ? "" : this.views(viewed));
     const scalars = new Set(
       this.binding.members.flatMap((fields) => fields.flatMap(([, e]) => [...e.scalars])),
     );
