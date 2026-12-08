@@ -20,7 +20,7 @@ use crate::types::{
     RemoteFileState, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
+    ResultSince, RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
     ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
     UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };

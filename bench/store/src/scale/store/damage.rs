@@ -375,8 +375,11 @@ pub fn outboxes(path: &str) -> Result<Vec<Vec<u8>>, StorageError> {
 }
 
 pub fn outbox_ordered() -> u64 {
-    let outbox = storage::FILES.read()[lsm::counted::Class::Outbox as usize];
-    outbox.syncs + outbox.orders
+    let files = storage::FILES.read();
+    [lsm::counted::Class::Outbox, lsm::counted::Class::Kept]
+        .iter()
+        .map(|&class| files[class as usize].syncs + files[class as usize].orders)
+        .sum()
 }
 
 /// docs/spec/storage/outbox.md, Stale: the unsent writes of a power cut that kept the log through a

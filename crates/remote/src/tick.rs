@@ -179,19 +179,14 @@ pub struct ChangedRow {
 }
 
 impl ChangedRow {
-    /// Every row `commit` wrote or deleted, whole, `paged` where a page's `projection` disclosed
-    /// it and `deleted` where its record delivered it deleted.
-    pub(crate) fn committed<'a>(
-        commit: &'a storage::CommitResult,
-        projection: Option<(&'a storage::AuthoritativeApplyResult, bool)>,
-    ) -> impl Iterator<Item = Self> + 'a {
-        commit.rows.iter().map(move |row| Self {
+    /// Every row `commit` wrote or deleted, whole.
+    fn committed(commit: &storage::CommitResult) -> impl Iterator<Item = Self> + '_ {
+        commit.rows.iter().map(|row| Self {
             table: row.table.clone(),
             id: row.document_id.clone(),
             fields: Vec::new(),
-            paged: projection
-                .is_some_and(|(projection, paged)| paged && projection.disclosed.contains(row)),
-            deleted: projection.is_some_and(|(projection, _)| projection.deleted.contains(row)),
+            paged: false,
+            deleted: false,
         })
     }
 }
@@ -285,17 +280,27 @@ impl RemoteTick {
         self.events.push(TickEvent::Row(row));
     }
 
-    /// What a page or settlement wrote: its commits' rows.
+    /// What a page or settlement wrote: its commits' rows, taken from it, each `paged` where a
+    /// page's `projection` disclosed it and `deleted` where its record delivered it deleted.
     pub(crate) fn projected(
         &mut self,
-        projection: &storage::AuthoritativeApplyResult,
+        projection: &mut storage::AuthoritativeApplyResult,
         paged: bool,
     ) {
-        self.rows_applied += projection.committed.len();
-        for commit in &projection.committed {
-            self.events.extend(
-                ChangedRow::committed(commit, Some((projection, paged))).map(TickEvent::Row),
-            );
+        let committed = std::mem::take(&mut projection.committed);
+        self.rows_applied += committed.len();
+        for commit in committed {
+            self.events.extend(commit.rows.into_iter().map(|row| {
+                let paged = paged && projection.disclosed.contains(&row);
+                let deleted = projection.deleted.contains(&row);
+                TickEvent::Row(ChangedRow {
+                    table: row.table,
+                    id: row.document_id,
+                    fields: Vec::new(),
+                    paged,
+                    deleted,
+                })
+            }));
         }
     }
 
@@ -315,7 +320,7 @@ impl RemoteTick {
     /// Every row `commit` wrote or deleted, whole.
     pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
         self.events
-            .extend(ChangedRow::committed(commit, None).map(TickEvent::Row));
+            .extend(ChangedRow::committed(commit).map(TickEvent::Row));
     }
 
     pub(crate) fn result(&mut self, key: String) {

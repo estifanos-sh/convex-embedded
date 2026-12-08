@@ -534,49 +534,9 @@ impl WriteBatch<'_> {
         }
         tables
     }
-
-    pub(crate) fn changes(&self) -> Result<Vec<RowChange>, StorageError> {
-        let mut changes = Vec::with_capacity(self.doc_writes.len() + self.deletes.len());
-        for doc_write in &self.doc_writes {
-            changes.push(RowChange {
-                op: RowChangeOp::Write,
-                table: doc_write.table.clone(),
-                id: doc_write.id.clone(),
-                row: Some(doc_write.row()?),
-            });
-        }
-        for delete in &self.deletes {
-            changes.push(RowChange {
-                op: RowChangeOp::Delete,
-                table: delete.table.clone(),
-                id: delete.id.clone(),
-                row: None,
-            });
-        }
-        Ok(changes)
-    }
 }
 
 impl DocWrite<'_> {
-    /// The document as a page reader would materialize it.
-    pub(crate) fn row(&self) -> Result<value::Value, StorageError> {
-        let value::Value::Object(mut fields) =
-            value::Value::decode(&self.data).map_err(crate::data::refused)?
-        else {
-            return Err(StorageError::Decode {
-                expected: "document data object",
-                index: 0,
-                got: "another value".to_owned(),
-            });
-        };
-        fields.insert("_id".to_owned(), value::Value::String(self.id.clone()));
-        fields.insert(
-            "_creationTime".to_owned(),
-            value::Value::Float64(self.creation_time),
-        );
-        Ok(value::Value::Object(fields))
-    }
-
     /// The row whose object `row` encodes as a local document write, keeping its creation time
     /// when it carries one: every other field copied as its own encoding, none built.
     pub(crate) fn encoded(
@@ -610,16 +570,6 @@ pub struct FieldWrite {
     pub row: RowKey,
     pub field: String,
     pub value: value::Value,
-}
-
-/// One row-level change produced by a committed batch.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RowChange {
-    pub op: RowChangeOp,
-    pub table: String,
-    pub id: String,
-    /// The written row, its id and creation time among its fields; absent for deletes.
-    pub row: Option<value::Value>,
 }
 
 /// Row change operation.

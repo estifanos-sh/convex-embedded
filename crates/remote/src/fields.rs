@@ -138,6 +138,17 @@ impl<'a> Spans<'a> {
             .ok_or_else(|| self.invalid(name, "a string"))
     }
 
+    /// A word the protocol spells, such as an outcome or a verdict, read in place: a string
+    /// never an id.
+    pub(crate) fn word(&self, name: &str) -> RemoteResult<&'a str> {
+        let bytes = self.required(name)?;
+        match bytes.split_first() {
+            Some((&::value::Tag::STRING, text)) => ::value::Reader::new(text).text().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| self.invalid(name, "a string"))
+    }
+
     /// A string the result may omit, or spell as `null`.
     pub(crate) fn optional_string(&self, name: &str) -> RemoteResult<Option<String>> {
         match self.scalar(name)? {

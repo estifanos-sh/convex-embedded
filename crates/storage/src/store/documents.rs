@@ -904,11 +904,6 @@ impl Txn<'_> {
         self.store().validate_batch_placement(batch, options)?;
         self.held_fell(&batch.deletes)?;
         self.refs_note(batch)?;
-        let changes = if options.changes == CommitChanges::Include {
-            batch.changes()?
-        } else {
-            Vec::new()
-        };
         for mapping in &batch.id_mappings {
             Ident::decode(&mapping.table)?;
         }
@@ -944,30 +939,23 @@ impl Txn<'_> {
         for storage_id in &batch.file_deletes {
             self.file_delete(storage_id)?;
         }
-        let written = if options.changes == CommitChanges::Omit {
-            Vec::new()
-        } else {
-            batch
-                .doc_writes
-                .iter()
-                .map(|write| (&write.table, &write.id))
-                .chain(
-                    batch
-                        .deletes
-                        .iter()
-                        .map(|delete| (&delete.table, &delete.id)),
-                )
-                .map(|(table, id)| RowKey {
-                    table: table.clone(),
-                    document_id: id.clone(),
-                })
-                .collect()
-        };
-        let result = self.write_commit(written, changes, options)?;
+        let mut result = self.write_commit(Vec::new(), options)?;
         #[cfg(feature = "counters")]
         let _dirty = crate::Phase::enter("dirty");
         if options.source == CommitSource::Local {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
+        }
+        if options.changes == CommitChanges::Rows {
+            let written = std::mem::take(&mut batch.doc_writes)
+                .into_iter()
+                .map(|write| (write.table, write.id));
+            let deleted = std::mem::take(&mut batch.deletes)
+                .into_iter()
+                .map(|delete| (delete.table, delete.id));
+            result.rows = written
+                .chain(deleted)
+                .map(|(table, document_id)| RowKey { table, document_id })
+                .collect();
         }
         Ok(result)
     }

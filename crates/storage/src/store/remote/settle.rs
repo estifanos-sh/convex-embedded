@@ -232,12 +232,13 @@ impl Txn<'_> {
         }
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        dropped_rows.append(&mut projection.committed);
+        projection.committed = dropped_rows;
         projection.committed.extend(self.remote_settle_uncarried(
             settlement,
             projections,
             settling,
         )?);
-        projection.committed.extend(dropped_rows);
         // A Head or `none` applies the mutation as the deployment's run wrote it, not as its
         // device did: each row whose collaborative fields the device wrote keeps the version the
         // device showed as a `rejected` revision, as a refused write's does.

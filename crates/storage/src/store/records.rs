@@ -452,7 +452,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         COMMIT_TS_FLOOR_KEY,
         LEADER_FENCE_KEY,
     ] {
-        records.push((key.to_owned(), bootstrap::number(1_700_000_000_000_000_000)));
+        records.push((
+            key.to_owned(),
+            bootstrap::number(1_700_000_000_000_000_000).to_vec(),
+        ));
     }
     records.push((
         DEPLOYMENT_KEY.to_owned(),

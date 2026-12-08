@@ -108,8 +108,27 @@ states! {
 }
 
 /// A bootstrap number (a generation, the leader fence, a timestamp floor), as its decimal text.
-pub(crate) fn number(value: i64) -> Vec<u8> {
-    value.to_string().into_bytes()
+pub(crate) fn number(value: i64) -> Number {
+    let mut digits = [0; 20];
+    let mut buffer = std::fmt::NumBuffer::new();
+    let text = value.format_into(&mut buffer).as_bytes();
+    let len = text.len().min(digits.len());
+    digits[..len].copy_from_slice(&text[..len]);
+    Number { digits, len }
+}
+
+/// A number's decimal text, held in place: an `i64` spells at most twenty bytes.
+pub(crate) struct Number {
+    digits: [u8; 20],
+    len: usize,
+}
+
+impl std::ops::Deref for Number {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.digits.get(..self.len).unwrap_or_default()
+    }
 }
 
 /// The generations a store deleted: their count, then each.
@@ -154,7 +173,7 @@ impl Keys<'_> {
 
     pub(crate) fn bootstrap_write(&mut self, key: &str, value: &[u8]) {
         let key = self.table(Table::Bootstrap).text(key).into_bytes();
-        self.write(key, value.to_vec());
+        self.write_with(key, &mut |out| out.extend_from_slice(value));
     }
 
     pub(crate) fn bootstrap_delete(&mut self, key: &str) {

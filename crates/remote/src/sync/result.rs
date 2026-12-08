@@ -16,11 +16,11 @@ pub struct Returned(::value::Shared);
 impl Returned {
     /// The value its Convex JSON `text` spells.
     pub fn read(text: &str) -> RemoteResult<Self> {
-        let bytes = storage::json::encode(text)
+        let shared = storage::json::shared(text)
             .map_err(|error| RemoteError::protocol(&error.to_string()))?;
         #[cfg(feature = "counters")]
-        super::CROSSINGS.transcode(bytes.len());
-        Ok(Self(::value::Shared::new(bytes.into_boxed_slice())))
+        super::CROSSINGS.transcode(shared.bytes().len());
+        Ok(Self(shared))
     }
 
     #[must_use]

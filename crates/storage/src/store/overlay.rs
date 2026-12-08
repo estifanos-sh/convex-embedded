@@ -47,7 +47,6 @@ impl Txn<'_> {
         if !written.is_empty() {
             self.write_commit(
                 written,
-                Vec::new(),
                 &CommitOptions {
                     source: CommitSource::Remote,
                     ..CommitOptions::default()

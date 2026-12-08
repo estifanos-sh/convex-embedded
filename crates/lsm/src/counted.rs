@@ -14,16 +14,20 @@ pub enum Class {
     Manifest,
     Segment,
     Arena,
+    /// The outbox's files of calls.
     Outbox,
+    /// The outbox's kept files, which an open never reads (docs/spec/storage/outbox.md, Shelved).
+    Kept,
 }
 
 impl Class {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Log,
         Self::Manifest,
         Self::Segment,
         Self::Arena,
         Self::Outbox,
+        Self::Kept,
     ];
 
     /// The class of the file `name`, as the engine, the arenas and the outbox name theirs.
@@ -35,6 +39,8 @@ impl Class {
             Self::Manifest
         } else if name.contains(".blob.") {
             Self::Arena
+        } else if name.contains("-outbox-kept-") {
+            Self::Kept
         } else if name.contains("-outbox-") {
             Self::Outbox
         } else {
@@ -50,6 +56,7 @@ impl Class {
             Self::Segment => "segment",
             Self::Arena => "arena",
             Self::Outbox => "outbox",
+            Self::Kept => "kept",
         }
     }
 }
@@ -101,7 +108,7 @@ const SIZES: usize = 8;
 
 /// The counters of every class.
 pub struct Counts {
-    classes: [[AtomicU64; 9]; 5],
+    classes: [[AtomicU64; 9]; Class::ALL.len()],
     full: AtomicU64,
     failing: AtomicU64,
 }
@@ -116,7 +123,7 @@ impl Counts {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            classes: [const { [const { AtomicU64::new(0) }; 9] }; 5],
+            classes: [const { [const { AtomicU64::new(0) }; 9] }; Class::ALL.len()],
             full: AtomicU64::new(0),
             failing: AtomicU64::new(0),
         }
@@ -150,7 +157,7 @@ impl Counts {
 
     /// Each class's tally so far, in [`Class::ALL`]'s order.
     #[must_use]
-    pub fn read(&self) -> [Tally; 5] {
+    pub fn read(&self) -> [Tally; Class::ALL.len()] {
         self.classes.each_ref().map(|class| {
             let at = |field: usize| class[field].load(Ordering::Relaxed);
             Tally {

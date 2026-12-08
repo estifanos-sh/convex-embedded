@@ -410,7 +410,7 @@ impl Txn<'_> {
             .patched(&mut [("rowId", Some(&named))])
             .map_err(crate::data::refused)?;
         let owned = record.to_mut();
-        owned.row = Some(value::Shared::new(bytes.into_boxed_slice()));
+        owned.row = Some(value::Shared::new(bytes));
         owned.local_document_id = Some(id);
         Ok(())
     }

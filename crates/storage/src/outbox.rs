@@ -42,6 +42,8 @@ const SUMMED: [u8; 2] = [6, 7];
 const CALL: u8 = 1;
 const BASE: u8 = 2;
 const SETTLED: u8 = 3;
+/// The text a settled record spells around its ids, each a JSON string and a comma.
+const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
 const BOUND: u8 = 4;
 const KEPT: u8 = 5;
 const FRAMED: u8 = 6;
@@ -3601,17 +3603,15 @@ impl Outbox {
         let mut staged = Self::staging(frames)?;
         if let Some(batch) = batch {
             if self.index.store != Some(batch.store) {
-                staged.begin(STORE)?;
+                staged.begin(STORE, Taken::Store(batch.store))?;
                 staged.piece(Piece::Fixed(batch.store));
-                staged.taken.push(Taken::Store(batch.store));
             }
             let mut marks = [0; 16];
             marks[..8].copy_from_slice(&batch.sequence.to_be_bytes());
             marks[8..].copy_from_slice(&batch.synced.to_be_bytes());
-            staged.begin(BATCH)?;
+            staged.begin(BATCH, Taken::Batch(batch.sequence))?;
             staged.piece(Piece::Fixed(marks));
             staged.piece(Piece::Owned(batch.packed));
-            staged.taken.push(Taken::Batch(batch.sequence));
         }
         #[cfg(feature = "counters")]
         drop(stage);
@@ -3653,9 +3653,8 @@ impl Outbox {
             self.index.take_kept(kept.clone(), spot.weight);
         }
         let rest = laid.rest();
-        let Lay { records, taken, .. } = &laid;
-        for (&record, &taken) in records.iter().zip(taken) {
-            self.index.taken(taken, laid.spot(record))?;
+        for &(from, size, taken) in &laid.records {
+            self.index.taken(taken, laid.spot((from, size)))?;
         }
         self.index.dead += rest;
         self.end = end;
@@ -3758,33 +3757,31 @@ impl Outbox {
         for frame in frames {
             match frame {
                 Frame::Call { id, identity, body } => {
-                    staged.begin(CODED)?;
+                    staged.begin(CODED, Taken::Call { id, identity, body })?;
                     staged.piece(Piece::Bytes(body));
-                    staged.taken.push(Taken::Call { id, identity, body });
                 }
                 Frame::Based(body) => {
-                    staged.begin(BASED)?;
+                    staged.begin(BASED, Taken::Based(body))?;
                     staged.piece(Piece::Bytes(body));
-                    staged.taken.push(Taken::Based(body));
                 }
                 Frame::Settled(ids) => {
-                    staged.begin(SETTLED)?;
+                    staged.begin(SETTLED, Taken::Settled(ids))?;
+                    staged
+                        .text
+                        .reserve(SETTLED_TEXT + ids.iter().map(|id| id.len() + 3).sum::<usize>());
                     Plain::Settled(Cow::Borrowed(ids)).payload(&mut staged.text);
-                    staged.taken.push(Taken::Settled(ids));
                 }
                 Frame::Bound { identity, pairs } => {
-                    staged.begin(BOUND)?;
+                    staged.begin(BOUND, Taken::Bound(identity, pairs))?;
                     Plain::Bound {
                         identity: Cow::Borrowed(identity),
                         pairs: Cow::Borrowed(pairs),
                     }
                     .payload(&mut staged.text);
-                    staged.taken.push(Taken::Bound(identity, pairs));
                 }
                 Frame::Framed { id, framing } => {
-                    staged.begin(FRAMED)?;
+                    staged.begin(FRAMED, Taken::Framed(id, framing))?;
                     staged.piece(Piece::Owned(framing.body(id)?));
-                    staged.taken.push(Taken::Framed(id, framing));
                 }
             }
         }
@@ -5072,11 +5069,12 @@ impl Piece<'_> {
 struct Staged<'a> {
     text: String,
     pieces: Vec<(usize, Piece<'a>)>,
-    /// Where each record's body begins in the payload, and its length.
-    records: Vec<(usize, usize)>,
-    taken: Vec<Taken<'a>>,
-    /// The open record: its head's piece, where its text begins, and the pieces' bytes before it.
-    open: Option<(usize, usize, usize)>,
+    /// Where each record's body begins in the payload, its length, and what it takes into the
+    /// index once written.
+    records: Vec<(usize, usize, Taken<'a>)>,
+    /// The open record: its head's piece, where its text begins, the pieces' bytes before it,
+    /// and what it takes.
+    open: Option<(usize, usize, usize, Taken<'a>)>,
     spliced: usize,
 }
 
@@ -5086,18 +5084,17 @@ impl<'a> Staged<'a> {
             text: String::new(),
             pieces: Vec::with_capacity(2 * count),
             records: Vec::with_capacity(count),
-            taken: Vec::with_capacity(count),
             open: None,
             spliced: 0,
         }
     }
 
-    /// Ends the open record, then opens one of `kind`.
-    fn begin(&mut self, kind: u8) -> Result<(), StorageError> {
+    /// Ends the open record, then opens one of `kind` that takes `taken`.
+    fn begin(&mut self, kind: u8, taken: Taken<'a>) -> Result<(), StorageError> {
         self.end()?;
         let at = self.text.len();
         self.piece(Piece::Head([kind, 0, 0, 0, 0]));
-        self.open = Some((self.pieces.len() - 1, at, self.spliced));
+        self.open = Some((self.pieces.len() - 1, at, self.spliced, taken));
         Ok(())
     }
 
@@ -5107,7 +5104,7 @@ impl<'a> Staged<'a> {
     }
 
     fn end(&mut self) -> Result<(), StorageError> {
-        let Some((head, at, spliced)) = self.open.take() else {
+        let Some((head, at, spliced, taken)) = self.open.take() else {
             return Ok(());
         };
         let size = self.text.len() - at + self.spliced - spliced;
@@ -5115,7 +5112,7 @@ impl<'a> Staged<'a> {
         if let Some((_, Piece::Head(bytes))) = self.pieces.get_mut(head) {
             bytes[1..].copy_from_slice(&length.to_be_bytes());
         }
-        self.records.push((at + spliced, size));
+        self.records.push((at + spliced, size, taken));
         Ok(())
     }
 
@@ -5132,7 +5129,6 @@ impl<'a> Staged<'a> {
             at,
             length,
             records: self.records,
-            taken: self.taken,
         })
     }
 }
@@ -5142,8 +5138,7 @@ impl<'a> Staged<'a> {
 struct Lay<'a> {
     at: u64,
     length: u64,
-    records: Vec<(usize, usize)>,
-    taken: Vec<Taken<'a>>,
+    records: Vec<(usize, usize, Taken<'a>)>,
 }
 
 impl Lay<'_> {
@@ -5168,7 +5163,7 @@ impl Lay<'_> {
         let weights: u64 = self
             .records
             .iter()
-            .map(|&record| self.spot(record).weight)
+            .map(|&(from, size, _)| self.spot((from, size)).weight)
             .sum();
         self.length.saturating_sub(weights)
     }

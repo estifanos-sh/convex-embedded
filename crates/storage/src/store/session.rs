@@ -1083,7 +1083,6 @@ impl Txn<'_> {
         });
         self.write_commit(
             written,
-            Vec::new(),
             &CommitOptions {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()

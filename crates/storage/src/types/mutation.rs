@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use super::doc::RowChange;
-
 /// A queued push.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
@@ -97,9 +95,7 @@ pub(crate) enum CommitSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitChanges {
-    /// Each row's change and the rows written.
-    Include,
-    /// The rows written alone, which a caller reads back from its result.
+    /// The rows written, which a caller reads back from its result.
     Rows,
     /// Neither: the caller reads no row from its result.
     Omit,
@@ -168,7 +164,7 @@ impl Default for CommitOptions {
             source: CommitSource::Local,
             mutation: CommitMutation::None,
             push: None,
-            changes: CommitChanges::Include,
+            changes: CommitChanges::Rows,
             commit_ts: false,
             mutation_result_commit_ts: false,
         }
@@ -183,7 +179,6 @@ pub struct CommitResult {
     pub commit_ts: Option<i64>,
     /// Every row the batch wrote or deleted, unless its options omit them.
     pub rows: Vec<super::doc::RowKey>,
-    pub changes: Vec<RowChange>,
     /// The engine's maintenance machine's answer to this commit: the budget in frames of one
     /// step the host runs next, or 0 for none. The commit already paid
     /// its own share of fold and merge work.

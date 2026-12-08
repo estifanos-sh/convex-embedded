@@ -233,7 +233,7 @@ impl Driver {
         } else {
             Self::outbox_files(path, proved)?
         };
-        Outbox::open(files.map(Self::counted), Arc::new(lsm::Cipher::beside(key)))
+        Outbox::open(Self::counted(files), Arc::new(lsm::Cipher::beside(key)))
     }
 
     cfg_select! {
@@ -338,14 +338,22 @@ impl Driver {
 
     cfg_select! {
         feature = "counters" => {
-            /// An outbox file, its operations counted under the bench.
-            fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
-                lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, &crate::FILES)
+            /// The outbox's files, their operations counted under the bench, each by its class as
+            /// [`crate::outbox::names`] orders them: two of calls, then two kept.
+            fn counted(files: [Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
+                let [calls, other, kept, shelf] = files;
+                let counted = |file, class| lsm::counted::Counted::file(file, class, &crate::FILES);
+                [
+                    counted(calls, lsm::counted::Class::Outbox),
+                    counted(other, lsm::counted::Class::Outbox),
+                    counted(kept, lsm::counted::Class::Kept),
+                    counted(shelf, lsm::counted::Class::Kept),
+                ]
             }
         }
         _ => {
-            const fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
-                file
+            const fn counted(files: [Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
+                files
             }
         }
     }
@@ -1273,7 +1281,8 @@ pub struct Committed {
 pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, StorageError> {
     let driver = Driver::open(path, &lsm::bench_key())?;
     driver.synchronous(full);
-    let since = |before: &[lsm::counted::Tally; 5], into: &mut Synced| {
+    let since = |before: &[lsm::counted::Tally; lsm::counted::Class::ALL.len()],
+                 into: &mut Synced| {
         for (before, after) in before.iter().zip(crate::FILES.read()) {
             let done = after.since(*before);
             into.syncs += done.syncs;

@@ -88,9 +88,9 @@ impl Settlement<'_> {
             };
             #[cfg(feature = "counters")]
             let _store = storage::Phase::enter("store settle");
-            let (settled, answered) =
+            let (mut settled, answered) =
                 settle(store, queued, (now, observed), (outcome, rows), verdicts)?;
-            tick.projected(&settled.projection, false);
+            tick.projected(&mut settled.projection, false);
             respelled(&mut tick, &settled.refused);
             ended(store, queued, &mut tick)?;
             Ok((settled, answered))
@@ -379,7 +379,7 @@ fn answered(
                 })
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
-                .map(|row| value::Shared::new(row.into_boxed_slice()));
+                .map(value::Shared::new);
             Ok((row, plain))
         }
         AuthoritativeChange::Same { at, fields } => {

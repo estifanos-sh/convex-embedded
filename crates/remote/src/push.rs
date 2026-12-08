@@ -1235,7 +1235,7 @@ impl RecordAnswer {
                 "wait",
             ],
         )?;
-        let outcome = wire.string("outcome")?;
+        let outcome = wire.word("outcome")?;
         let ready_through = match wire.present("readyThrough") {
             None => i64::try_from(record.counter).unwrap_or(i64::MAX),
             Some(_) => wire.integer("readyThrough")?,
@@ -1284,7 +1284,7 @@ impl RecordAnswer {
             inserts: Vec::new(),
             schedules: Vec::new(),
             uploads: Vec::new(),
-            revisions: std::sync::Arc::new([]),
+            revisions: std::sync::Arc::default(),
             authoritative,
             same,
             stamp,
@@ -1295,7 +1295,7 @@ impl RecordAnswer {
         if let Some(effects) = wire.present("effects") {
             answer.effects(effects, record)?;
         }
-        answer.outcome = match (outcome.as_str(), error) {
+        answer.outcome = match (outcome, error) {
             ("merge", None) => Answer::Applied(Verdict::Merge),
             ("head", None) => Answer::Applied(Verdict::Head),
             ("none", None) => Answer::Applied(Verdict::None),
@@ -1407,7 +1407,9 @@ impl RecordAnswer {
                 })
             })?;
         }
-        if let Some(revisions) = effects.listed("revisions")? {
+        if let Some(revisions) = effects.listed("revisions")?
+            && revisions.len() > 0
+        {
             self.revisions = each(revisions, |value| {
                 let fields = Spans::exact(value, "settled revision", &["ordinal", "revId"])?;
                 Ok(storage::RemoteRevisionMapping {
@@ -1531,7 +1533,7 @@ fn each<'a, T>(
 /// (docs/spec/fields/log.yaml, Prepared).
 fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
     let entry = Spans::exact(bytes, "held verdict", &["verdict", "correction", "code"])?;
-    Ok(match entry.string("verdict")?.as_str() {
+    Ok(match entry.word("verdict")? {
         "applied" => crate::held::Verdict::Applied,
         "replaced" if entry.present("correction").is_none() => crate::held::Verdict::Retracted,
         "replaced" => {

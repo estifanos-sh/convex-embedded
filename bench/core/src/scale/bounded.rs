@@ -154,7 +154,8 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
     let turn = value::region::Turn::held();
     let script = driven.core.script_held().unwrap_or_default();
     let files = storage::FILES.read();
-    let [_, _, segment, _, outbox] = files.map(|tally| (tally.bytes, tally.fetched));
+    let [_, _, segment, _, calls, kept] = files.map(|tally| (tally.bytes, tally.fetched));
+    let outbox = (calls.0 + kept.0, calls.1 + kept.1);
     let logged = files[0].bytes;
     println!(
         "bounded {stored} {watches} written {} fetched {} logged {logged} outboxed {} footprint {resident} peak {peak} install-peak {before} write-peak {written} rust {} rust-peak {} memtables {memtables} values {values} sorted {sorted} made {made} cache {cache} tables {tables} segments {segments} quickjs {quickjs} malloc {malloc} turn-mapped {} turn-lent {} script-mapped {} script-lent {}",

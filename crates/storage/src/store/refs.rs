@@ -433,7 +433,6 @@ impl Txn<'_> {
     fn refs_commit(&self, rows: Vec<RowKey>) -> Result<CommitResult, StorageError> {
         self.write_commit(
             rows,
-            Vec::new(),
             &CommitOptions {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()

@@ -196,11 +196,11 @@ pub use types::{
     RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMapping, RemoteRowTarget,
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, RemoteVerdicts, ResultEntry, ResultRow, ResultSince,
-    RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
-    RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted,
-    RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema,
-    Swap, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt,
-    Walk, WriteBatch, Writes,
+    RetainedRevision, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects, RunFinish,
+    RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
+    RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema, Swap, TableDef,
+    TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, Walk, WriteBatch,
+    Writes,
 };
 pub use value::Value;

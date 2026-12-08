@@ -63,34 +63,16 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
 /// text tells only once the container closes: a first read of the text plans each container's
 /// count, size and fields' places, and a second writes every byte at its place in the one buffer.
 pub fn encode(text: &str) -> Result<Vec<u8>, StorageError> {
-    let mut plan = Plan::new(text);
-    let mut reader = serde_json::Deserializer::from_str(text);
-    let planned = Planner {
-        depth: 0,
-        tag: None,
-        plan: &mut plan,
-    }
-    .deserialize(&mut reader)
-    .map_err(|error| invalid(&error.to_string()))?;
-    reader.end().map_err(|_| invalid("JSON past the value"))?;
-    let mut out = vec![0_u8; planned.size];
-    let mut fill = Fill {
-        plan: &plan,
-        out: &mut out,
-        next: 0,
-    };
-    let mut reader = serde_json::Deserializer::from_str(text);
-    let end = Filler {
-        at: 0,
-        tag: None,
-        fill: &mut fill,
-    }
-    .deserialize(&mut reader)
-    .map_err(|error| invalid(&error.to_string()))?;
-    if end != planned.size || fill.next != plan.containers.len() {
-        return Err(invalid("a value read twice read otherwise"));
-    }
+    let (plan, size) = Plan::read(text)?;
+    let mut out = vec![0_u8; size];
+    plan.fill(&mut out, size)?;
     Ok(out)
+}
+
+/// As [`encode`], written into the one buffer the value's parts share.
+pub fn shared(text: &str) -> Result<value::Shared, StorageError> {
+    let (plan, size) = Plan::read(text)?;
+    value::Shared::filled(size, |out| plan.fill(out, size))
 }
 
 /// The one-field objects that spell what JSON cannot.
@@ -142,7 +124,6 @@ struct Plan<'t> {
     open: Vec<(Spelled, usize)>,
     /// The names that had escapes, which the text does not spell as they are.
     names: String,
-    order: Vec<usize>,
 }
 
 /// A field's name: where the text spells it, or where [`Plan::names`] holds it.
@@ -192,15 +173,65 @@ fn eight(text: &str) -> Result<[u8; 8], &'static str> {
 }
 
 impl<'t> Plan<'t> {
-    const fn new(text: &'t str) -> Self {
-        Self {
+    /// The plan of `text`, its containers and fields each held in one buffer as long as the
+    /// text spells them, and the size of the encoding it plans.
+    fn read(text: &'t str) -> Result<(Self, usize), StorageError> {
+        let (containers, fields) = Self::counted(text);
+        let mut plan = Self {
             text,
-            containers: Vec::new(),
-            places: Vec::new(),
+            containers: Vec::with_capacity(containers),
+            places: Vec::with_capacity(fields),
             open: Vec::new(),
             names: String::new(),
-            order: Vec::new(),
+        };
+        let mut reader = serde_json::Deserializer::from_str(text);
+        let planned = Planner {
+            depth: 0,
+            tag: None,
+            plan: &mut plan,
         }
+        .deserialize(&mut reader)
+        .map_err(|error| invalid(&error.to_string()))?;
+        reader.end().map_err(|_| invalid("JSON past the value"))?;
+        Ok((plan, planned.size))
+    }
+
+    /// The containers and fields `text` spells, outside its strings.
+    fn counted(text: &str) -> (usize, usize) {
+        let (mut containers, mut fields) = (0, 0);
+        let (mut quoted, mut escaped) = (false, false);
+        for byte in text.bytes() {
+            match (quoted, escaped, byte) {
+                (true, true, _) => escaped = false,
+                (true, false, b'\\') => escaped = true,
+                (_, false, b'"') => quoted = !quoted,
+                (false, _, b'{' | b'[') => containers += 1,
+                (false, _, b':') => fields += 1,
+                _ => {}
+            }
+        }
+        (containers, fields)
+    }
+
+    /// Writes the encoding of `size` bytes the plan planned into `out`.
+    fn fill(&self, out: &mut [u8], size: usize) -> Result<(), StorageError> {
+        let mut fill = Fill {
+            plan: self,
+            out,
+            next: 0,
+        };
+        let mut reader = serde_json::Deserializer::from_str(self.text);
+        let end = Filler {
+            at: 0,
+            tag: None,
+            fill: &mut fill,
+        }
+        .deserialize(&mut reader)
+        .map_err(|error| invalid(&error.to_string()))?;
+        if end != size || fill.next != self.containers.len() {
+            return Err(invalid("a value read twice read otherwise"));
+        }
+        Ok(())
     }
 
     fn name(&mut self, name: &str) -> Spelled {
@@ -252,36 +283,44 @@ impl<'t> Plan<'t> {
             places,
             open,
             names,
-            order,
             containers,
             ..
         } = self;
         let names = names.as_str();
-        let fields = open.get(mark..).unwrap_or_default();
-        let name = |field: &usize| {
-            fields
-                .get(*field)
+        let fields = open.get_mut(mark..).unwrap_or_default();
+        let name = |field: u32| {
+            usize::try_from(field)
+                .ok()
+                .and_then(|field| fields.get(field))
                 .map_or(&[][..], |(name, _)| Self::spelled(text, names, *name))
         };
-        order.clear();
-        order.extend(0..count);
-        if !order.is_sorted_by(|left, right| name(left) < name(right)) {
-            order.sort_by(|left, right| name(left).cmp(name(right)));
+        // The object's slots of `places` hold its fields in name order while their offsets are
+        // summed; each offset waits in its field's slot of `open`, then takes its place.
+        let first = places.len();
+        places.extend(0..small::<E>(count)?);
+        let order = places.get_mut(first..).unwrap_or_default();
+        if !order.is_sorted_by(|left, right| name(*left) < name(*right)) {
+            order.sort_unstable_by(|left, right| name(*left).cmp(name(*right)));
             if order
                 .array_windows()
-                .any(|[left, right]| name(left) == name(right))
+                .any(|[left, right]| name(*left) == name(*right))
             {
                 return Err(E::custom("an object names a field twice"));
             }
         }
-        let first = places.len();
-        places.resize(first + count, 0);
         let mut size = 1 + width(count);
         for field in order.iter() {
-            if let Some(place) = places.get_mut(first + field) {
-                *place = small(size)?;
+            if let Some((_, held)) = usize::try_from(*field)
+                .ok()
+                .and_then(|field| fields.get_mut(field))
+            {
+                let field_size = *held;
+                *held = size;
+                size += field_size;
             }
-            size += fields.get(*field).map_or_default(|(_, size)| *size);
+        }
+        for (place, (_, at)) in order.iter_mut().zip(fields.iter()) {
+            *place = small(*at)?;
         }
         open.truncate(mark);
         if let Some(planned) = containers.get_mut(at) {

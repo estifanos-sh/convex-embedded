@@ -214,7 +214,7 @@ impl Walk {
             .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
             .collect::<Vec<_>>();
         let bytes = row.patched(&mut patch).map_err(crate::data::refused)?;
-        Ok(Some(value::Shared::new(bytes.into_boxed_slice())))
+        Ok(Some(value::Shared::new(bytes)))
     }
 
     /// Rewrites every id in `value` that `bind` answers, given the tables its position may name;

@@ -629,7 +629,7 @@ pub(crate) fn put_paths(
         .map(|(top, value)| (*top, value.as_deref()))
         .collect::<Vec<_>>();
     let bytes = row.patched(&mut patch).map_err(refused)?;
-    Ok(Some(value::Shared::new(bytes.into_boxed_slice())))
+    Ok(Some(value::Shared::new(bytes)))
 }
 
 pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {

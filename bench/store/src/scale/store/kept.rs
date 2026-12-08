@@ -101,7 +101,7 @@ pub struct Emptied {
 }
 
 pub struct Carry {
-    pub written: [lsm::counted::Tally; 5],
+    pub written: [lsm::counted::Tally; lsm::counted::Class::ALL.len()],
     pub blocks: u64,
     pub peak: u64,
 }
@@ -198,8 +198,15 @@ pub fn keeper(
     Ok((path, store, digests))
 }
 
+/// The bytes the outbox's files have read, its files of calls and its kept files alike.
 pub fn outbox_fetched() -> u64 {
-    storage::FILES.read()[lsm::counted::Class::Outbox as usize].fetched
+    let files = storage::FILES.read();
+    files[lsm::counted::Class::Outbox as usize].fetched + kept_fetched()
+}
+
+/// The bytes the outbox's kept files have read (docs/spec/storage/outbox.md, Shelved).
+pub fn kept_fetched() -> u64 {
+    storage::FILES.read()[lsm::counted::Class::Kept as usize].fetched
 }
 
 /// docs/spec/storage/outbox.md, Kept, Restored
@@ -333,8 +340,8 @@ pub fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), StorageErr
     Ok((keep, restore, whole))
 }
 
-/// docs/spec/storage/outbox.md, Kept: the outbox bytes an open and its restore read in a
-/// partition other than the one whose `held` rows, revisions and files are kept.
+/// docs/spec/storage/outbox.md, Kept, Shelved: the bytes of the kept files an open and its restore
+/// read in a partition other than the one whose `held` rows, revisions and files are kept.
 pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let (path, store, _) = keeper(dir, &format!("scale-elsewhere-{held}"), held)?;
     store.outbox().keep()?;
@@ -353,7 +360,7 @@ pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.outbox().restore()?;
     store.close()?;
     drop(store);
-    let before = outbox_fetched();
+    let before = kept_fetched();
     let store = EmbeddedStore::open(
         &path,
         "selector",
@@ -364,7 +371,7 @@ pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     )?;
     store.migration().prepare(&keeping())?;
     store.outbox().restore()?;
-    let read = outbox_fetched() - before;
+    let read = kept_fetched() - before;
     store.close()?;
     Ok(read)
 }

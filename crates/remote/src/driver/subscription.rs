@@ -652,13 +652,13 @@ impl PullLane {
     }
 
     pub(crate) fn written(
-        apply: storage::RemotePageWriteResult,
+        mut apply: storage::RemotePageWriteResult,
         pull_changes: usize,
     ) -> RemoteTick {
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += pull_changes;
-        tick.projected(&apply.projection, apply.result_changed.is_some());
+        tick.projected(&mut apply.projection, apply.result_changed.is_some());
         tick.revisions(apply.projection.reroots);
         for id in apply.files {
             tick.row(ChangedRow {

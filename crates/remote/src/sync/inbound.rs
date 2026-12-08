@@ -107,6 +107,59 @@ impl<'de> Deserialize<'de> for Settled {
     }
 }
 
+/// A message's or a modification's type, one of `known`, read in place: any other is `unknown`.
+struct Kind {
+    known: &'static [&'static str],
+    unknown: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for Kind {
+    type Value = &'static str;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
+        reader.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Kind {
+    type Value = &'static str;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a type")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+        self.known
+            .iter()
+            .copied()
+            .find(|known| *known == name)
+            .ok_or_else(|| E::custom(self.unknown))
+    }
+}
+
+/// A timestamp read from its wire spelling in place.
+struct Stamp(Timestamp);
+
+impl<'de> Deserialize<'de> for Stamp {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        reader.deserialize_str(StampVisitor)
+    }
+}
+
+struct StampVisitor;
+
+impl Visitor<'_> for StampVisitor {
+    type Value = Stamp;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a timestamp")
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Stamp, E> {
+        Timestamp::unencode(text).map(Stamp).map_err(E::custom)
+    }
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -135,7 +188,7 @@ impl<'de> Deserialize<'de> for Version {
 struct Versioned {
     query_set: Option<i64>,
     identity: Option<i64>,
-    ts: Option<String>,
+    ts: Option<Stamp>,
 }
 
 impl<'de> Visitor<'de> for Versioned {
@@ -165,7 +218,7 @@ impl Versioned {
         Ok(StateVersion {
             query_set: count(self.query_set)?,
             identity: count(self.identity)?,
-            ts: Timestamp::unencode(&required(self.ts)?)?,
+            ts: required(self.ts)?.0,
         })
     }
 }
@@ -180,7 +233,7 @@ impl<'de> Deserialize<'de> for Modification {
 
 #[derive(Default)]
 struct Modified {
-    kind: Option<String>,
+    kind: Option<&'static str>,
     query_id: Option<i64>,
     value: Option<Returned>,
     log_lines: Option<Vec<String>>,
@@ -198,11 +251,16 @@ impl Modified {
         "errorData",
     ];
 
+    const KINDS: Kind = Kind {
+        known: &["QueryUpdated", "QueryFailed", "QueryRemoved"],
+        unknown: "unknown state modification",
+    };
+
     fn modification(self) -> RemoteResult<StateModification> {
         let kind = required(self.kind)?;
         let query_id = count(self.query_id)?;
         let log_lines = LogLinesMessage(self.log_lines.unwrap_or_default());
-        Ok(match kind.as_str() {
+        Ok(match kind {
             "QueryUpdated" => StateModification::QueryUpdated {
                 query_id,
                 value: required(self.value)?,
@@ -232,7 +290,7 @@ impl<'de> Visitor<'de> for Modified {
     fn visit_map<A: MapAccess<'de>>(mut self, mut fields: A) -> Result<Modification, A::Error> {
         while let Some(key) = fields.next_key_seed(Key(Self::KEYS))? {
             match key {
-                Some("type") => self.kind = fields.next_value()?,
+                Some("type") => self.kind = Some(fields.next_value_seed(Self::KINDS)?),
                 Some("queryId") => self.query_id = fields.next_value()?,
                 Some("value") => {
                     let text = fields.next_value::<&Raw>()?;
@@ -257,7 +315,7 @@ impl<'de> Visitor<'de> for Modified {
 /// data straight into a [`Value`], never through a JSON tree.
 #[derive(Default)]
 struct Frame {
-    kind: Option<String>,
+    kind: Option<&'static str>,
     modifications: Option<Vec<Modification>>,
     start_version: Option<Version>,
     end_version: Option<Version>,
@@ -271,7 +329,7 @@ struct Frame {
     success: Option<bool>,
     result: Option<Returned>,
     error_data: Option<Value>,
-    ts: Option<String>,
+    ts: Option<Stamp>,
     log_lines: Option<Vec<String>>,
     error: Option<String>,
     base_version: Option<i64>,
@@ -301,6 +359,19 @@ impl Frame {
         "authUpdateAttempted",
     ];
 
+    const KINDS: Kind = Kind {
+        known: &[
+            "Transition",
+            "TransitionChunk",
+            "MutationResponse",
+            "ActionResponse",
+            "AuthError",
+            "FatalError",
+            "Ping",
+        ],
+        unknown: "unknown sync message type",
+    };
+
     /// A function's outcome as a response spells it: a value on success, else the message and,
     /// for an application error, its data.
     fn outcome(
@@ -326,7 +397,7 @@ impl Frame {
 
     fn message(self) -> RemoteResult<ServerMessage> {
         let log_lines = LogLinesMessage(self.log_lines.unwrap_or_default());
-        Ok(match required(self.kind)?.as_str() {
+        Ok(match required(self.kind)? {
             "Transition" => ServerMessage::Transition {
                 start_version: required(self.start_version)?.0,
                 end_version: required(self.end_version)?.0,
@@ -353,7 +424,7 @@ impl Frame {
             "MutationResponse" => ServerMessage::MutationResponse {
                 request_id: count(self.request_id)?,
                 result: Self::outcome(self.success, self.result, self.error_data)?,
-                ts: self.ts.map(|ts| Timestamp::unencode(&ts)).transpose()?,
+                ts: self.ts.map(|ts| ts.0),
                 log_lines,
             },
             "ActionResponse" => ServerMessage::ActionResponse {
@@ -388,7 +459,7 @@ impl<'de> Visitor<'de> for Frame {
     fn visit_map<A: MapAccess<'de>>(mut self, mut fields: A) -> Result<Self, A::Error> {
         while let Some(key) = fields.next_key_seed(Key(Self::KEYS))? {
             match key {
-                Some("type") => self.kind = fields.next_value()?,
+                Some("type") => self.kind = Some(fields.next_value_seed(Self::KINDS)?),
                 Some("modifications") => self.modifications = fields.next_value()?,
                 Some("startVersion") => self.start_version = fields.next_value()?,
                 Some("endVersion") => self.end_version = fields.next_value()?,

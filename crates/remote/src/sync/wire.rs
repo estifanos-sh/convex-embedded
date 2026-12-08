@@ -35,12 +35,13 @@ impl Timestamp {
     }
 
     pub(crate) fn unencode(text: &str) -> RemoteResult<Self> {
-        let bytes = STANDARD
-            .decode(text)
-            .ok()
-            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-            .ok_or_else(|| RemoteError::protocol("a timestamp must be eight base64 bytes"))?;
-        Self::decode(u64::from_le_bytes(bytes))
+        let mut bytes = [0_u8; 9];
+        let eight = match STANDARD.decode_slice(text, &mut bytes) {
+            Ok(8) => bytes.first_chunk::<8>().copied(),
+            _ => None,
+        }
+        .ok_or_else(|| RemoteError::protocol("a timestamp must be eight base64 bytes"))?;
+        Self::decode(u64::from_le_bytes(eight))
     }
 }
 
