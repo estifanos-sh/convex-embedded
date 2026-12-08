@@ -30,13 +30,12 @@ pub enum Pruned {
     Gone,
 }
 
-/// The stream's word on a frame [`Room::prune`] found decided: free to prune, kept whole (its
-/// moves decide its rows' epochs: Departed), or owed its record's answer, which a verdict may yet
-/// go round for (Released), and pruned once [`Room::answered`] names it.
+/// The stream's word on a frame [`Room::prune`] found decided: free to prune, or owed its
+/// record's answer, which a verdict may yet go round for (Released), and pruned once
+/// [`Room::answered`] names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
     Free,
-    Keep,
     Owe,
 }
 
@@ -369,13 +368,27 @@ pub struct Keep {
     pub frames: Vec<Kept>,
     pub facts: Vec<Fact>,
     pub units: Vec<Landed>,
+    pub departed: Vec<Departed>,
 }
 
 impl Keep {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.frames.is_empty() && self.facts.is_empty() && self.units.is_empty()
+        self.frames.is_empty()
+            && self.facts.is_empty()
+            && self.units.is_empty()
+            && self.departed.is_empty()
     }
+}
+
+/// docs/spec/sync/peers.yaml, Departed: what the decided moves of one row leave in a room, by its
+/// table and the id its frames name it by, overwritten in place as another move of it is
+/// decided, none once they leave nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Departed {
+    pub table: String,
+    pub row: String,
+    pub entry: Option<Vec<u8>>,
 }
 
 /// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id the store files
@@ -1710,12 +1723,16 @@ impl Room {
     /// each judged once. A removed account's frame goes whole. A frame with its body that every
     /// unit it writes decided, its author's `rejected` decided or a conviction cut, and a signed
     /// header held without its body, keep their header while it is its author's last or an
-    /// undecided frame held names it, and are let go otherwise; `judge` keeps a frame whole or owes
-    /// it its record's answer. Answers each frame pruned and what it left, in order.
+    /// undecided frame held names it, and are let go otherwise; `judge`, told whether the frame
+    /// still stands (its landing alone decided it), owes it its record's answer. Answers each frame
+    /// pruned and what it left, in order.
     ///
     /// docs/spec/sync/peers.yaml, Room: first, every frame waiting past a log this end holds whole
     /// is refused ([`Room::answer`]); it and each frame a split refused are answered gone.
-    pub fn prune(&mut self, judge: &mut dyn FnMut(&Header) -> Hold) -> Vec<(Author, u32, Pruned)> {
+    pub fn prune(
+        &mut self,
+        judge: &mut dyn FnMut(&Header, bool) -> Hold,
+    ) -> Vec<(Author, u32, Pruned)> {
         self.refuse();
         let mut pruned: Vec<(Author, u32, Pruned)> = std::mem::take(&mut self.refused)
             .into_iter()
@@ -1730,9 +1747,8 @@ impl Room {
             if !decided && held.bodied && !self.settled(key, held) {
                 continue;
             }
-            match judge(&held.header) {
+            match judge(&held.header, held.bodied && !decided) {
                 Hold::Free => {}
-                Hold::Keep => continue,
                 Hold::Owe => {
                     self.owed.insert(key);
                     continue;

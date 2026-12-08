@@ -98,6 +98,11 @@
 //!   of history each on a row of its own, decided by their rows' landings: the live bytes the
 //!   history leaves at account 2 and the cell and unit names it holds are within twice
 //!   (docs/spec/sync/peers.yaml, Ranked).
+//! - `moved`: account 1 moves 4 rows into the room left undecided beside 100, then 1,000, rows
+//!   moved in and decided by their rows' landings: the live bytes the moves leave at account 2,
+//!   the moves and decided records it holds resident, and its cell and unit names are within
+//!   twice, and a decided row read back from its record stands in the epoch its arrival opened
+//!   (docs/spec/sync/peers.yaml, Departed).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -1291,11 +1296,11 @@ fn early(dir: &Path) -> Result<String, String> {
     units.bytes(&[0]);
     units.count(0);
     device
-        .land(&units.finish())
+        .land(&store, &units.finish())
         .map_err(|error| error.to_string())?;
     let before = device.shows("notes", "n1", "title");
     device
-        .write("notes", "n1", teamed())
+        .write(&store, "notes", "n1", teamed())
         .map_err(|error| error.to_string())?;
     let after = device.shows("notes", "n1", "title");
     if !placed || !before || after {
@@ -2703,7 +2708,10 @@ fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
 /// of account 1, each history frame on a row of its own, decided by its row's landing ten at a
 /// time, each render's commit letting go what the room no longer holds (`Stream::kept`,
 /// `Stream::evict`); and its resident cell and unit names.
-fn resident_at(n: usize) -> Result<(i64, usize), String> {
+fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
+    let home = dir.join(format!("rooms-resident-{n}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
     let (mut writer, mut taker) = (end(1, 2), end(2, 2));
     writer.linked(1, &key(2));
     taker.linked(2, &key(1));
@@ -2725,7 +2733,7 @@ fn resident_at(n: usize) -> Result<(i64, usize), String> {
         );
         live += carried(&mut writer, &mut taker);
         if at % 10 == 9 {
-            let (usage, ()) = bench_trace::HEAP.measure(|| {
+            let (usage, kept) = bench_trace::HEAP.measure(|| {
                 for row in at - 9..=at {
                     let mut marks = sequence::room::Marks::default();
                     marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
@@ -2738,9 +2746,11 @@ fn resident_at(n: usize) -> Result<(i64, usize), String> {
                     );
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                drop(taker.kept());
+                let kept = taker.kept(&store).map(drop);
                 taker.evict();
+                kept
             });
+            kept.map_err(|error| error.to_string())?;
             live += usage.live;
         }
     }
@@ -2756,9 +2766,9 @@ fn resident_at(n: usize) -> Result<(i64, usize), String> {
 /// docs/spec/sync/peers.yaml, Ranked, Forked: what a room holds grows with its undecided frames,
 /// never its history: account 2's live bytes and resident cell names for 100 and 1,000 decided
 /// frames of history on rows of their own beside 4 undecided ones are within twice.
-fn resident() -> Result<String, String> {
-    let (small, small_names) = resident_at(100)?;
-    let (large, large_names) = resident_at(1_000)?;
+fn resident(dir: &Path) -> Result<String, String> {
+    let (small, small_names) = resident_at(dir, 100)?;
+    let (large, large_names) = resident_at(dir, 1_000)?;
     let said = format!(
         "live bytes the history left {small} -> {large}, cell and unit names held {small_names} -> {large_names}, at 100 -> 1,000 decided frames beside 4 undecided"
     );
@@ -2768,7 +2778,133 @@ fn resident() -> Result<String, String> {
     Ok(said)
 }
 
-const ROWS: [&str; 28] = [
+/// What [`moved_at`] counted at account 2's end: the live heap bytes the history left, the
+/// moves and decided records it holds resident, its cell and unit names, the store's decided
+/// records read to stand the first moved row again, and whether that row stands in the epoch
+/// its arrival opened.
+struct Moved {
+    live: i64,
+    moves: usize,
+    names: usize,
+    read: u64,
+    stands: bool,
+}
+
+/// Account 1 moves 4 rows into the room left undecided, then `n` rows more, each an arrival of a
+/// row of its own (its row's id and its title), each decided by its row's landing ten at a time,
+/// and each batch's render and keep at account 2 letting go what it no longer holds; the store's
+/// own writes (its memtable) are counted apart from the end's live bytes, for the decided records
+/// are the store's.
+fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
+    let home = dir.join(format!("rooms-moved-{n}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let (mut writer, mut taker) = (end(1, 2), end(2, 2));
+    writer.linked(1, &key(2));
+    taker.linked(2, &key(1));
+    carried(&mut writer, &mut taker);
+    let arrival = |row: &str| {
+        let mut moved = vec![named(row, "title")];
+        Stream::arrival("notes", row, [7; 32], &mut moved);
+        moved
+    };
+    for at in 0..4 {
+        writer.frame(
+            &arrival(&format!("u{at}")),
+            Principal::default(),
+            &mut sign(1),
+        );
+        carried(&mut writer, &mut taker);
+    }
+    let mut live = 0;
+    for at in 0..n {
+        writer.frame(
+            &arrival(&format!("r{at}")),
+            Principal::default(),
+            &mut sign(1),
+        );
+        live += carried(&mut writer, &mut taker);
+        if at % 10 == 9 {
+            let (usage, kept) = bench_trace::HEAP.measure(|| {
+                for row in at - 9..=at {
+                    let id = format!("r{row}");
+                    taker.recall_rows(&store, &[("notes", &id)])?;
+                    let mut marks = sequence::room::Marks::default();
+                    marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
+                    taker.land("notes", &id, "", &[("title".to_owned(), None)], marks);
+                }
+                taker.recall(&store)?;
+                drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
+                taker.kept(&store)
+            });
+            let keep = kept.map_err(|error| error.to_string())?;
+            store
+                .rooms()
+                .keep(taker.name(), &keep)
+                .map_err(|error| error.to_string())?;
+            let (evicted, ()) = bench_trace::HEAP.measure(|| {
+                drop(keep);
+                taker.evict();
+            });
+            live += usage.live + evicted.live;
+        }
+    }
+    let undecided = (0..4).all(|at| world_shows(&taker, &format!("u{at}")));
+    if !undecided {
+        return Err(format!(
+            "{n} moved rows: an undecided arrival shows no more"
+        ));
+    }
+    let (moves, names) = (taker.moves(), taker.names());
+    let read = taker
+        .recall_rows(&store, &[("notes", "r0")])
+        .map_err(|error| error.to_string())?;
+    let stands = matches!(
+        taker.presence("notes", "r0"),
+        remote::link::room::Presence::Here(Some(epoch)) if epoch.author == author(1)
+    );
+    Ok(Moved {
+        live,
+        moves,
+        names,
+        read,
+        stands,
+    })
+}
+
+/// docs/spec/sync/peers.yaml, Departed: what a room holds of its moves grows with its undecided
+/// ones, never with the rows it ever moved: account 2's live bytes, resident moves and decided
+/// records, and cell names, for 100 and 1,000 rows moved in and decided beside 4 undecided
+/// arrivals, are within twice; a decided row read back from its record stands in the epoch its
+/// arrival opened.
+fn moved(dir: &Path) -> Result<String, String> {
+    let small = moved_at(dir, 100)?;
+    let large = moved_at(dir, 1_000)?;
+    let said = format!(
+        "live bytes the moves left {} -> {}, moves and records resident {} -> {}, cell and unit names {} -> {}, at 100 -> 1,000 rows moved in and decided beside 4 undecided; a decided row read back in {} -> {} record(s), standing in its arrival's epoch: {} -> {}",
+        small.live,
+        large.live,
+        small.moves,
+        large.moves,
+        small.names,
+        large.names,
+        small.read,
+        large.read,
+        small.stands,
+        large.stands
+    );
+    if large.live > small.live.max(4_096) * 2
+        || large.moves > small.moves.max(1) * 2
+        || large.names > small.names.max(1) * 2
+        || !small.stands
+        || !large.stands
+    {
+        return Err(said);
+    }
+    Ok(said)
+}
+
+const ROWS: [&str; 29] = [
     "exchange",
     "forged",
     "principal",
@@ -2797,6 +2933,7 @@ const ROWS: [&str; 28] = [
     "idle",
     "reopened",
     "resident",
+    "moved",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -2828,7 +2965,8 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "reported" => vec![("reported", reported(dir))],
         "idle" => vec![("idle", idle(dir))],
         "reopened" => vec![("reopened", reopened(dir))],
-        "resident" => vec![("resident", resident())],
+        "resident" => vec![("resident", resident(dir))],
+        "moved" => vec![("moved", moved(dir))],
         _ => Vec::new(),
     }
 }

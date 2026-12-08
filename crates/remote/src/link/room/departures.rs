@@ -123,15 +123,17 @@ impl Stream {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: this end's own departures a standing departure of the
-    /// same epoch outranks, each once, whose arrivals elsewhere it withdraws; only rows whose
-    /// departures moved since the last read are judged.
+    /// docs/spec/sync/peers.yaml, Departed: this end's own undecided departures a standing
+    /// departure of the same epoch outranks, undecided or decided, each once, whose arrivals
+    /// elsewhere it withdraws; only rows whose departures moved since the last read are judged,
+    /// their decided records read ([`Self::recall`]).
     pub fn lost(&mut self) -> Vec<[u8; 32]> {
         let mut lost = Vec::new();
         for row in std::mem::take(&mut self.moved.contested) {
             let Some(moves) = self.moved.rows.get(&row) else {
                 continue;
             };
+            let decided = self.moved.decided.get(&row).and_then(Option::as_ref);
             for ((author, turn), (left, op)) in &moves.departures {
                 if *author != self.me || !self.room.live(*author, *turn) {
                     continue;
@@ -143,11 +145,16 @@ impl Stream {
                     epoch == left
                         && self.room.live(*other, *at)
                         && self.rank(*other, *at, *by).is_some_and(|held| held > rank)
+                }) || decided.is_some_and(|decided| {
+                    decided
+                        .left
+                        .iter()
+                        .any(|(epoch, held, _)| epoch == left && *held > rank)
                 });
                 let Some((header, _)) = self.room.header(*author, *turn) else {
                     continue;
                 };
-                if beaten && self.moved.lost.insert(header.digest) {
+                if beaten && self.moved.lost.insert((*author, *turn)) {
                     lost.push(header.digest);
                 }
             }

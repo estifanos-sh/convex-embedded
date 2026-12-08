@@ -1264,6 +1264,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 entry: vec![1, 2, 3],
             },
         )?,
+        Table::RoomMoves => keys.room_moves_write(
+            ROW,
+            &crate::room::Departed {
+                table: TABLE.to_owned(),
+                row: ROW.to_owned(),
+                entry: Some(vec![1, 2, 3]),
+            },
+        )?,
         Table::RoomFacts => keys.room_fact_write(
             ROW,
             &crate::room::Fact {

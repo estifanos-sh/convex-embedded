@@ -56,6 +56,12 @@ impl Rooms {
                 .get(at)
                 .is_some_and(|audience| ours(audience, table, row, value))
         };
+        if !streams.is_empty() {
+            let rows = touched(push, written);
+            for stream in &mut streams {
+                stream.recall_rows(store, &rows)?;
+            }
+        }
         let held = store.rooms().held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
@@ -119,6 +125,7 @@ impl Rooms {
     /// nothing and are traced, for the deployment wrote them and no answer of it is malformed.
     pub(crate) fn land(
         &mut self,
+        store: &EmbeddedStore,
         bytes: &[u8],
         image: Image<'_>,
         ours: Ours<'_>,
@@ -142,7 +149,7 @@ impl Rooms {
             for unit in units {
                 kept.insert(unit.0.clone(), unit);
             }
-            self.place(&table, &row, image, ours)?;
+            self.place(store, &table, &row, image, ours)?;
         }
         Ok(())
     }
@@ -151,6 +158,7 @@ impl Rooms {
     /// room `ours` answers it is, and go once one took them.
     pub(crate) fn place(
         &mut self,
+        store: &EmbeddedStore,
         table: &str,
         row: &str,
         image: Image<'_>,
@@ -167,6 +175,7 @@ impl Rooms {
             if !ours(audience, table, row, value.as_ref()) {
                 continue;
             }
+            room.stream.recall_rows(store, &[(table, row)])?;
             for (unit, marks, cells) in kept.values() {
                 room.stream.land(table, row, unit, cells, marks.clone());
             }
@@ -196,7 +205,11 @@ impl Rooms {
         let Some(id) = filed(store, table, row) else {
             return Ok(());
         };
-        let holds = self.held.values().any(|room| room.stream.holds(table, row));
+        let mut holds = false;
+        for room in self.held.values_mut() {
+            room.stream.recall_rows(store, &[(table, row)])?;
+            holds |= room.stream.holds(table, row);
+        }
         if store.rooms().landed(table, &id, holds)? {
             self.landing.insert((table.to_owned(), row.to_owned()));
             self.landing.insert((table.to_owned(), id));
@@ -235,12 +248,22 @@ impl Rooms {
         let mut moved = std::mem::take(&mut self.ranked);
         for (audience, room) in &mut self.held {
             room.stream.recall(store)?;
+            let named: Vec<(&str, &str)> = again
+                .iter()
+                .map(|(table, id)| (table.as_str(), id.as_str()))
+                .collect();
+            room.stream.recall_rows(store, &named)?;
             let again: BTreeSet<(String, String)> = again
                 .iter()
                 .filter(|(table, id)| room.stream.holds(table, id))
                 .cloned()
                 .collect();
             let rows = room.stream.rows(&again);
+            let named: Vec<(&str, &str)> = rows
+                .iter()
+                .map(|(table, id)| (table.as_str(), id.as_str()))
+                .collect();
+            room.stream.recall_rows(store, &named)?;
             let states = if rows.is_empty() {
                 Vec::new()
             } else {
@@ -273,7 +296,7 @@ impl Rooms {
                 });
             }
             room.stream.rendered();
-            let keep = room.stream.kept();
+            let keep = room.stream.kept(store)?;
             if renders.is_empty() && keep.is_empty() {
                 room.stream.evict();
                 continue;
@@ -300,11 +323,16 @@ impl Rooms {
     }
 
     /// Rooms seated anew: every row's kept units are offered again.
-    pub(crate) fn replace(&mut self, image: Image<'_>, ours: Ours<'_>) -> Result<(), StorageError> {
+    pub(crate) fn replace(
+        &mut self,
+        store: &EmbeddedStore,
+        image: Image<'_>,
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
         self.reported = None;
         let rows: Vec<(String, String)> = self.unlanded.keys().cloned().collect();
         for (table, row) in rows {
-            self.place(&table, &row, image, ours)?;
+            self.place(store, &table, &row, image, ours)?;
         }
         Ok(())
     }
@@ -331,7 +359,7 @@ impl Rooms {
                 room.stream.dial();
             }
         }
-        self.withdraw();
+        self.withdraw(store)?;
         let mut asked = false;
         for room in self.held.values_mut() {
             room.stream.persist(store)?;
@@ -431,20 +459,40 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Departed: each own departure a room found lost withdraws this
     /// device's arrival naming it, in whichever room holds that arrival.
-    pub(super) fn withdraw(&mut self) {
+    pub(super) fn withdraw(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let Some(seed) = &self.seed else {
-            return;
+            return Ok(());
         };
-        let lost: Vec<[u8; 32]> = self
-            .held
-            .values_mut()
-            .flat_map(|room| room.stream.lost())
-            .collect();
+        let mut lost: Vec<[u8; 32]> = Vec::new();
+        for room in self.held.values_mut() {
+            room.stream.recall(store)?;
+            lost.extend(room.stream.lost());
+        }
         for departure in lost {
             for room in self.held.values_mut() {
                 room.stream
                     .withdraw(&departure, &mut |digest| seed.roomed(digest));
             }
         }
+        Ok(())
     }
+}
+
+/// The rows the commit of `push` names, whose decided moves its frames read
+/// (docs/spec/sync/peers.yaml, Departed): its after-images, what its run wrote, and its
+/// collaborative writes' rows.
+fn touched<'a>(push: &'a Push, written: &'a storage::Writes) -> Vec<(&'a str, &'a str)> {
+    let mut rows: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for image in push.after_images.iter().chain(&written.images) {
+        let (storage::push::Image::Value { table, row_id, .. }
+        | storage::push::Image::Deleted { table, row_id }) = image;
+        rows.insert((table, row_id));
+    }
+    for field in &push.fields {
+        rows.insert((&field.table, &field.row_id));
+    }
+    for held in &push.held {
+        rows.insert((&held.table, &held.row_id));
+    }
+    rows.into_iter().collect()
 }

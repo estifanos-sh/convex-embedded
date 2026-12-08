@@ -510,7 +510,7 @@ impl Room {
                 cells: shown,
             });
         }
-        let keep = end.kept();
+        let keep = end.kept(store).map_err(held)?;
         store.rooms().render(NAME, &keep, &renders).map_err(held)?;
         end.evict();
         Ok((rows, cells))

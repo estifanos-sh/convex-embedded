@@ -40,6 +40,7 @@ mod deletes;
 mod departures;
 mod links;
 mod messages;
+mod moves;
 mod persist;
 mod shown;
 mod traffic;
@@ -60,13 +61,15 @@ pub type Tables = BTreeMap<String, BTreeSet<String>>;
 /// store last took them, each by its key: the frames taken, written, decided or let go and the
 /// verdicts taken or retired, the membership deletes held or ordered, the proofs taken, and each
 /// unit's landing with its stored form, in the order landed, so a unit's later landing overwrites
-/// its earlier one in the same commit; a persist writes each as the room holds it then, in place.
+/// its earlier one in the same commit, and the rows whose decided moves moved; a persist writes
+/// each as the room holds it then, in place.
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
     deletes: BTreeSet<[u8; 32]>,
     proofs: BTreeSet<Author>,
     landings: Vec<storage::room::Landed>,
+    departed: BTreeSet<moves::Row>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
@@ -182,96 +185,6 @@ pub enum Presence {
     HeldOut,
 }
 
-/// docs/spec/sync/peers.yaml, Departed: one row's moves this room's frames hold.
-#[derive(Default)]
-struct Moves {
-    /// Each arrival by its frame: the epoch it opened, the departure it names, and the plain fold
-    /// unit its marks decide it at.
-    arrivals: BTreeMap<(Author, u32), (Epoch, [u8; 32], u32)>,
-    /// Each departure by its frame: the epoch it left and its op index there.
-    departures: BTreeMap<(Author, u32), (Option<Epoch>, u32)>,
-    /// Each arrival digest withdrawn, by the authors that withdrew it.
-    withdrawn: BTreeMap<[u8; 32], BTreeSet<Author>>,
-}
-
-/// docs/spec/sync/peers.yaml, Departed: each row's moves, the motion each frame's write of a
-/// row's own cell made, the rows whose departures moved since [`Stream::lost`] last read them,
-/// this end's own departures it found lost, and its own arrivals by the departure each names.
-#[derive(Default)]
-struct Moved {
-    rows: BTreeMap<(String, String), Moves>,
-    motions: BTreeMap<(Author, u32, u32), Motion>,
-    contested: BTreeSet<(String, String)>,
-    lost: BTreeSet<[u8; 32]>,
-    own: BTreeMap<[u8; 32], (String, String, Epoch)>,
-}
-
-impl Moved {
-    /// A frame's named writes numbered in `cells`, each in the epoch it states, an arrival's own
-    /// writes of its row in the epoch the arrival opens; its motions noted. `me` is this end's
-    /// author, whose arrivals a lost departure withdraws.
-    fn admit(
-        &mut self,
-        cells: &mut Cells,
-        me: Author,
-        header: &Header,
-        named: &[Named],
-    ) -> Vec<Write> {
-        let key = (header.author, header.turn);
-        let opened = Epoch {
-            author: header.author,
-            turn: header.turn,
-            digest: header.digest,
-        };
-        let arrived: BTreeSet<(&str, &str)> = named
-            .iter()
-            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
-            .map(|write| (write.table.as_str(), write.row.as_str()))
-            .collect();
-        let mut writes = Vec::with_capacity(named.len());
-        for (op, write) in named.iter().enumerate() {
-            let epoch = if arrived.contains(&(write.table.as_str(), write.row.as_str())) {
-                Some(opened)
-            } else {
-                write.epoch
-            };
-            let (unit, cell) = cells.cell(&write.table, &write.row, &write.field, write.own, epoch);
-            writes.push(Write {
-                unit,
-                cell,
-                effect: write.effect,
-            });
-            if write.motion == Motion::Stay {
-                continue;
-            }
-            self.motions.insert((key.0, key.1, cell), write.motion);
-            let row = (write.table.clone(), write.row.clone());
-            let held = self.rows.entry(row.clone()).or_default();
-            match write.motion {
-                Motion::Arrive(departure) => {
-                    held.arrivals.insert(key, (opened, departure, unit));
-                    if header.author == me {
-                        self.own.insert(departure, (row.0, row.1, opened));
-                    }
-                }
-                Motion::Depart => {
-                    held.departures
-                        .insert(key, (write.epoch, u32::try_from(op).unwrap_or(u32::MAX)));
-                    self.contested.insert(row);
-                }
-                Motion::Withdraw(arrival) => {
-                    held.withdrawn
-                        .entry(arrival)
-                        .or_default()
-                        .insert(header.author);
-                }
-                Motion::Stay => {}
-            }
-        }
-        writes
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
 pub struct Stream {
     room: Room,
@@ -321,7 +234,7 @@ pub struct Stream {
     carriers: BTreeMap<[u8; 32], BTreeSet<Author>>,
     out: Vec<Out>,
     pub counts: Counts,
-    moved: Moved,
+    moved: moves::Moved,
     /// The values a frame's writes set between its decode off the wire and its take, which holds
     /// them with the frame's body (`storage::room::Room::value`); empty past each read of a
     /// link's bytes.
@@ -403,7 +316,7 @@ impl Stream {
             carriers: BTreeMap::new(),
             out: Vec::new(),
             counts: Counts::default(),
-            moved: Moved::default(),
+            moved: moves::Moved::default(),
             arriving: BTreeMap::new(),
             rejections: BTreeMap::new(),
             told: BTreeMap::new(),

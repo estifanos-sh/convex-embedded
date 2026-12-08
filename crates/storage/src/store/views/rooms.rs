@@ -7,29 +7,28 @@ scoped! { Rooms }
 impl Rooms<'_> {
     /// Keeps the frame records `frames`, the facts `facts` and the unit landings `units` of the
     /// room `room` (its audience row's id), each written or dropped in place, in one commit.
-    pub fn keep(
+    pub fn keep(&self, room: &str, keep: &crate::room::Keep) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.driver.keys(&mut |keys| keys.room_keep(room, keep))))
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: what the decided moves of each row of `rows` leave in
+    /// `room`, none where they leave nothing.
+    pub fn moves(
         &self,
         room: &str,
-        frames: &[crate::room::Kept],
-        facts: &[crate::room::Fact],
-        units: &[crate::room::Landed],
-    ) -> Result<(), StorageError> {
+        rows: &[(String, String)],
+    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    for kept in frames {
-                        keys.room_frame_write(room, kept)?;
-                    }
-                    for fact in facts {
-                        keys.room_fact_write(room, fact)?;
-                    }
-                    for landed in units {
-                        keys.room_unit_write(room, landed)?;
-                    }
-                    Ok(())
-                })
-            })
+            txn.driver
+                .keys(&mut |keys| keys.room_moves_read(room, rows))
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: whether `room` keeps what any decided move left.
+    pub fn moved(&self, room: &str) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.room_moved(room)))
     }
 
     /// Every frame record, fact and unit landing kept of `room`.
@@ -130,18 +129,7 @@ impl Rooms<'_> {
     ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    for kept in &keep.frames {
-                        keys.room_frame_write(room, kept)?;
-                    }
-                    for fact in &keep.facts {
-                        keys.room_fact_write(room, fact)?;
-                    }
-                    for landed in &keep.units {
-                        keys.room_unit_write(room, landed)?;
-                    }
-                    Ok(())
-                })?;
+                txn.driver.keys(&mut |keys| keys.room_keep(room, keep))?;
                 txn.room_render(rows)
             })
         })

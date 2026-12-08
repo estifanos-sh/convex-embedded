@@ -336,6 +336,7 @@ impl Peers {
         for units in client.rooms() {
             let sealer = &outbox.sealer;
             self.rooms.land(
+                store,
                 &units,
                 &|table, row| crate::rooms::stored(store, table, row),
                 &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
@@ -597,6 +598,7 @@ impl Peers {
             .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
         let sealer = &outbox.sealer;
         self.rooms.replace(
+            store,
             &|table, row| crate::rooms::stored(store, table, row),
             &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
         )

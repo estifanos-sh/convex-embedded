@@ -130,9 +130,10 @@ impl Bench {
     ///
     /// # Errors
     /// The store's.
-    pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
+    pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
         let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.land(
+            store,
             units,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
             &|audience, table, row, value| {
@@ -145,10 +146,17 @@ impl Bench {
     ///
     /// # Errors
     /// The store's.
-    pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
+    pub fn write(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        row: &str,
+        value: Value,
+    ) -> Result<(), StorageError> {
         self.rows.insert((table.to_owned(), row.to_owned()), value);
         let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.place(
+            store,
             table,
             row,
             &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),

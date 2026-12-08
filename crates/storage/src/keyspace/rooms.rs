@@ -18,7 +18,12 @@
 //!   marks, its cells' sources, the rows it minted and the row's epoch it landed in), `table` the
 //!   table's name ordinal, `row` packed as a document id is and `unit` empty for the row's plain
 //!   fields or the collaborative field's name, overwritten in place as the unit lands again, so a
-//!   landing writes one record however many came before it (docs/spec/sync/peers.yaml, Ranked).
+//!   landing writes one record however many came before it (docs/spec/sync/peers.yaml, Ranked);
+//! - moves: `[RoomMoves][room][table][row]` → what the decided moves of a row leave in the room
+//!   (its epochs that stand, the departures and withdrawals naming none held yet), `table` and
+//!   `row` as a unit's, overwritten in place as another move of the row is decided and read only
+//!   for the rows a commit, a landing or a render names, so the frames that moved a row go once
+//!   decided and nothing of a decided move is resident (docs/spec/sync/peers.yaml, Departed).
 //!
 //! How a room's render left each row is the row's Origin `RemoteProjection` record
 //! (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
@@ -29,7 +34,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Kept, Landed, Stored};
+use crate::room::{Departed, Fact, Keep, Kept, Landed, Stored};
 
 /// The record holds a frame.
 const FRAMED: i64 = 1;
@@ -44,6 +49,23 @@ fn corrupt() -> StorageError {
 impl Keys<'_> {
     fn room_prefix(&self, table: Table, room: &str) -> Result<Key, StorageError> {
         Ok(self.table(table).ordinal(self.ordinal(Kind::Room, room)?))
+    }
+
+    /// Writes what `room` changed since the store last took it, each record in place.
+    pub(crate) fn room_keep(&mut self, room: &str, keep: &Keep) -> Result<(), StorageError> {
+        for kept in &keep.frames {
+            self.room_frame_write(room, kept)?;
+        }
+        for fact in &keep.facts {
+            self.room_fact_write(room, fact)?;
+        }
+        for landed in &keep.units {
+            self.room_unit_write(room, landed)?;
+        }
+        for departed in &keep.departed {
+            self.room_moves_write(room, departed)?;
+        }
+        Ok(())
     }
 
     /// Writes `kept`'s frame record of `room`, or drops it where it holds neither a frame nor a
@@ -96,6 +118,74 @@ impl Keys<'_> {
         let record = Record::with_capacity(landed.entry.len() + 9).bytes(&landed.entry);
         self.write(key, record.into_bytes());
         Ok(())
+    }
+
+    /// Writes `departed`, what the decided moves of a row leave in `room`, in place, or drops it.
+    pub(crate) fn room_moves_write(
+        &mut self,
+        room: &str,
+        departed: &Departed,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .room_prefix(Table::RoomMoves, room)?
+            .ordinal(self.ordinal(Kind::Table, &departed.table)?)
+            .packed(&departed.row);
+        match &departed.entry {
+            Some(entry) => {
+                let record = Record::with_capacity(entry.len() + 9).bytes(entry);
+                self.write(key, record.into_bytes());
+            }
+            None => self.delete(key),
+        }
+        Ok(())
+    }
+
+    /// What the decided moves of each row of `rows` leave in `room`, none where they leave
+    /// nothing: a point read a row.
+    pub(crate) fn room_moves_read(
+        &self,
+        room: &str,
+        rows: &[(String, String)],
+    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(vec![None; rows.len()]);
+        };
+        let mut read = Vec::with_capacity(rows.len());
+        for (table, row) in rows {
+            let Some(table) = self.name(Kind::Table, table)? else {
+                read.push(None);
+                continue;
+            };
+            let key = self
+                .table(Table::RoomMoves)
+                .ordinal(ordinal)
+                .ordinal(table)
+                .packed(row);
+            read.push(match self.read(key)? {
+                Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
+                None => None,
+            });
+        }
+        Ok(read)
+    }
+
+    /// Whether `room` keeps what a decided move left: one seek.
+    pub(crate) fn room_moved(&self, room: &str) -> Result<bool, StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(false);
+        };
+        let mut moved = false;
+        self.range(
+            self.table(Table::RoomMoves).ordinal(ordinal),
+            None,
+            lsm::Order::Asc,
+            1,
+            &mut |_, _| {
+                moved = true;
+                Ok(false)
+            },
+        )?;
+        Ok(moved)
     }
 
     /// The last landing `room` keeps of each fold unit `units` names by its row's table and id
@@ -191,7 +281,12 @@ impl Keys<'_> {
         let Some(ordinal) = self.name(Kind::Room, room)? else {
             return Ok(());
         };
-        for table in [Table::RoomFrames, Table::RoomFacts, Table::RoomUnits] {
+        for table in [
+            Table::RoomFrames,
+            Table::RoomFacts,
+            Table::RoomUnits,
+            Table::RoomMoves,
+        ] {
             let prefix = self.table(table).ordinal(ordinal);
             self.clear(&prefix);
         }

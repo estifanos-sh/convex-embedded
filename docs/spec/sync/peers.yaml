@@ -1692,9 +1692,11 @@ Forked:
     `rejected` or a conviction decided, and a signed header held without its body, keep only that
     signed header, while it is its author's last frame the end holds, which its `hello` vector
     names, or an undecided frame the end holds with its body names it, and nothing after, its
-    verdict kept until every seated device holds it (Released); a frame that moves a row stays
-    whole, its moves deciding the row's epochs (Departed), and a frame of the end's own record stays
-    until the record's answer comes, a verdict owed on it (Released); of a
+    verdict kept until every seated device holds it (Released); a frame that moves a row goes as
+    any other once decided, what its moves leave of the row's epochs kept in the store as the row's
+    one record, overwritten as its next move is decided and read only for a row an event names
+    (Departed), and a frame of the end's own record stays until the record's answer comes, a
+    verdict owed on it (Released); of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
     log removes the device; and of a removed device nothing, its entry leaving its `hello` vector
@@ -1881,7 +1883,9 @@ Departed:
     A write to a row that arrived in its room states the epoch its author holds the row in, 44 B
     (author 8, turn 4, digest 32), decided or not, for an unstated write after the move is decided
     and one from before it would be one write to every end; the arrival's own writes state none and
-    are in the epoch they open. An end keeps each epoch's cells apart, `(cell, epoch)` as
+    are in the epoch they open. A move whose frame is decided stands as it stood at its decision:
+    a later verdict or `Remove` of a frame already let go moves no epoch, as it moves no other
+    decided write. An end keeps each epoch's cells apart, `(cell, epoch)` as
     `lean/Embedded/RoomOrder.lean`'s `cellIn` spells them, and renders the row's current epoch
     alone over the arrival's base, ranked in its one room: a departed epoch's writes are relayed
     and pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the
