@@ -92,9 +92,10 @@ export class Hosting {
   }
 
   /** Whether the hosted writer holds a row of `field` no fold folded: the row's value then lags
-   * the hosted runs' writes, and the one range read fences a row logged past it
-   * (docs/spec/fields/hosted.yaml, Unnamed). */
+   * the hosted runs' writes. That range read fences a row logged past it, and the read of the
+   * field's control beside it a fold of the field past it (docs/spec/fields/hosted.yaml, Unnamed). */
   static async unfolded(this: void, reads: Reads, field: string): Promise<boolean> {
+    await reads.head(field);
     return (await reads.status(field, new Authors(field).hosted.hex)) !== null;
   }
 

@@ -158,6 +158,7 @@ interface Sent {
     | "insert"
     | "born"
     | "edit"
+    | "write"
     | "nested"
     | "peek"
     | "glance"
@@ -486,6 +487,19 @@ export interface Torn {
   readonly reads: number;
   readonly torn: ReadonlyMap<string, number>;
   readonly first: ReadonlyMap<string, string>;
+}
+
+/** What an `apart` probe counted ({@link Replay.apart}), over its measured pushes: each push's
+ * transaction reads, and the reads of one push that another's writes land in, by `table.index`. */
+export interface Apart {
+  readonly failure?: Failure;
+  readonly pushes: number;
+  readonly reads: ReadonlyMap<string, number>;
+  /** Each push's writes, by table. */
+  readonly writes: ReadonlyMap<string, number>;
+  readonly met: ReadonlyMap<string, number>;
+  /** The reads of a push its round's settle lands in, writing the other fields' documents. */
+  readonly settled: ReadonlyMap<string, number>;
 }
 
 /** What a `seeks` probe counted ({@link Replay.seeks}): a row's settle after a record writing one
@@ -4983,6 +4997,121 @@ export class Replay {
         return { reads, torn, first };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The `apart` probe (docs/spec/fields/log.yaml, Holding, Behind, Deferred): three devices each
+   * write a held field of their own of one row (a list, an object, a text) by `name`: `write`,
+   * whose plain write of the row folds it in the push, `edit`, which reads the row and defers, or
+   * `put`, which patches it by its id unread and defers. Every device's record is viewed on the
+   * same settled state, then pushed one after another and settled, `rounds` times past a first
+   * round that starts the fields. Each push's transaction reads count by `table.index`, and so do
+   * the reads of each push that another push of its round writes land in, and those the round's
+   * settle lands in with its writes of the other fields, as Convex's OCC check finds them. Plain
+   * Convex's runs of the same records meet only on the row their handlers read and patch.
+   */
+  async apart(rounds: number, name: "write" | "edit" | "put"): Promise<Apart> {
+    return await this.#quiet(async () => {
+      const reads = new Map<string, number>();
+      const writes = new Map<string, number>();
+      const met = new Map<string, number>();
+      const settled = new Map<string, number>();
+      let pushes = 0;
+      const count = (into: Map<string, number>, read: readonly Read[]): void => {
+        for (const each of read) {
+          const at = `${each.table}.${"index" in each ? each.index : "get"}`;
+          into.set(at, (into.get(at) ?? 0) + 1);
+        }
+      };
+      const key = this.#key();
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const devices = [
+            [REPLICA, "items"],
+            [OTHER, "props"],
+            [THIRD, "body"],
+          ] as const;
+          for (let round = 0; round <= rounds; round += 1) {
+            const sent: [string, Sent][] = [];
+            for (const [replica, field] of devices) {
+              const viewed = await this.#view(key, field, new Map(), new Map(), replica);
+              const was = await viewed.field.render();
+              const value: Value =
+                field === "items"
+                  ? [...Values.items(was), { k: `r${round}` }]
+                  : field === "props"
+                    ? { a: `o${round}` }
+                    : `${Values.text(was)}x`;
+              const counter =
+                replica === REPLICA
+                  ? (this.#counter += 1)
+                  : replica === OTHER
+                    ? (this.#others += 1)
+                    : (this.#thirds += 1);
+              const held = [await this.#held(viewed, field, value, counter)];
+              sent.push([
+                replica,
+                this.#sent(
+                  name,
+                  name === "put" ? { id, field, value } : { key, field, value },
+                  counter,
+                  key,
+                  false,
+                  held,
+                  undefined,
+                  (rows) => {
+                    const row = rows.get(key);
+                    if (row !== undefined)
+                      rows.set(key, {
+                        ...row,
+                        [field]: value,
+                        ...(name === "write" ? { n: Number(row.n) + 1 } : {}),
+                      });
+                  },
+                ),
+              ]);
+            }
+            const footprints: Versions["footprint"][] = [];
+            for (const [replica, record] of sent) {
+              await this.#push([record], replica);
+              footprints.push(this.#store.footprint);
+            }
+            const pushed = this.#store.now;
+            await this.#settle();
+            const folded = this.#store.since(pushed);
+            if (round === 0) continue;
+            for (const [at, { reads: read, writes: wrote }] of footprints.entries()) {
+              pushes += 1;
+              count(reads, read);
+              for (const { table } of wrote) writes.set(table, (writes.get(table) ?? 0) + 1);
+              for (const [other, footprint] of footprints.entries())
+                if (other !== at) count(met, this.#store.overlap(read, footprint.writes));
+              const own = Lineage.ref(App.TABLE, id, devices[at]?.[1] ?? "");
+              const beside = folded.filter(({ before, after }) => {
+                const field = (after ?? before)?.field;
+                return typeof field === "string" && field !== own;
+              });
+              count(settled, this.#store.overlap(read, beside));
+            }
+          }
+        });
+        return { pushes, reads, writes, met, settled };
+      } catch (error) {
+        if (error instanceof Stop)
+          return { failure: error.failure, pushes, reads, writes, met, settled };
         throw error;
       }
     });

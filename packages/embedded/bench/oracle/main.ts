@@ -51,7 +51,9 @@
  * `seeks` what a
  * row's settle spends at 1, 4 and 8 rich texts and at 1, 4 and 8 held texts ({@link Replay.seeks});
  * `heads` what a push of a record naming a row's rich text spends, alone and in a walked run, at 1,
- * 4 and 16 rich texts of the row started ({@link Replay.heads}); `rooms <path>` the room order's
+ * 4 and 16 rich texts of the row started ({@link Replay.heads}); `apart` three devices' pushes of a
+ * held field each of one row, the reads of each that another push or the row's settle lands in
+ * beyond the row, at 1 and 10 rounds ({@link Replay.apart}), run once a run; `rooms <path>` the room order's
  * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
  * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
  * deployment's half of a room ({@link Roomed}); `succeeded` the deployment's admission of a
@@ -68,6 +70,7 @@ import { Roomed } from "./roomed";
 import { Successors } from "./succeeded";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
+import { App } from "./app";
 import { Replay, type Settled, type Torn } from "./replay";
 import { Rooms } from "./rooms";
 import { type Failure, System } from "./system";
@@ -566,6 +569,40 @@ const reruns = async (): Promise<boolean> => {
   return held;
 };
 
+/** {@link Replay.apart} at 1 and 10 rounds of each record: no push's read set meets another
+ * push's writes, or its row's settle's writes of the other fields, beyond the application row,
+ * which plain Convex's runs meet on too, and a push reads no more at 10 rounds of history than
+ * twice what it reads at 1. */
+const apart = async (): Promise<boolean> => {
+  let held = true;
+  for (const name of ["write", "edit", "put"] as const) {
+    const each: number[] = [];
+    for (const rounds of [1, 10]) {
+      const ran = await new Replay(1).apart(rounds, name);
+      const pushes = Math.max(1, ran.pushes);
+      const total = [...ran.reads.values()].reduce((sum, n) => sum + n, 0);
+      const outside = (counts: ReadonlyMap<string, number>): [string, number][] =>
+        [...counts].filter(([at]) => !at.startsWith(`${App.TABLE}.`));
+      held &&=
+        ran.failure === undefined &&
+        outside(ran.met).length === 0 &&
+        outside(ran.settled).length === 0;
+      each.push(total / pushes);
+      const shown = (counts: ReadonlyMap<string, number> | [string, number][]): string =>
+        [...counts].map(([at, n]) => `${at} ${(n / pushes).toFixed(2)}`).join(", ") || "none";
+      process.stdout.write(
+        `apart ${name}: ${rounds} round(s), ${ran.pushes} pushes of three devices' held fields of one row: ${(total / pushes).toFixed(2)} reads a push (${shown(ran.reads)}), writes a push (${shown(ran.writes)}); reads a push another push's writes land in: ${shown(ran.met)}, beyond the application row ${shown(outside(ran.met))}; the settle's of the other fields: ${shown(ran.settled)}, beyond the application row ${shown(outside(ran.settled))}${ran.failure === undefined ? "" : `; failed ${ran.failure.check}: ${ran.failure.message}`}\n`,
+      );
+    }
+    const [one = 0, ten = 0] = each;
+    held &&= ten <= 2 * one;
+    process.stdout.write(
+      `apart ${name}: reads a push ${one.toFixed(2)} at 1 round, ${ten.toFixed(2)} at 10 (${(ten / Math.max(one, 1)).toFixed(2)}x, bound 2x)\n`,
+    );
+  }
+  return held;
+};
+
 const behind = async (): Promise<boolean> => {
   const { lines, held } = await Behind.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
@@ -1053,6 +1090,7 @@ const main = async (args: readonly string[]): Promise<number> => {
       : 1;
   if (args[0] === "carry") return (await carry()) ? 0 : 1;
   if (args[0] === "reruns") return (await reruns()) ? 0 : 1;
+  if (args[0] === "apart") return (await apart()) ? 0 : 1;
   if (args[0] === "behind") return (await behind()) ? 0 : 1;
   if (args[0] === "removed") return (await removed()) ? 0 : 1;
   if (args[0] === "admitted") return (await admitted()) ? 0 : 1;
@@ -1377,6 +1415,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     process.stdout.write(`${line}\n`);
   const carried = await carry();
   const rerun = await reruns();
+  const aparted = await apart();
   const behinds = await behind();
   const removal = await removed();
   const admission = await admitted();
@@ -1421,6 +1460,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     !raws.red &&
     carried &&
     rerun &&
+    aparted &&
     behinds &&
     removal &&
     admission &&

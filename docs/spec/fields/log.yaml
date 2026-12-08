@@ -922,8 +922,9 @@ Holding:
     the adoption logs of the row's fields whose control counts one (Adopted) and the writer's
     dictionary entries of them, each read once a row as the check reads them (Behind), the field's rows at or below its snapshot and, for
     an order-dependent record, the log's range past it (a field its check read unstarted on the
-    push's own snapshot, Behind, the fold starts without reading its control again: that read of
-    the row's controls is in the read set and meets a concurrent start): a deferred push reads none
+    push's own snapshot, Behind, the fold starts without reading its control again: the check's read
+    of its control in the transaction is in the read set and meets a concurrent start): a deferred
+    push reads none
     of them, so
     a push that leaves the row alone meets it only by logging a row of an order-dependent field's
     log while it runs, which commit order needs. The fold reads each control alone, never in its
@@ -1752,16 +1753,23 @@ Behind:
     would roll back whole; a call naming none is judged by the counters and the stamp alone.
     Otherwise it reads `S` again in its transaction, whose reads a fold then meets: where the
     counters and the stamp trust the snapshot, only each field that snapshot does not answer (one
-    unstarted there, or whose ops name a chunk or entry past it), the rest standing on the snapshot
-    the log's counter and stamp check, and of a field unstarted there only its control and row, for
-    the writer's own rows and kept state the snapshot held are what the log's counter checks;
-    where they do not, or no field is trusted, every field. The
+    unstarted there that the call's records write, or whose ops name a chunk or entry past it), the
+    rest standing on the snapshot the log's counter and stamp check, and of a field unstarted there
+    only its control and row, for the writer's own rows and kept state the snapshot held are what
+    the log's counter checks; a field unstarted there that no record of the call writes, read
+    beside the ones they write (Prepared), stands on a snapshot that is the transaction's own
+    (Snapshot), for no seed of the call is keyed on it; where they do not, or no field is trusted,
+    every field. The
     check reads the writer's markers and admission once a call, and the fields of one row
     together: each document of a field's control, adoption log, dictionary, kept state and log
-    names its row's hosted id, and the check reads each of those once a row (the controls and the
-    adoption logs of every field of the row, the writer's dictionary entries, kept states and
-    unfolded rows of every field of it), so a record naming any number of a row's fields reads its
-    row's documents in a constant number of ranges. The push builds `S` from the check's snapshot,
+    names its row's hosted id, and the check reads each of those once a row, in one range from the
+    first to the last field of the row it reads (the controls and the adoption logs of those
+    fields, the writer's dictionary entries, kept states and unfolded rows of them), so a record
+    naming any number of a row's fields reads its row's documents in a constant number of ranges,
+    and a read in the transaction holds no document of a field of the row it does not read, which
+    another writer's push or settle folds: two pushes writing different fields of one row meet in
+    the component on none of its documents, only on the row where both write it, as Convex's runs
+    of them do. The push builds `S` from the check's snapshot,
     which answers only the reads the check made: each document it read, and each read that found
     none or read a range, by its key; a field whose control the check found none of holds no
     chunk, map or dictionary entry. A read of `S` past them (a correction's chunks, a chunk, index

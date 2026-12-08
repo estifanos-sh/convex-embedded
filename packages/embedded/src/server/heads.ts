@@ -370,7 +370,9 @@ export class Heads {
   /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
    * past the writer's last answered call the device names, if it names one, the call's log then
    * reading the writer's admission again, and read again in the transaction for each field whose
-   * stale `S` does not know every chunk the call's rows name; every field read in the transaction
+   * stale `S` does not know every chunk the call's rows name, and each unstarted there that the
+   * call's records write, an unstarted field beside them standing on a stale snapshot that is the
+   * transaction's own; every field read in the transaction
    * where none is trusted, and for a call sent again whole. The rows are read on the stale snapshot
    * alone where it is the transaction's own, so a check in the transaction reads `S` and no row
    * ({@link Replay}). A field of a row a record of the call
@@ -510,11 +512,14 @@ export class Heads {
           stamp: stale.stamp,
         };
         take(read, stale);
-        if (behind.length > 0)
+        const writes = behind.filter(
+          ({ field }) => !unstarted.has(field) || this.#ops.has(field) || stale.at !== now,
+        );
+        if (writes.length > 0)
           for (const { place, at, checked: again } of await transacted(
-            behind,
+            writes,
             unstarted,
-            stored(stale, behind),
+            stored(stale, writes),
           )) {
             const { field } = place;
             const stood = before.get(field)?.snap;
