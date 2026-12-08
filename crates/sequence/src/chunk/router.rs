@@ -27,6 +27,8 @@ pub struct Entry {
 }
 
 impl Weighed for Entry {
+    const CHAINED: bool = false;
+
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         self.write(&mut out);

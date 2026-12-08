@@ -20,21 +20,14 @@
     "harness": "chunk laws",
     "gate": "20 keystroke",
     "owner": "wkeystroke",
-    "cause": "red since added (67e49a84): 261/335 B a keystroke = pieces 141/199 B + records 120 B against 1.6 x 80 B; unchanged since 11-28"
+    "cause": "red since added (67e49a84): 261/283 B a keystroke (335 at 1M before wchunk 12-08, which caps a view leaf's growth at 33 runs and the run index's last chunk at 129 entries) = pieces 141/147 B + records 120 B against 1.6 x 80 B. A keystroke inside a keyed piece leaves two 64 B pieces in the view (the cut tail and the local), so its resident growth alone is 128 B, and a leaf split allocates 33 x 64 B once per 8 keystrokes into that leaf; the record slot is 96 B (Record 88 + its last counter 8), the window's 120 B being 3 pages of 8 slots for 20 records plus the deque. The floor of 80 B (floors.md E1) is the deployment fold's, not a held view's: below it needs a smaller Piece (Cell and Slice 24 B each) and Record, or a floor ruling"
   },
   {
     "side": "scale",
     "harness": "chunk laws",
     "gate": "20 seeded keystroke",
     "owner": "wkeystroke",
-    "cause": "red since added (67e49a84): 621/363 B a keystroke = pieces 485/227 B + records 120 B against 1.6 x 80 B"
-  },
-  {
-    "side": "scale",
-    "harness": "chunk laws",
-    "gate": "20 keystroke fold",
-    "owner": "wkeystroke",
-    "cause": "red since added (67e49a84): 8 elements weighed a keystroke (one seg split into three weighs 2 + 4, then the page's split weighs again) against 1.6 x 4"
+    "cause": "red since added (67e49a84): 522/336 B a keystroke (621/363 before wchunk 12-08: a leaf no longer doubles to 64 runs past the 33 that split it) = pieces 386/200 B + records 120 B against 1.6 x 80 B. The seed's 25 (100k) or 245 (1M) keyed pieces take 40 more in 20 keystrokes, so at 100k one leaf grows to 33 runs and splits about three times (2,112 B each); the rest as 20 keystroke"
   },
   {
     "side": "scale",

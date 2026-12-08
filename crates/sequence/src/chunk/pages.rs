@@ -44,6 +44,10 @@ const fn rows<T>() -> usize {
 /// An element's bytes as its chunk's codec spells it after `prev`, the element before it in its
 /// page: a page weighs what its elements encode to.
 pub trait Weighed {
+    /// Whether its bytes read the element before it, so an edit weighs the element after those it
+    /// changes again; an element spelled alone weighs the same wherever it stands.
+    const CHAINED: bool = true;
+
     fn bytes(&self, prev: Option<&Self>) -> usize;
 
     /// The chars it holds, which each page and node sums, so the chars before an element are one
@@ -171,10 +175,12 @@ fn span<T: Weighed>(items: &[T], from: usize, to: usize) -> usize {
     tally(items.get(from..to.min(items.len())).unwrap_or_default())
 }
 
-/// `held`'s elements changed by `change`, with room for `more`, its bytes moved by the weights of
-/// `from..to` before against those of `from..to` after, `to` moved by the elements the change
-/// added or took: every weight outside reads the same element before it, so the page stays
-/// exact; its chars move by those of `from..to` alike.
+/// `held`'s elements `from..to` replaced by `change`, with room for `more`, its bytes moved by
+/// the weights of `from..to` before against those of `from..to` after, `to` moved by the
+/// elements the change added or took, and, for elements that read the one before them
+/// ([`Weighed::CHAINED`]), the element after them weighed both times too: every other weight
+/// reads the same element before it, so the page stays exact; its chars move by those of
+/// `from..to` alike.
 fn reweigh<T: Clone + Weighed, R>(
     held: &mut Page<T>,
     (from, to): (usize, usize),
@@ -182,11 +188,12 @@ fn reweigh<T: Clone + Weighed, R>(
     change: impl FnOnce(&mut Vec<T>) -> R,
 ) -> R {
     let items = own(&mut held.items, &held.stored, more);
-    let (was, had) = (window(items, from, to), span(items, from, to));
+    let next = usize::from(T::CHAINED);
+    let (was, had) = (window(items, from, to + next), span(items, from, to));
     let before = items.len();
     let out = change(items);
     let to = (to + items.len()).saturating_sub(before);
-    held.bytes = narrow(wide(held.bytes).saturating_sub(was) + window(items, from, to));
+    held.bytes = narrow(wide(held.bytes).saturating_sub(was) + window(items, from, to + next));
     held.chars = held.chars.saturating_sub(had) + span(items, from, to);
     out
 }
@@ -1428,7 +1435,7 @@ impl<T: Clone + Weighed> Pages<T> {
         let mut change = Some(change);
         self.edit(index, |pages, page, at| {
             let held = pages.get_mut(page)?;
-            let out = reweigh(held, (at, at + 2), 0, |items| {
+            let out = reweigh(held, (at, at + 1), 0, |items| {
                 items
                     .get_mut(at)
                     .and_then(|each| change.take().map(|change| change(each)))
@@ -1513,7 +1520,7 @@ impl<T: Clone + Weighed> Pages<T> {
                     return;
                 }
             }
-            reweigh(held, (at, at + 1), 1, |each| each.insert(at, item));
+            reweigh(held, (at, at), 1, |each| each.insert(at, item));
             settle(pages, page);
         });
     }
@@ -1556,27 +1563,58 @@ impl<T: Clone + Weighed> Pages<T> {
             if at >= held.items.len() {
                 return None;
             }
-            let item = reweigh(held, (at, at + 2), 0, |each| each.remove(at));
+            let item = reweigh(held, (at, at + 1), 0, |each| each.remove(at));
             settle(pages, page);
             Some(item)
         })
     }
 
     /// The elements `range` names replaced by `items`: the page it first reaches, copied when
-    /// another copy holds it, is copied once with room for `items`.
+    /// another copy holds it, is copied once with room for `items`, and loses its part of the
+    /// range and takes `items` in one change, so the weights that change are weighed once, before
+    /// and after; the rest of the range, in the pages after it, is dropped page by page.
     pub fn splice(&mut self, range: Range<usize>, items: impl IntoIterator<Item = T>) {
-        let mut items = items.into_iter().peekable();
         let to = range.end.min(self.len());
         let from = range.start.min(to);
         let mut left = to - from;
-        let mut more = items.size_hint().0;
+        let mut items = Some(items.into_iter());
+        let placed = self.edit(from, |pages, page, at| {
+            let Some(items) = items.take() else {
+                return 0;
+            };
+            if pages.is_empty() {
+                pages.push(Page::new(Vec::new(), 0, 0));
+            }
+            let page = page.min(pages.len() - 1);
+            let Some(held) = pages.get_mut(page) else {
+                return 0;
+            };
+            let at = at.min(held.items.len());
+            let n = held.items.len().saturating_sub(at).min(left);
+            let (before, more) = (held.items.len(), items.size_hint().0);
+            reweigh(held, (at, at + n), more, |each| {
+                drop(each.splice(at..at + n, items));
+            });
+            let placed = (held.items.len() + n).saturating_sub(before);
+            left -= n;
+            if left == 0 {
+                settle(pages, page);
+            } else if held.items.is_empty() {
+                pages.remove(page);
+            }
+            placed
+        });
+        if left == 0 {
+            return;
+        }
+        let rest = from + placed;
         while left > 0 {
-            let taken = self.edit(from, |pages, page, at| {
+            let taken = self.edit(rest, |pages, page, at| {
                 let Some(held) = pages.get_mut(page) else {
                     return 0;
                 };
                 let n = (held.items.len().saturating_sub(at)).min(left);
-                reweigh(held, (at, at + n + 1), std::mem::take(&mut more), |each| {
+                reweigh(held, (at, at + n), 0, |each| {
                     drop(each.drain(at..at + n));
                 });
                 if held.items.is_empty() {
@@ -1589,30 +1627,9 @@ impl<T: Clone + Weighed> Pages<T> {
             }
             left -= taken;
         }
-        if items.peek().is_none() {
-            if !self.is_empty() {
-                self.edit(from, |pages, page, _| settle(pages, page));
-            }
-            return;
+        if !self.is_empty() {
+            self.edit(from, |pages, page, _| settle(pages, page));
         }
-        let mut items = Some(items);
-        self.edit(from, |pages, page, at| {
-            let Some(items) = items.take() else {
-                return;
-            };
-            if pages.is_empty() {
-                pages.push(Page::new(Vec::new(), 0, 0));
-            }
-            let page = page.min(pages.len() - 1);
-            if let Some(held) = pages.get_mut(page) {
-                let at = at.min(held.items.len());
-                let more = items.size_hint().0;
-                reweigh(held, (at, at + 1), more, |each| {
-                    drop(each.splice(at..at, items));
-                });
-            }
-            settle(pages, page);
-        });
     }
 }
 

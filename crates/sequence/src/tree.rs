@@ -205,6 +205,20 @@ struct Left {
     nodes: Vec<u32>,
 }
 
+/// Room for one more run in a leaf: grown as one vector does, but never past the one run more
+/// than [`Unit::CAP`] that splits the leaf, so a doubling never leaves a leaf holding room no leaf
+/// reaches, and a run placed in a leaf with room allocates nothing (a page's `own` alike).
+fn room<U: Unit>(units: &mut Vec<U>) {
+    if units.len() < units.capacity() {
+        return;
+    }
+    if units.capacity() * 2 <= U::CAP + 1 {
+        units.reserve(1);
+    } else {
+        units.reserve_exact((U::CAP + 1).max(units.len() + 1) - units.len());
+    }
+}
+
 fn index_of(children: &[u32], child: u32) -> usize {
     children.iter().position(|held| *held == child).unwrap_or(0)
 }
@@ -573,6 +587,7 @@ impl<U: Unit> Tree<U> {
         // nearest entry below its keys until a split moves it (`refile`) or a removal takes the
         // head (`change`).
         let tail = leaf.units[wide(at.span)].split(at.item);
+        room(&mut leaf.units);
         leaf.units.insert(wide(at.span) + 1, tail);
         leaf.dirty = true;
         self.units += 1;
@@ -723,6 +738,7 @@ impl<U: Unit> Tree<U> {
                 index - 1,
             )
         } else {
+            room(&mut leaf.units);
             leaf.units.insert(index, unit);
             self.units += 1;
             let key = leaf.units[index].key();

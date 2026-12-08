@@ -37,6 +37,8 @@ pub struct Shelf<F> {
 }
 
 impl<F: Edge> Weighed for Shelf<F> {
+    const CHAINED: bool = false;
+
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         out.u32(self.number);

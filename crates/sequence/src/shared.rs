@@ -166,6 +166,21 @@ impl<T: Clone> FromIterator<T> for Slots<T> {
     }
 }
 
+/// Room for one more entry in a chunk: grown as one vector does, but never past the one entry
+/// more than twice [`CHUNK`] that splits it. The tail a split cuts keeps that room, for keys
+/// minted in order land in the last chunk, and a tail cut exact would be copied at its next
+/// insert.
+fn room<E>(chunk: &mut Vec<E>) {
+    if chunk.len() < chunk.capacity() {
+        return;
+    }
+    if chunk.capacity() * 2 <= 2 * CHUNK + 1 {
+        chunk.reserve(1);
+    } else {
+        chunk.reserve_exact((2 * CHUNK + 1).max(chunk.len() + 1) - chunk.len());
+    }
+}
+
 /// A sorted map, its entries in sorted chunks behind their counts, the chunks in key order.
 #[derive(Clone, Debug)]
 pub struct Sorted<K, V> {
@@ -253,12 +268,14 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
         match chunk.binary_search_by(|entry| entry.0.cmp(&key)) {
             Ok(index) => chunk[index].1 = value,
             Err(index) => {
+                room(chunk);
                 chunk.insert(index, (key, value));
                 self.len += 1;
             }
         }
         if chunk.len() > 2 * CHUNK {
-            let tail = chunk.split_off(CHUNK);
+            let mut tail = Vec::with_capacity(chunk.capacity().min(2 * CHUNK + 1));
+            tail.extend(chunk.drain(CHUNK..));
             self.chunks.insert(at + 1, Arc::new(tail));
         }
     }

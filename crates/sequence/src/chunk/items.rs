@@ -597,6 +597,8 @@ fn decimal(text: &str) -> Option<u64> {
 }
 
 impl Weighed for Item {
+    const CHAINED: bool = false;
+
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         if let Some(keyed) = &self.keyed {
@@ -608,6 +610,8 @@ impl Weighed for Item {
 }
 
 impl Weighed for Kept {
+    const CHAINED: bool = false;
+
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         self.write(&mut out, &mut Names::weighed())
@@ -616,6 +620,8 @@ impl Weighed for Kept {
 }
 
 impl Weighed for Assigned {
+    const CHAINED: bool = false;
+
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         self.write(&mut out).map_or_default(|()| out.size())
