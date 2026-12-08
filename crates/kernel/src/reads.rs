@@ -80,7 +80,7 @@ impl Reads<'_> {
                     .map(Into::into)
                     .collect(),
             },
-            Read::Stand { stand } => ReadAnswer::Standing {
+            Read::Stand { stand } => ReadAnswer::Stood {
                 serves: self.calls.serves(&stand),
                 moves: self.calls.moves(),
                 identity: self.calls.identity(),

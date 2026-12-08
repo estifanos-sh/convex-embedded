@@ -9,7 +9,7 @@ pub mod adopted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alone;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod batching;
+pub mod batches;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod behind;
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,7 +59,7 @@ pub mod rewatch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod roomed;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod standing;
+pub mod stood;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stranded;
 #[cfg(not(target_arch = "wasm32"))]

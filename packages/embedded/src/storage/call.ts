@@ -105,7 +105,7 @@ export type ReadAnswer =
   | { kind: "file"; file?: FileMetadata }
   | { kind: "uploads"; uploads: PendingUpload[] }
   | { kind: "counts"; counts: ReadCounts }
-  | { kind: "standing"; serves: boolean; moves: number; identity?: ConvexValue }
+  | { kind: "stood"; serves: boolean; moves: number; identity?: ConvexValue }
   | { kind: "jobs"; jobs: ScheduledJob[] }
   | { kind: "failed"; failure: Failure };
 export interface ColumnDef {
@@ -977,8 +977,8 @@ function readReadAnswer(input: Reader): ReadAnswer {
       const $serves = input.bool();
       const $moves = input.u32();
       const $identity = input.bool() ? input.value() : undefined;
-      const result: Extract<ReadAnswer, { kind: "standing" }> = {
-        kind: "standing",
+      const result: Extract<ReadAnswer, { kind: "stood" }> = {
+        kind: "stood",
         serves: $serves,
         moves: $moves,
       };

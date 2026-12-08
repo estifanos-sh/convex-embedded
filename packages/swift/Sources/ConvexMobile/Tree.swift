@@ -184,7 +184,7 @@ final class Node {
 
   /// `self` with `edits` landed over it, `puts` the values they put, copying a container the first
   /// time one of them touches it and writing it in place after (docs/spec/queries/watches.yaml, Shared).
-  func landing(_ edits: [Wire.WatchEdit], _ puts: Node, in landing: inout Landing) throws -> Node {
+  func landing(_ edits: [Wire.WatchEdit], _ puts: Node, in landing: inout Applied) throws -> Node {
     guard case .array(let puts) = puts.kind else { throw Unlanded() }
     var next = 0
     func take(_ count: Int) throws -> ArraySlice<Node> {
@@ -218,8 +218,8 @@ final class Node {
   }
 
   private func edited(
-    _ path: ArraySlice<String>, _ landing: inout Landing, whole: Bool = false,
-    _ change: (Node?, inout Landing) throws -> Node?
+    _ path: ArraySlice<String>, _ landing: inout Applied, whole: Bool = false,
+    _ change: (Node?, inout Applied) throws -> Node?
   ) throws -> Node {
     guard let key = path.first else {
       guard whole, let changed = try change(self, &landing) else { throw Unlanded() }
@@ -313,7 +313,7 @@ final class Node {
 /// identity, and written in place after; an array it splices is built once, left to right, across
 /// every splice the core addresses to it, each in the positions the ones before it leave
 /// (docs/spec/queries/watches.yaml, Shared).
-struct Landing {
+struct Applied {
   private final class Text {
     let node: Node
     var units: [UInt16]
@@ -386,7 +386,7 @@ struct Landing {
       tail.removeFirst(gone)
       references += tail.count
     } else {
-      references += Landing.place(&items, cursor, upTo: at - 1)
+      references += Applied.place(&items, cursor, upTo: at - 1)
       guard items.count == at else { throw Node.Unlanded() }
     }
     let end = cursor.next + cut - gone
@@ -431,7 +431,7 @@ struct Landing {
   private mutating func reach(_ node: Node, _ cursor: Cursor, upTo index: Int) {
     guard case .array(var items) = node.kind else { return }
     node.kind = .null
-    references += Landing.place(&items, cursor, upTo: index)
+    references += Applied.place(&items, cursor, upTo: index)
     node.kind = .array(items)
   }
 

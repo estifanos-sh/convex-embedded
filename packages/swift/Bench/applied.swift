@@ -4,7 +4,7 @@ import Foundation
 /// landing of k edits places in the containers it writes, and landings a publish runs for S
 /// subscribers. Counted work, no clock.
 @main
-struct LandingBench {
+struct AppliedBench {
   static func main() throws {
     var red = false
     for rows in [1_000, 10_000] {
@@ -44,11 +44,11 @@ struct LandingBench {
   }
 
   /// One `set` per hundred rows, each at its own row's title.
-  static func sets(_ rows: Int) throws -> (Landing, Int) {
+  static func sets(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.set(path: ["rows", String($0 * 100), "title"]) }
     let puts = try Node.read(json: "[" + (0..<count).map { "\"u\($0)\"" }.joined(separator: ",") + "]")
-    var landing = Landing()
+    var landing = Applied()
     let landed = try list(rows).landing(edits, puts, in: &landing)
     let expected = (0..<rows).map { "{\"id\":\($0),\"title\":\"" + ($0 % 100 == 0 && $0 / 100 < count ? "u\($0 / 100)" : "t\($0)") + "\"}" }
     try require(landed.json(capacity: 16) == "{\"rows\":[" + expected.joined(separator: ",") + "]}")
@@ -61,11 +61,11 @@ struct LandingBench {
   }
 
   /// One inserted row per hundred, each addressed in the positions the ones before it leave.
-  static func inserts(_ rows: Int) throws -> (Landing, Int) {
+  static func inserts(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.splice(path: ["rows"], at: UInt32($0 * 101), cut: 0, put: 1) }
     let puts = try Node.read(json: "[" + (0..<count).map { "{\"id\":\($0 + rows),\"title\":\"n\"}" }.joined(separator: ",") + "]")
-    var landing = Landing()
+    var landing = Applied()
     let landed = try list(rows).landing(edits, puts, in: &landing)
     var expected: [String] = []
     var original = 0
@@ -82,11 +82,11 @@ struct LandingBench {
   }
 
   /// One hundred one-character edits to one string, each inserting at the middle of the string as the earlier ones leave it.
-  static func typing(_ length: Int) throws -> (Landing, Int) {
+  static func typing(_ length: Int) throws -> (Applied, Int) {
     let count = 100
     let edits = (0..<count).map { Wire.WatchEdit.text(path: ["note"], at: UInt32(length / 2 + $0), cut: 0, put: "x") }
     let base = String(repeating: "a", count: length)
-    var landing = Landing()
+    var landing = Applied()
     let landed = try Node.read(json: "{\"note\":\"\(base)\"}").landing(edits, try Node.read(json: "[]"), in: &landing)
     let middle = length / 2
     let expected = String(base.prefix(middle)) + String(repeating: "x", count: count) + String(base.dropFirst(middle))

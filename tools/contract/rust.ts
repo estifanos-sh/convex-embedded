@@ -1,7 +1,7 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
 // call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
-import { type Exchange, Expression, type Fields, type Operation, type Shape } from "./binding.ts";
+import { type Exchange, Expression, type Fields, type Operation, type Shape } from "./model.ts";
 import { constant } from "./digests.ts";
 
 const KEYWORDS = new Set([

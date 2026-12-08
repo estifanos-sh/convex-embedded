@@ -10,7 +10,7 @@ import { Wasi } from "../../src/browser/wasi";
 import { Hex } from "../../src/lib/digest";
 import { getTimerTime, getWallTime } from "../../src/lib/time";
 import { NativeStore } from "../../src/storage/native";
-import { Keyer } from "../keying";
+import { Keyer } from "../keys";
 import { DEPLOYMENT, NEARBY, type Runtime } from "../spoken";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 

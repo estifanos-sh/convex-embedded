@@ -25,7 +25,7 @@ refuse each other rather than misread each other.
 - **Used by:** `kernel` (which answers calls and exchanges), `host`, `node` and `bench/core`.
   Its TypeScript twin is `packages/embedded/src/storage/call.ts`; the Swift and Kotlin twins are
   `Wire.swift` and `Wire.kt`. All four are generated from `BINDING_DECLARATION` in
-  `packages/embedded/src/contract/binding.ts`.
+  `packages/embedded/src/contract/calls.ts`.
 
 ## The declaration
 

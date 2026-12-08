@@ -17,7 +17,7 @@ internal class Publication(
     private val puts: ByteArray?,
     private val parse: (ByteArray) -> JsonElement = ::values,
 ) {
-    class Landed(val tree: JsonElement, val landing: Landing)
+    class Landed(val tree: JsonElement, val landing: Applied)
 
     private var parsed: JsonArray? = null
     private val landed = IdentityHashMap<JsonElement, Landed?>()
@@ -34,7 +34,7 @@ internal class Publication(
         lands++
         val made = try {
             val values = parsed ?: (puts?.let(parse) as? JsonArray ?: throw unlanded()).also { parsed = it }
-            val landing = Landing()
+            val landing = Applied()
             Landed(landing.apply(held, edits ?: throw unlanded(), values), landing)
         } catch (_: Exception) {
             null

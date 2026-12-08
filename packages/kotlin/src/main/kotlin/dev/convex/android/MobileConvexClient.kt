@@ -5,7 +5,7 @@ import dev.convex.embedded.Device
 import dev.convex.embedded.Handed
 import dev.convex.embedded.StoreFailure
 import dev.convex.embedded.TokenSource
-import dev.convex.embedded.Watching
+import dev.convex.embedded.Follower
 import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CoreAnswer
@@ -310,7 +310,7 @@ class MobileConvexClient(
         }
     }
 
-    private class Watcher(private val subscriber: QuerySubscriber) : Watching {
+    private class Watcher(private val subscriber: QuerySubscriber) : Follower {
         private var tree: JsonElement? = null
 
         /** It told the core it holds no answer, and waits for one whole. */

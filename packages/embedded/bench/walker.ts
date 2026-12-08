@@ -95,7 +95,7 @@ import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
 import { CaughtCost } from "./walker/caught";
-import { PushingCost } from "./walker/pushing";
+import { PushingCost } from "./walker/pushes";
 import { BoundCost } from "./walker/bound";
 import { SeatCost } from "./walker/seats";
 import { SliceCost } from "./walker/sliced";

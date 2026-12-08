@@ -8,7 +8,7 @@ import Foundation
 ///
 /// The store opens on the first call, as the deployment's client connects on its first.
 public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Sendable {
-  private let opening: Opening
+  private let opening: Opener
   /// The landing this client was last handed, which its mutations name
   /// (docs/spec/fields/base.yaml, Device).
   private let handed = Handed()
@@ -23,7 +23,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?,
     store: EmbeddedStore = .default
   ) {
-    opening = Opening(
+    opening = Opener(
       deployment: deploymentUrl.isEmpty ? nil : Deployment(url: deploymentUrl, clientId: clientId),
       subscriber: webSocketStateSubscriber, store: store, handed: handed)
   }
@@ -248,7 +248,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 }
 
 /// The client's device, opened once by its first call and let go of by `close`.
-private actor Opening {
+private actor Opener {
   private let deployment: Deployment?
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
@@ -342,7 +342,7 @@ protocol TypedSubscriber: QuerySubscriber {
 }
 
 /// A subscription's handler: a typed subscriber decodes the tree, any other reads Convex JSON.
-private final class Watcher: Watching {
+private final class Watcher: Follower {
   private let subscriber: QuerySubscriber
   private var held: Node?
   /// It told the core it holds no answer, and waits for one whole.

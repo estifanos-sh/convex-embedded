@@ -4,7 +4,7 @@
 // per effect in order, and one writer per completion, encoding it as the `CoreInput` `cem_give`
 // takes. Every host reads and writes the same encoding; this is that encoding for C++, over
 // `ConvexEmbeddedCodec.hpp`.
-import type { Exchange, Expression, Fields, Shape } from "./binding.ts";
+import type { Exchange, Expression, Fields, Shape } from "./model.ts";
 import { pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {

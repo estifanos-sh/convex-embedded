@@ -1388,7 +1388,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core ceiling forwards", core, ["scale", "ceiling", pack, socket, join(stores, "ceiling")]],
     ["core pack signatures", core, ["scale", "sign", pack, join(stores, "sign")]],
     ["core fresh install", core, ["scale", "fresh", pack, join(stores, "fresh")]],
-    ["core page keystroke", core, ["scale", "typing", pack, join(stores, "typing")]],
+    ["core page keystroke", core, ["scale", "keystrokes", pack, join(stores, "keystrokes")]],
     ["core taken host", core, ["scale", "taken", pack, join(stores, "taken")]],
     ["core rewound undo", core, ["scale", "rolled", pack, join(stores, "rolled")]],
     ["core sliding watch", core, ["scale", "slid", pack, join(stores, "slid")]],
@@ -1425,7 +1425,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core idle rows", core, ["scale", "idle", pack, socket, join(stores, "idle")]],
     ["core received blocks", core, ["scale", "received", pack, socket, join(stores, "received")]],
     ["core foreign epoch", core, ["scale", "foreign", pack, socket, join(stores, "foreign")]],
-    ["core standing reset", core, ["scale", "standing", pack, socket, join(stores, "standing")]],
+    ["core standing reset", core, ["scale", "stood", pack, socket, join(stores, "stood")]],
     ["core unemptied epoch", core, ["scale", "epochs", pack, socket, join(stores, "epochs")]],
     ["core denied writes", core, ["scale", "denied", pack, socket, join(stores, "denied")]],
     [

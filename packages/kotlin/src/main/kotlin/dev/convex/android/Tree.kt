@@ -629,7 +629,7 @@ private const val HEX = "0123456789abcdef"
  * built once, left to right, across every splice the core addresses to it, each in the positions
  * the ones before it leave. [replaced] and [removed] are what a [Memo] is told, once per subscriber.
  */
-internal class Landing {
+internal class Applied {
     private class Cursor(val source: List<JsonElement>) {
         var next = 0
     }
@@ -844,7 +844,7 @@ internal class Memo {
         replaced.add(old)
     }
 
-    fun replay(landing: Landing) {
+    fun replay(landing: Applied) {
         for ((old, new) in landing.replaced) replaced(old, new)
         for (node in landing.removed) removed(node)
     }
@@ -884,12 +884,12 @@ internal class Memo {
         if (node !is JsonObject && node !is JsonArray) return jsonApi.decodeFromJsonElement(deserializer, node)
         val held = held(deserializer, node)
         if (held !== Unmade) return held as T
-        val reading = Reading(deserializer, this)
+        val reading = Memoizer(deserializer, this)
         return kept(node, deserializer, jsonApi.decodeFromJsonElement(reading, node), reading.element)
     }
 
     private fun <T> unkept(deserializer: DeserializationStrategy<T>, node: JsonObject): T =
-        jsonApi.decodeFromJsonElement(if (node.flat) deserializer else Reading(deserializer, this), node)
+        jsonApi.decodeFromJsonElement(if (node.flat) deserializer else Memoizer(deserializer, this), node)
 
     fun held(deserializer: DeserializationStrategy<*>, node: JsonElement): Any? {
         val values = made[deserializer] ?: return Unmade
@@ -938,7 +938,7 @@ internal class Memo {
 }
 
 /** Only a plugin-generated class or a collection reads through [Structure]: any other may cast its decoder to `JsonDecoder`. */
-private class Reading<T>(private val inner: DeserializationStrategy<T>, val memo: Memo) : DeserializationStrategy<T> {
+private class Memoizer<T>(private val inner: DeserializationStrategy<T>, val memo: Memo) : DeserializationStrategy<T> {
     var element: DeserializationStrategy<*>? = null
 
     /** A list [Memo] splices by position, its object items kept by none of their own (docs/spec/queries/watches.yaml, Shared). */
@@ -960,14 +960,14 @@ private class Reading<T>(private val inner: DeserializationStrategy<T>, val memo
     }
 }
 
-private class Structure(private val decoder: Decoder, private val reading: Reading<*>) : Decoder by decoder {
+private class Structure(private val decoder: Decoder, private val reading: Memoizer<*>) : Decoder by decoder {
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder =
         Elements(decoder.beginStructure(descriptor), reading, (decoder as? JsonDecoder)?.decodeJsonElement())
 }
 
 private class Elements(
     private val composite: CompositeDecoder,
-    private val reading: Reading<*>,
+    private val reading: Memoizer<*>,
     private val container: JsonElement?,
 ) : CompositeDecoder by composite {
     private val listed = container is JsonArray && reading.listed
@@ -995,11 +995,11 @@ private class Elements(
         reading.element = deserializer
         if (node !is JsonObject && node !is JsonArray) return composite.decodeSerializableElement(descriptor, index, deserializer, previousValue)
         val flat = node is JsonObject && node.flat
-        if (listed && node is JsonObject) return composite.decodeSerializableElement(descriptor, index, if (flat) deserializer else Reading(deserializer, reading.memo))
+        if (listed && node is JsonObject) return composite.decodeSerializableElement(descriptor, index, if (flat) deserializer else Memoizer(deserializer, reading.memo))
         val held = reading.memo.held(deserializer, node)
         if (held !== Memo.Unmade) return held as T
         if (flat) return reading.memo.kept(node, deserializer, composite.decodeSerializableElement(descriptor, index, deserializer), null)
-        val inner = Reading(deserializer, reading.memo)
+        val inner = Memoizer(deserializer, reading.memo)
         return reading.memo.kept(node, deserializer, composite.decodeSerializableElement(descriptor, index, inner), inner.element)
     }
 

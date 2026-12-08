@@ -91,7 +91,7 @@ sealed interface ReadAnswer {
   data class File(val file: dev.convex.embedded.wire.FileMetadata? = null) : ReadAnswer
   data class Uploads(val uploads: List<dev.convex.embedded.wire.PendingUpload>) : ReadAnswer
   data class Counts(val counts: dev.convex.embedded.wire.ReadCounts) : ReadAnswer
-  data class Standing(val serves: Boolean, val moves: Long, val identity: dev.convex.embedded.wire.Value? = null) : ReadAnswer
+  data class Stood(val serves: Boolean, val moves: Long, val identity: dev.convex.embedded.wire.Value? = null) : ReadAnswer
   data class Jobs(val jobs: List<dev.convex.embedded.wire.ScheduledJob>) : ReadAnswer
   data class Failed(val failure: dev.convex.embedded.wire.Failure) : ReadAnswer
 }
@@ -813,7 +813,7 @@ internal fun writeReadAnswer(out: Writer, value: ReadAnswer) {
       out.u32(6L)
       writeReadCounts(out, value.counts)
     }
-    is ReadAnswer.Standing -> {
+    is ReadAnswer.Stood -> {
       out.u32(7L)
       out.bool(value.serves)
       out.u32(value.moves)
@@ -864,7 +864,7 @@ internal fun readReadAnswer(input: Reader): ReadAnswer {
       val f_serves = input.bool()
       val f_moves = input.u32()
       val f_identity = input.option { input.value() }
-      ReadAnswer.Standing(serves = f_serves, moves = f_moves, identity = f_identity)
+      ReadAnswer.Stood(serves = f_serves, moves = f_moves, identity = f_identity)
     }
     8 -> {
       val f_jobs = input.list { readScheduledJob(input) }

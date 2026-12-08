@@ -1,4 +1,4 @@
-//! `typing <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
+//! `keystrokes <pack> [dir]`: what one keystroke into a row of a long list costs the core while every
 //! page of the list is watched, at `n` and `10n` rows, over the bench application's pack. A
 //! deployment played in process holds the rows and answers each page's open and watch
 //! (docs/spec/sync/pages.yaml, Watch), so every page pins and a keystroke reads its page
@@ -42,7 +42,7 @@ use bench_trace::phases;
 
 use crate::HEAP;
 
-const RUN: &str = "typing";
+const RUN: &str = "keystrokes";
 const PAGE: f64 = 64.0;
 
 fn object(fields: Vec<(&str, Value)>) -> Value {
@@ -953,7 +953,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale typing <pack> [dir]");
+        eprintln!("usage: bench-core scale keystrokes <pack> [dir]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(

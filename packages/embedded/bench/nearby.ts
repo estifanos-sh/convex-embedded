@@ -15,7 +15,7 @@ import {
   type Transport,
   writeInput,
 } from "../src/storage/call";
-import { Keyer } from "./keying";
+import { Keyer } from "./keys";
 import { DEPLOYMENT, NEARBY, type Runtime } from "./spoken";
 import type { Book, Dialed, Members } from "../../../docs/spec/sync/peers.yaml";
 

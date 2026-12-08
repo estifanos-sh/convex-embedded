@@ -1,4 +1,4 @@
-//! `standing`: a page's open stands as its subscription until its first change
+//! `stood`: a page's open stands as its subscription until its first change
 //! (docs/spec/sync/pages.yaml, Watch), one counted gate a case.
 
 use std::path::Path;

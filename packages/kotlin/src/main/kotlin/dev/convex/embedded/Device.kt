@@ -82,7 +82,7 @@ internal class Deployment(val url: String, val clientId: String)
  * One subscriber of a watch the core shares among every subscription of its query: each answer
  * the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
  */
-internal interface Watching {
+internal interface Follower {
   /**
    * Reads [answer] or [edits] on the host's thread and returns what hands it to the subscriber,
    * run on the main thread with the rest of its turn's answers; `null` hands nothing. [unheld]
@@ -123,7 +123,7 @@ internal class Device private constructor(
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val writes = HashSet<Long>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
-  private val watches = HashMap<Long, Watching>()
+  private val watches = HashMap<Long, Follower>()
   /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
   @Volatile private var shut = false
   /** The landing the core's last `landed` effect named, on this class's thread. */
@@ -304,7 +304,7 @@ internal class Device private constructor(
   }
 
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
-  fun watch(handler: Watching, build: (Long) -> CoreInput): Long {
+  fun watch(handler: Follower, build: (Long) -> CoreInput): Long {
     val watch = give(build(0L))
     val closed = state as? State.Closed
     if (closed == null) {

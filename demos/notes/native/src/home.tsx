@@ -12,7 +12,7 @@ import { Icon } from "./icon";
 import { why } from "./refusal";
 import { createPage, createSpace, named, openMenu } from "./commands";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { sentence, spoken, useStanding, explain } from "./standing";
+import { sentence, spoken, useStanding, explain } from "./stance";
 import {
   corner,
   icon,

@@ -140,14 +140,14 @@ struct Scanner: UIViewControllerRepresentable {
 /// its screen, and one confirmation with the device owner's authentication.
 struct ScanSheet: View {
   let workspace: Workspace
-  let scanning: Scanning
+  let scanning: Purpose
   @Environment(\.dismiss) private var dismiss
   @State private var typed = ""
   @State private var typing = !Scanner.available
   @State private var state = Progress.idle
   @State private var request: String?
 
-  init(workspace: Workspace, scanning: Scanning, request: String? = nil) {
+  init(workspace: Workspace, scanning: Purpose, request: String? = nil) {
     self.workspace = workspace
     self.scanning = scanning
     _request = State(initialValue: request)

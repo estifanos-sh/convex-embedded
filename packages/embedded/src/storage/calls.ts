@@ -72,7 +72,7 @@ export class CoreCalls implements CallSurface {
   }
 
   async stood(stand: Stand): Promise<Grant & { serves: boolean }> {
-    const { serves, moves, identity } = await this.reads.one({ kind: "stand", stand }, "standing");
+    const { serves, moves, identity } = await this.reads.one({ kind: "stand", stand }, "stood");
     return { serves, moves, identity: decodeIdentity(identity) };
   }
 

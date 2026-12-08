@@ -25,7 +25,7 @@
     "demos/notes/local/*.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/contract/declaration.ts",
-    "packages/embedded/src/contract/binding.ts",
+    "packages/embedded/src/contract/calls.ts",
     "packages/embedded/src/contract/push.ts",
     "packages/embedded/src/contract/seal.ts",
     "packages/embedded/src/lib/sealed.ts",

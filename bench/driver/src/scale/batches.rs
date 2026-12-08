@@ -1,4 +1,4 @@
-//! `batching`: the push calls of a fixed record stream beside `k` unrelated transitions, and a
+//! `batches`: the push calls of a fixed record stream beside `k` unrelated transitions, and a
 //! record queued under a replay fence (docs/spec/sync/push.yaml, Serial).
 
 use std::path::Path;
@@ -15,7 +15,7 @@ const LOST: &str = "000000000000000000000000000000000000000000000000000000000000
 const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
 
 fn calls(dir: &Path, k: usize) -> Result<Vec<usize>, String> {
-    let (store, entropy) = store(dir, &format!("batching-{k}"))?;
+    let (store, entropy) = store(dir, &format!("batches-{k}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(store, entropy, PAGES)?;
     deployment.drain()?;
@@ -63,7 +63,7 @@ fn calls(dir: &Path, k: usize) -> Result<Vec<usize>, String> {
 }
 
 fn fenced(dir: &Path, n: usize) -> Result<(usize, usize), String> {
-    let (store, entropy) = store(dir, &format!("batching-fenced-{n}"))?;
+    let (store, entropy) = store(dir, &format!("batches-fenced-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     store
         .remote()
@@ -93,7 +93,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             .join(",")
     };
     println!(
-        "batching: records per call, k=0 [{}]; k={k} [{}]; k={} [{}]",
+        "batches: records per call, k=0 [{}]; k={k} [{}]; k={} [{}]",
         shown(&quiet),
         shown(&busy),
         10 * k,
@@ -103,10 +103,10 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     let (small, small_after) = fenced(dir, PAGES)?;
     let (large, large_after) = fenced(dir, 10 * PAGES)?;
     println!(
-        "batching: fenced pushes at the lift {small}/{large}, after a transition {small_after}/{large_after}"
+        "batches: fenced pushes at the lift {small}/{large}, after a transition {small_after}/{large_after}"
     );
     let lift = report(
-        "batching: a record queued under a replay fence goes in the turn the fence lifts",
+        "batches: a record queued under a replay fence goes in the turn the fence lifts",
         "pushes at the lift",
         PAGES,
         i64::try_from(small).unwrap_or(i64::MAX),
@@ -116,7 +116,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     );
     Ok(lift
         & report(
-            "batching: push calls for a fixed record stream, k unrelated transitions between commits",
+            "batches: push calls for a fixed record stream, k unrelated transitions between commits",
             "push calls",
             k,
             i64::try_from(busy.len()).unwrap_or(i64::MAX),

@@ -152,7 +152,7 @@ export const BINDING_DECLARATION = {
         file: { file: "FileMetadata?" },
         uploads: { uploads: "PendingUpload[]" },
         counts: { counts: "ReadCounts" },
-        standing: { serves: "bool", moves: "u32", identity: "value?" },
+        stood: { serves: "bool", moves: "u32", identity: "value?" },
         jobs: { jobs: "ScheduledJob[]" },
         failed: { failure: "Failure" },
       },

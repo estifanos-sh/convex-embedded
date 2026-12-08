@@ -13,7 +13,7 @@ struct Deployment {
 
 /// One subscriber of a watch the core shares among every subscription of its query: each answer
 /// the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
-protocol Watching: AnyObject {
+protocol Follower: AnyObject {
   /// Reads `answer` or `edits` on the host's queue and answers what hands it to the subscriber,
   /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.
   /// `unheld` tells the core it holds no answer to land edits over
@@ -66,7 +66,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   private var suspended = false
   /// What ends the expiring activity held while the store holds its lease.
   private var held: DispatchSemaphore?
-  private var watches: [UInt32: Watching] = [:]
+  private var watches: [UInt32: Follower] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
   private let shut = Shut()
   /// The landing the core's last `landed` effect named, on the core's thread.
@@ -379,7 +379,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// The answer to the call `build` makes; a caller that is cancelled abandons it, and a call not
   /// yet granted never runs.
   func ask(_ build: @escaping (UInt32) -> Wire.CoreInput) async throws -> Wire.CoreAnswer {
-    let call = Pending()
+    let call = Handle()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
@@ -393,7 +393,7 @@ final class Host: CorePerformer, @unchecked Sendable {
 
   /// Opens the watch `build` makes with the id 0, which the core numbers, `handler` hearing its
   /// answers.
-  func watch(_ handler: Watching, _ build: (UInt32) -> Wire.CoreInput) throws -> UInt32 {
+  func watch(_ handler: Follower, _ build: (UInt32) -> Wire.CoreInput) throws -> UInt32 {
     let watch = numbered(build(0))
     guard watch != 0 else { throw refusal }
     watches[watch] = handler
@@ -831,6 +831,6 @@ private final class Shut: @unchecked Sendable {
 }
 
 /// A call's id, known once the queue made it, read by its cancellation.
-private final class Pending: @unchecked Sendable {
+private final class Handle: @unchecked Sendable {
   var id: UInt32?
 }

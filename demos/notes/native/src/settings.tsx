@@ -13,7 +13,7 @@ import { Code } from "./qr";
 import { Scanner } from "./scanner";
 import { Pushed, Sheet } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { edits, explain, sentence, useStanding, type Stance } from "./standing";
+import { edits, explain, sentence, useStanding, type Stance } from "./stance";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Banner, Button, Footnote, Group, Loading, Prose, Row, Section } from "./ui";
 

@@ -7,7 +7,7 @@ import SwiftUI
 /// space, and one button, which runs the application's own join (`spaces.join`), whose membership
 /// row admits it.
 struct JoinScreen: View {
-  enum Opening: Equatable {
+  enum Stage: Equatable {
     case opening
     case opened(String)
     case failed(String)
@@ -16,7 +16,7 @@ struct JoinScreen: View {
   let app: AppModel
   let workspace: Workspace
   let invitation: Invitation
-  @State private var opening = Opening.opening
+  @State private var opening = Stage.opening
 
   var body: some View {
     ZStack {
@@ -104,7 +104,7 @@ private struct Invited: View {
 
 /// Who invited, who is in it, and Join; Open for someone already in the space.
 private struct InviteCard: View {
-  enum Joining: Equatable {
+  enum Attempt: Equatable {
     case idle
     case joining
     case failed(String)
@@ -115,7 +115,7 @@ private struct InviteCard: View {
   let token: String
   let answer: InviteRead
   @State private var members: Pages<InvitedMember>?
-  @State private var joining = Joining.idle
+  @State private var joining = Attempt.idle
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {

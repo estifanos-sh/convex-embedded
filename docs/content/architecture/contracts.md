@@ -18,7 +18,7 @@ They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
 | Declaration                                | File             | Declares                                                                                   |
 | ------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------ |
 | `WIRE_DECLARATION`                         | `declaration.ts` | the deployment endpoints (`embedded:pull`, `embedded:push`) and their bounds               |
-| `BINDING_DECLARATION`                      | `binding.ts`     | the call table a host speaks to the core, and the host performer                           |
+| `BINDING_DECLARATION`                      | `calls.ts`       | the call table a host speaks to the core, and the host performer                           |
 | `PUSH_DECLARATION`                         | `push.ts`        | the push record's codec                                                                    |
 | `SEAL_DECLARATION`                         | `seal.ts`        | the sealed layouts: keyring entries and their ops, wraps, sender records, envelope headers |
 | `LIMITS_DECLARATION`, `CLOCKS_DECLARATION` | `limits.ts`      | Convex's limits and the protocol's clock constants                                         |

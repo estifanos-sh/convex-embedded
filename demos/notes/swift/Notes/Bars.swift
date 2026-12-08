@@ -79,7 +79,7 @@ struct Kind: Identifiable, Equatable {
 
 /// What the formatting bar shows: the marks over the selection, the block's kind, and what a tap does.
 @MainActor @Observable
-final class Formatting {
+final class Toolbar {
   enum Act {
     case mark(String)
     case link
@@ -98,7 +98,7 @@ final class Formatting {
 /// The formatting bar above the keyboard: the block's kind, the marks, nesting and selecting blocks.
 @available(iOS 26.0, *)
 struct FormatBar: View {
-  let state: Formatting
+  let state: Toolbar
 
   var body: some View {
     GlassEffectContainer(spacing: 8) {
@@ -221,7 +221,7 @@ struct SlashMenu: View {
 
 /// What a selection of blocks can do.
 @MainActor @Observable
-final class Picking {
+final class Selection {
   enum Act {
     case copy
     case cut
@@ -237,7 +237,7 @@ final class Picking {
 
 @available(iOS 26.0, *)
 struct SelectionBar: View {
-  let state: Picking
+  let state: Selection
 
   var body: some View {
     GlassEffectContainer(spacing: 10) {
@@ -274,7 +274,7 @@ struct SelectionBar: View {
     .tint(.primary)
   }
 
-  private func item(_ symbol: String, _ label: String, _ act: Picking.Act) -> some View {
+  private func item(_ symbol: String, _ label: String, _ act: Selection.Act) -> some View {
     Button {
       state.act(act)
     } label: {

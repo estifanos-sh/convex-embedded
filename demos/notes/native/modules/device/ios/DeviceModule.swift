@@ -26,7 +26,7 @@ extension Data {
 }
 
 public final class DeviceModule: Module {
-  private var picking: Picking?
+  private var picking: Chooser?
 
   public func definition() -> ModuleDefinition {
     Name("NotesDevice")
@@ -40,7 +40,7 @@ public final class DeviceModule: Module {
       configuration.filter = .images
       configuration.selectionLimit = 1
       let picker = PHPickerViewController(configuration: configuration)
-      let picking = Picking(promise: promise) { [weak self] in self?.picking = nil }
+      let picking = Chooser(promise: promise) { [weak self] in self?.picking = nil }
       self.picking = picking
       picker.delegate = picking
       presenter.present(picker, animated: true)
@@ -79,7 +79,7 @@ public final class DeviceModule: Module {
   }
 }
 
-private final class Picking: NSObject, PHPickerViewControllerDelegate {
+private final class Chooser: NSObject, PHPickerViewControllerDelegate {
   private let promise: Promise
   private let done: () -> Void
 

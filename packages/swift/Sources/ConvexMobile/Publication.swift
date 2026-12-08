@@ -14,7 +14,7 @@ final class Publication {
   private var spelled: (json: String, node: Node)?
   private var written: [ObjectIdentifier: (node: Node, json: String)] = [:]
   /// The work counted: landings run, and the containers and references they made.
-  private(set) var landings = Landing()
+  private(set) var landings = Applied()
   private(set) var lands = 0
 
   init(

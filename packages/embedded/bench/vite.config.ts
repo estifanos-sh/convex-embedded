@@ -6,7 +6,7 @@ import type { TestProjectInlineConfiguration } from "vitest/config";
 import { convexEmbedded } from "../src/bundler/vite.js";
 import { aliases } from "./aliases.js";
 import { linearCommands } from "./linear/commands.js";
-import { signingKey } from "./signing.js";
+import { signingKey } from "./benchkey.js";
 import schema from "./linear/convex/schema.js";
 
 const convexDir = fileURLToPath(new URL("./linear/convex", import.meta.url));

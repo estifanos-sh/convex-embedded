@@ -1,7 +1,7 @@
 //! The call protocol every host speaks to the core.
 //!
 //! One binary encoding of the storage port's receiver table, generated for this crate and for the
-//! package's TypeScript from `BINDING_DECLARATION` (`packages/embedded/src/contract/binding.ts`), so
+//! package's TypeScript from `BINDING_DECLARATION` (`packages/embedded/src/contract/calls.ts`), so
 //! the two sides cannot drift. A call is its operation's number and its arguments; a reply is a
 //! status byte and the answer or the typed `Failure`. Every transport carries these bytes
 //! unchanged: the Node and Bun addons, the browser's WASM exports, and the host's C and JNI ABIs.

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { Exchange } from "./binding.ts";
+import { Exchange } from "./model.ts";
 import { Digests, canonical, mask } from "./digests.ts";
 
 type Json = Record<string, any>;
@@ -70,7 +70,7 @@ export class Declaration {
     const data: Json = JSON.parse(
       JSON.stringify({
         ...((await load("WIRE_DECLARATION", "./declaration.ts")) as Json),
-        binding: await load("BINDING_DECLARATION", "./binding.ts"),
+        binding: await load("BINDING_DECLARATION", "./calls.ts"),
         push: await load("PUSH_DECLARATION", "./push.ts"),
         seal: await load("SEAL_DECLARATION", "./seal.ts"),
         limits: await load("LIMITS_DECLARATION", "./limits.ts"),

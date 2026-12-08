@@ -47,7 +47,7 @@ import { Settles, type Wake, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { Unminted } from "./unminted";
-import { Respelled as Spelling } from "./respelled";
+import { Respelled as Names } from "./respelled";
 import { Paged } from "./paged";
 import type { EmbeddedComponent } from "./define";
 import type { Installation } from "./installation";
@@ -706,7 +706,7 @@ export class Heads {
     holding: Held,
     prepared: Held["pending"][number],
     judged: Taken,
-    spelling: Spelling,
+    spelling: Names,
     restored: boolean,
   ): Promise<Taken | { readonly refused: string }> {
     const { ops, expected } = prepared;
@@ -993,7 +993,7 @@ export class Heads {
     value: (place: Place) => Promise<Value | undefined>,
     hosted: (id: string) => string | undefined,
   ): Promise<Preparation> {
-    const spelling = new Spelling(hosted);
+    const spelling = new Names(hosted);
     for (const held of record.held ?? []) await this.#outrun(held.field, value);
     const again =
       record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
@@ -1263,7 +1263,7 @@ export class Heads {
     hosted: (id: string) => string | undefined,
     ran: ReadonlySet<number> = new Set(),
   ): Promise<HeldAnswer[]> {
-    const spelling = new Spelling(hosted);
+    const spelling = new Names(hosted);
     if (this.#step(record, { kind: "ran" }).state.kind !== "judging")
       throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];

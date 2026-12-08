@@ -19,7 +19,7 @@
 //! - `chunk codec` encodes chunks with mark sections from seeded stretches in any order, and rows
 //!   and answers, one line each with their bytes in hex; `bench/walker.ts chunk codec` prints the
 //!   same lines;
-//! - `chunk typing` counts typists with the real codec, its documents a check flat in writers (100
+//! - `chunk keystrokes` counts typists with the real codec, its documents a check flat in writers (100
 //!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
 //! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, its documents a
 //!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
@@ -87,6 +87,7 @@ mod heldsession;
 mod heldtrace;
 mod hostile;
 mod keyed;
+mod keystrokes;
 mod kinds;
 #[cfg(not(target_arch = "wasm32"))]
 mod laws;
@@ -96,10 +97,9 @@ mod oracle;
 mod replica;
 mod search;
 mod trees;
-mod typing;
 mod world;
 
-use typing::{RULES, Typists, typists};
+use keystrokes::{RULES, Typists, typists};
 
 fn ratio(value: &serde_json::Value, key: &str) -> f64 {
     value
@@ -176,7 +176,7 @@ fn typing() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "chunk typing: documents a check grow with writers: {}",
+            "chunk keystrokes: documents a check grow with writers: {}",
             red.join("; ")
         ))
     }
@@ -626,7 +626,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             .and_then(|right| right.then_some(()).ok_or_else(|| "chunk ahead: a view or a count differs".to_owned())),
         [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
-        [command] if command == "typing" => typing(),
+        [command] if command == "keystrokes" => typing(),
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
         [command] if command == "listcost" => listcost(),
@@ -647,7 +647,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk treediff | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk keystrokes | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk treediff | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

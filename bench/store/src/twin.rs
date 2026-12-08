@@ -11,7 +11,7 @@
 //! each seed's field landing over several feed pages with local writes between them alone,
 //! `twin/paged.rs`, which every history also runs; `twin paged growth [writes] [backlog]`: a
 //! write's fold work while that backlog waits unrendered, at it and ten times it; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin pending [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/pending.rs`, which every history also runs; `twin row [from] [count]`: each seed's row of two fields landing through separate feed pages, one state after each, `twin/row.rs`, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin unlanded [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/unlanded.rs`, which every history also runs; `twin row [from] [count]`: each seed's row of two fields landing through separate feed pages, one state after each, `twin/row.rs`, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -64,7 +64,6 @@ mod inserts;
 mod model;
 mod paged;
 mod pairs;
-mod pending;
 mod raw;
 mod read;
 mod removed;
@@ -74,6 +73,7 @@ mod sealed;
 mod settled;
 mod shown;
 mod spread;
+mod unlanded;
 mod values;
 mod window;
 
@@ -2947,12 +2947,12 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if args.first().map(String::as_str) == Some("pending") {
+    if args.first().map(String::as_str) == Some("unlanded") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
-        let (mut cases, mut failed) = (pending::Queued::default(), 0);
+        let (mut cases, mut failed) = (unlanded::Queued::default(), 0);
         for seed in from..from.saturating_add(count) {
-            let (counted, failure) = pending::pending(seed);
+            let (counted, failure) = unlanded::pending(seed);
             cases.cases += counted.cases;
             cases.lowered += counted.lowered;
             cases.lowered_rows += counted.lowered_rows;
@@ -3286,10 +3286,10 @@ pub fn run(args: &[String]) -> ExitCode {
             check: "paged",
             message,
         });
-        let (_, own) = pending::pending(seed);
+        let (_, own) = unlanded::pending(seed);
         let own = own.map(|message| Failure {
             step: 0,
-            check: "pending",
+            check: "unlanded",
             message,
         });
         let (counted, torn) = row::row(seed);

@@ -57,7 +57,7 @@ import { Principal } from "./principal";
 import { Digests } from "./digests";
 import { Same } from "./same";
 import { digest } from "../component/chunked/version";
-import { Respelled as Spelling } from "./respelled";
+import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
@@ -103,7 +103,7 @@ const HANDLE = 8;
 
 /** {@link Respelled}: a run's hosted ids spelled as their devices minted them, and those minted ids. */
 interface Unspelled {
-  readonly spelling: Spelling;
+  readonly spelling: Names;
   readonly minted: ReadonlySet<string>;
 }
 
@@ -1072,7 +1072,7 @@ export class Replays {
     const spelled = new Map(took);
     for (const { id, lineage } of learned) if (lineage !== id) spelled.set(id, lineage);
     return {
-      spelling: new Spelling((id) => spelled.get(id)),
+      spelling: new Names((id) => spelled.get(id)),
       minted: new Set(spelled.values()),
     };
   }

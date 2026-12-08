@@ -71,7 +71,7 @@ public class ConvexClient {
   public func subscribe<T: Decodable>(
     to name: String, with args: [String: ConvexEncodable?]? = nil, yielding output: T.Type? = nil
   ) -> AnyPublisher<T, ClientError> {
-    Subscribing<T>(client: ffiClient, name: name, args: args).eraseToAnyPublisher()
+    Updates<T>(client: ffiClient, name: name, args: args).eraseToAnyPublisher()
   }
 
   /// Executes the mutation with the given `name` and `args` and returns the result.
@@ -540,7 +540,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
 }
 
-private struct Subscribing<T: Decodable>: Publisher {
+private struct Updates<T: Decodable>: Publisher {
   typealias Output = T
   typealias Failure = ClientError
 

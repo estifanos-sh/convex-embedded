@@ -518,12 +518,12 @@ is moved, not counted). `G5` (Swift): the decodes of two types over one held tre
 alternating across 10, 100 and 1,000 subscribers, at most one per type. Swift, on a macOS host, from the root:
 
     swiftc -O -swift-version 5 -I crates/host/include -parse-as-library -o /tmp/landing \
-      packages/swift/Bench/landing.swift packages/swift/Sources/ConvexMobile/{Tree,Publication,Core,Slot}.swift \
+      packages/swift/Bench/applied.swift packages/swift/Sources/ConvexMobile/{Tree,Publication,Core,Slot}.swift \
       packages/swift/Sources/ConvexMobile/Wire/*.swift -Xlinker -undefined -Xlinker dynamic_lookup && /tmp/landing
 
 Kotlin, with `JAVA_HOME` and `ANDROID_HOME` set as for `node tools/build.ts hosts`:
-`gradle -p packages/kotlin testDebugUnitTest --tests '*LandingBench*' -i`
-(`packages/kotlin/src/test/kotlin/dev/convex/android/LandingBench.kt`). Each prints its counts and
+`gradle -p packages/kotlin testDebugUnitTest --tests '*AppliedBench*' -i`
+(`packages/kotlin/src/test/kotlin/dev/convex/android/AppliedBench.kt`). Each prints its counts and
 fails a row past its bound.
 
 ### The publish gates

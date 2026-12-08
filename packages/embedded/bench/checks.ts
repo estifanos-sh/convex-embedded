@@ -93,14 +93,14 @@ import { ForeignCheck } from "./foreign";
 import { TerminalCheck } from "./terminal";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
-import { OpeningCheck } from "./opening";
+import { OpeningCheck } from "./opened";
 import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
 import { SharedCheck } from "./shared";
 import { CarryCheck } from "./carry";
-import { SharingCheck } from "./sharing";
+import { ShareCheck } from "./shares";
 import { Device } from "./device";
 import { BrowserReplica, type Exit, type Promotion, Stranded } from "./tabs/replica";
 import { WrittenCheck } from "./written";
@@ -761,7 +761,7 @@ if (workload === "search") {
   await (
     browser === undefined || built === undefined
       ? new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs })
-      : new SharingCheck(
+      : new ShareCheck(
           { url, scale, operations, out, stores, settleMs, guardMs },
           { name: browser, built },
         )

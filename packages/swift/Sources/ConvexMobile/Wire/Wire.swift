@@ -170,7 +170,7 @@ extension Wire {
     case file(file: FileMetadata? = nil)
     case uploads(uploads: [PendingUpload])
     case counts(counts: ReadCounts)
-    case standing(serves: Bool, moves: UInt32, identity: Value? = nil)
+    case stood(serves: Bool, moves: UInt32, identity: Value? = nil)
     case jobs(jobs: [ScheduledJob])
     case failed(failure: Failure)
   }
@@ -1511,7 +1511,7 @@ extension Wire {
       case .counts(let f_counts):
       out.u32(6)
       try Wire.writeReadCounts(out, f_counts)
-      case .standing(let f_serves, let f_moves, let f_identity):
+      case .stood(let f_serves, let f_moves, let f_identity):
       out.u32(7)
       out.bool(f_serves)
       out.u32(f_moves)
@@ -1552,7 +1552,7 @@ extension Wire {
       let f_serves = try input.bool()
       let f_moves = try input.u32()
       let f_identity = try input.option { try input.value() }
-      return .standing(serves: f_serves, moves: f_moves, identity: f_identity)
+      return .stood(serves: f_serves, moves: f_moves, identity: f_identity)
       case 8:
       let f_jobs = try input.list { try Wire.readScheduledJob(input) }
       return .jobs(jobs: f_jobs)

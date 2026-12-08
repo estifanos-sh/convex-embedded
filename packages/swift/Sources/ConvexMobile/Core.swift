@@ -65,9 +65,9 @@ final class Core: Wire.Transport, Sendable {
   /// Reads the application's pack whose manifest is `root` where the build put it, nothing copied.
   static func map(root: String, placed: @escaping (Result<Placed, Error>) -> Void) {
     cem_map(
-      root, retained(Placing(root: root, placed: placed)),
+      root, retained(Placer(root: root, placed: placed)),
       { context, placement, error in
-        let placing: Placing = taken(context)
+        let placing: Placer = taken(context)
         guard let placement = placement?.pointee, error.len == 0 else {
           return placing.placed(.failure(failure(error)))
         }
@@ -224,7 +224,7 @@ extension Wire {
   }
 }
 
-private struct Placing {
+private struct Placer {
   let root: String
   let placed: (Result<Placed, Error>) -> Void
 }

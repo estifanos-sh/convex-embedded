@@ -1,4 +1,4 @@
-//! `standing <pack> <socket> [dir]`: the live `reset` check's standing device
+//! `stood <pack> <socket> [dir]`: the live `reset` check's standing device
 //! (`packages/embedded/bench/reset.ts`) in process, over the bench application's deployment behind
 //! one sync socket (`heavy.rs`). The state the check's held stage leaves comes first: an operator's
 //! import of `contracts` begins a reset, which another client's `reset` revives and its slices end.
@@ -133,7 +133,7 @@ fn statuses(driven: &mut Driven) -> Vec<binding::Status> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale standing <pack> <socket.mjs> [dir]");
+        eprintln!("usage: bench-core scale stood <pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(

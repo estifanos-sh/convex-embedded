@@ -727,7 +727,7 @@ pub enum ReadAnswer {
     Counts {
         counts: ReadCounts,
     },
-    Standing {
+    Stood {
         serves: bool,
         moves: u32,
         identity: Option<Value>,
@@ -750,7 +750,7 @@ impl ReadAnswer {
             Self::File { .. } => self.encode_file(out),
             Self::Uploads { .. } => self.encode_uploads(out),
             Self::Counts { .. } => self.encode_counts(out),
-            Self::Standing { .. } => self.encode_standing(out),
+            Self::Stood { .. } => self.encode_stood(out),
             Self::Jobs { .. } => self.encode_jobs(out),
             Self::Failed { .. } => self.encode_failed(out),
         }
@@ -828,8 +828,8 @@ impl ReadAnswer {
     }
 
     #[inline(never)]
-    fn encode_standing(&self, out: &mut Writer) {
-        let Self::Standing {
+    fn encode_stood(&self, out: &mut Writer) {
+        let Self::Stood {
             serves,
             moves,
             identity,
@@ -874,7 +874,7 @@ impl ReadAnswer {
             4 => Self::decode_file(input)?,
             5 => Self::decode_uploads(input)?,
             6 => Self::decode_counts(input)?,
-            7 => Self::decode_standing(input)?,
+            7 => Self::decode_stood(input)?,
             8 => Self::decode_jobs(input)?,
             _ => Self::decode_failed(input)?,
         })
@@ -930,8 +930,8 @@ impl ReadAnswer {
     }
 
     #[inline(never)]
-    fn decode_standing(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Standing {
+    fn decode_stood(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Stood {
             serves: input.bool()?,
             moves: input.u32()?,
             identity: input.option(&mut |input| Value::read(input))?,

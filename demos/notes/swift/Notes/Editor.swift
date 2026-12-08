@@ -26,7 +26,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   let content: Body
   private let perf: Perf
   private let slash = Slash()
-  private let picking = Picking()
+  private let picking = Selection()
   private(set) var selecting = false
   private var collection: UICollectionView!
   private var source: UICollectionViewDiffableDataSource<Int, String>!
@@ -74,7 +74,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   private static var bar: UIView?
-  private static let formatting = Formatting()
+  private static let formatting = Toolbar()
 
   init(content: Body, perf: Perf) {
     self.content = content
@@ -807,9 +807,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     collection.indexPathForItem(at: touch.location(in: collection)) == nil
   }
 
-  // MARK: Formatting
+  // MARK: Toolbar
 
-  private func format(_ act: Formatting.Act) {
+  private func format(_ act: Toolbar.Act) {
     if case .select = act { return select([active?.id].compactMap { $0 }) }
     if case .done = act {
       view.window?.endEditing(true)
@@ -1137,7 +1137,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }.map(\.id)
   }
 
-  private func pick(_ act: Picking.Act) {
+  private func pick(_ act: Selection.Act) {
     let ids = picked
     switch act {
     case .copy:

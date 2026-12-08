@@ -1,7 +1,7 @@
 // The TypeScript side of the binding, `src/storage/call.ts`, and of each declared record codec:
 // every declared type with its encoder and decoder; the receiver table as `NativePort` and its
 // receivers, answered over a `Transport` by `CallPort`.
-import type { Exchange, Expression, Fields, Operation, Shape } from "./binding.ts";
+import type { Exchange, Expression, Fields, Operation, Shape } from "./model.ts";
 import { pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {

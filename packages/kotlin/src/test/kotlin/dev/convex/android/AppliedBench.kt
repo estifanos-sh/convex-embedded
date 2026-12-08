@@ -11,13 +11,13 @@ import kotlinx.serialization.json.JsonArray
  * landing of k edits places in the containers it writes, and landings a publish runs for S
  * subscribers. Counted work, no clock.
  */
-class LandingBench {
+class AppliedBench {
     private fun list(rows: Int) =
         tree((0 until rows).joinToString(",", "{\"rows\":[", "]}") { "{\"id\":$it,\"title\":\"t$it\"}" }.toByteArray())
 
     private fun puts(texts: List<String>) = tree(texts.joinToString(",", "[", "]").toByteArray()) as JsonArray
 
-    private fun report(row: String, rows: Int, edits: Int, landing: Landing): Double {
+    private fun report(row: String, rows: Int, edits: Int, landing: Applied): Double {
         val ratio = landing.references.toDouble() / (rows + edits)
         println("rows=$rows $row edits=$edits refs=${landing.references} containers=${landing.containers} refs/(R+k)=${"%.2f".format(ratio)}")
         return ratio
@@ -28,7 +28,7 @@ class LandingBench {
         for (rows in listOf(1_000, 10_000)) {
             val count = rows / 100
             val edits = (0 until count).map { WatchEdit.Set(listOf("rows", (it * 100).toString(), "title")) }
-            val landing = Landing()
+            val landing = Applied()
             val landed = landing.apply(list(rows), edits, puts((0 until count).map { "\"u$it\"" }))
             val expected = (0 until rows).joinToString(",", "{\"rows\":[", "]}") {
                 "{\"id\":$it,\"title\":\"" + (if (it % 100 == 0 && it / 100 < count) "u${it / 100}" else "t$it") + "\"}"
@@ -43,7 +43,7 @@ class LandingBench {
         for (rows in listOf(1_000, 10_000)) {
             val count = rows / 100
             val edits = (0 until count).map { WatchEdit.Splice(listOf("rows"), it * 101L, 0, 1) }
-            val landing = Landing()
+            val landing = Applied()
             val landed = landing.apply(list(rows), edits, puts((0 until count).map { "{\"id\":${it + rows},\"title\":\"n\"}" }))
             val expected = ArrayList<String>()
             var original = 0
@@ -66,7 +66,7 @@ class LandingBench {
             val count = 100
             val base = "a".repeat(length)
             val edits = (0 until count).map { WatchEdit.Text(listOf("note"), (length / 2 + it).toLong(), 0, "x") }
-            val landing = Landing()
+            val landing = Applied()
             val landed = landing.apply(tree("{\"note\":\"$base\"}".toByteArray()), edits, puts(emptyList()))
             val expected = base.substring(0, length / 2) + "x".repeat(count) + base.substring(length / 2)
             assertEquals("{\"note\":\"$expected\"}", landed.json(16))

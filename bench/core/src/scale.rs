@@ -13,8 +13,8 @@
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
 //!   `device` feature).
-//! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
-//!   the list is watched (`typing.rs`, the `device` feature).
+//! - `keystrokes <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
+//!   the list is watched (`keystrokes.rs`, the `device` feature).
 //! - `slid <pack> [dir]`: a watch sliding over the rows the device wrote (`slid.rs`, `device`).
 //! - `entered <pack> [dir]`: what a session files into the partition it is bound to before its
 //!   identity answers, from the core's own start, a refused token and a kept one, and the
@@ -117,8 +117,8 @@
 //! - `epochs <pack> <socket> [dir]`: a device whose reopen for another epoch cannot empty its store
 //!   learns the epoch from its identity read on the reconnect, written or not, and every call after
 //!   answers `EMBEDDED_STORE_ENDED` (`epochs.rs`, the live `epochs` check's `failed` stage).
-//! - `standing <pack> <socket> [dir]`: a device open across a reset an import began under it, its
-//!   write made during the reset settled however late its refusal arrives (`standing.rs`).
+//! - `stood <pack> <socket> [dir]`: a device open across a reset an import began under it, its
+//!   write made during the reset settled however late its refusal arrives (`stood.rs`).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
@@ -169,6 +169,7 @@ mod inserted;
 mod keeps;
 mod keysload;
 mod keystroke;
+mod keystrokes;
 mod lazy;
 mod masked;
 mod members;
@@ -206,11 +207,10 @@ mod slotted;
 mod split;
 mod spread;
 mod stand;
-mod standing;
+mod stood;
 mod structured;
 mod taken;
 mod tick;
-mod typing;
 mod unread;
 mod waited;
 mod watched;
@@ -273,7 +273,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("schedule") => scheduled::run(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
         Some("fresh") => fresh::run(&args[1..]),
-        Some("typing") => typing::run(&args[1..]),
+        Some("keystrokes") => keystrokes::run(&args[1..]),
         Some("bounded") => bounded::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
@@ -300,7 +300,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("idle") => idle::run(&args[1..]),
         Some("received") => received::run(&args[1..]),
         Some("foreign") => foreign::run(&args[1..]),
-        Some("standing") => standing::run(&args[1..]),
+        Some("stood") => stood::run(&args[1..]),
         Some("denied") => denied::run(&args[1..]),
         Some("epochs") => epochs::run(&args[1..]),
         Some("forwarded") => forwarded::run(&args[1..]),

@@ -16,7 +16,7 @@ enum Sheet: Identifiable, Equatable {
   case newSpace
   case share(String)
   case search(String)
-  case scan(Scanning)
+  case scan(Purpose)
   /// Another device's request, read: the approval, as the scanner shows it after a scan.
   case approve(String)
 
@@ -34,7 +34,7 @@ enum Sheet: Identifiable, Equatable {
 /// What a scan is for: a locked device's link or recovery code, another device's request, or a
 /// person's fingerprint. `keys.unlock` decides what any text does (docs/spec/sync/keys.yaml,
 /// Unlock); this only tells the scanner what to say.
-enum Scanning: String, Equatable {
+enum Purpose: String, Equatable {
   case unlock
   case add
   case verify

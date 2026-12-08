@@ -80,7 +80,7 @@ function less(after: Tapped, before: Tapped): Tapped {
  * 4. `land`: B's network comes back; once both are idle the deployment's name holds every
  *    keystroke of both, once, and each device's name is the deployment's: 0 writes lost.
  */
-export class SharingCheck {
+export class ShareCheck {
   constructor(
     private readonly setting: Venue,
     private readonly browser: { name: string; built: string },

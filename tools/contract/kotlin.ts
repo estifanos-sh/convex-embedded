@@ -1,7 +1,7 @@
 // The Kotlin side of the binding, `Wire.kt`: every declared type with its encoder and decoder, the
 // core's `CoreInput` writer and `CoreEffect` reader, and the receiver table as `Calls` over a
 // `Transport`. It is `typescript.ts` for a host that holds its values as Kotlin classes.
-import type { Exchange, Expression, Fields, Operation, Shape } from "./binding.ts";
+import type { Exchange, Expression, Fields, Operation, Shape } from "./model.ts";
 import { pascal } from "./rust.ts";
 
 /** Types are named in full: a variant that shares a type's name would otherwise shadow it. */

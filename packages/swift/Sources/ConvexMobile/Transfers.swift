@@ -131,7 +131,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   private var status = 0
   private var received = Data()
   private var failure: Error?
-  private var feeding: Feeding?
+  private var feeding: Feed?
 
   init(
     body: ((UInt32) throws -> Data?)? = nil, sink: ((Data) throws -> Void)? = nil,
@@ -168,7 +168,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
       Stream.getBoundStreams(withBufferSize: max(first.count, 1), inputStream: &input, outputStream: &output)
       guard let input, let output else { return completionHandler(nil) }
       output.open()
-      feeding = Feeding(output: output, pending: first)
+      feeding = Feed(output: output, pending: first)
       try feed()
       completionHandler(input)
     } catch {
@@ -199,7 +199,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     while held.output.hasSpaceAvailable {
       if held.offset == held.pending.count {
         guard let chunk = try body(held.index) else { return held.output.close() }
-        held = Feeding(output: held.output, pending: chunk, index: held.index + 1)
+        held = Feed(output: held.output, pending: chunk, index: held.index + 1)
       }
       let written = held.pending.withUnsafeBytes { raw -> Int in
         guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
@@ -239,7 +239,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
 }
 
 /// The stream an upload's body is written into, and the chunk it writes from.
-private struct Feeding {
+private struct Feed {
   let output: OutputStream
   let pending: Data
   var offset = 0
