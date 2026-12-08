@@ -516,25 +516,102 @@ struct Holding {
     /// to be named, whose status is read for its index until a dictionary names them or a status
     /// shows none will.
     naming: BTreeSet<Writer>,
-    /// docs/spec/sync/peers.yaml, Ranked: each room record the field holds, by its dot, its
-    /// writer and, once a landing's marks decided it or a switch held it out, the commit `ts` of
-    /// the transition that told it, which it leaves at once chunks read at or past it land. No
-    /// status, marker or push counter decides one.
-    rooms: BTreeMap<Dot, Roomed>,
-    /// docs/spec/sync/peers.yaml, Indexed: the room writers the field holds records of whose
-    /// status is read for the index the field's dictionary gives them, until one names it.
-    unnamed: BTreeSet<Writer>,
+    rooms: Roomed,
     /// The greatest `ts` a chunk answer landed at, or the field's open chunk read was current at:
     /// the commit the field's chunks hold every decided record through.
     fresh: u64,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a room record the held state holds: its writer, and the
-/// `ts` its room's decision was told at.
-#[derive(Clone, Copy, Debug)]
+/// docs/spec/sync/peers.yaml, Ranked, Indexed: the room records a field holds, kept so an answer
+/// costs the records leaving, never every record held.
+#[derive(Clone, Debug, Default)]
 struct Roomed {
-    writer: Writer,
-    left: Option<u64>,
+    /// Each record by its dot, its writer and, once a landing's marks decided it or a switch held
+    /// it out, the commit `ts` of the transition that told it, which it leaves at once chunks read
+    /// at or past it land. No status, marker or push counter decides one.
+    records: BTreeMap<Dot, (Writer, Option<u64>)>,
+    /// The told records by `ts`.
+    told: BTreeSet<(u64, Dot)>,
+    /// How many records each writer holds.
+    writers: BTreeMap<Writer, usize>,
+    /// The writers of held records whose status is read for the index the field's dictionary
+    /// gives them, until one names it.
+    unnamed: BTreeSet<Writer>,
+}
+
+impl Roomed {
+    /// The record `dot` of `writer` placed, untold; a writer it held no record of is unnamed.
+    fn place(&mut self, dot: Dot, writer: Writer) {
+        let known = self.writers.contains_key(&writer);
+        let was = self.records.insert(dot, (writer, None));
+        if let Some((_, Some(ts))) = was {
+            self.told.remove(&(ts, dot));
+        }
+        match was {
+            Some((held, _)) if held == writer => {}
+            Some((held, _)) => {
+                self.release(held);
+                *self.writers.entry(writer).or_default() += 1;
+            }
+            None => *self.writers.entry(writer).or_default() += 1,
+        }
+        if !known {
+            self.unnamed.insert(writer);
+        }
+    }
+
+    /// One record of `writer` gone: a writer left holding none waits on no name.
+    fn release(&mut self, writer: Writer) {
+        if let Some(count) = self.writers.get_mut(&writer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.writers.remove(&writer);
+                self.unnamed.remove(&writer);
+            }
+        }
+    }
+
+    /// The record `dot` told decided at `ts`, where it is held and was not told before.
+    fn tell(&mut self, dot: Dot, ts: u64) {
+        if let Some((_, told @ None)) = self.records.get_mut(&dot) {
+            *told = Some(ts);
+            self.told.insert((ts, dot));
+        }
+    }
+
+    /// The record `dot` let go, where it is held.
+    fn take(&mut self, dot: Dot) {
+        if let Some((writer, told)) = self.records.remove(&dot) {
+            if let Some(ts) = told {
+                self.told.remove(&(ts, dot));
+            }
+            self.release(writer);
+        }
+    }
+
+    /// Whether a record told waits on chunks.
+    fn telling(&self) -> bool {
+        !self.told.is_empty()
+    }
+
+    /// The told records chunks read at `fresh` hold, or every told record where `refused`, let go.
+    fn leaving(&mut self, fresh: u64, refused: bool) -> Vec<Dot> {
+        let kept = match fresh.checked_add(1).filter(|_| !refused) {
+            Some(after) => self.told.split_off(&(after, Dot::own(i64::MIN))),
+            None => BTreeSet::new(),
+        };
+        let left = std::mem::replace(&mut self.told, kept);
+        let dots: Vec<Dot> = left.into_iter().map(|(_, dot)| dot).collect();
+        #[cfg(feature = "counters")]
+        crate::ROOMED_VISITED.fetch_add(
+            u64::try_from(dots.len()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        for dot in &dots {
+            self.take(*dot);
+        }
+        dots
+    }
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
@@ -875,8 +952,7 @@ impl Held {
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
                 naming: BTreeSet::new(),
-                rooms: BTreeMap::new(),
-                unnamed: BTreeSet::new(),
+                rooms: Roomed::default(),
                 fresh: 0,
             },
         );
@@ -1140,8 +1216,12 @@ impl Held {
     #[must_use]
     pub fn placing(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
-            holding.pending.keys().any(|dot| dot.owned().is_none())
-                || holding.rooms.values().any(|room| room.left.is_some())
+            holding
+                .pending
+                .keys()
+                .next_back()
+                .is_some_and(|dot| dot.owned().is_none())
+                || holding.rooms.telling()
         })
     }
 
@@ -1154,20 +1234,7 @@ impl Held {
             let moved = placed.frame.saturating_sub(placed.record.saturating_add(1));
             if placed.author == storage::held::ROOMED {
                 if let Some(holding) = self.fields.get_mut(&placed.field) {
-                    let known = holding
-                        .rooms
-                        .values()
-                        .any(|room| room.writer == placed.writer);
-                    holding.rooms.insert(
-                        placed.dot,
-                        Roomed {
-                            writer: placed.writer,
-                            left: None,
-                        },
-                    );
-                    if !known {
-                        holding.unnamed.insert(placed.writer);
-                    }
+                    holding.rooms.place(placed.dot, placed.writer);
                 }
                 continue;
             }
@@ -1196,14 +1263,9 @@ impl Held {
             };
             mark(&mut self.dirty, &left.field);
             if left.landed {
-                if let Some(room) = holding.rooms.get_mut(&left.dot) {
-                    room.left.get_or_insert(ts);
-                }
-            } else if holding.rooms.remove(&left.dot).is_some() {
-                let rooms = &holding.rooms;
-                holding
-                    .unnamed
-                    .retain(|writer| rooms.values().any(|room| room.writer == *writer));
+                holding.rooms.tell(left.dot, ts);
+            } else {
+                holding.rooms.take(left.dot);
             }
         }
     }
@@ -2075,11 +2137,11 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            if holding.unnamed.contains(writer)
+            if holding.rooms.unnamed.contains(writer)
                 && let Some(index) = admission.index
             {
                 field(fields, name)?.index(storage::held::ROOMED, *writer, index)?;
-                holding.unnamed.remove(writer);
+                holding.rooms.unnamed.remove(writer);
             }
             if holding.naming.contains(writer) {
                 let held = field(fields, name)?;
@@ -2200,7 +2262,7 @@ impl Held {
             .pending
             .values()
             .any(|pending| pending.folded.is_some() || pending.writer == self.writer)
-            || holding.rooms.values().any(|room| room.left.is_some());
+            || holding.rooms.telling();
         let chunks = (behind || first || waits || holding.ask || self.gated.contains(name))
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
@@ -2213,7 +2275,7 @@ impl Held {
                 *record = Some(record.map_or(pending.record, |at| at.min(pending.record)));
             }
         }
-        for writer in holding.naming.iter().chain(&holding.unnamed) {
+        for writer in holding.naming.iter().chain(&holding.rooms.unnamed) {
             let record = status.entry(*writer).or_default();
             *record = Some(record.unwrap_or(0));
         }
@@ -2722,24 +2784,9 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
 /// field's chunks read at or past the decision landed, or at once where the deployment refused
 /// them, so the view never shows neither the record nor chunks holding it.
 fn forget_left(holding: &mut Holding, held: &mut Field) -> Out<()> {
-    let (fresh, refused) = (holding.fresh, holding.refused);
-    let left: Vec<Dot> = holding
-        .rooms
-        .iter()
-        .filter(|(_, room)| room.left.is_some_and(|ts| refused || ts <= fresh))
-        .map(|(dot, _)| *dot)
-        .collect();
-    if left.is_empty() {
-        return Ok(());
-    }
-    for dot in left {
-        holding.rooms.remove(&dot);
+    for dot in holding.rooms.leaving(holding.fresh, holding.refused) {
         held.forget(dot)?;
     }
-    let rooms = &holding.rooms;
-    holding
-        .unnamed
-        .retain(|writer| rooms.values().any(|room| room.writer == *writer));
     Ok(())
 }
 

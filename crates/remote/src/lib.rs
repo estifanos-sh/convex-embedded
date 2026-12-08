@@ -50,5 +50,10 @@ pub use tick::{
 #[cfg(feature = "counters")]
 pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// For the bench alone: the room records the held state visited as their rooms' decisions let
+/// them go (docs/spec/sync/peers.yaml, Ranked).
+#[cfg(feature = "counters")]
+pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

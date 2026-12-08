@@ -4442,7 +4442,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 27] = [
+const GROUPS: [Group; 28] = [
     ("held", held),
     ("dispatches", dispatches),
     ("begun", begun),
@@ -4470,6 +4470,7 @@ const GROUPS: [Group; 27] = [
     ("stranded", super::stranded::run),
     ("authenticated", |dir| authenticated(dir, 100)),
     ("sharing", sharing),
+    ("roomed", super::roomed::run),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early
