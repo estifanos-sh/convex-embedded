@@ -326,24 +326,50 @@ impl Field {
         stranding
     }
 
-    /// Record `counter` leaves the field refused by `refusal`, as it showed once written: its
-    /// revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
+    /// The records `counters` leave the field refused by `refusal`, each as it showed once
+    /// written: their revisions are the caller's to keep (docs/spec/mutations/revisions.yaml). A
+    /// text keeps the images of the records after the first before any leaves, so each later
+    /// one's is the one kept, and they leave as one refusal ([`Chars::refuse`]).
     pub fn unkey(
         &mut self,
-        counter: i64,
+        counters: &[i64],
         refusal: &StorageError,
-    ) -> Result<Option<Unkeyed>, StorageError> {
-        let Some(mutation) = self.record(counter).map(|record| record.mutation.clone()) else {
-            return Ok(None);
-        };
-        let shown = self.image(counter)?;
-        self.refuse(counter)?;
-        Ok(Some(Unkeyed {
-            counter,
-            mutation,
-            shown,
-            refusal: again(refusal),
-        }))
+    ) -> Result<Vec<Unkeyed>, StorageError> {
+        let mut unkeyed = Vec::with_capacity(counters.len());
+        if let Self::Text(chars) = self {
+            let first = counters
+                .iter()
+                .copied()
+                .filter(|counter| chars.records.get(counter).is_some())
+                .min();
+            if let Some(first) = first {
+                chars.freeze(first);
+            }
+        }
+        let text = matches!(self, Self::Text(_));
+        let mut seen = FxHashSet::default();
+        for &counter in counters {
+            if !seen.insert(counter) {
+                continue;
+            }
+            let Some(mutation) = self.record(counter).map(|record| record.mutation.clone()) else {
+                continue;
+            };
+            let shown = self.image(counter)?;
+            if !text {
+                self.refuse(&[counter])?;
+            }
+            unkeyed.push(Unkeyed {
+                counter,
+                mutation,
+                shown,
+                refusal: again(refusal),
+            });
+        }
+        if text {
+            self.refuse(counters)?;
+        }
+        Ok(unkeyed)
     }
 
     /// Whether the field holds a record of its current writer no answer reached and no call
@@ -821,13 +847,15 @@ impl Field {
         }
     }
 
-    /// A record the deployment refused leaves the view; its revision is the caller's to keep
-    /// (docs/spec/mutations/revisions.yaml).
-    pub fn refuse(&mut self, counter: i64) -> Result<(), StorageError> {
+    /// The records `counters` the deployment refused leave the view; their revisions are the
+    /// caller's to keep (docs/spec/mutations/revisions.yaml).
+    pub fn refuse(&mut self, counters: &[i64]) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => chars.refuse(counter).map(drop),
+            Self::Text(chars) => chars.refuse(counters),
             Self::Kinds(containers) => {
-                containers.refuse(counter);
+                for counter in counters {
+                    containers.refuse(*counter);
+                }
                 Ok(())
             }
         }

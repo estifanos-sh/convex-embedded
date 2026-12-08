@@ -667,7 +667,7 @@ pub(super) fn land(
         }
         let before = containers.folds.records;
         for pushed in refused.iter().filter(|pushed| pushed.author == me) {
-            member.field.refuse(pushed.counter).map_err(held)?;
+            member.field.refuse(&[pushed.counter]).map_err(held)?;
             released.refusals += 1;
         }
         let containers = member.containers()?;
@@ -1784,7 +1784,7 @@ pub(super) fn frozen(records: usize, seed: usize) -> Out<Json> {
     }
     let mut refusals = Vec::new();
     for &counter in counters.iter().take(10) {
-        let (usage, refused) = HEAP.measure(|| chars.refuse(counter));
+        let (usage, refused) = HEAP.measure(|| chars.refuse(&[counter]));
         refused.map_err(held)?;
         refusals.push(usage.allocated);
     }
@@ -2078,7 +2078,7 @@ fn written(name: &str, left: Left) -> Out<Json> {
     let seen = field.read().map_err(held)?;
     field.ack(0, version).map_err(held)?;
     match left {
-        Left::OwnRefused => field.refuse(dot.counter).map_err(held)?,
+        Left::OwnRefused => field.refuse(&[dot.counter]).map_err(held)?,
         Left::PlacedRefused => field.forget(dot).map_err(held)?,
         Left::PlacedFolded => {
             // The seed's adopter holds the dictionary's first index (`Containers::seed`).

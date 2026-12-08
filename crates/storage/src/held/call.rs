@@ -338,8 +338,9 @@ impl Chars {
     /// C6: a minted record the deployment never logged goes back to its anchors, its chars local
     /// again and its row dropped, for the next sweep to mint. Reached only where the writer
     /// changes: rotation's minted unsent rows, and a call refused RECLAIMED. Each insert is
-    /// anchored again on the cell before it as the view stands, for its first anchor may have
-    /// gone with the gap it was once the local after.
+    /// anchored again on the cell before it as the view stands that is no later record's
+    /// ([`Chars::lead`]), for its first anchor may have gone with the gap it was once the local
+    /// after.
     pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
         let Some(record) = self.records.get(&counter) else {
             return Ok(());
@@ -358,20 +359,7 @@ impl Chars {
             .map(|(handle, len)| (*handle, handle + len))
             .collect();
         for (handle, _) in &inserts {
-            let mut items = self.view.locate(*handle)?;
-            let mut after = None;
-            while let Some(before) = items.checked_sub(1) {
-                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
-                if !own
-                    .iter()
-                    .any(|(first, end)| (*first..*end).contains(&cell))
-                {
-                    after = Some(cell);
-                    break;
-                }
-                items = before;
-            }
-            anchors.push(after);
+            anchors.push(self.lead(*handle, counter, &own)?);
         }
         let record = self
             .records

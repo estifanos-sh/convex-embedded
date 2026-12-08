@@ -444,7 +444,7 @@ fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Opt
         return Ok(None);
     };
     let shown = held.image(counter)?;
-    held.refuse(counter)?;
+    held.refuse(&[counter])?;
     Ok(Some(Settled::Refused {
         field: name.to_owned(),
         counter,
@@ -1310,12 +1310,18 @@ impl Held {
             .into_iter()
             .partition(|(_, _, ts)| *ts <= through);
         self.retracting = kept;
+        let mut by: BTreeMap<String, Vec<i64>> = BTreeMap::new();
         for (name, counter, _) in due {
+            by.entry(name).or_default().push(counter);
+        }
+        for (name, counters) in by {
             if let Some(holding) = self.fields.get_mut(&name) {
-                holding.pending.remove(&Dot::own(counter));
+                for counter in &counters {
+                    holding.pending.remove(&Dot::own(*counter));
+                }
             }
             if let Some(held) = fields.get_mut(&name) {
-                held.refuse(counter)?;
+                held.refuse(&counters)?;
                 if let Some(holding) = self.fields.get_mut(&name) {
                     rebirth(holding, held, &name)?;
                 }
@@ -2577,11 +2583,12 @@ fn bare(
         .as_ref()
         .is_some_and(|(rendered, _)| *rendered != digest && field.origin() == Some(digest));
     let mut settled = Vec::with_capacity(done.len());
+    let mut refused = Vec::new();
     for dot in done {
         holding.pending.remove(&dot);
         if let Some(counter) = dot.owned() {
             if seeded {
-                field.refuse(counter)?;
+                refused.push(counter);
             } else {
                 field.fold(counter)?;
             }
@@ -2591,6 +2598,7 @@ fn bare(
             });
         }
     }
+    field.refuse(&refused)?;
     let Some((rendered, left)) = left else {
         return Ok((settled, Vec::new()));
     };
@@ -2760,9 +2768,7 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
         .collect();
     let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
     if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
-        for counter in &own {
-            chars.unlanded(*counter)?;
-        }
+        chars.unlanded(&own)?;
         unhead_unfolded(chars, &own)?;
     }
     let mut settled = Vec::with_capacity(own.len());

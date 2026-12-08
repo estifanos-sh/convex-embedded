@@ -100,6 +100,9 @@ pub struct Work {
     pub rekeyed: u64,
     /// Records a mint or a send stepped over to reach the unsent ones.
     pub stepped: u64,
+    /// Records a refusal walked: to keep the images of those after it, and to find the unsent
+    /// inserts that followed its chars.
+    pub walked: u64,
 }
 
 /// The cells one landing inserted, by handle runs, kept while a live client can still name a
@@ -1204,24 +1207,59 @@ impl Chars {
         Ok(())
     }
 
-    /// A record the deployment refused (after the wire, never logged) leaves the view: its
-    /// deletes show their targets again, and its chars go, each key kept as a gap's while a local
-    /// follows it. A local char goes whole, for no local cell outlives its record: an unsent
-    /// insert that followed one follows the nearest cell before it that is no later record's. Its
-    /// revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
-    pub fn refuse(&mut self, counter: i64) -> Result<Option<Record>, StorageError> {
-        if self.records.get(&counter).is_none() {
-            return Ok(None);
+    /// The records `counters` the deployment refused (after the wire, never logged) leave the
+    /// view: their deletes show their targets again, and their chars go, each key kept as a gap's
+    /// while a local follows it. A local char goes whole, for no local cell outlives its record:
+    /// an unsent insert that followed one follows the nearest cell before it that is no later
+    /// record's. Their revisions are the caller's to keep (docs/spec/mutations/revisions.yaml).
+    pub fn refuse(&mut self, counters: &[i64]) -> Result<(), StorageError> {
+        self.refuse_where(counters, &|_, _| true)
+    }
+
+    /// Each of the records `counters` that `leaves` leaves as [`Chars::refuse`] has it, in counter
+    /// order, at the cost of one refusal plus what each takes out: the images of the records
+    /// after the first frozen once, and the unsent inserts that followed their chars found in one
+    /// walk of the records after it.
+    fn refuse_where(
+        &mut self,
+        counters: &[i64],
+        leaves: &dyn Fn(&Self, &Record) -> bool,
+    ) -> Result<(), StorageError> {
+        let mut leaving = counters.to_vec();
+        leaving.sort_unstable();
+        leaving.dedup();
+        let mut first = None;
+        let mut gone = FxHashSet::default();
+        for counter in leaving {
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            if !leaves(self, record) {
+                continue;
+            }
+            if first.is_none() {
+                self.freeze(counter);
+                first = Some(counter);
+            }
+            self.vacate(counter, &mut gone)?;
         }
-        self.freeze(counter);
+        match first {
+            Some(first) => self.follow(&gone, first),
+            None => Ok(()),
+        }
+    }
+
+    /// The record `counter` leaves the view as [`Chars::refuse`] has it, each local cell it takes
+    /// into `gone`, which the caller hands [`Chars::follow`] once a batch of refusals is done: the
+    /// caller froze the images of the records after the batch's first.
+    fn vacate(&mut self, counter: i64, gone: &mut FxHashSet<Handle>) -> Result<(), StorageError> {
         self.images.remove(&counter);
         let Some(record) = self.records.remove(&counter) else {
-            return Ok(None);
+            return Ok(());
         };
         self.unarrive();
         self.unsaved.left(counter);
         self.unhide(&record)?;
-        let mut gone = FxHashSet::default();
         for insert in record.inserts() {
             let end = insert.handle + insert.len;
             let mut handle = insert.handle;
@@ -1255,18 +1293,21 @@ impl Chars {
                 handle = last + 1;
             }
         }
-        if !gone.is_empty() {
-            self.follow(&gone)?;
-        }
-        Ok(Some(record))
+        Ok(())
     }
 
     /// Each unsent insert whose first char followed one of the cells `gone`, which left the view,
     /// follows the nearest cell before it that is no record's from its own on, as its record saw
-    /// it.
-    fn follow(&mut self, gone: &FxHashSet<Handle>) -> Result<(), StorageError> {
+    /// it. Every cell `gone` is a seed's or a record's from `from` on, and an unsent insert
+    /// follows a key or a char of a record before its own ([`Chars::lead`]), so only the
+    /// records after `from` are walked.
+    fn follow(&mut self, gone: &FxHashSet<Handle>, from: i64) -> Result<(), StorageError> {
+        if gone.is_empty() {
+            return Ok(());
+        }
         let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
-        for (counter, record) in self.records.iter() {
+        for (counter, record) in self.records.range(from.saturating_add(1)..) {
+            self.work.walked += 1;
             if record.phase != Phase::Local {
                 continue;
             }
@@ -1277,18 +1318,7 @@ impl Chars {
             }
         }
         for (counter, at, handle) in anchored {
-            let mut items = self.view.locate(handle)?;
-            let mut after = None;
-            while let Some(before) = items.checked_sub(1) {
-                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
-                let later =
-                    matches!(self.cell(cell)?.0, Cell::Local { record, .. } if record >= counter);
-                if !later {
-                    after = Some(cell);
-                    break;
-                }
-                items = before;
-            }
+            let after = self.lead(handle, counter, &[])?;
             if let Some(insert) = self
                 .records
                 .get_mut(&counter)
@@ -1298,6 +1328,32 @@ impl Chars {
             }
         }
         Ok(())
+    }
+
+    /// The nearest cell before `handle` an unsent insert of the record `counter` follows: none
+    /// of the record's own cells `own`, nor a local char of it or of a record after it, so that
+    /// the unsent records, placed again in counter order each right after its anchor, show as
+    /// they stand (a reopen places a record only after every one its anchor names).
+    pub(super) fn lead(
+        &self,
+        handle: Handle,
+        counter: i64,
+        own: &[(Handle, Handle)],
+    ) -> Result<Option<Handle>, StorageError> {
+        let mut items = self.view.locate(handle)?;
+        while let Some(before) = items.checked_sub(1) {
+            let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
+            let mine = own
+                .iter()
+                .any(|(first, end)| (*first..*end).contains(&cell));
+            if !mine
+                && !matches!(self.cell(cell)?.0, Cell::Local { record, .. } if record >= counter)
+            {
+                return Ok(Some(cell));
+            }
+            items = before;
+        }
+        Ok(None)
     }
 
     /// Re-keys every keyed cell of an incarnation a map retired into the incarnations that stand

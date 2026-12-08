@@ -276,9 +276,13 @@ impl Holds {
 
     /// The records `written` of a commit that refuses leave their fields.
     fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
+        let mut by: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
         for (name, counter) in written {
+            by.entry(name.as_str()).or_default().push(*counter);
+        }
+        for (name, counters) in by {
             if let Some(field) = self.fields.get_mut(name) {
-                field.refuse(*counter)?;
+                field.refuse(&counters)?;
             }
         }
         Ok(())
@@ -969,9 +973,7 @@ impl Txn<'_> {
                     .filter(|record| cut.contains(record.mutation.id.as_str()))
                     .map(|record| record.counter)
                     .collect();
-                for counter in counters {
-                    field.refuse(counter)?;
-                }
+                field.refuse(&counters)?;
             }
             Ok(())
         })
@@ -1976,9 +1978,7 @@ fn retaken(
         Ok((released, unkeyed)) => (released, unkeyed, field.stranded(sealed), unmoved()),
         Err(refusal) => (Vec::new(), Vec::new(), moving, refusal),
     };
-    for counter in left {
-        refused.extend(field.unkey(counter, &refusal)?);
-    }
+    refused.extend(field.unkey(&left, &refusal)?);
     Ok((released, refused))
 }
 

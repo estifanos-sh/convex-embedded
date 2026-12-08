@@ -7,6 +7,8 @@
 //! - `read`: the view rendered;
 //! - `pending`: 1,000 and 10,000 offline records held as anchors over a 2,000-char seed;
 //! - `refused`: every tenth of 1,000 and 10,000 sent records refused;
+//! - `follow` (alone): 1,000 and 10,000 sent records left in one batch under as many unsent
+//!   ones, unlanded, refused and unkeyed;
 //! - `feed`: another writer's folds landing as clean jumps on a 10,000 and a 100,000-char head;
 //! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7);
 //! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`);
@@ -265,7 +267,7 @@ fn refused(records: usize) -> Out<Value> {
         .collect();
     let (steps0, compared0) = (steps(&field), field.view.compared);
     for counter in &counters {
-        field.refuse(*counter).map_err(held)?;
+        field.refuse(&[*counter]).map_err(held)?;
     }
     Ok(json!({
         "held": "refused",
@@ -274,6 +276,153 @@ fn refused(records: usize) -> Out<Value> {
         "steps/refusal": per(steps(&field) - steps0, counters.len()),
         "compared/refusal": per(field.view.compared - compared0, counters.len()),
     }))
+}
+
+/// How [`followed`] takes its sent records out: in one batch through each path a batch of
+/// refusals reaches, or one by one, the control each batch must equal.
+#[derive(Clone, Copy)]
+enum Leave {
+    /// docs/spec/fields/log.yaml, Unlanded: `Chars::unlanded`.
+    Unlanded,
+    /// `Field::refuse`: a cut, a refused commit's records, retractions and a seeded field's.
+    Refused,
+    /// `Field::unkey`: a retaken writer's records, each with the image it showed.
+    Unkeyed,
+    Each,
+}
+
+impl Leave {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unlanded => "unlanded",
+            Self::Refused => "refused",
+            Self::Unkeyed => "unkeyed",
+            Self::Each => "each",
+        }
+    }
+}
+
+/// `records` one-char inserts over a 2,000-char seed, minted and sent, then a started answer
+/// born from another value realigns the seed (each sent record's chars local again), then as many
+/// unsent inserts typed over them: every sent record leaves as `leave` takes it. A refusal walks
+/// the records after it to keep their images and to find the unsent inserts that followed its
+/// chars. The field it leaves, and each record's image where `leave` keeps them.
+fn followed(records: usize, leave: Leave) -> Out<(Value, Vec<String>)> {
+    let seed = ".".repeat(2000);
+    let mut random = Random::new(29);
+    let mut field = Chars::seed(&seed).map_err(held)?;
+    let typed = |field: &mut Chars, random: &mut Random, char: &str| -> Out<()> {
+        for _ in 0..records {
+            let n = usize::try_from(field.view.total().shown).unwrap_or(0);
+            let at = u64::try_from(random.below(n + 1)).unwrap_or(0);
+            field.insert(at, char).map_err(held)?;
+        }
+        Ok(())
+    };
+    typed(&mut field, &mut random, "y")?;
+    while !field.mint(64, None).map_err(held)?.minted.is_empty() {
+        let count = field.size(ROW_BOUND).map_err(held)?;
+        field.send(count);
+    }
+    let sent: Vec<i64> = field.records.iter().map(|(counter, _)| counter).collect();
+    let (router, chunks, _) =
+        Chars::first(&format!(",{}", &seed[1..]), &storage::held::BOUND).map_err(held)?;
+    field.realign(&router, &chunks).map_err(held)?;
+    typed(&mut field, &mut random, "z")?;
+    let (walked, steps0) = (field.work.walked, steps(&field));
+    let mut field = storage::held::Field::Text(Box::new(field));
+    let refusal = storage::StorageError::IncompatibleStore("refused".to_owned());
+    let mut state = Vec::new();
+    match leave {
+        Leave::Unlanded => {
+            if let Some(chars) = field.chars_mut() {
+                chars.unlanded(&sent).map_err(held)?;
+            }
+        }
+        Leave::Refused => field.refuse(&sent).map_err(held)?,
+        Leave::Unkeyed => {
+            for unkeyed in field.unkey(&sent, &refusal).map_err(held)? {
+                state.push(format!("{}:{:?}", unkeyed.counter, unkeyed.shown));
+            }
+        }
+        Leave::Each => {
+            for counter in &sent {
+                let shown = field.image(*counter).map_err(held)?;
+                state.push(format!("{counter}:{shown:?}"));
+                field.refuse(&[*counter]).map_err(held)?;
+            }
+        }
+    }
+    let storage::held::Field::Text(field) = field else {
+        return Err("a text field".to_owned());
+    };
+    let left = field.records.len();
+    state.push(field.render());
+    for (counter, record) in field.records.iter() {
+        state.push(format!(
+            "{counter}:{:?}",
+            field.encode(counter, record).map_err(held)?
+        ));
+    }
+    Ok((
+        json!({
+            "held": "follow",
+            "leave": leave.name(),
+            "records": records,
+            "refused": sent.len(),
+            "left": left,
+            "walked/refusal": per(field.work.walked - walked, sent.len()),
+            "steps/refusal": per(steps(&field) - steps0, sent.len()),
+        }),
+        state,
+    ))
+}
+
+/// The [`followed`] gate: at 1,000 and 10,000 records, each refusal of a batch, by each path,
+/// walks within 3x of its count at 1,000, and at 1,000 each batch leaves the field as refusing
+/// them one by one does (the unkeyed batch with the images refusing each kept).
+fn follow() -> Out<()> {
+    let mut red = Vec::new();
+    for leave in [Leave::Unlanded, Leave::Refused, Leave::Unkeyed] {
+        let mut first = None;
+        for records in [1000, 10_000] {
+            let (line, state) = followed(records, leave)?;
+            println!("{line}");
+            let name = leave.name();
+            if records == 1000 {
+                let (_, mut control) = followed(records, Leave::Each)?;
+                if !matches!(leave, Leave::Unkeyed) {
+                    control.retain(|line| !line.contains(":String("));
+                }
+                if state != control {
+                    red.push(format!(
+                        "{name} {records}: the batch leaves another field than refusing each"
+                    ));
+                }
+            }
+            if line["left"] != json!(records) {
+                red.push(format!(
+                    "{name} {records}: {} left, not the {records} unsent",
+                    line["left"]
+                ));
+            }
+            let walked = line["walked/refusal"].as_f64().unwrap_or(f64::NAN);
+            match first {
+                None => first = Some(walked),
+                Some(few) if walked.is_nan() || walked > f64::max(few, 1.0) * 3.0 => {
+                    red.push(format!(
+                        "{name} {records}: {walked} records walked a refusal against {few} at 1,000"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk held follow: {}", red.join("; ")))
+    }
 }
 
 /// Each cell of the view in order, shown or hidden: its key or its record's char, and its hides.
@@ -827,6 +976,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
             );
             return Ok(());
         }
+        [command] if command == "follow" => return follow(),
         [command] if command == "release" => {
             let mut red = Vec::new();
             super::heldsession::released(&mut red)?;
@@ -844,7 +994,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends [<kind> [<records>]] | frozen [<records> <seed chars>] | release | late | collide | hot | trace <file> [plain]]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends [<kind> [<records>]] | frozen [<records> <seed chars>] | follow | release | late | collide | hot | trace <file> [plain]]"
                     .to_owned(),
             )
         }

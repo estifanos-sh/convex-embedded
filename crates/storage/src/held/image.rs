@@ -56,11 +56,15 @@ impl Chars {
     /// with its record's row. The records below that one keep theirs, so the walk stops there.
     pub(super) fn freeze(&mut self, counter: i64) {
         let mut imaged = self.images.range(counter + 1..).map(|(each, _)| *each);
+        let walked = &mut self.work.walked;
         let Some(lowest) = self
             .records
             .range(counter + 1..)
             .map(|(each, _)| each)
-            .find(|each| imaged.next() != Some(*each))
+            .find(|each| {
+                *walked += 1;
+                imaged.next() != Some(*each)
+            })
         else {
             return;
         };

@@ -332,21 +332,18 @@ impl Chars {
     /// another value than the one the log was born from, which the push ran at head with its ops
     /// dropped, so none of its chars or deletes ever lands and it leaves as a refused one does,
     /// never standing in for a write the log did not take (docs/spec/principles.yaml,
-    /// Deterministic). Whether it so left.
-    pub fn unlanded(&mut self, counter: i64) -> Result<bool, StorageError> {
-        let Some(record) = self.records.get(&counter) else {
-            return Ok(false);
-        };
-        let local = record.phase == Phase::Sent
-            && record.inserts().iter().any(|insert| {
-                self.view
-                    .piece(insert.handle)
-                    .is_ok_and(|(piece, _)| !piece.keyed())
-            });
-        if local {
-            self.refuse(counter)?;
-        }
-        Ok(local)
+    /// Deterministic). Each of the records `counters` so leaving leaves as one refusal of them
+    /// all ([`Chars::refuse`]).
+    pub fn unlanded(&mut self, counters: &[i64]) -> Result<(), StorageError> {
+        self.refuse_where(counters, &|chars, record| {
+            record.phase == Phase::Sent
+                && record.inserts().iter().any(|insert| {
+                    chars
+                        .view
+                        .piece(insert.handle)
+                        .is_ok_and(|(piece, _)| !piece.keyed())
+                })
+        })
     }
 
     /// The seed's cells `gone` leave the view: each record's deletes of them go, and an unsent
@@ -394,7 +391,7 @@ impl Chars {
             }
             record.set_deletes(kept);
         }
-        self.follow(gone)
+        self.follow(gone, i64::MIN)
     }
 }
 

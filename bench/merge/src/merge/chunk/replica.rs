@@ -627,7 +627,10 @@ impl Contract {
             {
                 self.counts.refused += 1;
                 self.ledger.refused.insert((index, counter));
-                device.field.refuse(counter).map_err(|error| held(&error))?;
+                device
+                    .field
+                    .refuse(&[counter])
+                    .map_err(|error| held(&error))?;
                 continue;
             }
             device.wire.insert(counter);

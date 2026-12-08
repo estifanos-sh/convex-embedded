@@ -69,7 +69,11 @@ fn counter(base: i64, at: usize) -> i64 {
 /// Every record is pushed above every record held, and a view's handles are minted in commit
 /// order, so the first handle of a record's inserts rises with its counter: the record whose
 /// insert holds a cell is the last record holding inserts whose first handle is at or below it,
-/// a binary search over the slots.
+/// a binary search over the slots. A reopen breaks the rise only for a minted row whose chars
+/// the head or a gap already holds (`View::place` keeps that cell's handle, minted at install, in
+/// the head's order): its chars are keyed, which this search never answers for, and are local
+/// again only once a realign unkeys a sent row, where a search that misses is the typed fault
+/// [`Records::local`] reports.
 #[derive(Clone, Debug, Default)]
 pub struct Records {
     /// The counter of the first page's first slot.
