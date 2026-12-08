@@ -207,7 +207,7 @@ export class WalkParity {
     return tally;
   }
 
-  static async lines(): Promise<{ lines: string[]; flat: boolean }> {
+  static async lines(only?: string): Promise<{ lines: string[]; flat: boolean }> {
     const arms: [string, () => Promise<Tally>][] = [
       ["text", async () => await WalkParity.arm({ shape: Shapes.text })],
       ["edits", async () => await WalkParity.arm({ shape: Shapes.edits })],
@@ -297,6 +297,7 @@ export class WalkParity {
     const lines: string[] = [];
     let flat = true;
     for (const [name, run] of arms) {
+      if (only !== undefined && name !== only) continue;
       const tally = await run().catch((error: unknown): Tally => ({
         records: 0,
         pairs: 0,

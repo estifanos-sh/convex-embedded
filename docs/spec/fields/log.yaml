@@ -268,7 +268,11 @@ Reads:
     field at
     (Unplaced), found by one function, so what a run read and what its Head diffs from never
     differ, and the fields beside are viewed in the one component call that views those the record
-    names (mutations/replay.yaml, Calls), or in its run's walk (Walk). An argument its
+    names (mutations/replay.yaml, Calls), or in its run's walk (Walk). Another writer's rows the
+    frontiers of the rows a view places name past what the view shows are not in the head, yet a
+    text route places them too, unrendered, read as the view's other rows are, so each op covers
+    and deletes what its writer saw (fields/conflicts.yaml, Marks), and one of them that cannot be
+    placed ends nothing. An argument its
     device names as the field's whole value (fields/base.Declared) is handed as the record's row
     renders applied at that head, so a handler that reads the field and writes its argument, or lays
     the argument's change onto another field it reads, reads and writes one state. The handed
@@ -299,7 +303,7 @@ Reads:
     Each miss names a row the record was not handed, so a record is replayed at most once more than
     the rows it reads, and what it is handed grows with those rows, never with the call's records
     (`lean/Embedded/Reads.lean`, `need_again`, `need_touched`).
-  from: [Rendered, fields/merge.Rooted, fields/merge.Reads]
+  from: [Rendered, fields/merge.Rooted, fields/merge.Reads, fields/conflicts.Marks]
 
 Snapshot:
   rule: >-
@@ -405,7 +409,8 @@ Delta:
   rule: >-
     A call handed a tail answers only what it added to it: the rows it read or logged that the tail
     lacked or held flipped, the list slots the tail lacked, and the tail's bounds (what it covers,
-    what it holds and what it shows) and digest. The caller merges that into the tail it holds: the
+    what it holds and what it shows) and digest, raised by each render the call logs that states
+    one, so a later record of the call names it as a call after it would (Adopted). The caller merges that into the tail it holds: the
     bounds rise to the higher of the two and never fall, so a record that was handed no tail of a
     field it wrote leaves what its push held, and the digest is the answer's where it has one. The
     tails a call hands one push for a field merge into one the same way before it is sent: the
@@ -2562,10 +2567,12 @@ Walk:
     walk, behind none of the run's rows on it, is answered too the render and the tail its own view
     would answer it (Rendered, Shown), from what is shown raised by its row, before its row is
     admitted, and its push opens no field its view opened. Each later record of a text field is
-    answered its render as if the field's records before it rendered, on a copy of the field whose
-    tail holds them shown, reading the pages the walk read and dropping the rows its absorbed runs
-    hold as a tail handed on does (Absorbed), so a render routes only the rows past the runs and
-    what a run renders grows with its records, never with a record's place in it; it carries no
+    answered its render as if the field's records before it rendered, by one walk of a copy of the
+    field whose tail holds them shown, reading the pages the walk read and dropping the rows its
+    absorbed runs hold as a tail handed on does (Absorbed), its steps running from what is shown
+    raised by the first record's row through each later record's row in turn over one placing
+    measured once, so a render routes only the rows past the runs and what a run renders grows with
+    its records, never with a record's place in it; it carries no
     tail, for its push is handed the tails the records before it raised. A later record of a field
     with any other route is answered no render, for a render of that field ends its run before a
     later record naming it (mutations/replay.yaml, Runs). A record takes a first record's render

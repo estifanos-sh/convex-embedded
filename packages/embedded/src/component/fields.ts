@@ -587,15 +587,22 @@ export const walk = query({
     for (const [field, walked] of opened.entries()) {
       const shows = walked.again;
       if (shows === undefined || cuts[field]?.chained !== true) continue;
-      shows.tail.shed();
-      for (const { index, closed, seq } of walked.later) {
-        if (index >= ran) break;
-        const shown = shows.shown;
+      const later = walked.later.filter(({ index }) => index < ran);
+      const steps: (readonly [View, View])[] = [];
+      let left = shows.shown;
+      for (const { closed, seq } of later) {
+        const shown = left.copy;
         shown.raise(author.hex, closed.counter);
-        const rendered = await shows.through(shown, closed);
-        if (rendered !== undefined) again.set(`${index}\u0000${field}`, rendered);
+        steps.push([left, shown]);
         shows.tail.logged(closed, seq, false, true);
-        shows.tail.shed();
+        left = shown;
+      }
+      shows.tail.shed();
+      const rendered = steps.length === 0 ? undefined : await shows.walk(steps, author.hex);
+      if (rendered?.chained !== true) continue;
+      for (const [at, step] of rendered.cuts.entries()) {
+        const record = later[at];
+        if (record !== undefined) again.set(`${record.index}\u0000${field}`, step);
       }
     }
     const next = opened.map(() => 0);
@@ -873,6 +880,11 @@ const logged = async (
     passed: boolean;
     digest?: string;
   }[] = [];
+  const tailed = (field: string): Tail => {
+    const held = tails.get(field) ?? new Tail();
+    tails.set(field, held);
+    return held;
+  };
   const stamped = async (
     field: string,
     cuts: Cut[],
@@ -886,13 +898,9 @@ const logged = async (
     }
     const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
     await ctx.db.patch("fieldLog", log, { digest });
+    tailed(field).rendered(digest);
     if (passed && unmoved) await writing.unmoved(log);
     rendered.push({ field, cuts, log, passed, digest });
-  };
-  const tailed = (field: string): Tail => {
-    const held = tails.get(field) ?? new Tail();
-    tails.set(field, held);
-    return held;
   };
   const admitted = (at: number): Row => {
     const bytes = args.rows[at];

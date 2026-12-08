@@ -53,6 +53,7 @@ import type {
   Walk,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Marks } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Control} */
@@ -518,7 +519,8 @@ export class Field {
     return routes;
   }
 
-  /** {@link RenderedLaw}, {@link Forced}, {@link Walk} */
+  /** {@link RenderedLaw}, {@link Forced}, {@link Walk}, {@link Marks}: `beside`, rows no step
+   * shows that a text route places under `rows`, so each op lands on what its writer saw. */
   async cuts(
     rows: readonly Logged[],
     regions: readonly Row[],
@@ -527,12 +529,14 @@ export class Field {
     since?: bigint,
     own?: string,
     placed: (placing: Placing) => void = Field.#placed,
+    beside: readonly Logged[] = [],
   ): Promise<Cut[][]> {
     const out = steps.map((): Cut[] => []);
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
     const writes: Write[] = [];
     const differing: Write[] = [];
     const routes = this.#routes(rows, regions, since !== undefined);
+    const unshown = beside.length === 0 ? undefined : this.#routes(beside, []);
     const named = steps.reduce(
       (held, [before, after]) => held.union(before).union(after),
       new View(),
@@ -542,10 +546,11 @@ export class Field {
         case "text": {
           const path = Cuts.steps(route.path);
           const slot = Routes.slot(route.path);
+          const under = unshown?.get(slot)?.units ?? [];
           const placing = await Placing.open(
             ids,
             this.#tree(slot),
-            units,
+            under.length === 0 ? units : [...units, ...under].sort((a, b) => Log.order(a.at, b.at)),
             since,
             this.#absorbed(slot, ...steps.flat()),
           );
@@ -924,10 +929,20 @@ export class Field {
       return { cuts, chained: false };
     }
     const skipped = new Map<string, number>();
-    const cuts = await this.cuts(taken, regions, steps, undefined, since, own, (placing) => {
-      for (const [writer, counter] of placing.skipped)
-        skipped.set(writer, Math.min(skipped.get(writer) ?? counter, counter));
-    });
+    const cuts = await this.cuts(
+      taken,
+      regions,
+      steps,
+      undefined,
+      since,
+      own,
+      (placing) => {
+        for (const [writer, counter] of placing.skipped)
+          if (named.knows(writer, counter))
+            skipped.set(writer, Math.min(skipped.get(writer) ?? counter, counter));
+      },
+      await this.#beside(taken, named),
+    );
     if (skipped.size === 0) return { cuts, chained: true };
     const unplaced = Math.max(
       0,
@@ -1010,8 +1025,26 @@ export class Field {
       behind ? stated : after,
       since,
       own,
+      ({ skipped }) => {
+        for (const [writer, counter] of skipped)
+          if (named.knows(writer, counter)) throw new UnplacedRow();
+      },
+      await this.#beside(rows, named),
     );
     return cuts;
+  }
+
+  /** {@link Marks}: the rows past `named` that the frontiers of `rows` name. */
+  async #beside(rows: readonly Logged[], named: View): Promise<Logged[]> {
+    const seen = new View();
+    for (const { row } of rows)
+      for (const [writer, counter] of row.frontier.entries) seen.raise(writer.hex, counter);
+    const ranges = seen.past(named);
+    return ranges.length === 0
+      ? []
+      : await this.tail.take(ranges, this.entered, this.shown, async (missing) =>
+          Log.dots(this.db, this.ref, missing),
+        );
   }
 
   /** {@link Moved} */

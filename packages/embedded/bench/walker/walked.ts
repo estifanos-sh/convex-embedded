@@ -108,6 +108,8 @@ export class Walked {
   #k = 0;
   #minted = 1;
   #hosted = 1;
+  /** The host's last row the last fold folded. */
+  #folded = 1;
   #known = 1;
   #seen = 0;
   #draw: Draw;
@@ -364,24 +366,26 @@ export class Walked {
     };
   }
 
-  /** Each record's head as the walk and the view answer it (docs/spec/fields/log.yaml, Reads):
-   * what the row shows, then the rows since that the record's frontier names and the call's
-   * earlier records, its own row applied there. */
+  /** Each record's head as the walk and the view answer it (docs/spec/fields/merge.yaml, Reads):
+   * what the row renders, then its writer's rows the record's frontier names and the call's
+   * earlier records, its own row applied there; another writer's rows past the last fold are not
+   * in it, whatever the frontier names. */
   #heads(records: readonly Written[]): { before: string; after: string }[] {
     const head = Fold.decode(this.shape.kind, 3, this.#shown ?? this.merged.encode());
-    const since = [...this.#since];
+    for (const row of this.#since) head.apply(row);
+    let own = 0;
+    const at = (counter: number): Frontier =>
+      new Frontier([
+        [HOST, this.#folded],
+        [DEVICE, counter],
+      ]);
     return records.map((written) => {
-      const { frontier } = Walked.sent(written);
-      for (let at = 0; at < since.length;) {
-        const row = since[at];
-        if (row !== undefined && frontier.get(row.writer) >= row.counter) {
-          head.apply(row);
-          since.splice(at, 1);
-        } else at += 1;
-      }
-      const before = digested(head.value(undefined));
-      head.apply(Walked.sent(written));
-      return { before, after: digested(head.value(undefined)) };
+      const sent = Walked.sent(written);
+      own = Math.max(own, this.#seen, sent.frontier.get(DEVICE));
+      const before = digested(head.value(at(own)));
+      head.apply(sent);
+      own = Math.max(own, sent.counter);
+      return { before, after: digested(head.value(at(own))) };
     });
   }
 
@@ -545,6 +549,7 @@ export class Walked {
     }
     this.#shown = this.merged.encode();
     this.#since = [];
+    this.#folded = this.#hosted;
     const merged = JSON.stringify(this.merged.value(undefined));
     const stored = JSON.stringify(this.stored ?? null);
     if (stored !== merged)

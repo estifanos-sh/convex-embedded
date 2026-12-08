@@ -61,7 +61,7 @@ export class WalkCost {
     };
   }
 
-  static async lines(): Promise<{ lines: string[]; flat: boolean }> {
+  static async lines(only?: string): Promise<{ lines: string[]; flat: boolean }> {
     const n = 200;
     const lines: string[] = [];
     let flat = true;
@@ -73,6 +73,7 @@ export class WalkCost {
       ["drain", Shapes.text, true],
       ["toggled marks", Shapes.toggled, false],
     ] as const) {
+      if (only !== undefined && name !== only) continue;
       const [small, large] = [
         await WalkCost.run(shape, n, drained),
         await WalkCost.run(shape, 10 * n, drained),
@@ -95,6 +96,7 @@ export class WalkCost {
         );
       }
     }
+    if (only !== undefined && only !== "prepare") return { lines, flat };
     const [small, large] = [await Scans.visited(n), await Scans.visited(10 * n)];
     const pass = large <= 2 * Math.max(small, 1);
     flat &&= pass;
