@@ -1,7 +1,6 @@
 //! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
 
 use super::types::{Message, Principal, statement};
-use super::wired::Wired;
 use super::{Author, BTreeMap, Frame, Header, Out, Stream, unpacked};
 
 impl Stream {
@@ -209,13 +208,7 @@ impl Stream {
     pub(super) fn proving(&mut self) {
         let proved = self.room.proved();
         for author in proved {
-            if let Some(proof) = self.room.proof(author) {
-                let entry = Wired::Message(Message::Proof {
-                    proof: Box::new(proof.clone()),
-                })
-                .encode();
-                self.kept.proof(author, entry);
-            }
+            self.kept.proofs.insert(author);
             let links: Vec<u32> = self.links.keys().copied().collect();
             for link in links {
                 let convicted = author != self.me
@@ -352,7 +345,7 @@ impl Stream {
         }
         self.rejections.remove(&key);
         self.told.remove(&key);
-        self.kept.unverdict(key);
+        self.kept.frames.insert(key);
     }
 
     /// docs/spec/sync/peers.yaml, Released: the verdicts this end holds, of frames it holds and of
@@ -439,8 +432,7 @@ impl Stream {
             turn,
             signature,
         };
-        self.kept
-            .verdict((author, turn), Wired::Message(message.clone()).encode());
+        self.kept.frames.insert((author, turn));
         let links: Vec<u32> = self
             .links
             .iter()

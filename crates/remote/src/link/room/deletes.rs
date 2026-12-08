@@ -1,7 +1,6 @@
 //! Membership deletes: held, signed, streamed and applied.
 
 use super::types::{Deletion, Message};
-use super::wired::Wired;
 use super::{Deleted, Digest, Key, Out, Stream};
 
 impl Stream {
@@ -39,13 +38,7 @@ impl Stream {
             Deleted::Held => return true,
             Deleted::New(statement) => statement,
         };
-        self.kept.delete(
-            statement,
-            Wired::Message(Message::Delete {
-                deletion: deletion.clone(),
-            })
-            .encode(),
-        );
+        self.kept.deletes.insert(statement);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
             if self
@@ -121,7 +114,7 @@ impl Stream {
         for digest in ordered {
             self.deletes.remove(&digest);
             self.carriers.remove(&digest);
-            self.kept.undelete(&digest);
+            self.kept.deletes.insert(digest);
         }
         self.silence(account);
     }

@@ -1255,7 +1255,28 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
         Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
-        Table::Rooms => keys.rooms_keep(ROW, &[(0, vec![1, 2, 3])], &[]),
+        Table::RoomFrames => {
+            for (turn, frame, verdict) in [(3, Some(vec![1, 2, 3]), None), (4, None, Some([4; 64]))]
+            {
+                keys.room_frame_write(
+                    ROW,
+                    &crate::room::Kept {
+                        author: (1 << 32) | 2,
+                        turn,
+                        frame,
+                        verdict,
+                    },
+                )?;
+            }
+        }
+        Table::RoomFacts => keys.room_fact_write(
+            ROW,
+            &crate::room::Fact {
+                kind: 1,
+                key: vec![5; 8],
+                entry: Some(vec![1, 2, 3]),
+            },
+        )?,
         Table::SessionRows => {
             keys.session_row_wait_write(IDENTITY, 3, (TABLE, ROW), crate::Turn::new(1, 41))?;
         }

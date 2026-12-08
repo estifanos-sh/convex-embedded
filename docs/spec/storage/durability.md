@@ -44,11 +44,15 @@ its store wrote and no earlier fence holds follows one fence that syncs it howev
 none in a burst that carries none (a relayed frame is another store's, whose own fence holds it),
 so a cut never takes back a room frame another end holds and the store's room author continues its
 turns across its writers (sync/peers.yaml, Forked). Every frame a room holds, its own and every
-other end's it took, is kept in the store's room table in the turn that took or wrote it, before
-that fence, in its wire form (its signed header, its signature, its writes by name) and in the
-order the device took it; an open takes them again in that order, so the room's order, its
-conviction index and its own turns stand as they stood, and nothing that decides a frame's fate
-lives only in memory. On Apple and Android that burst, after its
+other end's it took, is kept in the store's room frames in the turn that took or wrote it, before
+that fence, as one record keyed by its author and turn: its wire form (its signed header, its
+signature, its writes by name), with the signature of the verdict that names it beside it, the
+record rewritten in place as the frame is decided and dropped once it holds neither. The room's
+signed facts (a membership delete, a proof of least cut, a unit's last landing) are kept the same
+way, each under its own key. An open takes the facts again, then the frames in author and turn
+order, then the landings over them, so the room's order, its conviction index and its own turns
+stand as they stood, it reads what the room holds and never its history, and nothing that
+decides a frame's fate lives only in memory. On Apple and Android that burst, after its
 fence and before it goes, also writes the count of room frames the store has written through it
 into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a
 burst that carries a room frame, none in one that carries none.

@@ -89,6 +89,11 @@
 //!   and the device a fork proof convicts, each by user and key; a convicted device of this
 //!   device's own account is handed to its keys to remove (docs/spec/sync/peers.yaml, Observed;
 //!   docs/spec/sync/keys.yaml, Leave).
+//! - `reopened`: account 2 holds 4 undecided frames of account 1 and 100, then 1,000, frames of
+//!   history on one row that its landed marks decide ten at a time: the records kept and read at a reopen, the
+//!   reopen's room work, the store keys it reads and the headers it holds again are within twice,
+//!   as are a co-member frame's work and store writes, a landing's, an own frame's and a link
+//!   open's costs (docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -775,7 +780,7 @@ fn cut_at(dir: &Path, n: usize) -> Result<(usize, usize), String> {
         .rooms()
         .read(NAME)
         .map_err(|error| error.to_string())?;
-    Ok((kept.len(), kept.iter().map(|(_, entry)| entry.len()).sum()))
+    Ok((kept.records(), kept.bytes()))
 }
 
 /// docs/spec/sync/peers.yaml, Forked: a device convicted from turn 0 after writing 100 and 1,000
@@ -1360,7 +1365,7 @@ fn anchored(dir: &Path) -> Result<String, String> {
         store
             .rooms()
             .read(NAME)
-            .map_or(usize::MAX, |kept| kept.len())
+            .map_or(usize::MAX, |kept| kept.records())
     };
     let (unread, waiting, back) = anchored_at(dir, "unread", vec![held.clone()], false, &ahead)?;
     let (unread_waits, unread_kept) = (waiting.waits(), kept(&unread));
@@ -2434,7 +2439,168 @@ fn reported(dir: &Path) -> Result<String, String> {
     Ok(said)
 }
 
-const ROWS: [&str; 25] = [
+/// The room work counters summed (`storage::room::WORK`): frames taken, lookups, writes placed
+/// and taken out, walks, fences, convictions, scans, floors, visits and reports.
+fn work() -> u64 {
+    storage::room::WORK
+        .iter()
+        .map(|counter| counter.load(std::sync::atomic::Ordering::Relaxed))
+        .sum()
+}
+
+/// The store keys a transaction touched while `work` ran, by how: point reads, scans and staged
+/// writes.
+fn touched(work: &mut dyn FnMut() -> Result<(), String>) -> Result<[u64; 3], String> {
+    lsm::counted::TOUCHED.record();
+    work()?;
+    let mut counts = [0; 3];
+    for (touch, _) in lsm::counted::TOUCHED.take() {
+        let at = match touch {
+            lsm::counted::Touch::Read => 0,
+            lsm::counted::Touch::Scan => 1,
+            lsm::counted::Touch::Write => 2,
+        };
+        if let Some(count) = counts.get_mut(at) {
+            *count += 1;
+        }
+    }
+    Ok(counts)
+}
+
+/// What each path cost at account 2 after account 1's device wrote `n` frames of history to the
+/// row `n0`, each ten decided by the row's next landing, beside 4 undecided frames on rows of
+/// their own, account 2 persisting after each frame as a turn's drain does: room work and store
+/// writes a co-member frame, room work a landing, records kept, records read at the reopen with its
+/// room work and the store keys it read, the headers held of account 1 after it, its own next
+/// frame's room work, and the frames a link open's `hello` sends.
+fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 10], String> {
+    let home = dir.join(format!("rooms-reopened-{n}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut world = World::new(2);
+    world.link(0, 1);
+    world.pump();
+    for at in 0..4 {
+        world.writes(0, 1, &format!("u{at}"));
+        world.pump();
+    }
+    let (mut framed, mut written, mut landed) = (0, 0, 0);
+    for at in 0..n {
+        let before = work();
+        world.writes(0, 1, "n0");
+        world.pump();
+        framed += work() - before;
+        let taker = world.ends.get_mut(1).ok_or("no end")?;
+        if at % 10 == 9 {
+            let mut marks = sequence::room::Marks::default();
+            marks.take(author(1), u32::try_from(at + 5).unwrap_or(u32::MAX));
+            let before = work();
+            taker.land("notes", "n0", "", &[("title".to_owned(), None)], marks);
+            landed += work() - before;
+        }
+        let [_, _, writes] =
+            touched(&mut || taker.persist(&store).map_err(|error| error.to_string()))?;
+        written += writes;
+    }
+    let count = u64::try_from(n).unwrap_or(1).max(1);
+    let (framed, written, landed) = (framed / count, written / count, landed * 10 / count);
+    drop(store);
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut reopened = end(2, 2);
+    let before = work();
+    let mut read = 0;
+    let [points, scans, _] = touched(&mut || {
+        read = reopened
+            .restore(&store)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })?;
+    let reopen = work() - before;
+    let held = u64::try_from(reopened.room().headers(author(1), u32::MAX).len()).unwrap_or(0);
+    let undecided = (0..4).all(|at| world_shows(&reopened, &format!("u{at}")));
+    if !undecided || world_shows(&reopened, "n0") {
+        return Err(format!(
+            "reopened over {n} decided frames: the undecided rows show {undecided}, n0 shows {}",
+            world_shows(&reopened, "n0")
+        ));
+    }
+    let before = work();
+    reopened
+        .frame(&[named("own", "title")], Principal::default(), &mut sign(2))
+        .ok_or("the reopened end wrote no frame")?;
+    let own = work() - before;
+    reopened.effects().for_each(drop);
+    let sent = reopened.counts.bodies + reopened.counts.headers;
+    reopened.linked(9, &key(1));
+    reopened.received(
+        9,
+        Message::Hello {
+            vector: Vec::new(),
+            log: (reopened.room().successions(), reopened.room().length()),
+            first: 0,
+        },
+    );
+    let hello = reopened.counts.bodies + reopened.counts.headers - sent;
+    let kept = store
+        .rooms()
+        .read(NAME)
+        .map_err(|error| error.to_string())?;
+    Ok([
+        framed,
+        written,
+        landed,
+        u64::try_from(kept.records()).unwrap_or(0),
+        read,
+        reopen,
+        points + scans,
+        held,
+        own,
+        hello,
+    ])
+}
+
+fn world_shows(end: &Stream, row: &str) -> bool {
+    end.render("notes", row, "title")
+        .is_some_and(|rendered| rendered.standing.is_some())
+}
+
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked: a room's reopen
+/// reads what it holds undecided and the headers its chains need, never its history: at 100 and
+/// 1,000 decided frames beside 4 undecided ones, the records kept and read, the reopen's room
+/// work and the headers held are within twice, as are a co-member frame's, a landing's, an own
+/// frame's and a link open's costs.
+fn reopened(dir: &Path) -> Result<String, String> {
+    let small = reopened_at(dir, 100)?;
+    let large = reopened_at(dir, 1_000)?;
+    let names = [
+        "work a co-member frame",
+        "store writes a co-member frame",
+        "work a landing",
+        "records kept",
+        "records read at reopen",
+        "reopen work",
+        "store keys the reopen read",
+        "headers held",
+        "own frame work",
+        "frames a hello sends",
+    ];
+    let said = names
+        .iter()
+        .zip(small.iter().zip(&large))
+        .map(|(name, (small, large))| format!("{name} {small} -> {large}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let flat = small
+        .iter()
+        .zip(&large)
+        .all(|(small, large)| *large <= (*small).max(1) * 2);
+    if !flat {
+        return Err(format!("{said} at 100 -> 1,000 decided frames"));
+    }
+    Ok(format!("{said} at 100 -> 1,000 decided frames"))
+}
+
+const ROWS: [&str; 26] = [
     "exchange",
     "forged",
     "principal",
@@ -2460,6 +2626,7 @@ const ROWS: [&str; 25] = [
     "ownflag",
     "lost",
     "reported",
+    "reopened",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -2489,6 +2656,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "ownflag" => vec![("ownflag", ownflag())],
         "lost" => vec![("lost", lost(dir))],
         "reported" => vec![("reported", reported(dir))],
+        "reopened" => vec![("reopened", reopened(dir))],
         _ => Vec::new(),
     }
 }

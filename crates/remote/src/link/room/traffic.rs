@@ -1,7 +1,6 @@
 //! What crosses the links: this end's own writes, the frames it takes, and where each goes.
 
 use super::types::{Message, Motion, Named, Principal};
-use super::wired::Wired;
 use super::{BTreeSet, Frame, Head, Header, Out, Sign, Stream, Taken, Write, packed};
 
 impl Stream {
@@ -243,15 +242,7 @@ impl Stream {
         let taken = self.room.take_header(header, signature);
         self.verdicted(header.author, header.turn);
         if matches!(taken, Taken::Headed | Taken::Convicted) {
-            self.kept.frame(
-                (header.author, header.turn),
-                Wired::Frame {
-                    header: header.clone(),
-                    signature,
-                    writes: None,
-                }
-                .encode(),
-            );
+            self.kept.frames.insert((header.author, header.turn));
         }
         if taken != Taken::Headed {
             if matches!(taken, Taken::Convicted | Taken::Split) {

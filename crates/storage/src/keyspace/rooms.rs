@@ -1,79 +1,141 @@
-//! What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked;
-//! docs/spec/storage/durability.md, Marker): `[Rooms][room][place]` → one entry, `room` its
-//! audience row's id and `place` the order the device took it in: a frame's wire form (its signed
-//! header's bytes, its signature and its writes by name, or its header alone), a `rejected`, a
-//! membership delete held, or a fold unit's last landing (its marks and sources), so a reopen takes
-//! them again in that order and the room's order, conviction index, decided frames and own turns
-//! stand as they stood. A place is never reused: a decided frame's entry is rewritten as its header
-//! or dropped, and a unit's earlier landing is dropped as its next is kept.
+//! What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked,
+//! Released; docs/spec/storage/durability.md, Marker), each room under the ordinal of its id, its
+//! audience row's:
+//!
+//! - frames: `[RoomFrames][room][author][turn]` → whether the record holds a frame, then the
+//!   frame's wire form (its signed header's bytes, its signature, and its writes by name where it
+//!   holds its body) and its author's signature of the `rejected` verdict that names it, each
+//!   where held. A frame decided is rewritten as its header or dropped in place, and a verdict
+//!   outlives its frame until it retires, so the key goes once it holds neither. An author's last
+//!   key is its turn in the room's vector, and the own author's names the turn, chain and fence
+//!   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a
+//!   reopen reads what the room holds undecided and the headers its chains still need, never its
+//!   history.
+//! - facts: `[RoomFacts][room][kind][key]` → one signed fact the room holds, overwritten in place
+//!   and dropped as the fact goes: a membership delete by its statement's digest, an author's
+//!   proof of least cut by the author, and a fold unit's last landing by its row and unit.
 //!
 //! How a room's render left each row is the row's Origin `RemoteProjection` record
 //! (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
 
-use std::ops::{Bound, ControlFlow};
-
 use super::Keys;
-use super::key::{Fields, Key};
+use super::key::Key;
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
+use crate::room::{Fact, Kept, Stored};
+
+/// The record holds a frame.
+const FRAMED: i64 = 1;
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn corrupt() -> StorageError {
+    StorageError::IncompatibleStore("a kept room record does not decode".to_owned())
+}
 
 impl Keys<'_> {
-    fn rooms_prefix(&self, room: &str) -> Key {
-        self.table(Table::Rooms).text(room)
+    fn room_prefix(&self, table: Table, room: &str) -> Result<Key, StorageError> {
+        Ok(self.table(table).ordinal(self.ordinal(Kind::Room, room)?))
     }
 
-    fn rooms_key(&self, room: &str, at: u64) -> Vec<u8> {
-        self.rooms_prefix(room)
-            .int(i64::try_from(at).unwrap_or(i64::MAX))
-            .into_bytes()
-    }
-
-    /// Keeps each entry of `written` of `room` at its place, then drops the places `dropped`.
-    pub(crate) fn rooms_keep(&mut self, room: &str, written: &[(u64, Vec<u8>)], dropped: &[u64]) {
-        for (at, entry) in written {
-            let key = self.rooms_key(room, *at);
-            let record = Record::with_capacity(entry.len() + 9).bytes(entry);
-            self.write(key, record.into_bytes());
-        }
-        for at in dropped {
-            let key = self.rooms_key(room, *at);
+    /// Writes `kept`'s frame record of `room`, or drops it where it holds neither a frame nor a
+    /// verdict.
+    pub(crate) fn room_frame_write(&mut self, room: &str, kept: &Kept) -> Result<(), StorageError> {
+        let key = self
+            .room_prefix(Table::RoomFrames, room)?
+            .ordinal(kept.author)
+            .ordinal(u64::from(kept.turn));
+        if kept.frame.is_none() && kept.verdict.is_none() {
             self.delete(key);
+            return Ok(());
         }
+        let frame = kept.frame.as_deref().unwrap_or_default();
+        let record = Record::with_capacity(frame.len() + 80)
+            .int(if kept.frame.is_some() { FRAMED } else { 0 })
+            .bytes(frame)
+            .opt_bytes(kept.verdict.as_ref().map(<[u8; 64]>::as_slice));
+        self.write(key, record.into_bytes());
+        Ok(())
     }
 
-    /// Every entry kept of `room` with its place, in the order it was taken.
-    pub(crate) fn rooms_read(&self, room: &str) -> Result<Vec<(u64, Vec<u8>)>, StorageError> {
-        let prefix = self.rooms_prefix(room);
-        let width = prefix.as_bytes().len();
-        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
-        let mut entries = Vec::new();
-        let mut failed = None;
-        self.visit(
-            Bound::Included(&lower),
-            Bound::Excluded(&upper),
+    /// Writes `fact` of `room` in place, or drops it.
+    pub(crate) fn room_fact_write(&mut self, room: &str, fact: &Fact) -> Result<(), StorageError> {
+        let key = self
+            .room_prefix(Table::RoomFacts, room)?
+            .tag(fact.kind)
+            .bytes(&fact.key);
+        match &fact.entry {
+            Some(entry) => {
+                let record = Record::with_capacity(entry.len() + 9).bytes(entry);
+                self.write(key, record.into_bytes());
+            }
+            None => self.delete(key),
+        }
+        Ok(())
+    }
+
+    /// Every frame record and fact kept of `room`: its frames by author and turn, its facts by
+    /// kind.
+    pub(crate) fn room_read(&self, room: &str) -> Result<Stored, StorageError> {
+        let mut stored = Stored::default();
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(stored);
+        };
+        let frames = self.table(Table::RoomFrames).ordinal(ordinal);
+        self.range(
+            frames,
+            None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |key, bytes| {
-                let place = Fields::new(key, width).int();
-                match (place, Values::new(bytes).bytes()) {
-                    (Ok(at), Ok(entry)) => {
-                        entries.push((at.cast_unsigned(), entry.to_vec()));
-                        ControlFlow::Continue(())
+            &mut |mut fields, bytes| {
+                let author = fields.ordinal()?;
+                let turn = u32::try_from(fields.ordinal()?).map_err(|_| corrupt())?;
+                let mut values = Values::new(bytes);
+                let holds = values.int()? == FRAMED;
+                let frame = values.bytes()?;
+                let verdict = match values.opt_bytes()? {
+                    Some(signature) => {
+                        Some(<[u8; 64]>::try_from(signature).map_err(|_| corrupt())?)
                     }
-                    (Err(error), _) | (_, Err(error)) => {
-                        failed = Some(error);
-                        ControlFlow::Break(())
-                    }
-                }
+                    None => None,
+                };
+                stored.frames.push(Kept {
+                    author,
+                    turn,
+                    frame: holds.then(|| frame.to_vec()),
+                    verdict,
+                });
+                Ok(true)
             },
         )?;
-        failed.map_or(Ok(entries), Err)
+        let facts = self.table(Table::RoomFacts).ordinal(ordinal);
+        self.range(
+            facts,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                let kind = fields.tag()?;
+                let entry = Values::new(bytes).bytes()?.to_vec();
+                stored.facts.push((kind, entry));
+                Ok(true)
+            },
+        )?;
+        Ok(stored)
     }
 
-    /// Drops every frame kept of `room`.
-    pub(crate) fn rooms_clear(&mut self, room: &str) {
-        let prefix = self.rooms_prefix(room);
-        self.clear(&prefix);
+    /// Drops every record kept of `room`.
+    pub(crate) fn rooms_clear(&mut self, room: &str) -> Result<(), StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(());
+        };
+        for table in [Table::RoomFrames, Table::RoomFacts] {
+            let prefix = self.table(table).ordinal(ordinal);
+            self.clear(&prefix);
+        }
+        Ok(())
     }
 }

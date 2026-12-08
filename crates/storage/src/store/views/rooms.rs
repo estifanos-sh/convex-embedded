@@ -5,29 +5,33 @@ scoped! { Rooms }
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
 impl Rooms<'_> {
-    /// Keeps each entry of `written` (a room frame's wire form, a verdict, a delete or a unit's
-    /// landing) of the room `room` (its audience row's id) at its place and drops the places
-    /// `dropped`, in one commit.
+    /// Keeps the frame records `frames` and the facts `facts` of the room `room` (its audience
+    /// row's id), each written or dropped in place, in one commit.
     pub fn keep(
         &self,
         room: &str,
-        written: &[(u64, Vec<u8>)],
-        dropped: &[u64],
+        frames: &[crate::room::Kept],
+        facts: &[crate::room::Fact],
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 txn.driver.keys(&mut |keys| {
-                    keys.rooms_keep(room, written, dropped);
+                    for kept in frames {
+                        keys.room_frame_write(room, kept)?;
+                    }
+                    for fact in facts {
+                        keys.room_fact_write(room, fact)?;
+                    }
                     Ok(())
                 })
             })
         })
     }
 
-    /// Every entry kept of `room` with its place, in the order the device took them.
-    pub fn read(&self, room: &str) -> Result<Vec<(u64, Vec<u8>)>, StorageError> {
+    /// Every frame record and fact kept of `room`.
+    pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store
-            .read(|txn| txn.driver.keys(&mut |keys| keys.rooms_read(room)))
+            .read(|txn| txn.driver.keys(&mut |keys| keys.room_read(room)))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
@@ -122,13 +126,7 @@ impl Rooms<'_> {
 
     /// The device left `room`: its frames go.
     pub fn clear(&self, room: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    keys.rooms_clear(room);
-                    Ok(())
-                })
-            })
-        })
+        self.store
+            .read(|txn| txn.atomic(|| txn.driver.keys(&mut |keys| keys.rooms_clear(room))))
     }
 }

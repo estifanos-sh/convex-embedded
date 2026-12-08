@@ -317,6 +317,65 @@ pub struct Claimed {
     pub cells: Vec<(String, String, String)>,
 }
 
+/// docs/spec/storage/durability.md, Marker: one frame record a room keeps, by its author (packed
+/// account and device) and turn: the frame's wire form where it holds the frame, and its author's
+/// signature of the `rejected` verdict that names it where it holds one; neither drops the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub author: u64,
+    pub turn: u32,
+    pub frame: Option<Vec<u8>>,
+    pub verdict: Option<[u8; 64]>,
+}
+
+/// docs/spec/storage/durability.md, Marker: one signed fact a room keeps, by its kind and key,
+/// with its entry, or none to drop it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fact {
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub entry: Option<Vec<u8>>,
+}
+
+/// What the store keeps of a room: its frame records in author and turn order, and its facts'
+/// entries by kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub frames: Vec<Kept>,
+    pub facts: Vec<(u8, Vec<u8>)>,
+}
+
+impl Stored {
+    /// How many records it holds.
+    #[must_use]
+    pub const fn records(&self) -> usize {
+        self.frames.len() + self.facts.len()
+    }
+
+    /// The bytes its frames, verdicts and facts hold.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let frames: usize = self
+            .frames
+            .iter()
+            .map(|kept| {
+                kept.frame.as_ref().map_or_default(Vec::len)
+                    + kept.verdict.map_or_default(|verdict| verdict.len())
+            })
+            .sum();
+        frames
+            + self
+                .facts
+                .iter()
+                .map(|(_, entry)| entry.len())
+                .sum::<usize>()
+    }
+}
+
+/// What a room holds of one frame: its signed header, its signature, and its writes where it holds
+/// its body.
+pub type Holding<'a> = (&'a Header, &'a [u8; 64], Option<&'a [Write]>);
+
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 
@@ -1159,6 +1218,19 @@ impl Room {
             key.1,
             held.writes.iter().map(|write| write.cell).collect(),
         ))
+    }
+
+    /// What this end holds of `author`'s frame at `turn`, as its record keeps it: its signed
+    /// header and signature, and its writes where it holds its body.
+    #[must_use]
+    pub fn held(&self, author: Author, turn: u32) -> Option<Holding<'_>> {
+        self.frames.get(&(author, turn)).map(|held| {
+            (
+                &held.header,
+                &held.signature,
+                held.bodied.then_some(held.writes.as_slice()),
+            )
+        })
     }
 
     /// The signed header this end holds of `author` at `turn`.

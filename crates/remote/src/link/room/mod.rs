@@ -56,99 +56,16 @@ pub use self::wired::{KEYS, Told, Unit, body, digest, units};
 /// the collaborative fields this device's schema declares on it: the audience's table and every
 /// table a field of which names that audience.
 pub type Tables = BTreeMap<String, BTreeSet<String>>;
-/// docs/spec/storage/durability.md, Marker: what the store keeps of a room, by place: the entries
-/// written and the places dropped since the store last took them, the next place, and where each
-/// frame's entries, each verdict, each unit's last landing and each delete held stand, so a decided
-/// frame's entries are rewritten or dropped in place and a unit keeps one landing.
+/// docs/spec/storage/durability.md, Marker: the records of the room this end changed since the
+/// store last took them, each by its key: the frames taken, written, decided or let go and the
+/// verdicts taken or retired, the membership deletes held or ordered, the proofs taken, and each
+/// unit's landing with its stored form; a persist writes each as the room holds it then, in place.
 #[derive(Default)]
 struct Kept {
-    next: u64,
-    written: Vec<(u64, Vec<u8>)>,
-    dropped: Vec<u64>,
-    frames: BTreeMap<(Author, u32), Vec<u64>>,
-    verdicts: BTreeMap<(Author, u32), u64>,
-    landings: BTreeMap<(String, String, String), u64>,
-    deletes: BTreeMap<[u8; 32], u64>,
-    /// docs/spec/sync/peers.yaml, Forked: where the proof of least cut of each author stands.
-    proofs: BTreeMap<Author, u64>,
-}
-
-impl Kept {
-    fn push(&mut self, entry: Vec<u8>) -> u64 {
-        let at = self.next;
-        self.next = self.next.saturating_add(1);
-        self.written.push((at, entry));
-        at
-    }
-
-    fn frame(&mut self, key: (Author, u32), entry: Vec<u8>) {
-        let at = self.push(entry);
-        self.frames.entry(key).or_default().push(at);
-    }
-
-    fn verdict(&mut self, key: (Author, u32), entry: Vec<u8>) {
-        let at = self.push(entry);
-        if let Some(before) = self.verdicts.insert(key, at) {
-            self.dropped.push(before);
-        }
-    }
-
-    fn landing(&mut self, unit: (String, String, String), entry: Vec<u8>) {
-        let at = self.push(entry);
-        if let Some(before) = self.landings.insert(unit, at) {
-            self.dropped.push(before);
-        }
-    }
-
-    fn delete(&mut self, digest: [u8; 32], entry: Vec<u8>) {
-        let at = self.push(entry);
-        if let Some(before) = self.deletes.insert(digest, at) {
-            self.dropped.push(before);
-        }
-    }
-
-    fn proof(&mut self, author: Author, entry: Vec<u8>) {
-        let at = self.push(entry);
-        if let Some(before) = self.proofs.insert(author, at) {
-            self.dropped.push(before);
-        }
-    }
-
-    fn undelete(&mut self, digest: &[u8; 32]) {
-        if let Some(at) = self.deletes.remove(digest) {
-            self.dropped.push(at);
-        }
-    }
-
-    /// `key`'s frame kept as its signed header alone, `entry`, at the place it was first kept.
-    fn headed(&mut self, key: (Author, u32), entry: Vec<u8>) {
-        let places = self.frames.remove(&key).unwrap_or_default();
-        let at = match places.split_first() {
-            Some((at, rest)) => {
-                self.dropped.extend_from_slice(rest);
-                self.written.push((*at, entry));
-                *at
-            }
-            None => self.push(entry),
-        };
-        self.frames.insert(key, vec![at]);
-    }
-
-    /// `key`'s frame kept no more; its verdict, where it has one, stays until it retires.
-    fn gone(&mut self, key: (Author, u32)) {
-        self.dropped
-            .extend(self.frames.remove(&key).unwrap_or_default());
-    }
-
-    /// `key`'s verdict kept no more.
-    fn unverdict(&mut self, key: (Author, u32)) {
-        self.dropped.extend(self.verdicts.remove(&key));
-    }
-
-    /// An entry `at` the store kept, read again: where it stands.
-    fn read(&mut self, at: u64) {
-        self.next = self.next.max(at.saturating_add(1));
-    }
+    frames: BTreeSet<(Author, u32)>,
+    deletes: BTreeSet<[u8; 32]>,
+    proofs: BTreeSet<Author>,
+    landings: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.

@@ -1,22 +1,47 @@
 //! What the store keeps of a room: keeping, pruning, persisting and restoring.
 
-use super::types::{Message, Place};
+use storage::room::{Fact, Kept as Record};
+
+use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Landing, Wired, digest, undecoded};
 use super::{
     Author, Deleted, EmbeddedStore, Frame, Header, Hold, Pruned, Reader, StorageError, Stream,
+    Writer, packed, unpacked,
 };
 
+/// The kinds of fact a room keeps, in the order a reopen takes them again: a membership delete
+/// by its statement's digest, an author's proof of least cut by the author, and a fold unit's last
+/// landing by its row and unit, which lands after the frames it decides.
+const DELETED: u8 = 0;
+const PROVED: u8 = 1;
+const LANDING: u8 = 2;
+
+/// The body of an entry kept as its length, then its body.
+fn unframed(bytes: &[u8]) -> Result<&[u8], StorageError> {
+    let mut reader = Reader::new(bytes);
+    reader
+        .count()
+        .ok()
+        .and_then(|length| bytes.get(reader.at()..reader.at() + length))
+        .ok_or_else(undecoded)
+}
+
+/// The key a unit's landing is kept under: its row and unit.
+pub(super) fn landing_key(table: &str, row: &str, unit: &str) -> Vec<u8> {
+    let mut out = Writer::new();
+    out.str(table);
+    out.str(row);
+    out.str(unit);
+    out.finish()
+}
+
 impl Stream {
-    /// docs/spec/storage/durability.md, Marker: a frame this end now holds, kept in its wire form
-    /// for the store.
+    /// docs/spec/storage/durability.md, Marker: a frame this end now holds, its record kept at
+    /// the next persist.
     pub(super) fn keep(&mut self, frame: &Frame) {
-        let wired = Wired::Frame {
-            header: frame.header.clone(),
-            signature: frame.signature,
-            writes: Some(self.spoken(&frame.header, &frame.writes)),
-        };
         self.kept
-            .frame((frame.header.author, frame.header.turn), wired.encode());
+            .frames
+            .insert((frame.header.author, frame.header.turn));
     }
 
     /// docs/spec/sync/peers.yaml, Forked: the frames decided since the last prune let go, each
@@ -46,22 +71,9 @@ impl Stream {
             } else {
                 self.values.remove(&(author, turn));
             }
-            match left {
-                Pruned::Header => {
-                    if let Some((header, signature)) = self.room.header(author, turn) {
-                        let entry = Wired::Frame {
-                            header: header.clone(),
-                            signature: *signature,
-                            writes: None,
-                        }
-                        .encode();
-                        self.kept.headed((author, turn), entry);
-                    }
-                }
-                Pruned::Gone => {
-                    self.kept.gone((author, turn));
-                    self.retire((author, turn));
-                }
+            self.kept.frames.insert((author, turn));
+            if left == Pruned::Gone {
+                self.retire((author, turn));
             }
         }
     }
@@ -105,113 +117,154 @@ impl Stream {
         self.claimants.len()
     }
 
-    /// docs/spec/storage/durability.md, Marker: the frames this end took or wrote since the last
-    /// keep, kept in `store` under the room's id in the order this end took them, so a reopen
-    /// takes them again in that order before any is sent.
+    /// The record `key`'s frame keeps now: the frame as this end holds it (its signed header
+    /// alone once it holds no body), and the verdict it holds of it.
+    fn stored(&self, key: (Author, u32)) -> Record {
+        let frame = self
+            .room
+            .held(key.0, key.1)
+            .map(|(header, signature, writes)| {
+                Wired::Frame {
+                    header: header.clone(),
+                    signature: *signature,
+                    writes: writes.map(|writes| self.spoken(header, writes)),
+                }
+                .encode()
+            });
+        Record {
+            author: packed(key.0),
+            turn: key.1,
+            frame,
+            verdict: self.rejections.get(&key).copied(),
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the frame records and facts this end changed since
+    /// the last keep, each kept in `store` in place under the room's id, in one commit, so a
+    /// reopen takes the room again before any of its frames is sent.
     pub fn persist(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         self.prune();
         self.unclaim();
-        if self.kept.written.is_empty() && self.kept.dropped.is_empty() {
+        let kept = std::mem::take(&mut self.kept);
+        if kept.frames.is_empty()
+            && kept.deletes.is_empty()
+            && kept.proofs.is_empty()
+            && kept.landings.is_empty()
+        {
             return Ok(());
         }
-        let written = std::mem::take(&mut self.kept.written);
-        let dropped = std::mem::take(&mut self.kept.dropped);
-        store.rooms().keep(&self.name, &written, &dropped)
+        let frames: Vec<Record> = kept.frames.iter().map(|key| self.stored(*key)).collect();
+        let mut facts =
+            Vec::with_capacity(kept.deletes.len() + kept.proofs.len() + kept.landings.len());
+        for statement in kept.deletes {
+            let entry = self.deletes.get(&statement).map(|(_, deletion)| {
+                Wired::Message(Message::Delete {
+                    deletion: deletion.clone(),
+                })
+                .encode()
+            });
+            facts.push(Fact {
+                kind: DELETED,
+                key: statement.to_vec(),
+                entry,
+            });
+        }
+        for author in kept.proofs {
+            let entry = self.room.proof(author).map(|proof| {
+                Wired::Message(Message::Proof {
+                    proof: Box::new(proof.clone()),
+                })
+                .encode()
+            });
+            facts.push(Fact {
+                kind: PROVED,
+                key: packed(author).to_be_bytes().to_vec(),
+                entry,
+            });
+        }
+        for (key, entry) in kept.landings {
+            facts.push(Fact {
+                kind: LANDING,
+                key,
+                entry: Some(entry),
+            });
+        }
+        store.rooms().keep(&self.name, &frames, &facts)
     }
 
-    /// What `store` kept of this room, taken again in the order this end first took it: its
-    /// frames, each `rejected` after its frame, decided again, each membership delete held,
-    /// withholding its account again, and each unit's last landing, landed again: the room order,
-    /// its conviction index, its decided frames, its verdicts, its deletes and this end's own turns
-    /// stand as they stood. Answers how many entries it took.
+    /// What `store` kept of this room, taken again: its membership deletes held, withholding
+    /// their accounts again, and its proofs, convicting again; then its frames in author and turn
+    /// order, each decided again by the verdict kept beside it; then each unit's last landing,
+    /// landed again over the frames it decides in the epoch it landed in: the room order, its
+    /// conviction index, its decided frames, its verdicts, its deletes and this end's own turns
+    /// stand as they stood. Answers how many records it read.
     pub fn restore(&mut self, store: &EmbeddedStore) -> Result<u64, StorageError> {
-        let kept = store.rooms().read(&self.name)?;
-        for (at, bytes) in &kept {
-            self.kept.read(*at);
-            let mut reader = Reader::new(bytes);
-            let body = reader
-                .count()
-                .ok()
-                .and_then(|length| bytes.get(reader.at()..reader.at() + length))
-                .ok_or_else(undecoded)?;
-            let mut tagged = Reader::new(body);
-            if matches!(tagged.u64(), Ok(LANDED)) {
-                let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
-                let unit = (
-                    landing.table.clone(),
-                    landing.row.clone(),
-                    landing.unit.clone(),
-                );
-                if let Some(before) = self.kept.landings.insert(unit, *at) {
-                    self.kept.dropped.push(before);
+        let stored = store.rooms().read(&self.name)?;
+        let mut landings = Vec::new();
+        for (kind, entry) in &stored.facts {
+            let body = unframed(entry)?;
+            match (*kind, Wired::decode(body, &self.name)) {
+                (DELETED, Ok(Wired::Message(Message::Delete { deletion }))) => {
+                    if let Deleted::Held | Deleted::Refused = self.held(&deletion) {
+                        self.kept.deletes.insert(Deletion::statement(
+                            &self.name,
+                            &deletion.root,
+                            deletion.at,
+                            deletion.remover,
+                        ));
+                    }
                 }
-                self.landed(&landing);
-                continue;
+                (PROVED, Ok(Wired::Message(Message::Proof { proof }))) => {
+                    let author = proof.first.0.author;
+                    if !self.room.prove(*proof) {
+                        self.kept.proofs.insert(author);
+                    }
+                }
+                (LANDING, _) => landings.push(body),
+                _ => return Err(undecoded()),
             }
-            let (header, signature, writes) = match Wired::decode(body, &self.name) {
-                Ok(Wired::Frame {
+        }
+        for kept in &stored.frames {
+            let key = (unpacked(kept.author), kept.turn);
+            if let Some(frame) = &kept.frame {
+                let Ok(Wired::Frame {
                     header,
                     signature,
                     writes,
-                }) => (header, signature, writes),
-                Ok(Wired::Message(Message::Rejected {
-                    author,
-                    turn,
-                    signature,
-                })) => {
-                    self.rejections.insert((author, turn), signature);
-                    self.verdicted(author, turn);
-                    if let Some(before) = self.kept.verdicts.insert((author, turn), *at) {
-                        self.kept.dropped.push(before);
+                }) = Wired::decode(unframed(frame)?, &self.name)
+                else {
+                    return Err(undecoded());
+                };
+                match writes {
+                    Some(writes) => {
+                        let writes = self.admit(&header, &writes);
+                        self.room.take(&Frame {
+                            header,
+                            signature,
+                            writes,
+                        });
                     }
-                    continue;
-                }
-                Ok(Wired::Message(Message::Delete { deletion })) => {
-                    match self.held(&deletion) {
-                        Deleted::New(statement) => {
-                            self.kept.deletes.insert(statement, *at);
-                        }
-                        Deleted::Held | Deleted::Refused => self.kept.dropped.push(*at),
+                    None => {
+                        self.room.take_header(&header, signature);
                     }
-                    continue;
-                }
-                Ok(Wired::Message(Message::Proof { proof })) => {
-                    let author = proof.first.0.author;
-                    if self.room.prove(*proof) {
-                        if let Some(before) = self.kept.proofs.insert(author, *at) {
-                            self.kept.dropped.push(before);
-                        }
-                    } else {
-                        self.kept.dropped.push(*at);
-                    }
-                    continue;
-                }
-                _ => return Err(undecoded()),
-            };
-            self.kept
-                .frames
-                .entry((header.author, header.turn))
-                .or_default()
-                .push(*at);
-            let key = (header.author, header.turn);
-            match writes {
-                Some(writes) => {
-                    let writes = self.admit(&header, &writes);
-                    self.room.take(&Frame {
-                        header,
-                        signature,
-                        writes,
-                    });
-                }
-                None => {
-                    self.room.take_header(&header, signature);
                 }
             }
+            if let Some(signature) = kept.verdict {
+                self.rejections.insert(key, signature);
+            }
             self.verdicted(key.0, key.1);
+        }
+        for body in landings {
+            let mut tagged = Reader::new(body);
+            if !matches!(tagged.u64(), Ok(LANDED)) {
+                return Err(undecoded());
+            }
+            let landing = Landing::decode(&mut tagged).map_err(|_| undecoded())?;
+            self.landed(&landing);
         }
         // The proofs taken again are kept already, and each goes to a link whose `hello` names
         // its author.
         self.room.proved();
-        Ok(kept.len() as u64)
+        Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX))
     }
 }

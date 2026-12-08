@@ -1899,7 +1899,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     );
     end.persist(&store).map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
-    let bytes = kept.iter().map(|(_, entry)| entry.len()).sum();
+    let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
     end.seat(author(1), &members(&joined));
     end.effects().for_each(drop);
@@ -1932,20 +1932,14 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     if let Some(reader) = room.ends.first_mut() {
         reader.persist(&store).map_err(held)?;
     }
-    let reopened = store
-        .rooms()
-        .read(NAME)
-        .map_err(held)?
-        .iter()
-        .map(|(_, entry)| entry.len())
-        .sum();
+    let reopened = store.rooms().read(NAME).map_err(held)?.bytes();
     let standing = room
         .ends
         .first()
         .and_then(|end| end.render(NOTES, &id, TITLE))
         .is_some_and(|shown| shown.standing.is_some());
     Ok(Retained {
-        entries: kept.len(),
+        entries: kept.records(),
         bytes,
         bodies,
         hello,
@@ -2609,7 +2603,7 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
     let end = room.ends.first_mut().ok_or("no end")?;
     end.persist(&store).map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
-    let bytes = kept.iter().map(|(_, entry)| entry.len()).sum();
+    let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
     end.seat(author(1), &members(&joined));
     end.effects().for_each(drop);
@@ -2639,7 +2633,7 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
             hello += end.encode(&message).len();
         }
     }
-    Ok([kept.len(), bytes, bodies, hello])
+    Ok([kept.records(), bytes, bodies, hello])
 }
 
 /// docs/spec/sync/peers.yaml, Forked, Released: a verdict decides its frame as a landing's marks

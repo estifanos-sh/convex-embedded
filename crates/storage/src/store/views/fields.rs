@@ -209,10 +209,7 @@ impl Fields<'_> {
     /// docs/spec/fields/log.yaml, Spent: the deployment decided the records of `rows` with no
     /// row logged; with the held records the frames it woke placed (docs/spec/sync/peers.yaml,
     /// Released).
-    pub fn unlogged(
-        &self,
-        rows: &[Asked],
-    ) -> Result<Unlogged, StorageError> {
+    pub fn unlogged(&self, rows: &[Asked]) -> Result<Unlogged, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let (mut flipped, mut placed) = (Vec::new(), Vec::new());

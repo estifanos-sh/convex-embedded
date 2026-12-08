@@ -36,9 +36,11 @@ pub(crate) enum Kind {
     Index = 2,
     /// A field of a table's rows.
     Field = 3,
+    /// A room, by its audience row's id.
+    Room = 4,
 }
 
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 
 /// Where the transaction in flight stood at a savepoint: how many ordinals it had assigned, and
 /// the next of each kind (docs/spec/storage/durability.md, Savepoint).

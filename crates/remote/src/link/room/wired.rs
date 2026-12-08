@@ -1,6 +1,6 @@
 //! A message's bytes: the tags, `Wired`'s encoding and decoding, the stored landing, and the room rows an answer carried.
 
-use super::types::{Deletion, Message, Named};
+use super::types::{Deletion, Epoch, Message, Named};
 use super::{
     Author, Digest, Domain, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
     StorageError, Tip, Writer, wire,
@@ -284,7 +284,8 @@ impl Wired {
 /// docs/spec/sync/peers.yaml, Ranked: one fold unit's answer as the store keeps it, landed whole:
 /// its row, its name (empty for the row's plain fields), its marks, each cell's name with its
 /// source and the op index of the write that stands there, and the rows its sources inserted under
-/// their authors' minted ids (Released), so a reopen lands it again as it first landed.
+/// their authors' minted ids (Released), and the row's epoch it landed in (Departed), so a reopen
+/// lands it again as it first landed.
 pub(super) struct Landing {
     pub(super) table: String,
     pub(super) row: String,
@@ -292,6 +293,7 @@ pub(super) struct Landing {
     pub(super) marks: Marks,
     pub(super) cells: Vec<(String, Option<(Reference, u32)>)>,
     pub(super) minted: Vec<String>,
+    pub(super) epoch: Option<Epoch>,
 }
 
 impl Landing {
@@ -312,6 +314,7 @@ impl Landing {
             });
         }
         body.list(&self.minted, &mut |out, minted| out.str(minted));
+        body.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
         let body = body.finish();
         let mut out = Writer::with_capacity(body.len() + 10);
         out.count(body.len());
@@ -330,6 +333,7 @@ impl Landing {
             ))
         })?;
         let minted = input.list(&mut |input| input.str())?;
+        let epoch = input.option(&mut Epoch::decode)?;
         input.finish()?;
         Ok(Self {
             table,
@@ -338,6 +342,7 @@ impl Landing {
             marks,
             cells,
             minted,
+            epoch,
         })
     }
 }
