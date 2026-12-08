@@ -182,6 +182,19 @@ impl StorageError {
         }
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Document: a record holds more chars than a held
+    /// field's index reaches.
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub(crate) fn chars() -> Self {
+        Self::Inadmissible(
+            crate::types::Refusal::LimitExceeded,
+            "a record holds more than 536870911 chars".to_owned(),
+        )
+    }
+
     /// docs/spec/fields/kinds.yaml, Commands: a record holds more commands than a record may.
     #[cold]
     #[optimize(size)]

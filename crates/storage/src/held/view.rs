@@ -199,6 +199,12 @@ pub struct Piece {
     pub text: Slice,
 }
 
+/// A keyed piece's origin above its offset past the origin's, which is negative for cells of the
+/// run below the origin's first.
+fn pack(origin: u32, past: i32) -> u64 {
+    (u64::from(origin) << 32) | u64::from(u32::from_ne_bytes(past.to_ne_bytes()))
+}
+
 /// The bits of a piece's word below a local's index.
 const SHIFT: u32 = 3;
 const KEYED: u32 = 4;
@@ -209,7 +215,7 @@ impl Piece {
         len: u32,
         state: State,
         origin: u32,
-        past: u32,
+        past: i32,
         text: Slice,
     ) -> Self {
         Self {
@@ -217,7 +223,7 @@ impl Piece {
             len,
             hidden: 0,
             word: state.bits() | KEYED,
-            at: (u64::from(origin) << 32) | u64::from(past),
+            at: pack(origin, past),
             text,
         }
     }
@@ -248,13 +254,16 @@ impl Piece {
     }
 
     /// A keyed piece's origin and its first cell's offset past the origin's.
-    const fn origin(&self) -> Option<(u32, u32)> {
+    const fn origin(&self) -> Option<(u32, i32)> {
         if self.keyed() {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "the two halves of the word it was packed from"
             )]
-            Some(((self.at >> 32) as u32, self.at as u32))
+            Some((
+                (self.at >> 32) as u32,
+                i32::from_ne_bytes((self.at as u32).to_ne_bytes()),
+            ))
         } else {
             None
         }
@@ -273,15 +282,25 @@ impl Piece {
     }
 
     /// Keyed by `origin`, its first cell `past` that origin's offset.
-    fn key_to(&mut self, origin: u32, past: u32) {
+    fn key_to(&mut self, origin: u32, past: i32) {
         self.word = (self.word & 3) | KEYED;
-        self.at = (u64::from(origin) << 32) | u64::from(past);
+        self.at = pack(origin, past);
     }
 
     /// Local, its first cell `index` of `record`.
     fn unkey_to(&mut self, record: i64, index: u32) {
         self.word = (self.word & 3) | (index << SHIFT);
         self.at = u64::from_ne_bytes(record.to_ne_bytes());
+    }
+}
+
+/// Whether a record may hold `chars` chars: past `INDEXES` a write is refused whole, before it
+/// places or hides a cell (docs/spec/runtime/limits/documents.yaml, Document).
+pub(super) fn fits(chars: usize) -> Result<(), StorageError> {
+    if u32::try_from(chars).is_ok_and(|chars| chars <= INDEXES) {
+        Ok(())
+    } else {
+        Err(StorageError::chars())
     }
 }
 
@@ -408,7 +427,7 @@ impl Unit for Piece {
             text,
         };
         match self.origin() {
-            Some((origin, past)) => tail.key_to(origin, past + at),
+            Some((origin, past)) => tail.key_to(origin, past.saturating_add_unsigned(at)),
             None => tail.word += at << SHIFT,
         }
         self.len = at;
@@ -421,7 +440,7 @@ impl Unit for Piece {
             && next.word & 3 == self.word & 3
             && match (self.origin(), next.origin()) {
                 (Some((origin, past)), Some((after, from))) => {
-                    origin == after && past + self.len == from
+                    origin == after && i64::from(past) + i64::from(self.len) == i64::from(from)
                 }
                 (None, None) => {
                     next.at == self.at && next.word >> SHIFT == (self.word >> SHIFT) + self.len
@@ -771,7 +790,7 @@ impl View {
     ) -> Result<Handle, StorageError> {
         let len = u32::try_from(text.chars().count()).map_err(|_| lost("length"))?;
         if index.checked_add(len).is_none_or(|end| end > INDEXES) {
-            return Err(lost("index of a record's char"));
+            return Err(StorageError::chars());
         }
         let first = self.alloc(len);
         let at = self.at_items(items);
@@ -784,18 +803,20 @@ impl View {
     }
 
     /// The origin `cells` cells of `run` from `off`, placed at position `items`, take, and the
-    /// offset of the first past it: the piece before them's, when it names the same run below
-    /// them, so cells placed in order share one.
-    fn origin(&mut self, items: u64, run: &Run, off: i64, cells: u64) -> (u32, u32) {
-        let shared = items
-            .checked_sub(1)
-            .and_then(|before| self.tree.seek(&|sum| sum.items, before))
-            .and_then(|found| self.tree.span(found.at).origin())
-            .and_then(|(origin, _)| {
+    /// offset of the first past it: the piece before them's or the piece after them's, when it
+    /// names the same run, so one run holds one origin however its segments arrive.
+    fn origin(&mut self, items: u64, run: &Run, off: i64, cells: u64) -> (u32, i32) {
+        let shared = [items.checked_sub(1), Some(items)]
+            .into_iter()
+            .flatten()
+            .find_map(|near| {
+                let found = self.tree.seek(&|sum| sum.items, near)?;
+                let (origin, _) = self.tree.span(found.at).origin()?;
                 let held = self.origins.get(origin)?;
                 let same = Rc::ptr_eq(&held.run, run) || held.run == *run;
-                let past = u32::try_from(off.checked_sub(held.off)?).ok()?;
-                same.then_some((origin, past))
+                let past = i32::try_from(off.checked_sub(held.off)?).ok()?;
+                let end = i64::from(past).checked_add(i64::try_from(cells).ok()?)?;
+                (same && i32::try_from(end).is_ok()).then_some((origin, past))
             });
         if let Some((origin, past)) = shared {
             self.origins.hold(origin, cells);
@@ -984,6 +1005,9 @@ impl View {
         run: &Run,
         off: i64,
     ) -> Result<(), StorageError> {
+        if i32::try_from(len).is_err() {
+            return Err(StorageError::chars());
+        }
         self.release(handle, len);
         let origin = self.origins.add(
             Run::clone(run),
@@ -994,7 +1018,10 @@ impl View {
             handle,
             len,
             &mut Write::Change(&mut |piece: &mut Piece| {
-                piece.key_to(origin, piece.first - handle);
+                piece.key_to(
+                    origin,
+                    i32::try_from(piece.first - handle).unwrap_or_default(),
+                );
             }),
         )
     }
@@ -1009,7 +1036,7 @@ impl View {
     ) -> Result<(), StorageError> {
         let cells = u32::try_from(len).map_err(|_| lost("length"))?;
         if index.checked_add(cells).is_none_or(|end| end > INDEXES) {
-            return Err(lost("index of a record's char"));
+            return Err(StorageError::chars());
         }
         self.release(handle, len);
         self.each(

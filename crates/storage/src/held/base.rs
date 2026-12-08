@@ -12,7 +12,7 @@ use value::Value;
 
 use super::Chars;
 use super::record::{Delete, Insert, Mutation, Record, Target};
-use super::view::{Cell, Handle, Piece, lost};
+use super::view::{Cell, Handle, Piece, fits, lost};
 use crate::error::StorageError;
 
 /// The edit a write makes of B: the cell before the run of B it deletes, that run as runs of
@@ -343,6 +343,7 @@ impl Chars {
         if edit.struck.is_empty() && edit.text.is_empty() {
             return Ok(None);
         }
+        fits(edit.text.chars().count())?;
         let mut record = self.commit(client, mutation);
         for (handle, len) in &edit.struck {
             self.strike_cells(&mut record, *handle, *len)?;

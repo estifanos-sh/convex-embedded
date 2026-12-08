@@ -65,7 +65,7 @@ pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 pub const SHOWN: u32 = u32::MAX;
 
 use crate::error::StorageError;
-use view::{inc_of, lost};
+use view::{fits, inc_of, lost};
 
 /// The deployment's chunk bound (`BOUND` in `component/chunked/container.ts`), which a first state
 /// is born under (docs/spec/fields/merge.yaml, Born).
@@ -278,6 +278,7 @@ impl Chars {
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
         #[cfg(feature = "counters")]
         let started = crate::Phase::enter("insert record");
+        fits(text.chars().count())?;
         let mut record = self.commit(0, Mutation::default());
         let counter = record.counter;
         #[cfg(feature = "counters")]
