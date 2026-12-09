@@ -56,8 +56,8 @@ pub struct Claim {
     pub cells: Vec<Place>,
 }
 
-/// A cell in plain: its table, its row and its field.
-pub type Place = (String, String, String);
+/// docs/spec/sync/peers.yaml, Superseded
+pub use storage::room::Place;
 
 /// A room member device as the verified logs name it: its key and its room author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

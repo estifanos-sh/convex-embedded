@@ -602,7 +602,7 @@ impl Stream {
     /// header's digest.
     pub(super) fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
         self.members
-            .key(&header.author)
+            .key(header.author)
             .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
     }
 }

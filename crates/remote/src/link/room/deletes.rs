@@ -77,7 +77,7 @@ impl Stream {
         };
         let signed = self
             .members
-            .key(&deletion.remover)
+            .key(deletion.remover)
             .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
         if !signed {
             self.counts.forged += 1;

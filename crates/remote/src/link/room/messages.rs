@@ -188,7 +188,7 @@ impl Stream {
     /// unless a proof of that cut or a lower one went on it already, or its far end's account is
     /// one this end withholds from.
     pub(super) fn prove(&mut self, order: &Order<'_, '_>, link: u32, author: Author) {
-        if self.members.key(&author).is_none() || !self.reaches(order.room, link) {
+        if self.members.key(author).is_none() || !self.reaches(order.room, link) {
             return;
         }
         let Some(proof) = order.room.proof(author) else {

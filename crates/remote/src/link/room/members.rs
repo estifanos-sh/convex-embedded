@@ -28,8 +28,8 @@ impl Members {
         self.by_key.get(key).copied()
     }
 
-    pub(super) fn key(&self, author: &Author) -> Option<&Key> {
-        self.by_author.get(author)
+    pub(super) fn key(&self, author: Author) -> Option<&Key> {
+        self.by_author.get(&author)
     }
 
     pub(super) fn authors(&self) -> impl Iterator<Item = &Author> + '_ {
