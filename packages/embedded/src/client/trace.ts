@@ -1,6 +1,7 @@
 import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
+import { Subscription } from "../lib/subscription";
 import { Change, type Commit, type CommitSource } from "./change";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
@@ -210,12 +211,9 @@ export class Trace {
       if (span !== undefined) listener(span);
     });
     if (!before) this.options.observe?.(true);
-    let stopped = false;
-    return () => {
-      if (stopped) return;
-      stopped = true;
+    return new Subscription(() => {
       stop();
       if (!this.spans.observed) this.options.observe?.(false);
-    };
+    }).stop;
   }
 }

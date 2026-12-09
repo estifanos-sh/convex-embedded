@@ -37,6 +37,7 @@ import {
 import {
   EmbeddedClosedError,
   EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
   EmbeddedUnsupportedError,
   EmbeddedOfflineError,
   reportListenerError,
@@ -63,6 +64,7 @@ import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./
 import { KEYS } from "../runtime/keys";
 import { Invites } from "./invites";
 import { Once } from "../lib/once";
+import { Subscription } from "../lib/subscription";
 import { UnsavedPrompt } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
@@ -181,14 +183,12 @@ export type ConvexOptions = Omit<BaseConvexClientOptions, keyof typeof REFUSED>;
 export interface EmbeddedClient extends ConvexReactClient {}
 // oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export class EmbeddedClient implements QuerySource {
-  private ended = false;
+  private life: Life = { kind: "unopened" };
   // Mutations accepted while open and not yet settled locally or handed to the deployment;
   // `close` lets them commit before the store goes.
   private readonly inflight = new Set<Promise<void>>();
-  private opened = false;
   private readonly closing = new Once();
   private readonly watches = new Set<QueryWatch>();
-  private started!: Promise<ClientState>;
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   /**
@@ -231,9 +231,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly unsaved: UnsavedPrompt;
   private readonly log: ConvexLogger;
   private readonly lines: Lines;
-  private resetPromise: Promise<void> | undefined;
-  private resetting: Promise<void> | undefined;
-  private reviving: Promise<void> | undefined;
+  private restart: Restart = { kind: "idle" };
   /**
    * The client's own spans and every runtime span published through it. The runner's spans are
    * forwarded only while this trace has a listener: a worker runtime posts each span it produces
@@ -429,16 +427,13 @@ export class EmbeddedClient implements QuerySource {
       stop();
       return () => undefined;
     }
-    let stopped = false;
     const tell = (on: boolean) =>
       void this.ready((runner) => runner.report(report, on)).catch(() => undefined);
     if (this.observers[report]++ === 0) tell(true);
-    return () => {
-      if (stopped) return;
-      stopped = true;
+    return new Subscription(() => {
       stop();
       if (--this.observers[report] === 0) tell(false);
-    };
+    }).stop;
   }
 
   private async ready<T>(call: (runner: Runner) => Promise<T>): Promise<T> {
@@ -503,20 +498,43 @@ export class EmbeddedClient implements QuerySource {
       await this.started;
       return;
     }
-    this.opened = true;
+    const started = Promise.resolve().then(() => {
+      if (this.ended) throw new EmbeddedClosedError();
+      return this.launch();
+    });
+    this.life = { kind: "open", started };
     this.apply({
       local: { status: "unopened" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
-    this.started = Promise.resolve().then(() => {
-      if (this.ended) throw new EmbeddedClosedError();
-      return this.launch();
-    });
-    void this.started.then(
+    void started.then(
       () => this.apply(this.readyFrame),
       (error) => this.failLocalStart(error),
     );
-    await this.started;
+    await started;
+  }
+
+  private get ended(): boolean {
+    return this.life.kind === "ended";
+  }
+
+  private get launched(): Promise<ClientState> | undefined {
+    return this.life.kind === "unopened" ? undefined : this.life.started;
+  }
+
+  private get opened(): boolean {
+    return this.launched !== undefined;
+  }
+
+  private get started(): Promise<ClientState> {
+    const { launched } = this;
+    if (launched === undefined)
+      throw new EmbeddedInvariantError("the client's runtime was read before it opened");
+    return launched;
+  }
+
+  private get resetting(): Promise<void> | undefined {
+    return this.restart.kind === "idle" ? undefined : this.restart.done.catch(() => undefined);
   }
 
   /**
@@ -804,7 +822,7 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private async shutdown(): Promise<void> {
-    this.ended = true;
+    this.life = { kind: "ended", started: this.launched };
     this.unsaved.close();
     this.apply({
       local: { status: "closed" },
@@ -906,20 +924,21 @@ export class EmbeddedClient implements QuerySource {
    * @throws {@link EmbeddedClosedError} after `close`.
    */
   reset(): Promise<void> {
-    if (this.resetPromise !== undefined) return this.resetPromise;
+    if (this.restart.kind === "reset") return this.restart.done;
     const { runner } = this.settings;
     const erasing =
       runner?.reset !== undefined &&
       !this.ended &&
-      this.reviving === undefined &&
+      this.restart.kind === "idle" &&
       this.state.get().local.status === "ready"
         ? runner.reset()
         : this.erase();
-    this.resetPromise = erasing.finally(() => {
-      this.resetPromise = undefined;
+    const done: Promise<void> = erasing.finally(() => {
+      if (this.restart.kind === "reset" && this.restart.done === done)
+        this.restart = { kind: "idle" };
     });
-    this.resetting = erasing.catch(() => undefined);
-    return this.resetPromise;
+    this.restart = { kind: "reset", done };
+    return done;
   }
 
   private async erase(): Promise<void> {
@@ -960,19 +979,20 @@ export class EmbeddedClient implements QuerySource {
    * for it, and a wake while it runs joins it.
    */
   private revive(): void {
-    if (this.ended || !this.opened || this.resetPromise !== undefined) return;
-    if (this.reviving !== undefined) return;
+    if (this.ended || !this.opened || this.restart.kind !== "idle") return;
     const watches = Array.from(this.watches);
-    const reviving = (async () => {
+    const done: Promise<void> = (async () => {
       const state = await this.started.catch(() => undefined);
       await Promise.all(watches.map((watch) => watch.detach()));
       await state?.release();
       await this.relaunch(watches);
-    })().finally(() => {
-      this.reviving = undefined;
-    });
-    this.reviving = reviving;
-    this.resetting = reviving.catch(() => undefined);
+    })()
+      .catch(() => undefined)
+      .then(() => {
+        if (this.restart.kind === "revive" && this.restart.done === done)
+          this.restart = { kind: "idle" };
+      });
+    this.restart = { kind: "revive", done };
   }
 
   private async relaunch(watches: readonly QueryWatch[]): Promise<void> {
@@ -980,9 +1000,10 @@ export class EmbeddedClient implements QuerySource {
       local: { status: "unopened" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
-    this.started = this.launch();
+    const started = this.launch();
+    this.life = this.life.kind === "ended" ? { kind: "ended", started } : { kind: "open", started };
     try {
-      await this.started;
+      await started;
     } catch (error) {
       this.failLocalStart(error);
       throw error;
@@ -1272,6 +1293,16 @@ export class EmbeddedClient implements QuerySource {
     if (this.installed?.source === source) this.reporting = source;
   }
 }
+
+type Life =
+  | { kind: "unopened" }
+  | { kind: "open"; started: Promise<ClientState> }
+  | { kind: "ended"; started: Promise<ClientState> | undefined };
+
+type Restart =
+  | { kind: "idle" }
+  | { kind: "reset"; done: Promise<void> }
+  | { kind: "revive"; done: Promise<void> };
 
 /** Convex's `ConnectionState` of the replication session, which carries every call of the client's. */
 function convexState(session: SessionState): ConnectionState {

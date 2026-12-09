@@ -40,6 +40,11 @@ interface RunnerOptions extends Omit<CoreOptions, "functions"> {
  * watch is a query the core runs and answers, online from the deployment's copy of what it reads;
  * what stays here is the devtools' window into the store.
  */
+type Arrival =
+  | { kind: "unarrived" }
+  | { kind: "asked"; provider: Promise<number> }
+  | { kind: "set"; provider: number };
+
 export class CoreRunner implements Runner {
   readonly local: Runner["local"];
   readonly trace: Trace;
@@ -56,8 +61,7 @@ export class CoreRunner implements Runner {
    * The provider the core numbered for this runner's own client, at its first `set`: a leader's
    * runners each arrive their own and name it in `options.provider` instead.
    */
-  private provider: Promise<number> | undefined;
-  private made: number | undefined;
+  private arrival: Arrival = { kind: "unarrived" };
   /** How many readers observe each report ({@link Observed}). */
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
 
@@ -170,12 +174,25 @@ export class CoreRunner implements Runner {
   readonly identity: Runner["identity"] = {
     read: () => this.partition().read(),
     set: async (source) => {
-      this.provider ??= this.partition().arrive(this.core.remoteEnabled);
-      const provider = await this.provider;
+      const { arrival } = this;
+      const provider =
+        arrival.kind === "set"
+          ? arrival.provider
+          : await (arrival.kind === "asked" ? arrival.provider : this.arrive());
       await this.partition().set(provider, source, true);
-      this.made = provider;
+      this.arrival = { kind: "set", provider };
     },
   };
+
+  private arrive(): Promise<number> {
+    const provider = this.partition().arrive(this.core.remoteEnabled);
+    this.arrival = { kind: "asked", provider };
+    return provider;
+  }
+
+  private get made(): number | undefined {
+    return this.arrival.kind === "set" ? this.arrival.provider : undefined;
+  }
 
   flush(): Promise<void> {
     return this.store.flush();

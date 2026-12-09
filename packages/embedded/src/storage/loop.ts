@@ -1,4 +1,5 @@
 import { EmbeddedClosedError } from "../lib/error";
+import { Once } from "../lib/once";
 import { Writer, type Room } from "../lib/writer";
 import { getTimerTime, getWallTime } from "../lib/time";
 import { writeInput, type CoreInput, type Transport } from "./call";
@@ -83,7 +84,7 @@ export class Loop implements Transport {
   private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
   private readonly peer: Peer;
-  private closing: Promise<void> | undefined;
+  private readonly closing = new Once();
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
 
   constructor(
@@ -114,8 +115,7 @@ export class Loop implements Transport {
    * the client already failed is freed without the ask, and closes here to its end.
    */
   close(): Promise<void> {
-    this.closing ??= this.shutdown();
-    return this.closing;
+    return this.closing.run(() => this.shutdown());
   }
 
   give(input: CoreInput): void {

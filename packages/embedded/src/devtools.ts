@@ -23,7 +23,7 @@ export class EmbeddedDevtools {
   private readonly panel: Panel;
   private readonly host = document.createElement("div");
   private readonly shell: TanStackDevtoolsCore;
-  private closed = false;
+  private state: { kind: "open" } | { kind: "closed" } = { kind: "open" };
 
   private constructor(client: EmbeddedClient, options: EmbeddedDevtoolsOptions) {
     this.panel = new Panel(client, () => import("./devtools/ui/app").then((ui) => ui.App));
@@ -53,8 +53,8 @@ export class EmbeddedDevtools {
 
   /** Removes the panel and stops what it opened. Idempotent. */
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.state.kind === "closed") return;
+    this.state = { kind: "closed" };
     try {
       this.panel.close();
     } finally {

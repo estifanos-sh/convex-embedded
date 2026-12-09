@@ -31,17 +31,8 @@ export class Reader {
   /** The halves of the last 64-bit varint {@link wide} read, 35 bits low and the rest high. */
   #low = 0;
   #high = 0;
-  /**
-   * The text of a page's strings once {@link records} decoded it (`data::Records` in
-   * `crates/storage`), how far the page's rows have read it, and how many of its UTF-8 bytes
-   * they have not.
-   */
-  #text: string | undefined;
-  #cursor = 0;
-  #unread = 0;
-  /** Where a page's text starts in the message and how long it is, once {@link records} read it. */
-  #textFrom = -1;
-  #textLength = 0;
+  /** The page's or run's strings once {@link records} or a run read them, none before. */
+  #text: Text | undefined;
   readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
   /** Field names read so far by their hash, so a name every row repeats is built once. */
   #names = new Map<number, string>();
@@ -272,16 +263,18 @@ export class Reader {
     if (length > this.message.length - start - 4) this.refuse("a page's text within the message");
     const from = start + 4;
     this.at = from + length;
-    this.#text = length === 0 ? "" : this.text(from, this.at, start);
-    this.#cursor = 0;
-    this.#unread = length;
-    this.#textFrom = from;
-    this.#textLength = length;
+    this.#text = {
+      value: length === 0 ? "" : this.text(from, this.at, start),
+      cursor: 0,
+      unread: length,
+      end: this.at,
+    };
   }
 
   /** Refuses unless the page's rows read its text whole. */
   recorded(): void {
-    if (this.#cursor !== this.#text?.length || this.#unread !== 0)
+    const text = this.#text;
+    if (text === undefined || text.cursor !== text.value.length || text.unread !== 0)
       this.refuse("a page's text read whole by its rows");
   }
 
@@ -290,14 +283,20 @@ export class Reader {
     const bytes = this.varint();
     const units = this.varint();
     const text = this.#text;
-    const from = this.#cursor;
+    if (text === undefined) return this.refuse("a string within the page's text");
+    const from = text.cursor;
     const end = from + units;
-    if (text === undefined || end > text.length || bytes > this.#unread || units > bytes)
+    if (end > text.value.length || bytes > text.unread || units > bytes)
       this.refuse("a string within the page's text");
-    this.#cursor = end;
-    this.#unread -= bytes;
+    text.cursor = end;
+    text.unread -= bytes;
     this.#measured = bytes;
-    return text.substring(from, end);
+    return text.value.substring(from, end);
+  }
+
+  private get unread(): number | undefined {
+    const text = this.#text;
+    return text?.end === undefined ? undefined : text.end - text.unread;
   }
 
   /** The text of a string tagged at `start`, which no minted id spells: `Tag.ID` writes those. */
@@ -511,17 +510,18 @@ export class Reader {
     }
     if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
     this.at = start + 1;
-    const text = this.#textFrom + this.#textLength - this.#unread;
+    const text = this.unread;
     const { depth: deepest, binary, bytes, size } = held;
     held.depth = level + 1;
     held.binary = false;
     held.size += 2;
     const value =
       tag === Tag.ARRAY ? this.items(depth, level, held) : this.fields(depth, level, held);
+    const after = this.unread;
     if (!held.binary)
       Stored.write(
         value,
-        this.#textFrom < 0
+        text === undefined || after === undefined
           ? new StoredMark(held.depth - level - 1, held.bytes - bytes, held.size - size)
           : new StoredMark(
               held.depth - level - 1,
@@ -531,7 +531,7 @@ export class Reader {
               start,
               this.at,
               text,
-              this.#textFrom + this.#textLength - this.#unread,
+              after,
             ),
       );
     if (deepest > held.depth) held.depth = deepest;
@@ -609,19 +609,21 @@ export class Reader {
     run.#spots = this.#spots;
     const from = this.at;
     const text = this.bytes();
+    let value: string;
     try {
-      run.#text = decoder.decode(text);
+      value = decoder.decode(text);
     } catch {
       this.at = from;
-      this.refuse("UTF-8 text");
+      return this.refuse("UTF-8 text");
     }
-    run.#unread = text.length;
+    const strings: Text = { value, cursor: 0, unread: text.length, end: undefined };
+    run.#text = strings;
     for (let index = 0; index < count; index++) {
       out.push(read(run));
       this.place(out, out.length - 1);
     }
     run.finish();
-    if (run.#cursor !== run.#text?.length || run.#unread !== 0)
+    if (strings.cursor !== value.length || strings.unread !== 0)
       run.refuse("a run's text read whole by its records");
     return count;
   }
@@ -708,6 +710,18 @@ export interface Spot {
   holder: unknown[] | Record<string, unknown> | undefined;
   key: number | string;
   readonly text: string;
+}
+
+/**
+ * A page's or a run's strings (`data::Records` in `crates/storage`), how far its rows have read
+ * them, and how many of their UTF-8 bytes they have not; `end` is where a page's text ends in the
+ * message, none for a run's, decoded from bytes of its own.
+ */
+interface Text {
+  readonly value: string;
+  cursor: number;
+  unread: number;
+  readonly end: number | undefined;
 }
 
 /** A field {@link Reader.held} read, frozen, and what holding it costs. */

@@ -34,6 +34,8 @@ interface Answer {
   resolve(answer: CoreAnswer): void;
   reject(error: unknown): void;
   told: ((answer: CoreAnswer, transition: Transition) => void) | undefined;
+  readonly ordered: boolean;
+  readonly write: boolean;
 }
 
 type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "abandon" }>;
@@ -73,8 +75,6 @@ export class Performer {
    * itself waits on, do not.
    */
   private delivering: Promise<void> | undefined;
-  private readonly ordered = new Set<number>();
-  private readonly writes = new Set<number>();
   /** {@link Taken}: each call's `taken`, in call order, until a turn that took it released. */
   private readonly taking = new Map<number, (transition: Transition) => void>();
   /** The last call given before the turn whose reply comes next began. */
@@ -127,20 +127,17 @@ export class Performer {
       };
     const call = ++this.calls;
     const given: Asked = { ...request, call };
-    if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
-    if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
-      this.writes.add(call);
+    const ordered = given.kind === "call" || given.kind === "commit";
     const mutation = given.kind === "call" && given.request.kind === "mutation";
+    const write = given.kind === "commit" || mutation;
     if (mutation) this.untaken++;
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
-      this.answers.set(call, { resolve, reject, told });
+      this.answers.set(call, { resolve, reject, told, ordered, write });
       if (taken !== undefined) this.taking.set(call, taken);
       try {
         this.inputs.give(given);
       } catch (error) {
         this.answers.delete(call);
-        this.ordered.delete(call);
-        this.writes.delete(call);
         this.taking.delete(call);
         if (mutation && this.state.kind === "open") this.untaken--;
         throw error;
@@ -249,11 +246,8 @@ export class Performer {
   close(error: Error, written: Error = error): void {
     if (this.state.kind === "closed") return;
     this.state = { kind: "closed", error };
-    for (const [call, answer] of this.answers)
-      answer.reject(this.writes.has(call) ? written : error);
+    for (const answer of this.answers.values()) answer.reject(answer.write ? written : error);
     this.answers.clear();
-    this.ordered.clear();
-    this.writes.clear();
     this.taking.clear();
     this.untaken = 0;
     this.behind = [];
@@ -356,14 +350,13 @@ export class Performer {
       case "settle": {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
-        this.writes.delete(effect.call);
         const settle = () => {
           answer?.told?.(effect.answer, transition);
           if (effect.answer.kind === "failed")
             answer?.reject(embeddedFailure(effect.answer.failure));
           else answer?.resolve(effect.answer);
         };
-        if (this.ordered.delete(effect.call)) {
+        if (answer?.ordered === true) {
           transition.defer(hand);
           transition.defer(settle);
         } else settle();

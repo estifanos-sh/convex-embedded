@@ -15,8 +15,7 @@ export type Unsubscribe<T> = {
  * client is ready to read from. A query still loading is not heard.
  */
 export class Update<Result> {
-  private ran = false;
-  private ended = false;
+  private state: { kind: "unheard" } | { kind: "heard" } | { kind: "ended" } = { kind: "unheard" };
   private readonly stop: () => void;
 
   constructor(
@@ -28,7 +27,7 @@ export class Update<Result> {
     this.stop = watch.onUpdate(() => this.deliver());
     ready().then(
       () => {
-        if (!this.ran) this.deliver();
+        if (this.state.kind === "unheard") this.deliver();
       },
       () => undefined,
     );
@@ -36,8 +35,8 @@ export class Update<Result> {
 
   get handle(): Unsubscribe<Result> {
     const unsubscribe = (): void => {
-      if (this.ended) return;
-      this.ended = true;
+      if (this.state.kind === "ended") return;
+      this.state = { kind: "ended" };
       this.stop();
     };
     return Object.assign(() => unsubscribe(), {
@@ -47,19 +46,19 @@ export class Update<Result> {
   }
 
   private deliver(): void {
-    if (this.ended) return;
+    if (this.state.kind === "ended") return;
     let result: Result | undefined;
     try {
       result = this.watch.localQueryResult();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      this.ran = true;
+      this.state = { kind: "heard" };
       if (this.onError === undefined) void Promise.reject(error);
       else this.call(() => this.onError?.(error));
       return;
     }
     if (result === undefined) return;
-    this.ran = true;
+    this.state = { kind: "heard" };
     this.call(() => this.callback(result));
   }
 

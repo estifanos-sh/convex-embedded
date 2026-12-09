@@ -29,9 +29,33 @@ const simctl = (...args: string[]): void => {
 };
 
 const held = new Set<Socket>();
-let offline = false;
-let online = 0;
-let opened = 0;
+
+type Drain =
+  | { kind: "open" }
+  | { kind: "cut" }
+  | { kind: "queued"; opened: number }
+  | { kind: "online"; opened: number; online: number };
+
+class Run {
+  drain: Drain = { kind: "open" };
+  remoteId: string | undefined;
+  #buffered = "";
+
+  lines(chunk: string): string[] {
+    const lines = (this.#buffered + chunk).split("\n");
+    this.#buffered = lines.pop() ?? "";
+    return lines;
+  }
+
+  get opened(): number {
+    return this.drain.kind === "queued" || this.drain.kind === "online" ? this.drain.opened : 0;
+  }
+
+  get online(): number {
+    return this.drain.kind === "online" ? this.drain.online : 0;
+  }
+}
+const run = new Run();
 const proxy = createServer((incoming, outgoing) => {
   const forwarded = request(
     {
@@ -48,8 +72,10 @@ const proxy = createServer((incoming, outgoing) => {
   incoming.pipe(forwarded);
 });
 proxy.on("connection", (socket: Socket) => {
-  if (offline) return socket.destroy();
-  if (online === 0 && step === "drain" && marks.has("drain-queued")) online = Date.now();
+  const { drain } = run;
+  if (drain.kind === "cut") return socket.destroy();
+  if (drain.kind === "queued" && step === "drain")
+    run.drain = { kind: "online", opened: drain.opened, online: Date.now() };
   held.add(socket);
   socket.on("close", () => held.delete(socket));
 });
@@ -83,12 +109,10 @@ proxy.on("upgrade", (incoming: IncomingMessage, socket: Socket, head: Buffer) =>
 const marks = new Map<string, string[]>();
 const hosted = new ConvexHttpClient(url);
 const rtts: number[] = [];
-let edits = 0;
 const edit = async (id: string): Promise<void> => {
   const started = Date.now();
   await hosted.mutation(editTitle, { id, title: `remote ${started}` });
   rtts.push(Date.now() - started);
-  edits += 1;
 };
 
 const finish = (code: number): never => {
@@ -102,8 +126,8 @@ const finish = (code: number): never => {
       flavor,
       step,
       fresh: flags.includes("--fresh"),
-      opened,
-      online,
+      opened: run.opened,
+      online: run.online,
       rtts,
       marks: summary,
     }),
@@ -131,34 +155,30 @@ const stream = spawn("xcrun", [
   "--predicate",
   'subsystem == "dev.convex.embedded.probe"',
 ]);
-let buffered = "";
 stream.stdout.on("data", (chunk: Buffer) => {
-  buffered += chunk.toString();
-  const lines = buffered.split("\n");
-  buffered = lines.pop() ?? "";
-  for (const line of lines) {
+  for (const line of run.lines(chunk.toString())) {
     const found = / probe (\S+) (\S+) ?(.*)$/.exec(line);
     if (found === null) continue;
     const [, mark = "", value = "", detail = ""] = found;
     marks.set(mark, [...(marks.get(mark) ?? []), detail === "" ? value : `${value} ${detail}`]);
     if (mark === "failed") console.error(line);
-    if (mark === "remote-ready" || (mark === "remote" && edits < 10))
-      void edit(mark === "remote" ? remoteId : (remoteId = detail));
+    if (mark === "remote-ready") {
+      run.remoteId = detail;
+      void edit(detail);
+    }
+    if (mark === "remote" && rtts.length < 10 && run.remoteId !== undefined)
+      void edit(run.remoteId);
     if (mark === "drain-ready") {
-      offline = true;
+      run.drain = { kind: "cut" };
       for (const socket of held) socket.destroy();
     }
-    if (mark === "drain-queued") {
-      offline = false;
-      opened = Date.now();
-    }
+    if (mark === "drain-queued") run.drain = { kind: "queued", opened: Date.now() };
     if (mark === "footprint") {
       clearTimeout(guard);
       setTimeout(() => finish(0), 1000);
     }
   }
 });
-let remoteId = "";
 
 proxy.listen(0, "127.0.0.1", () => {
   const address = proxy.address();

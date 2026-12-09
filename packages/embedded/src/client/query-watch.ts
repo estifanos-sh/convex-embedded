@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
 import { reportListenerError } from "../lib/error";
+import { Subscription } from "../lib/subscription";
 import type { Transition } from "../lib/transition";
 import type { FunctionReference } from "./functions";
 import type { QuerySource } from "./queries";
@@ -10,6 +11,11 @@ import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/
 
 export type Args = Record<string, Value | undefined>;
 
+type WatchState =
+  | { kind: "idle" }
+  | { kind: "subscribed"; subscription: Promise<StopOnUpdate> }
+  | { kind: "detached" };
+
 /**
  * One query's subscription on the runner or the hosted session while anyone listens, and the
  * latest value or error it delivered.
@@ -18,8 +24,7 @@ export class QueryWatch {
   private value: unknown;
   private error: unknown;
   private readonly callbacks = new Set<() => void>();
-  private subscription: Promise<StopOnUpdate> | undefined;
-  private detached = false;
+  private state: WatchState = { kind: "idle" };
   private generation = 0;
   private direct = 0;
 
@@ -41,15 +46,12 @@ export class QueryWatch {
   }
 
   onUpdate(callback: () => void): () => void {
-    if (!this.detached) this.subscription ??= this.open();
+    if (this.state.kind === "idle") this.state = { kind: "subscribed", subscription: this.open() };
     this.callbacks.add(callback);
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
+    return new Subscription(() => {
       this.callbacks.delete(callback);
       if (this.callbacks.size === 0) this.stop();
-    };
+    }).stop;
   }
 
   localQueryResult(): unknown {
@@ -62,12 +64,11 @@ export class QueryWatch {
    * is delivered until `attach` subscribes it on the runner the client reopened.
    */
   async detach(): Promise<void> {
-    const previous = this.subscription;
-    if (previous === undefined) return;
-    this.subscription = undefined;
-    this.detached = true;
+    if (this.state.kind !== "subscribed") return;
+    const { subscription } = this.state;
+    this.state = { kind: "detached" };
     this.generation += 1;
-    await previous.then((stop) => stop()).catch(() => undefined);
+    await subscription.then((stop) => stop()).catch(() => undefined);
   }
 
   /**
@@ -75,12 +76,12 @@ export class QueryWatch {
    * runner answers: what the runner it left delivered, an error among it, is never handed out.
    */
   attach(): void {
-    if (!this.detached) return;
-    this.detached = false;
+    if (this.state.kind !== "detached") return;
+    this.state = { kind: "idle" };
     this.value = undefined;
     this.error = undefined;
     if (this.callbacks.size === 0) return;
-    this.subscription = this.open();
+    this.state = { kind: "subscribed", subscription: this.open() };
   }
 
   // Each subscription publishes under its own generation, so a runner that is closing cannot
@@ -102,18 +103,18 @@ export class QueryWatch {
    * and release its pages ({@link Held}).
    */
   end(): void {
-    this.subscription = undefined;
+    if (this.state.kind === "subscribed") this.state = { kind: "idle" };
     this.generation += 1;
     this.callbacks.clear();
   }
 
   /** Ends the subscription; a value that lands afterwards is not delivered. */
   stop(): void {
-    const { subscription } = this;
-    this.subscription = undefined;
+    const { state } = this;
+    if (state.kind === "subscribed") this.state = { kind: "idle" };
     this.generation += 1;
     this.callbacks.clear();
-    void subscription?.then((stop) => stop());
+    if (state.kind === "subscribed") void state.subscription.then((stop) => stop());
   }
 
   /**
@@ -123,7 +124,7 @@ export class QueryWatch {
    * handed with no transition, the store's end, supersedes what is still staged.
    */
   private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
-    if (this.subscription === undefined) return;
+    if (this.state.kind !== "subscribed") return;
     if (transition === undefined) {
       this.direct += 1;
       this.value = value;

@@ -6,11 +6,16 @@ import { rebase } from "./title.ts";
  * serially. Every character mine removed that theirs did not touch is gone, every character
  * neither removed stays, and both insertions are present.
  */
-let seed = 0x2545f491;
-const draw = (bound: number): number => {
-  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-  return (seed >>> 8) % bound;
-};
+class Draws {
+  #seed = 0x2545f491;
+
+  next(bound: number): number {
+    this.#seed = (Math.imul(this.#seed, 1664525) + 1013904223) >>> 0;
+    return (this.#seed >>> 8) % bound;
+  }
+}
+const draws = new Draws();
+const draw = (bound: number): number => draws.next(bound);
 
 type Change = { start: number; end: number; inserted: string };
 const change = (length: number, first: number): Change => {

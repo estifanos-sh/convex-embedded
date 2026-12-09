@@ -11,31 +11,27 @@ import type { Transition as Law } from "../../../../docs/spec/queries/watches.ya
  * still run.
  */
 export class Transition {
-  private readonly staged: Array<() => void> = [];
-  private readonly heard = new Set<() => void>();
-  private readonly closing: Array<() => void> = [];
-  private ended = false;
-  private closed = false;
+  private state: TransitionState = { kind: "open", staged: [], heard: new Set(), closing: [] };
 
   /** `landed`: the landing the store stood at when the core released the turn, none before any. */
   constructor(readonly landed?: number) {}
 
   /** Runs `land` at the transition's end before anything deferred, or now when it already ended. */
   stage(land: () => void): void {
-    if (this.ended) Transition.run(land);
-    else this.staged.push(land);
+    if (this.state.kind === "open") this.state.staged.push(land);
+    else Transition.run(land);
   }
 
   /** Runs `hear` at the transition's end, or now when it already ended. */
   defer(hear: () => void): void {
-    if (this.ended) Transition.run(hear);
-    else this.heard.add(hear);
+    if (this.state.kind === "open") this.state.heard.add(hear);
+    else Transition.run(hear);
   }
 
   /** Runs `close` once everything deferred has, at the transition's end, or now when it closed. */
   after(close: () => void): void {
-    if (this.closed) Transition.run(close);
-    else this.closing.push(close);
+    if (this.state.kind === "closed") Transition.run(close);
+    else this.state.closing.push(close);
   }
 
   /** Ends the transition once `behind` does, the deliveries it waits on, or at once without. */
@@ -45,14 +41,14 @@ export class Transition {
   }
 
   private hear(): void {
-    this.ended = true;
-    for (const land of this.staged) Transition.run(land);
-    this.staged.length = 0;
-    for (const hear of this.heard) Transition.run(hear);
-    this.heard.clear();
-    for (let close = this.closing.shift(); close !== undefined; close = this.closing.shift())
+    if (this.state.kind !== "open") return;
+    const { staged, heard, closing } = this.state;
+    this.state = { kind: "ended", closing };
+    for (const land of staged) Transition.run(land);
+    for (const hear of heard) Transition.run(hear);
+    for (let close = closing.shift(); close !== undefined; close = closing.shift())
       Transition.run(close);
-    this.closed = true;
+    this.state = { kind: "closed" };
   }
 
   private static run(call: () => void): void {
@@ -63,3 +59,13 @@ export class Transition {
     }
   }
 }
+
+type TransitionState =
+  | {
+      kind: "open";
+      readonly staged: Array<() => void>;
+      readonly heard: Set<() => void>;
+      readonly closing: Array<() => void>;
+    }
+  | { kind: "ended"; readonly closing: Array<() => void> }
+  | { kind: "closed" };

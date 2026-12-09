@@ -475,16 +475,23 @@ const sourceDigest = (): string => {
   return hash.digest("hex").slice(0, 16);
 };
 
-let trained: string | undefined;
+class Trained {
+  #merged: string | undefined;
+
+  get merged(): string {
+    if (this.#merged !== undefined) return this.#merged;
+    const merged = join(TARGET, "pgo", `${sourceDigest()}.profdata`);
+    if (!existsSync(merged)) training(merged);
+    this.#merged = merged;
+    return merged;
+  }
+}
+
+const trained = new Trained();
 
 /** The flags that build a shipped native library with the profile, which a run trains once. */
 const profiled = (triple = hostTriple()): { file: string; flags: string[] } => {
-  if (trained === undefined) {
-    const merged = join(TARGET, "pgo", `${sourceDigest()}.profdata`);
-    if (!existsSync(merged)) training(merged);
-    trained = merged;
-  }
-  const file = retarget(trained, triple);
+  const file = retarget(trained.merged, triple);
   return {
     file,
     flags: rustflags(`-Cprofile-use=${file}`, "-Cllvm-args=-pgo-warn-missing-function=false"),
