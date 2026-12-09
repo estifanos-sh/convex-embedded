@@ -36,10 +36,10 @@ public class ConvexClient {
   ///     An empty URL is a device with no deployment: only its device-only functions run, and every
   ///     other call fails `EMBEDDED_OFFLINE`.
   ///   - store: Where this device keeps its store, and the application whose functions it runs
-  public init(deploymentUrl: String, store: EmbeddedStore = .default) {
+  public init(deploymentUrl: String, store: EmbeddedStore = .default, exporter: (any SpanExporter)? = nil) {
     self.ffiClient = MobileConvexClient(
       deploymentUrl: deploymentUrl, clientId: "swift-\(convexMobileVersion)", webSocketStateSubscriber: webSocketStateAdapter,
-      store: store)
+      store: store, exporter: exporter)
   }
 
   init(ffiClient: MobileConvexClient) {
@@ -484,11 +484,12 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   ///     The device keeps each user's rows and writes apart: a call runs as the identity set before it.
   ///   - store: Where this device keeps its store, and the application whose functions it runs
   public init(
-    deploymentUrl: String, authProvider: any AuthProvider<T>, store: EmbeddedStore = .default
+    deploymentUrl: String, authProvider: any AuthProvider<T>, store: EmbeddedStore = .default,
+    exporter: (any SpanExporter)? = nil
   ) {
     self.authProvider = authProvider
     self.authState = authSession.authState
-    super.init(deploymentUrl: deploymentUrl, store: store)
+    super.init(deploymentUrl: deploymentUrl, store: store, exporter: exporter)
   }
 
   init(ffiClient: MobileConvexClient, authProvider: any AuthProvider<T>) {

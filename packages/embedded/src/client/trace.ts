@@ -2,7 +2,9 @@ import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
 import { Subscription } from "../lib/subscription";
-import { Change, type Commit, type CommitSource } from "./change";
+import type { Span as CoreSpan, SpanAttribute } from "../storage/call";
+import type { Emitted } from "../../../../docs/spec/sync/status.yaml";
+import { Change, type Commit } from "./change";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
 export type AttributeValue =
@@ -104,9 +106,16 @@ interface TraceOptions {
   observe?: (observed: boolean) => void;
 }
 
-/** @param scope Prefix for span ids, so spans from different runtimes never collide on one page. */
+/**
+ * The spans of one runtime: the core's ({@link Emitted}), relayed, and the few of the host's own
+ * life no core sees.
+ *
+ * @param scope Prefix for span ids, so spans from different runtimes never collide on one page.
+ */
 export class Trace {
   private readonly spans = new Signal<Span | undefined>(undefined);
+  /** Whether anything receives spans, written each time that moves: the core is told it. */
+  readonly heard = new Signal<boolean>(false);
   private readonly live = new Map<string, OpenSpan>();
   private next = 1;
 
@@ -167,13 +176,42 @@ export class Trace {
     }
   }
 
-  /** Records a change that reached the store outside a call: a remote apply. */
-  change(
-    source: CommitSource,
-    tables: readonly string[],
-    counts: { writes?: number; deletes?: number } = {},
-  ): void {
-    this.close(this.open("store.commit", { source, tables: [...tables], ...counts }));
+  /** Whether anything receives spans moved: a listener, or what the upstream has behind it. */
+  moved(): void {
+    const observed = this.observed;
+    if (observed !== this.heard.get()) this.heard.write(observed);
+  }
+
+  /** Publishes one of the core's spans ({@link Emitted}). */
+  relay(span: CoreSpan): void {
+    const { phase } = span;
+    const ended =
+      phase.kind === "open"
+        ? {}
+        : {
+            end: phase.end,
+            events: phase.events.map((event) => ({
+              name: event.name,
+              at: event.at,
+              attributes: Trace.attributes(event.attributes),
+            })),
+            ...(phase.kind === "failed" ? { error: phase.error } : {}),
+          };
+    this.publish({
+      id: `core:${span.id}`,
+      ...(span.parent === undefined ? {} : { parent: `core:${span.parent}` }),
+      name: span.name,
+      start: span.start,
+      attributes: Trace.attributes(span.attributes),
+      events: [],
+      ...ended,
+    });
+  }
+
+  private static attributes(attributes: readonly SpanAttribute[]): Attributes {
+    const out: Record<string, AttributeValue> = {};
+    for (const { key, value } of attributes) out[key] = value.value;
+    return out;
   }
 
   /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
@@ -211,9 +249,11 @@ export class Trace {
       if (span !== undefined) listener(span);
     });
     if (!before) this.options.observe?.(true);
+    this.moved();
     return new Subscription(() => {
       stop();
       if (!this.spans.observed) this.options.observe?.(false);
+      this.moved();
     }).stop;
   }
 }

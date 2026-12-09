@@ -257,6 +257,25 @@ data class KeysRing(val principal: String, val length: Long, val generations: Lo
 
 data class KeysReport(val state: String, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val pending: Long)
 
+sealed interface SpanValue {
+  data class Text(val value: String) : SpanValue
+  data class Number(val value: Double) : SpanValue
+  data class Flag(val value: Boolean) : SpanValue
+  data class Texts(val value: List<String>) : SpanValue
+}
+
+data class SpanAttribute(val key: String, val value: dev.convex.embedded.wire.SpanValue)
+
+data class SpanEvent(val name: String, val at: Double, val attributes: List<dev.convex.embedded.wire.SpanAttribute>)
+
+sealed interface SpanPhase {
+  data object Open : SpanPhase
+  data class Closed(val end: Double, val events: List<dev.convex.embedded.wire.SpanEvent>) : SpanPhase
+  data class Failed(val end: Double, val events: List<dev.convex.embedded.wire.SpanEvent>, val error: String) : SpanPhase
+}
+
+data class Span(val id: Long, val name: String, val start: Double, val attributes: List<dev.convex.embedded.wire.SpanAttribute>, val phase: dev.convex.embedded.wire.SpanPhase, val parent: Long? = null)
+
 data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Backlog? = null)
 
 enum class ReplicationPhase(val text: String) {
@@ -376,7 +395,7 @@ sealed interface CoreInput {
   data class Filled(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Emptied(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Marked(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
-  data class Observe(val peers: Boolean, val keys: Boolean) : CoreInput
+  data class Observe(val peers: Boolean, val keys: Boolean, val spans: Boolean) : CoreInput
   data class Relay(val down: String? = null) : CoreInput
   data class Visibility(val provider: Long, val visible: Boolean) : CoreInput
 }
@@ -412,6 +431,7 @@ sealed interface CoreEffect {
   data class Deposed(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
+  data class Span(val span: dev.convex.embedded.wire.Span) : CoreEffect
   data class Landed(val at: Long) : CoreEffect
   data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null, val owed: Long? = null) : CoreEffect
   data class Urls(val held: List<String>, val released: List<String>) : CoreEffect
@@ -1816,6 +1836,129 @@ internal fun readKeysReport(input: Reader): KeysReport {
   return KeysReport(state = f_state, devices = f_devices, keyrings = f_keyrings, waiting = f_waiting, withheld = f_withheld, forged = f_forged, shape = f_shape, pending = f_pending)
 }
 
+internal fun writeSpanValue(out: Writer, value: SpanValue) {
+  when (value) {
+    is SpanValue.Text -> {
+      out.u32(0L)
+      out.str(value.value)
+    }
+    is SpanValue.Number -> {
+      out.u32(1L)
+      out.f64(value.value)
+    }
+    is SpanValue.Flag -> {
+      out.u32(2L)
+      out.bool(value.value)
+    }
+    is SpanValue.Texts -> {
+      out.u32(3L)
+      out.list(value.value) { v0 -> out.str(v0) }
+    }
+  }
+}
+
+internal fun readSpanValue(input: Reader): SpanValue {
+  return when (input.tag(4)) {
+    0 -> {
+      val f_value = input.str()
+      SpanValue.Text(value = f_value)
+    }
+    1 -> {
+      val f_value = input.f64()
+      SpanValue.Number(value = f_value)
+    }
+    2 -> {
+      val f_value = input.bool()
+      SpanValue.Flag(value = f_value)
+    }
+    else -> {
+      val f_value = input.list { input.str() }
+      SpanValue.Texts(value = f_value)
+    }
+  }
+}
+
+internal fun writeSpanAttribute(out: Writer, value: SpanAttribute) {
+  out.str(value.key)
+  writeSpanValue(out, value.value)
+}
+
+internal fun readSpanAttribute(input: Reader): SpanAttribute {
+  val f_key = input.str()
+  val f_value = readSpanValue(input)
+  return SpanAttribute(key = f_key, value = f_value)
+}
+
+internal fun writeSpanEvent(out: Writer, value: SpanEvent) {
+  out.str(value.name)
+  out.f64(value.at)
+  out.list(value.attributes) { v0 -> writeSpanAttribute(out, v0) }
+}
+
+internal fun readSpanEvent(input: Reader): SpanEvent {
+  val f_name = input.str()
+  val f_at = input.f64()
+  val f_attributes = input.list { readSpanAttribute(input) }
+  return SpanEvent(name = f_name, at = f_at, attributes = f_attributes)
+}
+
+internal fun writeSpanPhase(out: Writer, value: SpanPhase) {
+  when (value) {
+    is SpanPhase.Open -> {
+      out.u32(0L)
+    }
+    is SpanPhase.Closed -> {
+      out.u32(1L)
+      out.f64(value.end)
+      out.list(value.events) { v0 -> writeSpanEvent(out, v0) }
+    }
+    is SpanPhase.Failed -> {
+      out.u32(2L)
+      out.f64(value.end)
+      out.list(value.events) { v0 -> writeSpanEvent(out, v0) }
+      out.str(value.error)
+    }
+  }
+}
+
+internal fun readSpanPhase(input: Reader): SpanPhase {
+  return when (input.tag(3)) {
+    0 -> {
+      SpanPhase.Open
+    }
+    1 -> {
+      val f_end = input.f64()
+      val f_events = input.list { readSpanEvent(input) }
+      SpanPhase.Closed(end = f_end, events = f_events)
+    }
+    else -> {
+      val f_end = input.f64()
+      val f_events = input.list { readSpanEvent(input) }
+      val f_error = input.str()
+      SpanPhase.Failed(end = f_end, events = f_events, error = f_error)
+    }
+  }
+}
+
+internal fun writeSpan(out: Writer, value: Span) {
+  out.u32(value.id)
+  out.option(value.parent) { o0 -> out.u32(o0) }
+  out.str(value.name)
+  out.f64(value.start)
+  out.list(value.attributes) { v0 -> writeSpanAttribute(out, v0) }
+  writeSpanPhase(out, value.phase)
+}
+
+internal fun readSpan(input: Reader): Span {
+  val f_id = input.u32()
+  val f_parent = input.option { input.u32() }
+  val f_name = input.str()
+  val f_start = input.f64()
+  val f_attributes = input.list { readSpanAttribute(input) }
+  val f_phase = readSpanPhase(input)
+  return Span(id = f_id, parent = f_parent, name = f_name, start = f_start, attributes = f_attributes, phase = f_phase)
+}
+
 internal fun writeTick(out: Writer, value: Tick) {
   out.list(value.tables) { v0 -> out.str(v0) }
   out.u32(value.rowsChanged)
@@ -2336,6 +2479,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(50L)
       out.bool(value.peers)
       out.bool(value.keys)
+      out.bool(value.spans)
     }
     is CoreInput.Relay -> {
       out.u32(51L)
@@ -2614,7 +2758,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     50 -> {
       val f_peers = input.bool()
       val f_keys = input.bool()
-      CoreInput.Observe(peers = f_peers, keys = f_keys)
+      val f_spans = input.bool()
+      CoreInput.Observe(peers = f_peers, keys = f_keys, spans = f_spans)
     }
     51 -> {
       val f_down = input.option { input.str() }
@@ -2805,12 +2950,16 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.str(value.span)
       out.str(value.error)
     }
-    is CoreEffect.Landed -> {
+    is CoreEffect.Span -> {
       out.u32(15L)
+      writeSpan(out, value.span)
+    }
+    is CoreEffect.Landed -> {
+      out.u32(16L)
       out.i64(value.at)
     }
     is CoreEffect.Publish -> {
-      out.u32(16L)
+      out.u32(17L)
       out.u32(value.watch)
       out.list(value.subscribers) { v0 -> out.u32(v0) }
       out.i64(value.at)
@@ -2820,55 +2969,55 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.option(value.owed) { o0 -> out.u32(o0) }
     }
     is CoreEffect.Urls -> {
-      out.u32(17L)
+      out.u32(18L)
       out.list(value.held) { v0 -> out.str(v0) }
       out.list(value.released) { v0 -> out.str(v0) }
     }
     is CoreEffect.Fetch -> {
-      out.u32(18L)
+      out.u32(19L)
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
     is CoreEffect.Log -> {
-      out.u32(19L)
+      out.u32(20L)
       out.option(value.provider) { o0 -> out.u32(o0) }
       writeLogged(out, value.logged)
     }
     is CoreEffect.Tick -> {
-      out.u32(20L)
+      out.u32(21L)
       writeTick(out, value.tick)
     }
     is CoreEffect.Status -> {
-      out.u32(21L)
+      out.u32(22L)
       writeStatus(out, value.status)
     }
     is CoreEffect.Migrated -> {
-      out.u32(22L)
+      out.u32(23L)
       out.str(value.phase)
       out.u32(value.records)
     }
     is CoreEffect.Ended -> {
-      out.u32(23L)
+      out.u32(24L)
       writeFailure(out, value.failure)
     }
     is CoreEffect.Took -> {
-      out.u32(24L)
+      out.u32(25L)
       out.u32(value.writes)
     }
     is CoreEffect.Browse -> {
-      out.u32(25L)
+      out.u32(26L)
       out.bytes(value.add)
       out.bytes(value.drop)
     }
     is CoreEffect.Slot -> {
-      out.u32(26L)
+      out.u32(27L)
       out.u32(value.op)
       out.str(value.name)
       out.bool(value.synced)
       out.option(value.count) { o0 -> out.u32(o0) }
     }
     is CoreEffect.Fill -> {
-      out.u32(27L)
+      out.u32(28L)
       out.u32(value.op)
       out.str(value.name)
       out.bytes(value.secret)
@@ -2876,80 +3025,80 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.option(value.count) { o0 -> out.u32(o0) }
     }
     is CoreEffect.Empty -> {
-      out.u32(28L)
+      out.u32(29L)
       out.u32(value.op)
       out.str(value.name)
       out.bool(value.synced)
     }
     is CoreEffect.Mark -> {
-      out.u32(29L)
+      out.u32(30L)
       out.u32(value.op)
       out.str(value.name)
       out.u32(value.count)
     }
     is CoreEffect.Keyed -> {
-      out.u32(30L)
+      out.u32(31L)
       out.option(value.key) { o0 -> out.bytes(o0) }
     }
     is CoreEffect.Share -> {
-      out.u32(31L)
+      out.u32(32L)
       out.str(value.link)
       out.str(value.token)
     }
     is CoreEffect.Listen -> {
-      out.u32(32L)
+      out.u32(33L)
       out.str(value.contract)
       out.str(value.schema)
       out.option(value.relay) { o0 -> out.str(o0) }
     }
     is CoreEffect.Unlisten -> {
-      out.u32(33L)
+      out.u32(34L)
     }
     is CoreEffect.Dial -> {
-      out.u32(34L)
+      out.u32(35L)
       out.bytes(value.key)
       out.bytes(value.addresses)
       out.bool(value.relay)
     }
     is CoreEffect.Transmit -> {
-      out.u32(35L)
+      out.u32(36L)
       out.u32(value.link)
       out.u32(value.channel)
       out.bytes(value.bytes)
     }
     is CoreEffect.Channel -> {
-      out.u32(36L)
+      out.u32(37L)
       out.u32(value.link)
     }
     is CoreEffect.Unlink -> {
-      out.u32(37L)
+      out.u32(38L)
       out.u32(value.link)
       out.option(value.refusal) { o0 -> out.str(o0) }
     }
     is CoreEffect.Shared -> {
-      out.u32(38L)
+      out.u32(39L)
       out.bool(value.open)
       out.u32(value.links)
       out.option(value.refused) { o0 -> out.str(o0) }
     }
     is CoreEffect.Advertise -> {
-      out.u32(39L)
+      out.u32(40L)
       out.bytes(value.key)
       out.u32(value.port)
     }
     is CoreEffect.Peers -> {
-      out.u32(40L)
+      out.u32(41L)
       writePeersReport(out, value.report)
     }
     is CoreEffect.Keys -> {
-      out.u32(41L)
+      out.u32(42L)
       writeKeysReport(out, value.report)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(42)) {
+  return when (input.tag(43)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -3022,10 +3171,14 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Trace(span = f_span, error = f_error)
     }
     15 -> {
+      val f_span = readSpan(input)
+      CoreEffect.Span(span = f_span)
+    }
+    16 -> {
       val f_at = input.i64()
       CoreEffect.Landed(at = f_at)
     }
-    16 -> {
+    17 -> {
       val f_watch = input.u32()
       val f_subscribers = input.list { input.u32() }
       val f_at = input.i64()
@@ -3035,55 +3188,55 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_owed = input.option { input.u32() }
       CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits, puts = f_puts, owed = f_owed)
     }
-    17 -> {
+    18 -> {
       val f_held = input.list { input.str() }
       val f_released = input.list { input.str() }
       CoreEffect.Urls(held = f_held, released = f_released)
     }
-    18 -> {
+    19 -> {
       val f_op = input.u32()
       val f_request = readFetchRequest(input)
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
-    19 -> {
+    20 -> {
       val f_provider = input.option { input.u32() }
       val f_logged = readLogged(input)
       CoreEffect.Log(provider = f_provider, logged = f_logged)
     }
-    20 -> {
+    21 -> {
       val f_tick = readTick(input)
       CoreEffect.Tick(tick = f_tick)
     }
-    21 -> {
+    22 -> {
       val f_status = readStatus(input)
       CoreEffect.Status(status = f_status)
     }
-    22 -> {
+    23 -> {
       val f_phase = input.str()
       val f_records = input.u32()
       CoreEffect.Migrated(phase = f_phase, records = f_records)
     }
-    23 -> {
+    24 -> {
       val f_failure = readFailure(input)
       CoreEffect.Ended(failure = f_failure)
     }
-    24 -> {
+    25 -> {
       val f_writes = input.u32()
       CoreEffect.Took(writes = f_writes)
     }
-    25 -> {
+    26 -> {
       val f_add = input.bytes()
       val f_drop = input.bytes()
       CoreEffect.Browse(add = f_add, drop = f_drop)
     }
-    26 -> {
+    27 -> {
       val f_op = input.u32()
       val f_name = input.str()
       val f_synced = input.bool()
       val f_count = input.option { input.u32() }
       CoreEffect.Slot(op = f_op, name = f_name, synced = f_synced, count = f_count)
     }
-    27 -> {
+    28 -> {
       val f_op = input.u32()
       val f_name = input.str()
       val f_secret = input.bytes()
@@ -3091,69 +3244,69 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_count = input.option { input.u32() }
       CoreEffect.Fill(op = f_op, name = f_name, secret = f_secret, synced = f_synced, count = f_count)
     }
-    28 -> {
+    29 -> {
       val f_op = input.u32()
       val f_name = input.str()
       val f_synced = input.bool()
       CoreEffect.Empty(op = f_op, name = f_name, synced = f_synced)
     }
-    29 -> {
+    30 -> {
       val f_op = input.u32()
       val f_name = input.str()
       val f_count = input.u32()
       CoreEffect.Mark(op = f_op, name = f_name, count = f_count)
     }
-    30 -> {
+    31 -> {
       val f_key = input.option { input.bytes() }
       CoreEffect.Keyed(key = f_key)
     }
-    31 -> {
+    32 -> {
       val f_link = input.str()
       val f_token = input.str()
       CoreEffect.Share(link = f_link, token = f_token)
     }
-    32 -> {
+    33 -> {
       val f_contract = input.str()
       val f_schema = input.str()
       val f_relay = input.option { input.str() }
       CoreEffect.Listen(contract = f_contract, schema = f_schema, relay = f_relay)
     }
-    33 -> {
+    34 -> {
       CoreEffect.Unlisten
     }
-    34 -> {
+    35 -> {
       val f_key = input.bytes()
       val f_addresses = input.bytes()
       val f_relay = input.bool()
       CoreEffect.Dial(key = f_key, addresses = f_addresses, relay = f_relay)
     }
-    35 -> {
+    36 -> {
       val f_link = input.u32()
       val f_channel = input.u32()
       val f_bytes = input.bytes()
       CoreEffect.Transmit(link = f_link, channel = f_channel, bytes = f_bytes)
     }
-    36 -> {
+    37 -> {
       val f_link = input.u32()
       CoreEffect.Channel(link = f_link)
     }
-    37 -> {
+    38 -> {
       val f_link = input.u32()
       val f_refusal = input.option { input.str() }
       CoreEffect.Unlink(link = f_link, refusal = f_refusal)
     }
-    38 -> {
+    39 -> {
       val f_open = input.bool()
       val f_links = input.u32()
       val f_refused = input.option { input.str() }
       CoreEffect.Shared(open = f_open, links = f_links, refused = f_refused)
     }
-    39 -> {
+    40 -> {
       val f_key = input.bytes()
       val f_port = input.u32()
       CoreEffect.Advertise(key = f_key, port = f_port)
     }
-    40 -> {
+    41 -> {
       val f_report = readPeersReport(input)
       CoreEffect.Peers(report = f_report)
     }

@@ -52,6 +52,7 @@ class MobileConvexClient(
     private val clientId: String,
     private val webSocketStateSubscriber: WebSocketStateSubscriber?,
     private val store: EmbeddedStore = EmbeddedStore.default(),
+    private val exporter: SpanExporter? = null,
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
     /** The landing this client was last handed, which its mutations name (docs/spec/fields/base.yaml, Device). */
@@ -107,7 +108,7 @@ class MobileConvexClient(
     private suspend fun open(): Phase.Open {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }
         val opened = try {
-            Device.open(store, deployment, handed)
+            Device.open(store, deployment, handed, exporter)
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }

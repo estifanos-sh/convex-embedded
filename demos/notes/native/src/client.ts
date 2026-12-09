@@ -1,5 +1,7 @@
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
+
+import { Telemetry } from "../../lib/telemetry";
 
 import { Account } from "./account";
 import { Drill } from "./drill";
@@ -28,9 +30,23 @@ const deploymentUrl =
 const notes = process.env.EXPO_PUBLIC_NOTES_URL?.trim().replace(/\/+$/, "");
 const joinUrl = notes ? `${notes}/join` : "convex-embedded-demo://join";
 
+const site = process.env.EXPO_PUBLIC_CONVEX_SITE_URL?.trim();
+
 /** The demo's one composition site: the client and the owners every screen reads. */
 class Composition {
-  readonly client = new ConvexEmbeddedClient(deploymentUrl, { path: "embedded-demo.store" });
+  readonly telemetry =
+    site === undefined || site === ""
+      ? undefined
+      : new Telemetry(site, {
+          platform: `react-native-${Platform.OS}`,
+          device: `${Platform.OS}-${String(Platform.Version)}`,
+          build: __DEV__ ? "development" : "production",
+          deployment: deploymentUrl,
+        });
+  readonly client = new ConvexEmbeddedClient(deploymentUrl, {
+    path: "embedded-demo.store",
+    ...(this.telemetry === undefined ? {} : { otel: this.telemetry }),
+  });
   readonly account = new Account(this.client);
   readonly linked = Linked.open(this.client);
   readonly navigator = new Navigator();
@@ -41,6 +57,9 @@ class Composition {
   constructor() {
     void this.client.open().catch(() => undefined);
     this.account.open();
+    AppState.addEventListener("change", (state) => {
+      if (state !== "active") this.telemetry?.flush();
+    });
   }
 }
 

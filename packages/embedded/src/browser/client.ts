@@ -1,4 +1,6 @@
 import { EmbeddedClient, type ConvexOptions } from "../client/client";
+import type { OpenTelemetry } from "../client/otel";
+import type { Exported } from "../../../../docs/spec/sync/status.yaml";
 import type { Functions } from "../client/described";
 import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
@@ -13,6 +15,8 @@ import { handle } from "../client/handle";
  * @public
  */
 export interface ConvexEmbeddedClientOptions extends ConvexOptions {
+  /** {@link Exported} */
+  otel?: OpenTelemetry;
   /** @internal */
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
@@ -33,6 +37,7 @@ export class BrowserClient extends EmbeddedClient {
     super({
       convex: options,
       hosted: remote,
+      otel: options.otel,
       runner: new WorkerRunner({ bundle, functions, remote }),
     });
     const sheet = new Sheet(this.tracer);

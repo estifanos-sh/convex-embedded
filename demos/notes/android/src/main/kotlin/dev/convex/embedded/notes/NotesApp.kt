@@ -84,7 +84,8 @@ class NotesApplication : android.app.Application() {
 class AppModel(private val context: Context) {
     val scope: CoroutineScope = MainScope() + Dispatchers.Main.immediate
     private val signIn = SignIn(context.getSharedPreferences("notes", Context.MODE_PRIVATE))
-    val client = ConvexClientWithAuth(BuildConfig.DEPLOYMENT_URL, signIn)
+    private val telemetry = BuildConfig.SITE_URL.takeIf { it.isNotEmpty() }?.let { Telemetry(it, BuildConfig.DEPLOYMENT_URL, context) }
+    val client = ConvexClientWithAuth(BuildConfig.DEPLOYMENT_URL, signIn, exporter = telemetry)
     val connection = Connection(scope, client, deployed = BuildConfig.DEPLOYMENT_URL.isNotEmpty())
     val perf = Perf()
 

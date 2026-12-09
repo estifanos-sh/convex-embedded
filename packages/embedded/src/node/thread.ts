@@ -111,7 +111,10 @@ export class Thread {
         );
     }
     const { runner } = this;
-    if (runner !== undefined && request.op === "observe") runner.observed = request.spans;
+    if (runner !== undefined && request.op === "observe") {
+      runner.observed = request.spans;
+      if (this.state.kind === "live") this.state.leader.runtime.trace.moved();
+    }
     if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") this.desired.delete(request.watchId);
     if (request.op === "install") this.install = request;

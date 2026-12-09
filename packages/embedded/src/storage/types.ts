@@ -9,6 +9,7 @@ import type {
   Logged,
   PackFile,
   ReadCounts,
+  Span,
   Stand,
   Status,
   Transfer,
@@ -18,6 +19,7 @@ import type {
 import type { Transition } from "../lib/transition";
 import type { Publish, Taken, Urls } from "../../../../docs/spec/queries/watches.yaml";
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
+import type { Emitted } from "../../../../docs/spec/sync/status.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
@@ -408,6 +410,8 @@ export interface CallSurface {
   entered(listener: (key: string) => void): () => void;
   /** Told each failure of the core's own work, by the span it is traced under. */
   faulted(listener: (span: string, error: string) => void): () => void;
+  /** {@link Emitted} */
+  spanned(listener: (span: Span) => void): () => void;
   /** Told the console output of each deployment answer, with the provider whose call it answers. */
   logged(listener: (provider: number | undefined, logged: Logged) => void): () => void;
   /** Told once the core ends under its host: a turn threw, or the module under it trapped. */

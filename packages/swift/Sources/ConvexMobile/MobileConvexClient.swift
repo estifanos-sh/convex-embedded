@@ -21,11 +21,11 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   ///     first call on.
   public init(
     deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?,
-    store: EmbeddedStore = .default
+    store: EmbeddedStore = .default, exporter: (any SpanExporter)? = nil
   ) {
     opening = Opener(
       deployment: deploymentUrl.isEmpty ? nil : Deployment(url: deploymentUrl, clientId: clientId),
-      subscriber: webSocketStateSubscriber, store: store, handed: handed)
+      subscriber: webSocketStateSubscriber, store: store, handed: handed, exporter: exporter)
   }
 
   /// Runs the query `name` once, on the device or the deployment where it is placed.
@@ -253,6 +253,7 @@ private actor Opener {
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
   private let handed: Handed
+  private let exporter: (any SpanExporter)?
   private var phase = Phase.idle
 
   /// Where the client's device stands, on this actor: not opened yet, its open asked, open, or
@@ -267,12 +268,13 @@ private actor Opener {
 
   init(
     deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore,
-    handed: Handed
+    handed: Handed, exporter: (any SpanExporter)?
   ) {
     self.deployment = deployment
     self.subscriber = subscriber
     self.store = store
     self.handed = handed
+    self.exporter = exporter
   }
 
   func device() async throws -> Host {
@@ -287,11 +289,11 @@ private actor Opener {
     case .idle:
       break
     }
-    let (deployment, subscriber, store, handed) = (deployment, subscriber, store, handed)
+    let (deployment, subscriber, store, handed, exporter) = (deployment, subscriber, store, handed, exporter)
     let opening = Task {
       let device: Host
       do {
-        device = try await Host.open(store: store, deployment: deployment, handed: handed)
+        device = try await Host.open(store: store, deployment: deployment, handed: handed, exporter: exporter)
       } catch {
         throw MobileConvexClient.failure(error)
       }

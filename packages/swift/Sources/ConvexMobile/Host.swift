@@ -113,21 +113,25 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// How many readers observe the rooms, on the core's queue.
   private var observers = 0
 
-  private init(deployment: Deployment?, handed: Handed) {
+  /// docs/spec/sync/status.yaml, Exported
+  private let spans: Spans?
+
+  private init(deployment: Deployment?, handed: Handed, spans: Spans?) {
     self.deployment = deployment
     self.handed = handed
+    self.spans = spans
   }
 
   /// Opens the store `store` names and installs the application's functions in its core, its pack
   /// read while the store opens.
   static func open(
-    store: EmbeddedStore, deployment: Deployment?, handed: Handed
+    store: EmbeddedStore, deployment: Deployment?, handed: Handed, exporter: (any SpanExporter)?
   ) async throws -> Host {
     Self.mark("open")
     try Core.admit()
     try store.prepare()
     async let placing = Self.map(store)
-    let device = Host(deployment: deployment, handed: handed)
+    let device = Host(deployment: deployment, handed: handed, spans: exporter.map(Spans.init))
     if let deployment, let dial = Core.dial(deployment: deployment.url, client: deployment.clientId) {
       device.run { device.sockets.prime(url: dial.url, client: dial.client) }
     }
@@ -303,6 +307,7 @@ final class Host: CorePerformer, @unchecked Sendable {
             if waiting == 0 { continuation.resume(returning: results.compactMap { $0 }) }
           }
         }
+        if self.spans != nil { self.give(.observe(peers: false, keys: false, spans: true)) }
         self.open({ .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }, answered: {
           Self.mark("installed")
           settle(0)($0)
@@ -357,7 +362,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     run {
       let was = self.observers > 0
       self.observers = max(0, self.observers + (on ? 1 : -1))
-      if was != (self.observers > 0) { self.give(.observe(peers: self.observers > 0, keys: false)) }
+      if was != (self.observers > 0) { self.give(.observe(peers: self.observers > 0, keys: false, spans: self.spans != nil)) }
     }
   }
 
@@ -670,6 +675,8 @@ final class Host: CorePerformer, @unchecked Sendable {
       platform(effect)
     case .trace(let span, let error):
       Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
+    case .span(let span):
+      spans?.span(span)
     case .share(let link, _):
       Self.share(link)
     case .shared(let open, let links, let refused):

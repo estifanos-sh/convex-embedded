@@ -34,7 +34,6 @@ export class Uploads {
       createdTime: now,
       updatedTime: now,
     });
-    this.core.trace.change("local", STORAGE_TABLES, { writes: 3 });
     return { storageId };
   }
 }

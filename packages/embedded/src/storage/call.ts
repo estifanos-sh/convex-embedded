@@ -404,6 +404,32 @@ export interface KeysReport {
   shape: number;
   pending: number;
 }
+export type SpanValue =
+  | { kind: "text"; value: string }
+  | { kind: "number"; value: number }
+  | { kind: "flag"; value: boolean }
+  | { kind: "texts"; value: string[] };
+export interface SpanAttribute {
+  key: string;
+  value: SpanValue;
+}
+export interface SpanEvent {
+  name: string;
+  at: number;
+  attributes: SpanAttribute[];
+}
+export type SpanPhase =
+  | { kind: "open" }
+  | { kind: "closed"; end: number; events: SpanEvent[] }
+  | { kind: "failed"; end: number; events: SpanEvent[]; error: string };
+export interface Span {
+  id: number;
+  parent?: number;
+  name: string;
+  start: number;
+  attributes: SpanAttribute[];
+  phase: SpanPhase;
+}
 export interface Tick {
   tables: string[];
   rowsChanged: number;
@@ -561,7 +587,7 @@ export type CoreInput =
   | { kind: "filled"; op: number; failure?: HostFailure }
   | { kind: "emptied"; op: number; failure?: HostFailure }
   | { kind: "marked"; op: number; failure?: HostFailure }
-  | { kind: "observe"; peers: boolean; keys: boolean }
+  | { kind: "observe"; peers: boolean; keys: boolean; spans: boolean }
   | { kind: "relay"; down?: string }
   | { kind: "visibility"; provider: number; visible: boolean };
 export type CoreAnswer =
@@ -593,6 +619,7 @@ export type CoreEffect =
   | { kind: "deposed"; failure: Failure }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
+  | { kind: "span"; span: Span }
   | { kind: "landed"; at: number }
   | {
       kind: "publish";
@@ -1714,6 +1741,90 @@ function readKeysReport(input: Reader): KeysReport {
   };
   return result;
 }
+function readSpanValue(input: Reader): SpanValue {
+  switch (input.tag(4)) {
+    case 0: {
+      const $value = input.str();
+      const result: Extract<SpanValue, { kind: "text" }> = { kind: "text", value: $value };
+      return result;
+    }
+    case 1: {
+      const $value = input.f64();
+      const result: Extract<SpanValue, { kind: "number" }> = { kind: "number", value: $value };
+      return result;
+    }
+    case 2: {
+      const $value = input.bool();
+      const result: Extract<SpanValue, { kind: "flag" }> = { kind: "flag", value: $value };
+      return result;
+    }
+    default: {
+      const $value = input.list(() => input.str());
+      const result: Extract<SpanValue, { kind: "texts" }> = { kind: "texts", value: $value };
+      return result;
+    }
+  }
+}
+function readSpanAttribute(input: Reader): SpanAttribute {
+  const $key = input.str();
+  const $value = readSpanValue(input);
+  const result: SpanAttribute = { key: $key, value: $value };
+  return result;
+}
+function readSpanEvent(input: Reader): SpanEvent {
+  const $name = input.str();
+  const $at = input.f64();
+  const $attributes = input.list(() => readSpanAttribute(input));
+  const result: SpanEvent = { name: $name, at: $at, attributes: $attributes };
+  return result;
+}
+function readSpanPhase(input: Reader): SpanPhase {
+  switch (input.tag(3)) {
+    case 0: {
+      const result: Extract<SpanPhase, { kind: "open" }> = { kind: "open" };
+      return result;
+    }
+    case 1: {
+      const $end = input.f64();
+      const $events = input.list(() => readSpanEvent(input));
+      const result: Extract<SpanPhase, { kind: "closed" }> = {
+        kind: "closed",
+        end: $end,
+        events: $events,
+      };
+      return result;
+    }
+    default: {
+      const $end = input.f64();
+      const $events = input.list(() => readSpanEvent(input));
+      const $error = input.str();
+      const result: Extract<SpanPhase, { kind: "failed" }> = {
+        kind: "failed",
+        end: $end,
+        events: $events,
+        error: $error,
+      };
+      return result;
+    }
+  }
+}
+function readSpan(input: Reader): Span {
+  const $id = input.u32();
+  const $parent = input.bool() ? input.u32() : undefined;
+  const $name = input.str();
+  const $start = input.f64();
+  const $attributes = input.list(() => readSpanAttribute(input));
+  const $phase = readSpanPhase(input);
+  const result: Span = {
+    id: $id,
+    name: $name,
+    start: $start,
+    attributes: $attributes,
+    phase: $phase,
+  };
+  if ($parent !== undefined) result.parent = $parent;
+  return result;
+}
 function readTick(input: Reader): Tick {
   const $tables = input.list(() => input.str());
   const $rowsChanged = input.u32();
@@ -2304,6 +2415,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(50);
       out.bool(value.peers);
       out.bool(value.keys);
+      out.bool(value.spans);
       return;
     case "relay":
       out.u32(51);
@@ -2395,7 +2507,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(42)) {
+  switch (input.tag(43)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2522,11 +2634,16 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 15: {
+      const $span = readSpan(input);
+      const result: Extract<CoreEffect, { kind: "span" }> = { kind: "span", span: $span };
+      return result;
+    }
+    case 16: {
       const $at = input.i64();
       const result: Extract<CoreEffect, { kind: "landed" }> = { kind: "landed", at: $at };
       return result;
     }
-    case 16: {
+    case 17: {
       const $watch = input.u32();
       const $subscribers = input.list(() => input.u32());
       const $at = input.i64();
@@ -2546,7 +2663,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($owed !== undefined) result.owed = $owed;
       return result;
     }
-    case 17: {
+    case 18: {
       const $held = input.list(() => input.str());
       const $released = input.list(() => input.str());
       const result: Extract<CoreEffect, { kind: "urls" }> = {
@@ -2556,7 +2673,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 18: {
+    case 19: {
       const $op = input.u32();
       const $request = readFetchRequest(input);
       const result: Extract<CoreEffect, { kind: "fetch" }> = {
@@ -2566,24 +2683,24 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 19: {
+    case 20: {
       const $provider = input.bool() ? input.u32() : undefined;
       const $logged = readLogged(input);
       const result: Extract<CoreEffect, { kind: "log" }> = { kind: "log", logged: $logged };
       if ($provider !== undefined) result.provider = $provider;
       return result;
     }
-    case 20: {
+    case 21: {
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
       return result;
     }
-    case 21: {
+    case 22: {
       const $status = readStatus(input);
       const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
-    case 22: {
+    case 23: {
       const $phase = input.str();
       const $records = input.u32();
       const result: Extract<CoreEffect, { kind: "migrated" }> = {
@@ -2593,17 +2710,17 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 23: {
+    case 24: {
       const $failure = readFailure(input);
       const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
       return result;
     }
-    case 24: {
+    case 25: {
       const $writes = input.u32();
       const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
       return result;
     }
-    case 25: {
+    case 26: {
       const $add = input.bytes();
       const $drop = input.bytes();
       const result: Extract<CoreEffect, { kind: "browse" }> = {
@@ -2613,7 +2730,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 26: {
+    case 27: {
       const $op = input.u32();
       const $name = input.str();
       const $synced = input.bool();
@@ -2627,7 +2744,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($count !== undefined) result.count = $count;
       return result;
     }
-    case 27: {
+    case 28: {
       const $op = input.u32();
       const $name = input.str();
       const $secret = input.bytes();
@@ -2643,7 +2760,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($count !== undefined) result.count = $count;
       return result;
     }
-    case 28: {
+    case 29: {
       const $op = input.u32();
       const $name = input.str();
       const $synced = input.bool();
@@ -2655,7 +2772,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 29: {
+    case 30: {
       const $op = input.u32();
       const $name = input.str();
       const $count = input.u32();
@@ -2667,13 +2784,13 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 30: {
+    case 31: {
       const $key = input.bool() ? input.bytes() : undefined;
       const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed" };
       if ($key !== undefined) result.key = $key;
       return result;
     }
-    case 31: {
+    case 32: {
       const $link = input.str();
       const $token = input.str();
       const result: Extract<CoreEffect, { kind: "share" }> = {
@@ -2683,7 +2800,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 32: {
+    case 33: {
       const $contract = input.str();
       const $schema = input.str();
       const $relay = input.bool() ? input.str() : undefined;
@@ -2695,11 +2812,11 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($relay !== undefined) result.relay = $relay;
       return result;
     }
-    case 33: {
+    case 34: {
       const result: Extract<CoreEffect, { kind: "unlisten" }> = { kind: "unlisten" };
       return result;
     }
-    case 34: {
+    case 35: {
       const $key = input.bytes();
       const $addresses = input.bytes();
       const $relay = input.bool();
@@ -2711,7 +2828,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 35: {
+    case 36: {
       const $link = input.u32();
       const $channel = input.u32();
       const $bytes = input.bytes();
@@ -2723,19 +2840,19 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 36: {
+    case 37: {
       const $link = input.u32();
       const result: Extract<CoreEffect, { kind: "channel" }> = { kind: "channel", link: $link };
       return result;
     }
-    case 37: {
+    case 38: {
       const $link = input.u32();
       const $refusal = input.bool() ? input.str() : undefined;
       const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: $link };
       if ($refusal !== undefined) result.refusal = $refusal;
       return result;
     }
-    case 38: {
+    case 39: {
       const $open = input.bool();
       const $links = input.u32();
       const $refused = input.bool() ? input.str() : undefined;
@@ -2747,7 +2864,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($refused !== undefined) result.refused = $refused;
       return result;
     }
-    case 39: {
+    case 40: {
       const $key = input.bytes();
       const $port = input.u32();
       const result: Extract<CoreEffect, { kind: "advertise" }> = {
@@ -2757,7 +2874,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 40: {
+    case 41: {
       const $report = readPeersReport(input);
       const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
       return result;

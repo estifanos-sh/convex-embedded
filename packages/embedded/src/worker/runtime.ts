@@ -75,6 +75,7 @@ export class Worker {
 
   set page(page: WorkerPage | undefined) {
     this.pages.write(page);
+    this.trace.moved();
   }
 
   /**

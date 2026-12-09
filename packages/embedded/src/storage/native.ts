@@ -199,7 +199,7 @@ export class NativeStore implements StorePort {
         await client.ask({ kind: "session", open });
       },
       shared: host.shared,
-      observe: (peers, keys) => client.give({ kind: "observe", peers, keys }),
+      observe: (peers, keys, spans) => client.give({ kind: "observe", peers, keys, spans }),
       peers: host.peers,
       keys: host.keys,
       invites: host.invites,

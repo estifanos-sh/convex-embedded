@@ -16,6 +16,7 @@ impl Core {
         let _turn = value::region::Turn::begin();
         self.slot.sealed = false;
         self.store.clock().write(now);
+        self.outbox.spans.at(now);
         let mut frames = Vec::new();
         for input in decoded {
             self.input(now, input, &mut frames);

@@ -479,6 +479,37 @@ export const BINDING_DECLARATION = {
         pending: "i64",
       },
     },
+    // docs/spec/sync/status.yaml, Emitted
+    SpanValue: {
+      tag: "kind",
+      variants: {
+        text: { value: "str" },
+        number: { value: "f64" },
+        flag: { value: "bool" },
+        texts: { value: "str[]" },
+      },
+    },
+    SpanAttribute: { fields: { key: "str", value: "SpanValue" } },
+    SpanEvent: { fields: { name: "str", at: "f64", attributes: "SpanAttribute[]" } },
+    // docs/spec/sync/status.yaml, Phase
+    SpanPhase: {
+      tag: "kind",
+      variants: {
+        open: {},
+        closed: { end: "f64", events: "SpanEvent[]" },
+        failed: { end: "f64", events: "SpanEvent[]", error: "str" },
+      },
+    },
+    Span: {
+      fields: {
+        id: "u32",
+        parent: "u32?",
+        name: "str",
+        start: "f64",
+        attributes: "SpanAttribute[]",
+        phase: "SpanPhase",
+      },
+    },
     // What one replication turn did, for the host's trace: its events in order, its counters,
     // and what it left pending.
     Tick: {
@@ -752,9 +783,9 @@ export const BINDING_DECLARATION = {
         filled: { op: "u32", failure: "HostFailure?" },
         emptied: { op: "u32", failure: "HostFailure?" },
         marked: { op: "u32", failure: "HostFailure?" },
-        // The host observes the \`peers\` and \`keys\` reports, each while any reader of it is
+        // The host observes the \`peers\` and \`keys\` reports and the spans, each while a reader is
         // subscribed: the core walks and sends one only while it is observed.
-        observe: { peers: "bool", keys: "bool" },
+        observe: { peers: "bool", keys: "bool", spans: "bool" },
         // The endpoint's relay: its handshake completed, or, with \`down\`, the link to it went
         // down for that reason (\`endpoint::Down\`).
         relay: { down: "str?" },
@@ -819,6 +850,8 @@ export const BINDING_DECLARATION = {
         moved: { key: "str" },
         // The core's own work failed in the span \`span\`: the host traces it with \`error\`.
         trace: { span: "str", error: "str" },
+        // docs/spec/sync/status.yaml, Emitted
+        span: { span: "Span" },
         // Every answer released after it until the next stands at the store's landing \`at\`:
         // released only where no watch owes a run, so a client that applied them holds each of its
         // answers as its query reads at \`at\` (docs/spec/queries/watches.yaml, Landed).

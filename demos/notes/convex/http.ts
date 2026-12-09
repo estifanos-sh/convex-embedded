@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 
 import { components, internal } from "./_generated/api";
+import { decodeBatch } from "./telemetry";
 import { httpAction, type ActionCtx } from "./_generated/server";
 
 const http = httpRouter();
@@ -124,6 +125,30 @@ function negotiateEncoding(acceptEncoding: string | null): "br" | "gzip" | undef
 function isCompressiblePath(path: string): boolean {
   return /\.(?:js|mjs|css|html|json|wasm|svg|txt|map|xml|webmanifest)$/i.test(path);
 }
+
+// docs/spec/sync/status.yaml, Exported
+const telemetry = httpAction(async (ctx, request) => {
+  const body = decodeBatch(await request.json().catch(() => undefined));
+  if (body === undefined) {
+    return response("Not a telemetry batch", 400, { ...CORS, "Content-Type": "text/plain" });
+  }
+  await ctx.runMutation(internal.telemetry.record, body);
+  return response(null, 204, CORS);
+});
+
+const CORS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+http.route({ path: "/telemetry", method: "POST", handler: telemetry });
+
+http.route({
+  path: "/telemetry",
+  method: "OPTIONS",
+  handler: httpAction(async () => response(null, 204, CORS)),
+});
 
 http.route({
   path: "/attachment",

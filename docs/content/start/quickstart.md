@@ -230,13 +230,15 @@ An application of your own also needs the page that mounts it: an `index.html` w
 that renders the app under `ConvexProvider` (below).
 
 **8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts` (its `Session`
-signs the demo's users in):
+signs the demo's users in, and `web/src/lib/exporter.ts` passes the `otel` option that posts the
+core's spans to the deployment's `/telemetry`):
 
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
+import { options } from "./exporter";
 import { Held } from "./held";
 import { Paused } from "./paused";
 import { Peers } from "./peers";
@@ -244,7 +246,7 @@ import { Router } from "./route";
 import { Session } from "./session";
 import { Titles } from "./titles";
 
-export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
+export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 
 export const session = new Session(client);
 session.open();

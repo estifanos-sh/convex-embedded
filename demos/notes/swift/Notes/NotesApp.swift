@@ -159,7 +159,9 @@ final class AppModel {
     let provider = SignIn()
     self.provider = provider
     site = siteUrl.isEmpty ? nil : siteUrl
-    client = ConvexClientWithAuth(deploymentUrl: deploymentUrl, authProvider: provider)
+    client = ConvexClientWithAuth(
+      deploymentUrl: deploymentUrl, authProvider: provider,
+      exporter: siteUrl.isEmpty ? nil : Telemetry(site: siteUrl, deployment: deploymentUrl))
     connection = Connection(client, deployed: !deploymentUrl.isEmpty)
     connection.opened = { [weak self] in self?.workspace?.reopen() }
   }

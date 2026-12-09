@@ -407,6 +407,9 @@ impl Watches {
         if change.tables.is_empty() && change.rows.is_empty() {
             return self.version;
         }
+        if let Some(mut trace) = outbox.traced() {
+            trace.committed("local", change);
+        }
         self.deliver(
             change
                 .rows

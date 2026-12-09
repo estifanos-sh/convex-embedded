@@ -83,7 +83,9 @@ typealias ConvexNum = Contextual
  */
 open class ConvexClient(
     deploymentUrl: String,
-    ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface = ::MobileConvexClient
+    exporter: SpanExporter? = null,
+    ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface =
+        { url, id, subscriber -> MobileConvexClient(url, id, subscriber, exporter = exporter) }
 ) {
     private val _webSocketStateFlow = MutableStateFlow(WebSocketState.CONNECTING)
     private val _connectionStateFlow = MutableStateFlow(
@@ -380,8 +382,10 @@ class ConvexClientWithAuth<T>(
     deploymentUrl: String,
     private val authProvider: AuthProvider<T>,
     private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob()),
-    ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface = ::MobileConvexClient
-) : ConvexClient(deploymentUrl, ffiClientFactory) {
+    exporter: SpanExporter? = null,
+    ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface =
+        { url, id, subscriber -> MobileConvexClient(url, id, subscriber, exporter = exporter) }
+) : ConvexClient(deploymentUrl, exporter, ffiClientFactory) {
     private val _authState = MutableStateFlow<AuthState<T>>(AuthState.Unauthenticated())
     /** Owns [auth] and every change of [_authState], so the two move together. */
     private val owner = Mutex()

@@ -59,8 +59,8 @@ export interface SessionSurface {
   /** Opens one handle, or closes one: answered once the core took it. */
   share(open: boolean): Promise<void>;
   readonly shared: Pick<Signal<Shared>, "get" | "subscribe">;
-  /** Asks the core for the `peers` and `keys` reports, each only while it is asked ({@link Observed}). */
-  observe(peers: boolean, keys: boolean): void;
+  /** Asks the core for the `peers` and `keys` reports and its spans, each only while it is asked ({@link Observed}). */
+  observe(peers: boolean, keys: boolean, spans: boolean): void;
   readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;
   readonly keys: Pick<Signal<KeysReport | undefined>, "get" | "subscribe">;
   /** Each invite link the core hands the host's share ({@link Invited}). */

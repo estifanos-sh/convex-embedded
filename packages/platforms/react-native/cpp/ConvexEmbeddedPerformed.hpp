@@ -128,7 +128,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(42)) {
+    switch (in.tag(43)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -165,13 +165,13 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         performer.cancel(op);
         break;
       }
-      case 18: {
+      case 19: {
         auto op = in.u32();
         auto request = readFetchRequest(in);
         performer.fetch(op, std::move(request));
         break;
       }
-      case 26: {
+      case 27: {
         auto op = in.u32();
         auto name = in.str();
         auto synced = in.boolean();
@@ -179,7 +179,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         performer.slot(op, std::move(name), synced, std::move(count));
         break;
       }
-      case 27: {
+      case 28: {
         auto op = in.u32();
         auto name = in.str();
         auto secret = in.bytes();
@@ -188,14 +188,14 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         performer.fill(op, std::move(name), std::move(secret), synced, std::move(count));
         break;
       }
-      case 28: {
+      case 29: {
         auto op = in.u32();
         auto name = in.str();
         auto synced = in.boolean();
         performer.empty(op, std::move(name), synced);
         break;
       }
-      case 29: {
+      case 30: {
         auto op = in.u32();
         auto name = in.str();
         auto count = in.u32();

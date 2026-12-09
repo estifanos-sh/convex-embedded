@@ -14,6 +14,7 @@ use crate::edits;
 use crate::fan::{FIRST, Fan, Named};
 use crate::journal::REPLAYED;
 use crate::sealer::{Sealer, Withheld};
+use crate::spans::{Spans, Trace};
 
 /// A client of the core: the provider its host numbered, as its calls stand and its subscribers
 /// were made (`fan.rs`), 0 for one that stands as none.
@@ -93,9 +94,22 @@ pub struct Outbox {
     /// docs/spec/fields/sealed.yaml, Delivered: what opens each answer's sealed values before it
     /// leaves, and holds one whose key loads.
     pub(crate) sealer: Sealer,
+    /// docs/spec/sync/status.yaml, Observed
+    pub(crate) spans: Spans,
 }
 
 impl Outbox {
+    /// docs/spec/sync/status.yaml, Observed
+    pub(crate) fn traced(&mut self) -> Option<Trace<'_>> {
+        match &mut self.spans {
+            Spans::Off => None,
+            Spans::On(traced) => Some(Trace {
+                traced,
+                out: &mut self.released,
+            }),
+        }
+    }
+
     /// The call `call`, made standing as `stand`, is its client's.
     pub(crate) fn call(&mut self, call: u32, stand: &Stand) {
         let client = match stand {
@@ -270,6 +284,9 @@ impl Outbox {
                 }
             }
         }
+        if let Some(mut trace) = self.traced() {
+            trace.settled(call, &answer);
+        }
         let client = self.callers.remove(&call);
         self.hand(&CoreEffect::Settle { call, answer }, client, false);
     }
@@ -323,7 +340,15 @@ impl Outbox {
                 self.hold = Hold::Asked { op: *op, held };
                 sized(effect, &mut self.released);
             }
-            CoreEffect::Transmit { link, .. } | CoreEffect::Unlink { link, .. } => {
+            CoreEffect::Transmit { link, bytes, .. } => {
+                if let Some(mut trace) = self.traced() {
+                    trace.transmitted(*link, bytes.len());
+                }
+                let (Hold::Free(held) | Hold::Asked { held, .. }) = &mut self.hold;
+                held.links.insert(*link);
+                sized(effect, &mut held.bytes);
+            }
+            CoreEffect::Unlink { link, .. } => {
                 let (Hold::Free(held) | Hold::Asked { held, .. }) = &mut self.hold;
                 held.links.insert(*link);
                 sized(effect, &mut held.bytes);
@@ -485,6 +510,7 @@ impl Outbox {
                 .or_default()
                 .push(subscriber);
         }
+        let answered = answer.is_some() || edits.is_some();
         let mut moved = self.fan.name(watch, named, &by);
         let mut effect = CoreEffect::Publish {
             watch,
@@ -506,6 +532,13 @@ impl Outbox {
                 *owed = leases.owed;
             }
             self.hand(&effect, Some(client), true);
+            if let (Some(mut trace), CoreEffect::Publish { subscribers, .. }) =
+                (self.traced(), &effect)
+            {
+                for subscriber in subscribers {
+                    trace.published(*subscriber, answered);
+                }
+            }
             self.lease(client, Vec::new(), leases.released);
         }
         let CoreEffect::Publish { answer, .. } = effect else {
@@ -554,6 +587,9 @@ impl Outbox {
                 owed: self.fan.owe(subscriber),
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
+            if let Some(mut trace) = self.traced() {
+                trace.published(subscriber, true);
+            }
         }
     }
 
@@ -749,7 +785,7 @@ impl Outbox {
 
 /// `effect` encoded onto `out`, its room reserved first: an answer larger than what `out` holds is
 /// allocated once at its size, never doubled into.
-fn sized(effect: &CoreEffect, out: &mut Writer<'static>) {
+pub(crate) fn sized(effect: &CoreEffect, out: &mut Writer<'static>) {
     let mut measured = Writer::measure();
     effect.encode(&mut measured);
     out.reserve(measured.size());

@@ -23,7 +23,6 @@ import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
 import type { Transition } from "../lib/transition";
 import { Rows } from "./rows";
-import { describe } from "./tick";
 import type { Trace } from "./trace";
 import { Watch } from "./watch";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
@@ -96,6 +95,8 @@ export class CoreRunner implements Runner {
       store.calls.faulted((span, error) => {
         core.trace.close(core.trace.open(span, {}), error);
       }),
+      store.calls.spanned((span) => core.trace.relay(span)),
+      core.trace.heard.subscribe(() => this.tell()),
       store.calls.logged((provider, logged) =>
         this.connection.write({
           logs: [{ ...(provider === undefined ? {} : { provider }), logged }],
@@ -135,6 +136,7 @@ export class CoreRunner implements Runner {
     const runner = new CoreRunner(store, new Functions(await store.functions.read()), schema, rest);
     store.schedule.run(runner.core.remoteEnabled);
     runner.enter();
+    runner.tell();
     return runner;
   }
 
@@ -143,19 +145,11 @@ export class CoreRunner implements Runner {
    * let go, and every watch, which the core runs again, reads against this one.
    */
   private enter(): void {
-    const { core } = this;
-    core.objects.clear();
-    if (core.trace.observed)
-      void core.layout.then(({ tables }) => core.trace.change("local", [...tables]));
+    this.core.objects.clear();
   }
 
-  /**
-   * A replication turn: the tables it changed reach the trace, and the writes it settled refused
-   * reach every client.
-   */
+  /** A replication turn: the writes it settled refused reach every client. */
   private turn(tick: RemoteTick): void {
-    if (tick.tables.length > 0) this.trace.change("remote", tick.tables);
-    describe(this.trace, tick);
     const refused = tick.events.flatMap((event) =>
       event.kind === "settlement" && event.settlement.outcome === "rejected"
         ? [
@@ -202,6 +196,12 @@ export class CoreRunner implements Runner {
     return this.store.session.share(open);
   }
 
+  /** What the core's host observes: each report while it has a reader, and its spans while anything receives them ({@link Observed}). */
+  private tell(): void {
+    const { observers, store, core } = this;
+    store.session.observe(observers.peers > 0, observers.keys > 0, core.trace.heard.get());
+  }
+
   /** The core is told only when a report gains its first reader or loses its last. */
   report(report: Report, on: boolean): Promise<void> {
     const before = this.observers.peers > 0 || this.observers.keys > 0;
@@ -209,7 +209,7 @@ export class CoreRunner implements Runner {
     this.observers[report] = Math.max(0, this.observers[report] + (on ? 1 : -1));
     const { observers, store } = this;
     if (was !== observers[report] > 0 || before !== (observers.peers > 0 || observers.keys > 0))
-      store.session.observe(observers.peers > 0, observers.keys > 0);
+      this.tell();
     else if (on && report === "peers") {
       const peers = store.session.peers.get();
       if (peers !== undefined) this.connection.write({ peers });
@@ -230,10 +230,6 @@ export class CoreRunner implements Runner {
 
   hosted(name: string): boolean {
     return this.core.functions.hosted(name);
-  }
-
-  sealed(name: string): Promise<readonly string[]> {
-    return Promise.resolve(this.core.functions.sealed(name));
   }
 
   /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */

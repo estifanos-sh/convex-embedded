@@ -553,7 +553,7 @@ impl Core {
                     hold.diagnostic = None;
                 }
             }
-            self.outbox.effect(&CoreEffect::Tick { tick: tick.into() });
+            self.ticked(tick);
         }
         let before = self.calls.moves();
         for negotiation in identities {
@@ -796,10 +796,7 @@ impl Core {
             ended: replication.failed(closed),
         };
         if replication.status.as_ref() != Some(&status) {
-            self.outbox.effect(&CoreEffect::Status {
-                status: status.clone(),
-            });
-            self.replication.status = Some(status);
+            self.moved(status);
         }
         if reach {
             let reached = self.reaches();
@@ -811,6 +808,26 @@ impl Core {
                 self.hosted.settled();
             }
         }
+    }
+
+    /// docs/spec/sync/status.yaml, Emitted
+    fn ticked(&mut self, tick: remote::RemoteTick) {
+        let reconnected = tick.reconnected;
+        let tick: binding::Tick = tick.into();
+        if let Some(mut trace) = self.outbox.traced() {
+            trace.tick(&tick, reconnected);
+        }
+        self.outbox.effect(&CoreEffect::Tick { tick });
+    }
+
+    fn moved(&mut self, status: Status) {
+        if let Some(mut trace) = self.outbox.traced() {
+            trace.status(&status);
+        }
+        self.outbox.effect(&CoreEffect::Status {
+            status: status.clone(),
+        });
+        self.replication.status = Some(status);
     }
 }
 

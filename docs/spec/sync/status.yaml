@@ -140,6 +140,45 @@ Spans:
     from one.
   from: []
 
+Emitted:
+  rule: >-
+    The core alone produces the spans of what it does, each a `span` effect when it opens and again
+    when it ends: its id, its parent's, its name, its start and end on the storage clock's wall
+    reading, its attributes, its events, and its failure. It produces `client.query`,
+    `client.mutation` and `client.action` from a call's taking to its answer, a replicated
+    mutation's held open from its local commit (event `applied`) to the deployment's settlement;
+    `query.load` from a watch's subscription to its first answer; `store.commit` per commit, with
+    its source, rows and tables; `remote.tick` per replication turn, with the counts the turn
+    holds; `remote.push` from a push sent to its last answer; `remote.connect` while replication
+    is not online; `remote.drain` from a reconnect that finds writes queued (`queued`) to the
+    queue's emptying, with the pushes it sent; and `peer.link` per peer link, with the bytes and
+    frames it carried. A host builds no span of what the core does.
+  from: [Spans, Derived, principles.OnePath, principles.Events]
+
+Observed:
+  rule: >-
+    The core opens a span only while its host observes spans (`observe` with `spans`), which a
+    host asks while it has an exporter or a `trace.subscribe` listener: unobserved, no span is held
+    and none is sent, and each event costs one check; observed, each costs O(1) beside what its
+    attributes copy. A span open when observation ends is dropped unsent.
+  from: [Emitted, sync/peers.Observed, principles.Cost]
+
+Phase:
+  rule: >-
+    A span's phase is one sum: `open`, `closed` at its end with its events, or `failed` at its end
+    with its events and failure; each wait it is held open across (a push's round trip, a reconnect,
+    a drain) is a variant of its owner's state holding the open span.
+  from: [Emitted, principles.Explicit]
+
+Exported:
+  rule: >-
+    Each host exports the core's spans through the tracer its application passes, in the shape of
+    OpenTelemetry's API with no dependency on it: the JavaScript client's `OpenTelemetry` option
+    (`@opentelemetry/api`), Swift's `SpanExporter` (OpenTelemetry-Swift's `Tracer`), Kotlin's
+    `SpanExporter` (OpenTelemetry Java's `Tracer`). A host exports each span when it ends, started
+    and ended at the core's times, under its parent's context.
+  from: [Emitted, Observed, principles.Convex]
+
 Listener:
   rule: A listener observes a committed transition and cannot change it by throwing.
   from: [principles.Convex]

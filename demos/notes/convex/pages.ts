@@ -29,7 +29,8 @@ async function reach(
   id: PageId,
   role: "viewer" | "editor",
 ): Promise<Page> {
-  const page = await ctx.db.get(id);
+  // A mutation reaches the deployment's plain tables too, so its reader is not the query's type.
+  const page = "scheduler" in ctx ? await ctx.db.get(id) : await ctx.db.get(id);
   if (page === null) throw new ConvexError({ code: "NOT_FOUND", id });
   await member(ctx, page.space, role);
   return page;

@@ -40,6 +40,7 @@ mod served;
 mod session;
 mod setup;
 mod slot;
+mod spans;
 mod watches;
 
 use std::collections::{HashMap, VecDeque};

@@ -3,15 +3,13 @@ import { record } from "../lib/record";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { functionName } from "./service";
-import type { Call } from "../../../../docs/spec/fields/sealed.yaml";
 
 /**
  * The application's functions as the core's engine holds them (`__script.describe`): where each
- * runs, and which arguments each replicated mutation seals.
+ * runs.
  */
 export class Functions {
   private readonly placements = new Map<string, FunctionPlacement>();
-  private readonly seals = new Map<string, readonly string[]>();
 
   constructor(described: readonly unknown[]) {
     for (const item of described) {
@@ -21,14 +19,7 @@ export class Functions {
       if (fields === undefined || typeof name !== "string") continue;
       if (kind !== "query" && kind !== "mutation" && kind !== "action") continue;
       this.placements.set(name, fields.placement === "local" ? "local" : "replicated");
-      const sealed = record(fields.sealed);
-      if (sealed !== undefined) this.seals.set(name, Object.keys(sealed));
     }
-  }
-
-  /** The arguments the function `name` calls declares `e.sealed` ({@link Call}). */
-  sealed(name: string): readonly string[] {
-    return this.seals.get(Functions.named(name)) ?? [];
   }
 
   /** Whether the pack holds a device-only function. */

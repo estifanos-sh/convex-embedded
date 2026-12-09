@@ -6,7 +6,7 @@ description: The ConvexEmbeddedClient's members, how its reads answer, its conne
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts
-export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
+export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 ```
 
 The client is Convex's `ConvexReactClient` to `ConvexProvider`, the `convex/react` hooks

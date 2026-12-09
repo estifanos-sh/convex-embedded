@@ -207,6 +207,9 @@ impl Core {
 
     #[inline(never)]
     pub(super) fn called(&mut self, call: u32, mut request: binding::CallRequest) {
+        if let Some(mut trace) = self.outbox.traced() {
+            trace.call(call, &request);
+        }
         self.coordinate();
         if let (Some(client), Some(landed)) = (provider_of(&request.stand), request.landed) {
             self.acked(client, Some(u64::try_from(landed).unwrap_or(0)));

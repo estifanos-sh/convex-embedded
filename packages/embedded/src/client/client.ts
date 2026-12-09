@@ -60,7 +60,7 @@ import {
 } from "./connection";
 import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
-import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
+import { Trace, type Attributes, type Span, type SpanEvent } from "./trace";
 import { KEYS } from "../runtime/keys";
 import { Invites } from "./invites";
 import { Subscription } from "../lib/subscription";
@@ -76,7 +76,6 @@ import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Client } from "../../../../docs/spec/storage/lifecycle.yaml";
-import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** The `_embedded/keys` mutation whose answer's token names the invite this client presents. */
 const INVITE = `${KEYS}:invite`;
@@ -240,8 +239,6 @@ export class EmbeddedClient implements QuerySource {
     observe: (observed) => this.forward(observed),
   });
   private forwarding: { runner: EmbeddedRunner; stop: (() => void) | undefined } | undefined;
-  /** The fields the runner's schema seals, which an answer's size is never recorded beside. */
-  private seals: { runner: Runner; fields: Promise<ReadonlySet<string>> } | undefined;
 
   /**
    * Observes every diagnostic span this client and its runtime produce: each span reaches a
@@ -560,15 +557,7 @@ export class EmbeddedClient implements QuerySource {
   async query(query: QueryReference, ...args: [Record<string, Value>?]): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(query, runner.local.configured);
-    const name = functionName(target);
-    const checked = this.args(args[0]);
-    return await this.record(
-      "query",
-      name,
-      checked,
-      async () => runner.query(target, checked),
-      runner,
-    );
+    return await runner.query(target, this.args(args[0]));
   }
 
   /**
@@ -636,29 +625,23 @@ export class EmbeddedClient implements QuerySource {
     if (invite) this.invites.ask();
     let result: unknown;
     try {
-      result = await this.record(
-        "mutation",
-        name,
-        checked,
-        async (live) => {
-          const answered = runner.mutation(target, checked, { parent: live.id });
-          answered.catch(() => undefined);
-          if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
-            return await answered;
-          handedOff();
-          const lift =
-            optimisticUpdate === undefined
-              ? undefined
-              : this.queries.apply(optimisticUpdate, arg ?? {});
-          try {
-            return await answered;
-          } finally {
-            lift?.();
-          }
-        },
-        runner,
-      );
-      return result;
+      const answered = runner.mutation(target, checked);
+      answered.catch(() => undefined);
+      if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true) {
+        result = await answered;
+        return result;
+      }
+      handedOff();
+      const lift =
+        optimisticUpdate === undefined
+          ? undefined
+          : this.queries.apply(optimisticUpdate, arg ?? {});
+      try {
+        result = await answered;
+        return result;
+      } finally {
+        lift?.();
+      }
     } finally {
       if (invite) this.invites.answer(result);
     }
@@ -685,26 +668,13 @@ export class EmbeddedClient implements QuerySource {
   async action(action: Ref<"action">, ...args: [Record<string, Value>?]): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(action, runner.local.configured);
-    const name = functionName(target);
-    const checked = this.args(args[0]);
-    return await this.record(
-      "action",
-      name,
-      checked,
-      async () => runner.action(target, checked),
-      runner,
-    );
+    return await runner.action(target, this.args(args[0]));
   }
 
   /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
   private async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.runner();
-    return this.record("upload", "storage.upload", { url }, async (live) => {
-      live.set({ size: blob.size, content_type: blob.type || undefined });
-      const result = await runner.upload(url, blob);
-      live.set({ storage_id: result.storageId });
-      return result;
-    });
+    return runner.upload(url, blob);
   }
 
   /**
@@ -1087,71 +1057,6 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  /**
-   * Argument and result images are only rendered when someone observes the trace, and never show
-   * a code or a sealed value ({@link Recorded}): a mutation's image waits for the runner to name
-   * its sealed arguments, and an action's for the fields its schema seals, every argument of an
-   * action redacted while any is sealed, for an action hands its arguments to mutations whole;
-   * neither is set if it cannot be; an answer's size waits for the fields its schema seals, and is
-   * never set beside a document holding one.
-   */
-  private async record<T>(
-    kind: "query" | "mutation" | "action" | "upload",
-    name: string,
-    args: Record<string, Value | undefined>,
-    run: (live: Live) => Promise<T>,
-    runner?: Runner,
-  ): Promise<T> {
-    const observed = this.tracer.observed;
-    const keys = name.startsWith(`${KEYS}:`);
-    const named =
-      !observed || keys || runner === undefined
-        ? undefined
-        : kind === "mutation"
-          ? runner.sealed(name)
-          : kind === "action"
-            ? this.sealed(runner).then((fields) => (fields.size === 0 ? [] : Object.keys(args)))
-            : undefined;
-    const image =
-      !observed || named !== undefined ? undefined : redacted(args, keys ? Object.keys(args) : []);
-    return this.tracer.span(
-      `client.${kind}`,
-      { function: name, ...(image === undefined ? {} : { args: image }) },
-      async (live) => {
-        void named?.then(
-          (sealed) => live.set({ args: redacted(args, sealed) }),
-          () => undefined,
-        );
-        const result = await run(live);
-        if (observed && !keys) {
-          const fields =
-            runner === undefined
-              ? new Set<string>()
-              : await this.sealed(runner).catch(() => undefined);
-          if (fields !== undefined && !holdsSealed(result, fields))
-            live.set({ result_size: debugText(result).length });
-        }
-        return result;
-      },
-    );
-  }
-
-  private sealed(runner: Runner): Promise<ReadonlySet<string>> {
-    if (this.seals?.runner !== runner)
-      this.seals = {
-        runner,
-        fields: runner.schema
-          .read()
-          .then(
-            (tables) =>
-              new Set(
-                tables.flatMap((table) => (table.sealedFields ?? []).map(({ field }) => field)),
-              ),
-          ),
-      };
-    return this.seals.fields;
-  }
-
   private forward(observed: boolean): void {
     const forwarding = this.forwarding;
     if (forwarding === undefined || forwarding.runner.trace === this.tracer) return;
@@ -1347,33 +1252,4 @@ function reference(ref: Ref<FunctionKind>, localConfigured: boolean): RuntimeRef
     );
   }
   return name;
-}
-
-/** `args`' image, each argument `sealed` names shown as `sealed` alone ({@link Recorded}). */
-function redacted(args: Record<string, Value | undefined>, sealed: readonly string[]): string {
-  const image: Record<string, Value | undefined> = { ...args };
-  for (const name of sealed) if (Object.hasOwn(image, name)) image[name] = "sealed";
-  return debugText(image);
-}
-
-/**
- * Whether `value` carries a document, an object whose `_id` is a string, holding a field of
- * `fields`: its size would give that value's plaintext length ({@link Recorded}).
- */
-function holdsSealed(value: unknown, fields: ReadonlySet<string>): boolean {
-  if (fields.size === 0 || typeof value !== "object" || value === null) return false;
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return false;
-  if (Array.isArray(value)) return value.some((each) => holdsSealed(each, fields));
-  const document = "_id" in value && typeof value._id === "string";
-  return Object.entries(value).some(
-    ([key, each]) => (document && fields.has(key)) || holdsSealed(each, fields),
-  );
-}
-
-function debugText(value: unknown): string {
-  try {
-    return JSON.stringify(RuntimeValue.convexJson(RuntimeValue.check(value)));
-  } catch {
-    return JSON.stringify(String(value));
-  }
 }

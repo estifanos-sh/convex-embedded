@@ -1,5 +1,6 @@
 package dev.convex.embedded
 
+import dev.convex.android.SpanExporter
 import dev.convex.embedded.host.Native
 import dev.convex.embedded.host.closed
 import dev.convex.embedded.host.mapped
@@ -111,6 +112,8 @@ internal class Device private constructor(
    */
   private val handed: Handed,
   private val context: Context,
+  /** docs/spec/sync/status.yaml, Exported */
+  private val spans: Spans?,
 ) : Transport {
   private var key: String? = null
   private var cache: String? = null
@@ -237,7 +240,7 @@ internal class Device private constructor(
     scope.launch {
       val was = observers > 0
       observers = maxOf(0, observers + if (on) 1 else -1)
-      if (was != observers > 0) give(CoreInput.Observe(observers > 0, false))
+      if (was != observers > 0) give(CoreInput.Observe(observers > 0, false, spans != null))
     }
   }
 
@@ -416,6 +419,7 @@ internal class Device private constructor(
       is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.error}")
+      is CoreEffect.Span -> spans?.span(effect.span)
       is CoreEffect.Log -> Unit
       is CoreEffect.Tick -> Unit
       is CoreEffect.Migrated -> Unit
@@ -690,6 +694,7 @@ internal class Device private constructor(
   private suspend fun start(app: EmbeddedApp) {
     // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
     val calls = withContext(host) {
+      if (spans != null) give(CoreInput.Observe(peers = false, keys = false, spans = true))
       val install = open { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
       val arrive = open { CoreInput.Arrive(it, hosted = deployment != null) }
       give(CoreInput.Jobs(local = deployment != null))
@@ -755,7 +760,12 @@ internal class Device private constructor(
      * Opens the store `store` names and installs the application's functions in its core, its pack
      * read while the store opens.
      */
-    suspend fun open(store: EmbeddedStore, deployment: Deployment?, handed: Handed): Device = coroutineScope {
+    suspend fun open(
+      store: EmbeddedStore,
+      deployment: Deployment?,
+      handed: Handed,
+      exporter: SpanExporter?,
+    ): Device = coroutineScope {
       mark("open")
       try {
         Native.admit(Contract.BRIDGE, Contract.WIRE, Contract.STORAGE)
@@ -765,7 +775,7 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
-      val device = Device(deployment, handed, store.application)
+      val device = Device(deployment, handed, store.application, exporter?.let(::Spans))
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
       val slot = Slot(store.path, device.context.noBackupFilesDir)

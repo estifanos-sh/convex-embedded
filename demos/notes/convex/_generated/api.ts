@@ -50,6 +50,7 @@ import type * as rev from "../rev.js";
 import type * as samples from "../samples.js";
 import type * as seed from "../seed.js";
 import type * as spaces from "../spaces.js";
+import type * as telemetry from "../telemetry.js";
 import type * as time from "../time.js";
 
 import type {
@@ -102,6 +103,7 @@ const fullApi: ApiFromModules<{
   samples: typeof samples;
   seed: typeof seed;
   spaces: typeof spaces;
+  telemetry: typeof telemetry;
   time: typeof time;
 }> = anyApi as any;
 

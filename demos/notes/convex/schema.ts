@@ -3,6 +3,7 @@ import {
   localTable,
   replicatedTable,
 } from "@estifanos-sh/convex-embedded/schema";
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
@@ -16,6 +17,8 @@ export const richValidator = v.object({
   text: v.string(),
   marks: v.array(v.object({ from: v.number(), to: v.number(), key: v.string(), value: v.any() })),
 });
+
+export const spanValue = v.union(v.string(), v.number(), v.boolean(), v.array(v.string()));
 
 const blockValue = v.object({ content: richValidator, props: v.record(v.string(), v.any()) });
 
@@ -190,6 +193,19 @@ const schema = defineEmbeddedSchema({
   }).index("by_page_and_revId", ["page", "revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),
+  // The finished spans each demo's exporter posts to `/telemetry`: the deployment's alone, never
+  // replicated (docs/spec/sync/status.yaml, Exported).
+  telemetry: defineTable({
+    name: v.string(),
+    platform: v.string(),
+    device: v.string(),
+    build: v.string(),
+    deployment: v.string(),
+    start: v.number(),
+    duration: v.number(),
+    error: v.optional(v.string()),
+    attributes: v.array(v.object({ key: v.string(), value: spanValue })),
+  }).index("by_start", ["start"]),
   recent: localTable({ page: v.id("pages"), at: v.number() })
     .index("by_page", ["page"])
     .index("by_at", ["at"]),

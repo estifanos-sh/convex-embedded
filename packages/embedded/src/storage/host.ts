@@ -6,6 +6,7 @@ import type {
   FetchRequest,
   KeysReport,
   Logged,
+  Span,
   Status,
   Upload,
   UploadReply,
@@ -41,6 +42,7 @@ export class Host {
   private readonly unattended: string[] = [];
   private readonly deposals = new Set<(error: Error) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
+  private readonly spans = new Set<(span: Span) => void>();
   private readonly logs = new Set<(provider: number | undefined, logged: Logged) => void>();
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
@@ -203,6 +205,16 @@ export class Host {
   /** The core's own work failed in `span`. */
   fault(span: string, error: string): void {
     for (const listener of this.faults) listener(span, error);
+  }
+
+  spanned(listener: (span: Span) => void): () => void {
+    this.spans.add(listener);
+    return () => this.spans.delete(listener);
+  }
+
+  /** docs/spec/sync/status.yaml, Emitted */
+  span(span: Span): void {
+    for (const listener of this.spans) listener(span);
   }
 
   logged(listener: (provider: number | undefined, logged: Logged) => void): () => void {

@@ -307,6 +307,7 @@ export class Leader {
           return Promise.resolve(undefined);
         case "observe":
           runner.observed = request.spans;
+          this.runtime.trace.moved();
           return Promise.resolve(undefined);
         case "network":
           this.runtime.remote.network.write(request.online);
@@ -459,6 +460,7 @@ export class Leader {
       pending.reject(left());
     }
     this.runners.delete(runner.id);
+    this.runtime.trace.moved();
     if (this.clients.get(runner.client) === runner) this.clients.delete(runner.client);
     runner.attach = { kind: "gone", gone: attach.gone };
     attach.gone.abort();

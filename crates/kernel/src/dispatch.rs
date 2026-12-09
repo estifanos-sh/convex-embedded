@@ -452,6 +452,11 @@ impl Core {
         match commit {
             Some(mut commit) => {
                 let at = self.landed(&mut commit);
+                if let (Some(mut trace), Some(mutation)) =
+                    (self.outbox.traced(), commit.pushed.as_deref())
+                {
+                    trace.applied(call, mutation);
+                }
                 self.outbox
                     .settle_at(call, answer, at, On::Device(commit.pushed));
                 #[cfg(feature = "counters")]

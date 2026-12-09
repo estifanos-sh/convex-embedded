@@ -10,6 +10,18 @@ impl Core {
     /// the watch of its provider and request only when it is the first, and closes it only when
     /// it is the last (`fan.rs`).
     pub(super) fn watch(&mut self, input: CoreInput) {
+        if let Some(mut trace) = self.outbox.traced() {
+            match &input {
+                CoreInput::Watch {
+                    watch,
+                    request,
+                    hosted,
+                    ..
+                } if watch & FIRST == 0 => trace.watch(*watch, request, *hosted),
+                CoreInput::Unwatch { watch } => trace.unwatched(*watch),
+                _ => {}
+            }
+        }
         let input = match input {
             CoreInput::Watch {
                 watch: subscriber,

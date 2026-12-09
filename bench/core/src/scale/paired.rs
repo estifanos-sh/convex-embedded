@@ -192,6 +192,7 @@ impl Peer {
             CoreInput::Observe {
                 peers: true,
                 keys: true,
+                spans: false,
             },
             CoreInput::Arrive {
                 call: arrive,

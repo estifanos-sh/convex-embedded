@@ -1,5 +1,5 @@
 import { EmbeddedError } from "../lib/error";
-import type { CallRequest, CoreAnswer, Logged, Stand } from "./call";
+import type { CallRequest, CoreAnswer, Logged, Span, Stand } from "./call";
 import type { Host } from "./host";
 import type { Transition } from "../lib/transition";
 import { decodeIdentity } from "./shape";
@@ -61,6 +61,10 @@ export class CoreCalls implements CallSurface {
 
   faulted(listener: (span: string, error: string) => void): () => void {
     return this.host.faulted(listener);
+  }
+
+  spanned(listener: (span: Span) => void): () => void {
+    return this.host.spanned(listener);
   }
 
   logged(listener: (provider: number | undefined, logged: Logged) => void): () => void {

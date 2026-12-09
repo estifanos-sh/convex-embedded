@@ -195,10 +195,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   abstract hosted(name: string): boolean | undefined;
 
-  sealed(name: string): Promise<readonly string[]> {
-    return this.invoke("sealed", [name]);
-  }
-
   query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
     return this.invoke("query", [functionName(ref), args, {}]);
   }

@@ -96,7 +96,10 @@ impl Core {
             input @ (CoreInput::Found { .. } | CoreInput::Browsed | CoreInput::Endpoint { .. }) => {
                 self.found(&input);
             }
-            CoreInput::Observe { peers, keys } => self.reports.observe(peers, keys),
+            CoreInput::Observe { peers, keys, spans } => {
+                self.reports.observe(peers, keys);
+                self.outbox.spans.observe(spans);
+            }
             CoreInput::Relay { down } => self.peers.relay(down),
             CoreInput::Marked { op, failure } => self.outbox.marked(op, failure),
             input @ (CoreInput::Session { .. }
@@ -105,7 +108,12 @@ impl Core {
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
             | CoreInput::Channeled { .. }
-            | CoreInput::Unlinked { .. }) => self.peer(input),
+            | CoreInput::Unlinked { .. }) => {
+                if let Some(mut trace) = self.outbox.traced() {
+                    trace.peer(&input);
+                }
+                self.peer(input);
+            }
             input @ (CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
             | CoreInput::Emptied { .. }) => {

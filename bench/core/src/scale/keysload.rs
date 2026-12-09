@@ -408,6 +408,7 @@ fn first_session(
         CoreInput::Observe {
             peers: false,
             keys: true,
+            spans: false,
         },
         CoreInput::Start {
             call: start,
