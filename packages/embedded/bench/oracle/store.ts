@@ -23,6 +23,21 @@ type Bound = {
 
 const PENDING = Object.freeze({ commitTs: true });
 
+/** `db.vars.commitTs` resolved at commit wherever a document holds it, nested objects and arrays
+ * included, as Convex resolves it (docs.convex.dev/database/advanced/commit-timestamp). */
+const resolved = (value: unknown, ts: bigint): unknown => {
+  if (value === PENDING) return ts;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => resolved(item, ts));
+    return items.every((item, at) => item === value[at]) ? value : items;
+  }
+  if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return value;
+  const entries = Object.entries(value).map(([key, item]) => [key, resolved(item, ts)] as const);
+  return entries.every(([key, item]) => item === Reflect.get(value, key))
+    ? value
+    : Object.fromEntries(entries);
+};
+
 /** What a transaction read, as Convex's read set holds it: a point read by id, or an index range
  * up to where its reader stopped (`until`, the last document it took; none where it read to the
  * range's end). */
@@ -704,7 +719,7 @@ export class Versions {
     if (this.lost !== undefined) throw new Error(Limit.text("databaseQueries"));
     const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
-      for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
+      for (const [key, held] of Object.entries(doc)) doc[key] = resolved(held, ts);
     this.#versions.push(txn.tables);
     this.#writes.push(txn.writes);
     for (const { table, after } of txn.writes)
