@@ -167,8 +167,9 @@ Each commit of the store writes its engine batch (storage/durability.md, Atomici
 the one frame that holds what its transaction wrote to the outbox: its calls, `settled`, `bound` and
 framing records, then a store record when the file's last names another store, then the batch. The
 outbox is the engine's log: one write and one seal a commit, and no file of its own beside it, its
-batch packed and its frame laid through two buffers the outbox keeps from one append to the next as
-the engine keeps its staged writes (storage/segments.md, Staged). A
+batch packed and its frame laid through two buffers, beside the lists of the frame's pieces and
+records, all four kept by the outbox from one append to the next as the engine keeps its staged
+writes (storage/segments.md, Staged). A
 batch states its sequence, one past the store's last, and the first sequence no sync had covered
 when it was laid. The store's open replays its batches from the first log frame its manifest names
 (its frozen log's while a fold is under way) on; one out of sequence, or a store needing a batch the

@@ -2605,17 +2605,20 @@ Walk:
 
 Stage:
   rule: >-
-    Where a held record stands: local, written on this device and not yet minted; minted into the
-    outbox, holding its answer; or sent, holding its answer, which only grows. A release returns a
-    record to local, and a reopen keeps a minted one minted.
+    Where a held record stands: local, written on this device and not yet minted; answered, local
+    still, the push that carried it settled; minted into the outbox, holding its answer; or sent,
+    holding its answer, which only grows. A release returns a record to local, and a reopen keeps a
+    minted one minted.
   from: [Removed, Prepared]
   machine:
     states:
       Local: {}
+      Answered: {}
       Minted: { holds: { answer: opaque } }
       Sent: { holds: { answer: opaque } }
     inputs: { Mint: {}, Send: {}, Settle: {}, Release: {} }
     transitions:
-      Local: { Mint: Minted, Send: Sent, Release: Local }
+      Local: { Mint: Minted, Send: Sent, Settle: Answered, Release: Local }
+      Answered: { Mint: Minted, Send: Sent, Settle: Answered, Release: Local }
       Minted: { Mint: Minted, Send: Sent, Settle: Minted, Release: Local }
       Sent: { Mint: Minted, Send: Sent, Settle: Sent, Release: Local }

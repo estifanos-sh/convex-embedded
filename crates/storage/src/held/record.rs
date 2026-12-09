@@ -124,6 +124,7 @@ impl Answer {
 pub enum Stage {
     #[default]
     Local,
+    Answered,
     Minted(Answer),
     Sent(Answer),
 }
@@ -132,7 +133,7 @@ impl Stage {
     #[must_use]
     pub const fn phase(self) -> Phase {
         match self {
-            Self::Local => Phase::Local,
+            Self::Local | Self::Answered => Phase::Local,
             Self::Minted(_) => Phase::Minted,
             Self::Sent(_) => Phase::Sent,
         }
@@ -142,6 +143,7 @@ impl Stage {
     pub const fn answer(self) -> Answer {
         match self {
             Self::Local => Answer::Unanswered,
+            Self::Answered => Answer::Answered,
             Self::Minted(answer) | Self::Sent(answer) => answer,
         }
     }
@@ -174,8 +176,13 @@ impl Stage {
     }
 
     pub fn settle(&mut self, answer: Answer) {
-        if let Self::Minted(held) | Self::Sent(held) = self {
-            *held = answer.max(*held);
+        match self {
+            Self::Local | Self::Answered => {
+                if answer.answered() {
+                    *self = Self::Answered;
+                }
+            }
+            Self::Minted(held) | Self::Sent(held) => *held = answer.max(*held),
         }
     }
 

@@ -4002,14 +4002,23 @@ fn residents(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
+    let one = subscribed(dir, 1)?.0;
+    let added = |per: i64, held: usize| (per * as_i64(held) - one) / as_i64(held - 1);
+    let (added_n, added_m) = (added(small, n), added(large, 10 * n));
+    println!(
+        "H4: one entry holds {one} B live, of which the store and driver keep {} B whatever the \
+         entries; each entry past it adds {added_n} B at {n}, {added_m} B at {}",
+        one - added_m,
+        10 * n
+    );
     held &= report(
         "held subscription resident (P3 floor 1,712 B, 1.6x)",
-        "live bytes an entry",
+        "live bytes an entry adds past the first",
         n,
-        small,
-        large,
+        added_n,
+        added_m,
         "<= 2739",
-        small <= 2739 && large <= 2739,
+        added_n <= 2739 && added_m <= 2739,
     );
     held &= report(
         "held subscription: the store's unfolded writes",

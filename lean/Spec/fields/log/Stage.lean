@@ -4,6 +4,7 @@ namespace Spec.fields.log.Stage
 
 inductive State where
   | Local
+  | Answered
   | Minted
   | Sent
   deriving DecidableEq, Repr
@@ -20,8 +21,18 @@ inductive Step : State → Input → State → Prop where
       Step .Local .Mint .Minted
   | Local_Send_Sent :
       Step .Local .Send .Sent
+  | Local_Settle_Answered :
+      Step .Local .Settle .Answered
   | Local_Release_Local :
       Step .Local .Release .Local
+  | Answered_Mint_Minted :
+      Step .Answered .Mint .Minted
+  | Answered_Send_Sent :
+      Step .Answered .Send .Sent
+  | Answered_Settle_Answered :
+      Step .Answered .Settle .Answered
+  | Answered_Release_Local :
+      Step .Answered .Release .Local
   | Minted_Mint_Minted :
       Step .Minted .Mint .Minted
   | Minted_Send_Sent :
