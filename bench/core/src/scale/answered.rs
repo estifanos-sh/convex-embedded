@@ -30,7 +30,7 @@ fn object(entries: &[(&str, Value)]) -> Value {
 
 /// A note another client creates, held whole on the device's hosted watch with its first page
 /// pulled: its id.
-fn held(driven: &mut Driven, socket: &mut Socket) -> Result<String, String> {
+pub(super) fn held(driven: &mut Driven, socket: &mut Socket) -> Result<String, String> {
     socket.answer(driven)?;
     let created = socket.write("notes:create", &serde_json::json!({}))?;
     let id = created

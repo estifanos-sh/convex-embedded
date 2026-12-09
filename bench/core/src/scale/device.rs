@@ -420,6 +420,13 @@ impl Driven {
         Err("the core never idled".to_owned())
     }
 
+    /// Hands the core `inputs` in one turn: whether it owes another.
+    pub(super) fn once(&mut self, inputs: Vec<CoreInput>) -> Result<bool, String> {
+        self.step += 1;
+        let reply = self.core.run(now(self.step), inputs);
+        self.read(&reply)
+    }
+
     /// Whether the core is busy after `reply`, keeping the answers it settled.
     #[expect(
         clippy::too_many_lines,

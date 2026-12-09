@@ -88,6 +88,8 @@
 //!   parent's hosted id (`child.rs`).
 //! - `answered <pack> <socket> [dir]`: one call of many pushes typed offline into one held text,
 //!   the bytes of the views their answers render, linear in the pushes (`answered.rs`).
+//! - `burst <pack> <socket> [dir]`: keystrokes typed online while a backlog drains, each settled
+//!   in the turn that takes it (`burst.rs`).
 //! - `split <pack> <socket> [dir]`: Enter inside a line typed into a row the device inserted, live
 //!   and across a relaunch, over the same deployment (`split.rs`).
 //! - `unread <pack> <socket> [dir]`: an offline write on a held field no write had started, which
@@ -143,6 +145,7 @@ mod answered;
 mod archived;
 mod auth;
 mod bounded;
+mod burst;
 mod carried;
 mod carry;
 mod ceiling;
@@ -370,6 +373,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("unread") => unread::run(&args[1..]),
         Some("split") => split::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),
+        Some("burst") => burst::run(&args[1..]),
         Some("removed") => removed::run(&args[1..]),
         Some("keystroke") => keystroke::run(&args[1..]),
         Some("lazy") => lazy::run(&args[1..]),
