@@ -190,8 +190,7 @@ pub(crate) struct HeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
     again: Option<Box<Again>>,
-    /// docs/spec/sync/pages.yaml, Untaken
-    staged: Option<Box<Staged>>,
+    stage: Staged,
     /// docs/spec/fields/feeds.yaml, Tail: its answer's tail read rows.
     retail: bool,
     /// docs/spec/queries/pagination.yaml, Complete: its part was confirmed live, by its result
@@ -267,11 +266,57 @@ impl End {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Untaken: `generation` is 0 until the write is staged.
-#[derive(Debug, Clone)]
-struct Staged {
-    generation: u64,
-    before: Option<HeldPage>,
+/// docs/spec/sync/pages.yaml, Untaken
+#[derive(Debug, Clone, Default)]
+enum Staged {
+    #[default]
+    Settled,
+    Answered { before: Option<Box<HeldPage>> },
+    Queued {
+        generation: u64,
+        before: Option<Box<HeldPage>>,
+    },
+}
+
+impl Staged {
+    const fn waits(&self) -> bool {
+        !matches!(self, Self::Settled)
+    }
+
+    fn before(&self) -> Option<&HeldPage> {
+        match self {
+            Self::Settled => None,
+            Self::Answered { before } | Self::Queued { before, .. } => before.as_deref(),
+        }
+    }
+
+    fn end(&mut self, generation: u64) -> Option<Self> {
+        match std::mem::take(self) {
+            ended @ Self::Queued {
+                generation: queued, ..
+            } if queued == generation => Some(ended),
+            stage => {
+                *self = stage;
+                None
+            }
+        }
+    }
+
+    fn into_before(self) -> Option<Box<HeldPage>> {
+        match self {
+            Self::Settled => None,
+            Self::Answered { before } | Self::Queued { before, .. } => before,
+        }
+    }
+
+    fn queue(&mut self, generation: u64) {
+        *self = match std::mem::take(self) {
+            Self::Settled => Self::Settled,
+            Self::Answered { before } | Self::Queued { before, .. } => {
+                Self::Queued { generation, before }
+            }
+        };
+    }
 }
 
 /// What an answer leaves of its page's part; a part of `None` holds no page.
@@ -313,7 +358,7 @@ impl HeldPage {
             part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
-            staged: None,
+            stage: Staged::Settled,
             retail: false,
             lived: false,
             followed: false,
@@ -367,7 +412,7 @@ impl HeldPage {
             part: self.part.clone(),
             owed: false,
             again: None,
-            staged: None,
+            stage: Staged::Settled,
             retail: false,
             lived: false,
             followed: false,
@@ -382,7 +427,7 @@ impl HeldPage {
     /// it says, as they are.
     fn standing(&self) -> Self {
         Self {
-            staged: None,
+            stage: Staged::Settled,
             retail: false,
             lived: false,
             ..self.clone()
@@ -399,10 +444,7 @@ impl HeldPage {
     }
 
     fn staging(&mut self) {
-        self.staged = Some(Box::new(Staged {
-            generation: 0,
-            before: None,
-        }));
+        self.stage = Staged::Answered { before: None };
     }
 
     /// The page as the rows of `page` leave it, its part taken out of `page`: each row's
@@ -1050,8 +1092,8 @@ impl RowsLane {
             }
             None => (Box::new(page), None),
         };
-        if let Some(staged) = held.staged.as_mut().filter(|staged| staged.generation == 0) {
-            staged.before = before;
+        if let Staged::Answered { before: replaced } = &mut held.stage {
+            *replaced = before.map(Box::new);
         }
         self.pages.insert(page_id, held);
     }
@@ -1398,12 +1440,12 @@ impl RowsLane {
             .map(|(_, page_id)| Arc::clone(page_id))
             .collect::<Vec<_>>();
         for page_id in dormant {
-            let staged = self
+            let stage = self
                 .pages
                 .get_mut(&page_id)
-                .and_then(|page| page.staged.take());
+                .map(|page| std::mem::take(&mut page.stage));
             if let Some(mut page) = self.pages.get(&page_id).map(|page| HeldPage::clone(page)) {
-                page.staged = staged;
+                page.stage = stage.unwrap_or_default();
                 if self.unprinted.contains(&page_id) {
                     page.prints = Self::stored_prints(session, &page_id)?;
                     self.unprinted.remove(&page_id);
@@ -1727,9 +1769,8 @@ impl RowsLane {
     /// Whether `page_id`'s queued answer opened it or gave it another span.
     fn respanned(&self, page_id: &str) -> bool {
         self.pages.get(page_id).is_some_and(|page| {
-            page.staged
-                .as_ref()
-                .and_then(|staged| staged.before.as_ref())
+            page.stage
+                .before()
                 .is_none_or(|before| before.seam != page.seam)
         })
     }
@@ -1816,10 +1857,7 @@ impl RowsLane {
         let Some(page) = self.pages.get_mut(page_id) else {
             return;
         };
-        let newest = page
-            .staged
-            .take_if(|staged| staged.generation == generation)
-            .is_some();
+        let newest = page.stage.end(generation).is_some();
         let retail = newest && std::mem::take(&mut page.retail);
         self.stood(page_id, read_at);
         if newest {
@@ -1886,15 +1924,16 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Untaken
     pub(crate) fn untaken(&mut self, page_id: &Arc<str>, generation: u64) {
-        let Some(staged) = self.pages.get_mut(page_id).and_then(|page| {
-            page.staged
-                .take_if(|staged| staged.generation == generation)
-        }) else {
+        let Some(before) = self
+            .pages
+            .get_mut(page_id)
+            .and_then(|page| page.stage.end(generation))
+        else {
             return;
         };
-        match staged.before {
+        match before.into_before() {
             Some(before) => {
-                self.hold(Arc::clone(page_id), before);
+                self.hold(Arc::clone(page_id), *before);
                 self.untake(page_id);
             }
             None => {
@@ -2412,7 +2451,7 @@ impl RowsLane {
             part: None,
             owed: false,
             again: None,
-            staged: None,
+            stage: Staged::Settled,
             retail: false,
             lived: false,
             followed: false,
@@ -3162,7 +3201,7 @@ impl RowsLane {
                 let watch = self.watches.get(page);
                 format!(
                     "{page} fresh={} live={} part={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
-                    held.staged.is_some(),
+                    held.stage.waits(),
                     held.lived,
                     held.part.as_deref().unwrap_or("-"),
                     self.dormant.contains(page),
@@ -3982,7 +4021,7 @@ impl RowsLane {
         let staged = self
             .pages
             .get(&**page_id)
-            .is_some_and(|held| held.staged.is_some());
+            .is_some_and(|held| held.stage.waits());
         self.took_alone(page_id, latest);
         if staged {
             self.applied(page_id);
@@ -4456,12 +4495,8 @@ impl RowsLane {
         {
             let key = Self::key(&page_id);
             let id = self.page_key(&page_id);
-            if let Some(staged) = self
-                .pages
-                .get_mut(&id)
-                .and_then(|held| held.staged.as_mut())
-            {
-                staged.generation = generation;
+            if let Some(held) = self.pages.get_mut(&id) {
+                held.stage.queue(generation);
             }
             let held = self
                 .pages

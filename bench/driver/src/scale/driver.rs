@@ -4442,7 +4442,10 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 29] = [
+const GROUPS: [Group; 32] = [
+    ("token", super::late::token_gate),
+    ("refollowed", super::reopened::paged::refollowed_gate),
+    ("reset", super::late::reset_gate),
     ("held", held),
     ("dispatches", dispatches),
     ("begun", begun),

@@ -161,6 +161,85 @@ pub fn opens_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/fields/log.yaml, Seeded: a field followed and its `open` held on the wire, the field
+/// let go (gone from the driver's follows) and granted again, so followed anew, before that open
+/// answers; then the first open answered while the second's is still on the wire, and the field
+/// written again. Answers the opens sent for the first follow, for the second, and after the
+/// first's answer, and the fields the second follow still holds once the first's answer is in:
+/// that answer is the first follow's, so it neither ends nor opens the second.
+pub fn refollowed(dir: &Path) -> Result<[usize; 4], String> {
+    let setup = Setup {
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "refollowed", setup, &["notes:get"])?;
+    played.sealing = true;
+    written(&mut played, &reader, "m1", "written")?;
+    let first = played.seeds;
+    let followed = |store: &storage::EmbeddedStore| {
+        store.fields().followed().map_err(|error| error.to_string())
+    };
+    let place = (
+        "notes".to_owned(),
+        followed(&reader)?
+            .first()
+            .ok_or("the write followed no field")?
+            .row
+            .clone(),
+        "body".to_owned(),
+    );
+    reader
+        .fields()
+        .unreached(&place)
+        .map_err(|error| error.to_string())?;
+    played.call(11, super::pull());
+    played.drain()?;
+    reader
+        .fields()
+        .grant_all(&[(place.0, place.1, place.2, CAP.to_owned(), 0)])
+        .map_err(|error| error.to_string())?;
+    written(&mut played, &reader, "m2", "again")?;
+    let second = played.seeds - first;
+    played.sealing = false;
+    let mut sealed = std::mem::take(&mut played.sealed).into_iter();
+    let opened = sealed.next().ok_or("no open went on the wire")?;
+    played.answer(&opened)?;
+    let replayed = played.seeds;
+    played.drain()?;
+    let kept = followed(&reader)?.len();
+    written(&mut played, &reader, "m3", "third")?;
+    played.handed()?;
+    played.drain()?;
+    let during = played.seeds - replayed;
+    for frame in sealed {
+        played.answer(&frame)?;
+    }
+    played.drain()?;
+    println!(
+        "H1 refollowed: {first} opens for the first follow, {second} for the second, {during} after the first's answer, {kept} fields the second follow holds after it, {} let go",
+        reader.fields().let_go()
+    );
+    Ok([first, second, during, kept])
+}
+
+pub fn refollowed_gate(dir: &Path) -> Result<bool, String> {
+    let [first, second, during, kept] = refollowed(dir)?;
+    let pass = first == 1 && second == 1 && during == 0 && kept == 1;
+    println!(
+        "{}",
+        super::super::gate(
+            "H1",
+            "refollowed: a field gone and followed again while its open is on the wire",
+            "opens a follow",
+            (1, 1),
+            (first, second + during),
+            &format!("= 1 each, the first's answer ending no follow ({kept} kept, = 1)"),
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 /// docs/spec/fields/log.yaml, Seeded, Unlanded.
 pub fn unanswered(dir: &Path, again: bool) -> Result<[usize; 4], String> {
     let setup = Setup {
