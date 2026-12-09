@@ -301,9 +301,13 @@ impl Bench {
     #[must_use]
     pub fn parked(&self) -> usize {
         self.rooms
-            .parked
+            .links
             .values()
-            .map(|(_, bytes)| bytes.len())
+            .flat_map(|link| link.channels.values())
+            .map(|channel| match channel {
+                super::Channel::Parked { bytes, .. } => bytes.len(),
+                super::Channel::Unnamed(_) | super::Channel::Carried(_) => 0,
+            })
             .sum()
     }
 

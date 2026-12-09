@@ -28,7 +28,7 @@ use binding::{
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
-    Author, Era, Member, Out, Principal, Room as Order, Stream, frames, units,
+    Author, Device, Era, Member, Out, Principal, Room as Order, Stream, frames, units,
 };
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
@@ -85,40 +85,41 @@ struct Room {
     root: Digest,
     me: Author,
     members: Vec<Member>,
-    /// Each member device by its room author: its account's root and its key.
-    devices: BTreeMap<Author, (Digest, [u8; 32])>,
     /// The user each member account's verified log roots, by its root.
     users: BTreeMap<Digest, String>,
     stream: Stream,
 }
 
 impl Room {
+    fn member(&self, author: Author) -> Option<(&Member, &Device)> {
+        self.members.iter().find_map(|member| {
+            let device = member
+                .devices
+                .iter()
+                .find(|device| device.author == author)?;
+            Some((member, device))
+        })
+    }
+
+    fn holder(&self, key: &[u8; 32]) -> Option<&Member> {
+        self.members
+            .iter()
+            .find(|member| member.devices.iter().any(|device| device.key == *key))
+    }
+
     /// docs/spec/sync/peers.yaml, Observed: the room author `author` as the report names a device,
     /// its user and its key, where the logs seat it.
     fn device(&self, author: Author) -> Option<PeersDevice> {
-        let (root, key) = self.devices.get(&author)?;
+        let (member, device) = self.member(author)?;
         Some(PeersDevice {
-            user: self.users.get(root)?.clone(),
-            device: Hex::encode(key),
+            user: self.users.get(&member.root)?.clone(),
+            device: Hex::encode(&device.key),
         })
     }
 
     /// Whether its members name the device `key`.
     fn seats(&self, key: &[u8; 32]) -> bool {
-        self.devices.values().any(|(_, device)| device == key)
-    }
-
-    /// `members`' devices by their room authors.
-    fn devices(members: &[Member]) -> BTreeMap<Author, (Digest, [u8; 32])> {
-        members
-            .iter()
-            .flat_map(|member| {
-                member
-                    .devices
-                    .iter()
-                    .map(|device| (device.author, (member.root, device.key)))
-            })
-            .collect()
+        self.holder(key).is_some()
     }
 }
 
@@ -130,27 +131,42 @@ struct Carried {
     audience: Audience,
 }
 
+/// docs/spec/sync/peers.yaml, Room
+struct Link {
+    key: [u8; 32],
+    side: Side,
+    channels: BTreeMap<u32, Channel>,
+}
+
+/// docs/spec/sync/peers.yaml, Room
+enum Side {
+    Dialed(VecDeque<Audience>),
+    Accepted,
+}
+
+/// docs/spec/sync/peers.yaml, Room, Bounded
+enum Channel {
+    Unnamed(Vec<u8>),
+    Parked { name: String, bytes: Vec<u8> },
+    Carried(u32),
+}
+
+impl Channel {
+    fn parked(&self) -> usize {
+        match self {
+            Self::Parked { name, bytes } => 1 + name.len() + bytes.len(),
+            Self::Unnamed(_) | Self::Carried(_) => 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Rooms {
     held: BTreeMap<Audience, Room>,
-    /// Each open link's far key, and whether this end dialed it.
-    links: BTreeMap<u32, ([u8; 32], bool)>,
-    /// The rooms a `channel` effect asked a stream on each link for, in order.
-    opening: BTreeMap<u32, VecDeque<Audience>>,
-    /// Each room stream by the handle its room's `Stream` names it as, and the handle of each
-    /// `(link, stream)`.
+    links: BTreeMap<u32, Link>,
+    /// Each room stream by the handle its room's `Stream` names it as.
     carried: BTreeMap<u32, Carried>,
-    handles: BTreeMap<(u32, u32), u32>,
     next: u32,
-    /// The bytes of each stream the far end opened whose first bytes have not yet named its room.
-    naming: BTreeMap<(u32, u32), Vec<u8>>,
-    /// Streams the far end named a room this end holds no seat in yet, by link and stream: the
-    /// room's id and the bytes past it, left unread until the logs seat the room here, which
-    /// takes them, or the link ends (docs/spec/sync/peers.yaml, Room). What a link's parked streams
-    /// hold, names and bytes, is at most a message's bound and its length.
-    parked: BTreeMap<(u32, u32), (String, Vec<u8>)>,
-    /// What each link's parked streams hold, a byte for each stream and its name's and bytes'.
-    parking: BTreeMap<u32, usize>,
     effects: Vec<CoreEffect>,
     marker: marker::Marker,
     seed: Option<seal::Seed>,
@@ -231,7 +247,6 @@ impl Rooms {
                 Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.me != seat.me {
                         room.stream.seat(seat.me, &seat.members);
-                        room.devices = Room::devices(&seat.members);
                         room.members = seat.members;
                         room.me = seat.me;
                     }
@@ -257,7 +272,6 @@ impl Rooms {
                     Room {
                         root: seat.root,
                         me: seat.me,
-                        devices: Room::devices(&seat.members),
                         members: seat.members,
                         users: seat.users,
                         stream,
@@ -287,9 +301,7 @@ impl Rooms {
             .map(|(handle, _)| *handle)
             .collect();
         for handle in gone {
-            if let Some(carried) = self.carried.remove(&handle) {
-                self.handles.remove(&(carried.link, carried.stream));
-            }
+            self.uncarry(handle);
         }
         self.unpark();
         Ok(())
@@ -320,9 +332,9 @@ impl Rooms {
         stream.restore()?;
         for (handle, carried) in &self.carried {
             if carried.audience == seat.audience
-                && let Some((far, _)) = self.links.get(&carried.link)
+                && let Some(link) = self.links.get(&carried.link)
             {
-                stream.linked(*handle, far);
+                stream.linked(*handle, &link.key);
             }
         }
         stream.dial();
@@ -346,25 +358,25 @@ impl Rooms {
         if self.seed.is_none() {
             return Ok(());
         }
-        let again = room.stream.met();
-        store.rooms().event(|event| room.stream.unseat_in(event))?;
+        let held = &mut self.held;
+        store.rooms().event(|event| {
+            let again = room.stream.lend_in(event, |_, order| order.met())?;
+            room.stream.unseat_in(event)?;
+            let mut claimed = BTreeSet::new();
+            if !again.is_empty() {
+                for other in held.values_mut() {
+                    claimed.extend(other.stream.lend_in(event, |_, order| order.met())?);
+                }
+            }
+            let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
+            event.clear(room.stream.name(), room.stream.me(), &unclaimed)
+        })?;
         room.stream.fault()?;
         let (rows, rendered) = room.stream.rendered();
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
         self.ranked.extend(rows);
-        let claimed: BTreeSet<(String, String)> = if again.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.held
-                .values_mut()
-                .flat_map(|held| held.stream.met())
-                .collect()
-        };
-        let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-        store
-            .rooms()
-            .clear(room.stream.name(), room.stream.me(), &unclaimed)
+        Ok(())
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
@@ -421,31 +433,23 @@ impl Rooms {
             .values()
             .map(|room| (room.stream.name().to_owned(), room.stream.me()))
             .collect();
-        let links: BTreeSet<u32> = self
-            .carried
-            .values()
-            .map(|carried| carried.link)
-            .chain(
-                self.naming
-                    .keys()
-                    .chain(self.parked.keys())
-                    .map(|(link, _)| *link),
-            )
-            .chain(self.opening.keys().copied())
-            .collect();
-        for link in links {
-            self.effects.push(CoreEffect::Unlink {
-                link,
-                refusal: None,
-            });
+        for (at, link) in &mut self.links {
+            let opened = matches!(&link.side, Side::Dialed(opening) if !opening.is_empty());
+            if opened || !link.channels.is_empty() {
+                self.effects.push(CoreEffect::Unlink {
+                    link: *at,
+                    refusal: None,
+                });
+            }
+            link.channels.clear();
+            if let Side::Dialed(opening) = &mut link.side {
+                opening.clear();
+            }
         }
         self.carried.clear();
-        self.handles.clear();
-        self.opening.clear();
-        self.naming.clear();
-        self.parked.clear();
-        self.parking.clear();
         self.held.clear();
+        self.asks.clear();
+        self.wanted.clear();
         self.ranked.clear();
         self.pending.clear();
         self.left.clear();
@@ -512,28 +516,34 @@ impl Rooms {
     /// end dialed, asked; and each parked stream whose room the logs now seat, the far key among
     /// its members, taken with the bytes it held.
     fn unpark(&mut self) {
-        let links: Vec<(u32, [u8; 32])> = self
+        let dialed: Vec<u32> = self
             .links
             .iter()
-            .filter(|(_, (_, dialed))| *dialed)
-            .map(|(link, (key, _))| (*link, *key))
+            .filter(|(_, link)| matches!(link.side, Side::Dialed(_)))
+            .map(|(at, _)| *at)
             .collect();
-        for (link, key) in links {
-            self.open(link, &key);
+        for link in dialed {
+            self.open(link);
         }
-        let seated: Vec<((u32, u32), Audience, [u8; 32])> = self
-            .parked
+        let seated: Vec<(u32, u32, Audience)> = self
+            .links
             .iter()
-            .filter_map(|((link, stream), (name, _))| {
+            .flat_map(|(at, link)| {
+                link.channels
+                    .iter()
+                    .map(move |(stream, channel)| (*at, *stream, link.key, channel))
+            })
+            .filter_map(|(link, stream, key, channel)| {
+                let Channel::Parked { name, .. } = channel else {
+                    return None;
+                };
                 let (audience, room) = self.held.iter().find(|((_, row), _)| row == name)?;
-                let (key, _) = self.links.get(link)?;
-                room.seats(key)
-                    .then(|| ((*link, *stream), audience.clone(), *key))
+                room.seats(&key).then(|| (link, stream, audience.clone()))
             })
             .collect();
-        for ((link, stream), audience, key) in seated {
+        for (link, stream, audience) in seated {
             if let Some(bytes) = self.unparked(link, stream) {
-                self.carry(link, stream, audience, &key);
+                self.carry(link, stream, audience);
                 if !bytes.is_empty() {
                     self.received(link, stream, &bytes);
                 }

@@ -1,8 +1,8 @@
 //! The rooms' links and streams: dials, the streams a link opens, and the bytes each carries.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Carried, CoreEffect, Digest, EmbeddedStore, Era, Listed, Outbox,
-    Reader, Room, Rooms, Seated, StorageError, Stream, VecDeque, Writer,
+    Audience, BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Digest, EmbeddedStore, Era, Link,
+    Listed, Outbox, Reader, Room, Rooms, Seated, Side, StorageError, Stream, VecDeque, Writer,
 };
 
 impl Rooms {
@@ -61,24 +61,32 @@ impl Rooms {
         self.held.values().any(|room| room.seats(key))
     }
 
-    /// The rooms whose members name `key` that `link` carries no stream of and asks none for: a
-    /// `channel` effect each.
-    pub(super) fn open(&mut self, link: u32, key: &[u8; 32]) {
-        let carried: BTreeSet<&Audience> = self
-            .carried
-            .values()
-            .filter(|carried| carried.link == link)
-            .map(|carried| &carried.audience)
-            .chain(self.opening.get(&link).into_iter().flatten())
-            .collect();
+    /// The rooms whose members name the far key of `link`, which this end dialed, that it carries
+    /// no stream of and asks none for: a `channel` effect each.
+    pub(super) fn open(&mut self, link: u32) {
+        let Some(Link {
+            key,
+            side: Side::Dialed(opening),
+            ..
+        }) = self.links.get_mut(&link)
+        else {
+            return;
+        };
         let wanted: Vec<Audience> = self
             .held
             .iter()
-            .filter(|(audience, room)| !carried.contains(audience) && room.seats(key))
+            .filter(|(audience, room)| {
+                room.seats(key)
+                    && !opening.contains(audience)
+                    && !self
+                        .carried
+                        .values()
+                        .any(|carried| carried.link == link && carried.audience == **audience)
+            })
             .map(|(audience, _)| audience.clone())
             .collect();
         for audience in wanted {
-            self.opening.entry(link).or_default().push_back(audience);
+            opening.push_back(audience);
             self.effects.push(CoreEffect::Channel { link });
         }
     }
@@ -86,12 +94,22 @@ impl Rooms {
     /// The endpoint's link to `key` opened: the dialer asks a stream for each room both ends hold.
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
         self.reported = None;
-        self.links.insert(link, (key, dialed));
+        let side = if dialed {
+            Side::Dialed(VecDeque::new())
+        } else {
+            Side::Accepted
+        };
+        self.links.insert(
+            link,
+            Link {
+                key,
+                side,
+                channels: BTreeMap::new(),
+            },
+        );
         self.dialing.remove(&key);
         self.wanted.remove(&key);
-        if dialed {
-            self.open(link, &key);
-        }
+        self.open(link);
     }
 
     /// A room stream on `link`: one this end's `channel` effect asked (`opened`), which names its
@@ -99,16 +117,19 @@ impl Rooms {
     /// link that took no more stream ends the ask.
     pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
         self.reported = None;
+        let Some(at) = self.links.get_mut(&link) else {
+            return;
+        };
         if !opened {
             if let Some(stream) = stream {
-                self.naming.insert((link, stream), Vec::new());
+                at.channels.insert(stream, Channel::Unnamed(Vec::new()));
             }
             return;
         }
-        let Some(audience) = self.opening.get_mut(&link).and_then(VecDeque::pop_front) else {
+        let Side::Dialed(opening) = &mut at.side else {
             return;
         };
-        let (Some(stream), Some((key, _))) = (stream, self.links.get(&link).copied()) else {
+        let (Some(audience), Some(stream)) = (opening.pop_front(), stream) else {
             return;
         };
         let mut named = Writer::new();
@@ -118,16 +139,18 @@ impl Rooms {
             channel: stream,
             bytes: named.finish(),
         });
-        self.carry(link, stream, audience, &key);
+        self.carry(link, stream, audience);
     }
 
-    pub(super) fn carry(&mut self, link: u32, stream: u32, audience: Audience, key: &[u8; 32]) {
-        let Some(room) = self.held.get_mut(&audience) else {
+    pub(super) fn carry(&mut self, link: u32, stream: u32, audience: Audience) {
+        let (Some(room), Some(at)) = (self.held.get_mut(&audience), self.links.get_mut(&link))
+        else {
             return;
         };
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
-        self.handles.insert((link, stream), handle);
+        at.channels.insert(stream, Channel::Carried(handle));
+        room.stream.linked(handle, &at.key);
         self.carried.insert(
             handle,
             Carried {
@@ -136,7 +159,15 @@ impl Rooms {
                 audience,
             },
         );
-        room.stream.linked(handle, key);
+    }
+
+    /// The room stream `handle` let go, its stream left unread on its link.
+    pub(super) fn uncarry(&mut self, handle: u32) {
+        if let Some(carried) = self.carried.remove(&handle)
+            && let Some(link) = self.links.get_mut(&carried.link)
+        {
+            link.channels.remove(&carried.stream);
+        }
     }
 
     /// What a parked stream holds at most: a message's bound (docs/spec/sync/peers.yaml, Bounded)
@@ -144,21 +175,15 @@ impl Rooms {
     /// reads message by message.
     const PARKED: usize = remote::link::BOUND + 5;
 
-    pub(super) fn park(&mut self, link: u32, stream: u32, name: String, rest: Vec<u8>) {
-        let size = 1 + name.len() + rest.len();
-        self.parked.insert((link, stream), (name, rest));
-        self.charge(link, stream, size);
-    }
-
-    /// Charges `link` for `size` more parked bytes of `stream`, which ends the link `limit` past
-    /// what it may hold.
-    pub(super) fn charge(&mut self, link: u32, stream: u32, size: usize) {
-        let held = self.parking.entry(link).or_default();
-        *held += size;
-        if *held > Self::PARKED {
-            self.parked.remove(&(link, stream));
-            self.parking.remove(&link);
-            self.parked.retain(|(at, _), _| *at != link);
+    /// docs/spec/sync/peers.yaml, Bounded: `link`'s parked streams let go and the link ended
+    /// `limit` once they hold more than [`Self::PARKED`].
+    fn charge(&mut self, link: u32) {
+        let Some(at) = self.links.get_mut(&link) else {
+            return;
+        };
+        if at.channels.values().map(Channel::parked).sum::<usize>() > Self::PARKED {
+            at.channels
+                .retain(|_, channel| !matches!(channel, Channel::Parked { .. }));
             self.effects.push(CoreEffect::Unlink {
                 link,
                 refusal: Some("limit".to_owned()),
@@ -167,11 +192,14 @@ impl Rooms {
     }
 
     pub(super) fn unparked(&mut self, link: u32, stream: u32) -> Option<Vec<u8>> {
-        let (name, bytes) = self.parked.remove(&(link, stream))?;
-        if let Some(held) = self.parking.get_mut(&link) {
-            *held = held.saturating_sub(1 + name.len() + bytes.len());
+        let channels = &mut self.links.get_mut(&link)?.channels;
+        match channels.remove(&stream)? {
+            Channel::Parked { bytes, .. } => Some(bytes),
+            other => {
+                channels.insert(stream, other);
+                None
+            }
         }
-        Some(bytes)
     }
 
     /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
@@ -179,56 +207,62 @@ impl Rooms {
     /// name runs past the longest id refuses its link `limit`.
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
         self.reported = None;
-        if let Some(naming) = self.naming.get_mut(&(link, stream)) {
-            naming.extend_from_slice(bytes);
-            let mut reader = Reader::new(naming);
-            // docs/spec/sync/peers.yaml, Bounded: the name's length is held against the longest
-            // id as soon as it arrives, never once the bytes it declares have.
-            let length = match reader.u64() {
-                Ok(length) => usize::try_from(length).unwrap_or(usize::MAX),
-                Err(refusal) if refusal.fault == value::Fault::Truncated => return,
-                Err(_) => usize::MAX,
-            };
-            if length > value::Limits::LONGEST_ID {
-                self.naming.remove(&(link, stream));
-                self.effects.push(CoreEffect::Unlink {
-                    link,
-                    refusal: Some("limit".to_owned()),
-                });
-                return;
-            }
-            let start = reader.at();
-            let Some(name) = naming.get(start..start + length) else {
-                return;
-            };
-            let name = String::from_utf8_lossy(name).into_owned();
-            let rest = naming.get(start + length..).unwrap_or_default().to_vec();
-            self.naming.remove(&(link, stream));
-            let audience = self.held.keys().find(|(_, row)| *row == name).cloned();
-            let (Some(audience), Some((key, _))) = (audience, self.links.get(&link).copied())
-            else {
-                self.park(link, stream, name, rest);
-                return;
-            };
-            self.carry(link, stream, audience, &key);
-            if rest.is_empty() {
-                return;
-            }
-            return self.received(link, stream, &rest);
-        }
-        if let Some((_, parked)) = self.parked.get_mut(&(link, stream)) {
-            parked.extend_from_slice(bytes);
-            self.charge(link, stream, bytes.len());
-            return;
-        }
-        let Some(handle) = self.handles.get(&(link, stream)).copied() else {
+        let Some(channel) = self
+            .links
+            .get_mut(&link)
+            .and_then(|at| at.channels.get_mut(&stream))
+        else {
             return;
         };
-        let Some(carried) = self.carried.get(&handle) else {
+        let naming = match channel {
+            Channel::Unnamed(naming) => naming,
+            Channel::Parked { bytes: parked, .. } => {
+                parked.extend_from_slice(bytes);
+                self.charge(link);
+                return;
+            }
+            Channel::Carried(handle) => {
+                let handle = *handle;
+                if let Some(carried) = self.carried.get(&handle)
+                    && let Some(room) = self.held.get_mut(&carried.audience)
+                {
+                    room.stream.bytes(handle, bytes);
+                }
+                return;
+            }
+        };
+        naming.extend_from_slice(bytes);
+        let mut reader = Reader::new(naming);
+        // docs/spec/sync/peers.yaml, Bounded
+        let length = match reader.u64() {
+            Ok(length) => usize::try_from(length).unwrap_or(usize::MAX),
+            Err(refusal) if refusal.fault == value::Fault::Truncated => return,
+            Err(_) => usize::MAX,
+        };
+        if length > value::Limits::LONGEST_ID {
+            if let Some(at) = self.links.get_mut(&link) {
+                at.channels.remove(&stream);
+            }
+            self.effects.push(CoreEffect::Unlink {
+                link,
+                refusal: Some("limit".to_owned()),
+            });
+            return;
+        }
+        let start = reader.at();
+        let Some(name) = naming.get(start..start + length) else {
             return;
         };
-        if let Some(room) = self.held.get_mut(&carried.audience) {
-            room.stream.bytes(handle, bytes);
+        let name = String::from_utf8_lossy(name).into_owned();
+        let rest = naming.get(start + length..).unwrap_or_default().to_vec();
+        let Some(audience) = self.held.keys().find(|(_, row)| *row == name).cloned() else {
+            *channel = Channel::Parked { name, bytes: rest };
+            self.charge(link);
+            return;
+        };
+        self.carry(link, stream, audience);
+        if !rest.is_empty() {
+            self.received(link, stream, &rest);
         }
     }
 
@@ -257,27 +291,18 @@ impl Rooms {
     /// link the far end refused `identity` leaves its key undialed until the logs move.
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
         self.reported = None;
-        if let Some((key, _)) = self.links.remove(&link) {
-            if ended == "identity" {
-                self.refused.insert(key);
-            }
-            self.redial = true;
+        let Some(at) = self.links.remove(&link) else {
+            return;
+        };
+        if ended == "identity" {
+            self.refused.insert(at.key);
         }
-        self.opening.remove(&link);
-        self.naming.retain(|(at, _), _| *at != link);
-        self.parked.retain(|(at, _), _| *at != link);
-        self.parking.remove(&link);
-        let ended: Vec<(u32, Audience)> = self
-            .carried
-            .iter()
-            .filter(|(_, carried)| carried.link == link)
-            .map(|(handle, carried)| (*handle, carried.audience.clone()))
-            .collect();
-        for (handle, audience) in ended {
-            if let Some(carried) = self.carried.remove(&handle) {
-                self.handles.remove(&(carried.link, carried.stream));
-            }
-            if let Some(room) = self.held.get_mut(&audience) {
+        self.redial = true;
+        for channel in at.channels.into_values() {
+            if let Channel::Carried(handle) = channel
+                && let Some(carried) = self.carried.remove(&handle)
+                && let Some(room) = self.held.get_mut(&carried.audience)
+            {
                 room.stream.unlinked(handle);
             }
         }
@@ -294,7 +319,7 @@ impl Rooms {
         principal: &BTreeMap<[u8; 32], Listed>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
-        let linked: BTreeSet<[u8; 32]> = self.links.values().map(|(key, _)| *key).collect();
+        let linked: BTreeSet<[u8; 32]> = self.links.values().map(|link| link.key).collect();
         self.wanted.retain(|key| !linked.contains(key));
         for key in &self.wanted {
             if self.dialing.contains(key)

@@ -400,6 +400,29 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.room_landed(table, id, holds)
     }
 
+    /// docs/spec/sync/peers.yaml, Room, Forked: the device left `room`: all the partition kept of
+    /// it goes but the frame records of `me`, and the landed units of `rows`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn clear(
+        &self,
+        room: &str,
+        me: sequence::room::Author,
+        rows: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        let author = (u64::from(me.account) << 32) | u64::from(me.device);
+        let identity = self.txn.identity_key.read();
+        self.txn
+            .driver
+            .keys(&mut |keys| keys.room_clear_but(&identity, room, author))?;
+        drop(identity);
+        for (table, row) in rows {
+            self.txn.origin_units_drop(table, row)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
         self.txn.room_rows()

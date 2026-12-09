@@ -72,9 +72,8 @@ impl Rooms {
                 let routes: BTreeMap<Author, Route> = room.stream.routes().into_iter().collect();
                 let through = |handle: u32| {
                     let carried = self.carried.get(&handle)?;
-                    let (key, _) = self.links.get(&carried.link)?;
-                    let (root, _) = room.devices.values().find(|(_, device)| device == key)?;
-                    room.users.get(root)
+                    let link = self.links.get(&carried.link)?;
+                    room.users.get(&room.holder(&link.key)?.root)
                 };
                 let members = room
                     .members
@@ -140,7 +139,7 @@ impl Rooms {
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|author| author.account == room.me.account && *author != room.me)
-                    .filter_map(|author| room.devices.get(&author).map(|(_, key)| *key))
+                    .filter_map(|author| room.member(author).map(|(_, device)| device.key))
             })
             .collect()
     }

@@ -135,19 +135,7 @@ impl Rooms<'_> {
         me: sequence::room::Author,
         rows: &[(String, String)],
     ) -> Result<(), StorageError> {
-        let author = (u64::from(me.account) << 32) | u64::from(me.device);
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver
-                    .keys(&mut |keys| keys.room_clear_but(&identity, room, author))?;
-                drop(identity);
-                for (table, row) in rows {
-                    txn.origin_units_drop(table, row)?;
-                }
-                Ok(())
-            })
-        })
+        self.event(|event| event.clear(room, me, rows))
     }
 }
 
