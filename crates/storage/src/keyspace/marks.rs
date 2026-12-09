@@ -19,12 +19,6 @@ pub(crate) enum Mark {
     CreationTimeFloor = 1,
 }
 
-fn encode(value: u64) -> Vec<u8> {
-    let mut out = value::Writer::with_capacity(value::Writer::width(value));
-    out.u64(value);
-    out.finish()
-}
-
 fn decode(bytes: &[u8]) -> Result<u64, StorageError> {
     let mut reader = value::Reader::new(bytes);
     reader
@@ -54,7 +48,7 @@ impl Keys<'_> {
         value: u64,
     ) -> Result<(), StorageError> {
         let key = self.mark_key(mark, identity)?;
-        self.write(key, encode(value));
+        self.write_with(key, &mut |out| value::Writer::varint(out, value));
         Ok(())
     }
 

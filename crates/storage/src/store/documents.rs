@@ -718,7 +718,7 @@ impl Txn<'_> {
     )]
     pub(super) fn commit_batch(
         &self,
-        batch: WriteBatch,
+        batch: &mut WriteBatch,
         mut options: CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         #[cfg(feature = "counters")]
@@ -730,10 +730,9 @@ impl Txn<'_> {
                 .as_ref()
                 .is_some_and(|push| push.after_images_commit_ts)
             || !batch.commit_ts_doc_writes.is_empty();
-        let mut batch = batch;
         let timestamp = if requires_commit_ts {
             let timestamp = self.commit_ts_allocate()?;
-            resolve_pending_commit_ts(&mut batch, &mut options, timestamp)?;
+            resolve_pending_commit_ts(batch, &mut options, timestamp)?;
             Some(timestamp)
         } else {
             None
@@ -744,7 +743,7 @@ impl Txn<'_> {
         let (held, writes) = self.held_split(writes)?;
         let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => {
-                let rows = BatchRows::new(&batch);
+                let rows = BatchRows::new(batch);
                 let names = self.session_marked(
                     held.iter()
                         .filter(|write| !rows.fresh(&write.row.table, &write.row.document_id))
@@ -767,7 +766,7 @@ impl Txn<'_> {
         let held = match &options.push {
             _ if held.is_empty() => Vec::new(),
             Some(push) => self.held_commit(
-                &mut batch,
+                batch,
                 held,
                 Some(&crate::held::Mutation {
                     id: push.record.mutation_id.clone(),
@@ -777,9 +776,7 @@ impl Txn<'_> {
                 &push.record.args,
                 &push.declared,
             )?,
-            None => {
-                self.held_commit(&mut batch, held, None, (None, 0), &value::Value::Null, &[])?
-            }
+            None => self.held_commit(batch, held, None, (None, 0), &value::Value::Null, &[])?,
         };
         #[cfg(feature = "counters")]
         drop(held_phase);
@@ -793,13 +790,13 @@ impl Txn<'_> {
                 let base = Some((push.handed, &push.record.args));
                 let authored =
                     self.fields_commit(&push.mutation_id, &fresh, &absent, &before, writes, base)?;
-                Self::fields_rendered(&mut batch, &authored.rendered)?;
+                Self::fields_rendered(batch, &authored.rendered)?;
                 Some(authored)
             }
             None if writes.is_empty() => None,
             None => {
                 let rendered = self.fields_folded(&fresh, &absent, writes)?;
-                Self::fields_rendered(&mut batch, &rendered)?;
+                Self::fields_rendered(batch, &rendered)?;
                 None
             }
         };
@@ -895,12 +892,11 @@ impl Txn<'_> {
 
     pub(super) fn commit(
         &self,
-        mut batch: WriteBatch,
+        batch: &mut WriteBatch,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         #[cfg(feature = "counters")]
         let _rows = crate::Phase::enter("rows");
-        let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
         self.held_fell(&batch.deletes)?;
         self.refs_note(batch)?;

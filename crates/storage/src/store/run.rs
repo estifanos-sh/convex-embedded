@@ -330,6 +330,18 @@ pub(crate) struct Run {
     orders: Vec<Ordered>,
     /// Per table, the rows the run inserted and has not deleted, less the stored rows it deleted.
     delta: FxHashMap<String, i64>,
+    doc_writes: Vec<DocWrite<'static>>,
+}
+
+/// docs/spec/storage/segments.md, Staged
+#[derive(Default)]
+pub(crate) struct Spare {
+    rows: Vec<Touched>,
+    at: HashTable<usize>,
+    masks: Vec<Set>,
+    bases: Vec<Object>,
+    delta: FxHashMap<String, i64>,
+    doc_writes: Vec<DocWrite<'static>>,
 }
 
 fn key(table: &str, id: &str) -> String {
@@ -426,7 +438,7 @@ fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
 }
 
 impl Run {
-    fn new(start: RunStart, time: f64, session: Option<u32>) -> Self {
+    fn new(start: RunStart, time: f64, session: Option<u32>, spare: Spare) -> Self {
         Self {
             device: start.device,
             session,
@@ -435,16 +447,39 @@ impl Run {
             args: start.args,
             call: start.call,
             push: start.push,
-            rows: Vec::new(),
-            masks: Vec::new(),
-            bases: Vec::new(),
-            at: HashTable::new(),
+            rows: spare.rows,
+            masks: spare.masks,
+            bases: spare.bases,
+            at: spare.at,
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
             hosted: FxHashMap::default(),
             journal: None,
             orders: Vec::new(),
-            delta: FxHashMap::default(),
+            delta: spare.delta,
+            doc_writes: spare.doc_writes,
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Staged
+    fn spare(mut self) -> Spare {
+        lsm::keep(&mut self.rows);
+        lsm::keep(&mut self.masks);
+        lsm::keep(&mut self.bases);
+        lsm::keep(&mut self.doc_writes);
+        self.at.clear();
+        self.at
+            .shrink_to(value::region::LARGEST / size_of::<usize>(), |_| 0);
+        for count in self.delta.values_mut() {
+            *count = 0;
+        }
+        Spare {
+            rows: self.rows,
+            at: self.at,
+            masks: self.masks,
+            bases: self.bases,
+            delta: self.delta,
+            doc_writes: self.doc_writes,
         }
     }
 
@@ -582,10 +617,10 @@ impl Run {
         }
     }
 
-    /// Frees the run's lookups of its rows, once its rows moved into its batch: its commit
+    /// Empties the run's lookups of its rows, once its rows moved into its batch: its commit
     /// reads none of them, and they would stay held beside the batch until the commit ends.
     fn spent(&mut self) {
-        self.at = HashTable::new();
+        self.at.clear();
         self.mapped = FxHashSet::default();
         self.journal = None;
         self.orders = Vec::new();
@@ -852,7 +887,8 @@ impl Txn<'_> {
                 Some(_) => self.session_member()?,
                 None => None,
             };
-            *self.store().run.lock() = Some(Run::new(start, time, session));
+            let spare = std::mem::take(&mut *self.store().spare.lock());
+            *self.store().run.lock() = Some(Run::new(start, time, session, spare));
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
@@ -1349,7 +1385,7 @@ impl Txn<'_> {
         finish: RunFinish,
         project: &mut crate::room::Projector<'_>,
     ) -> Result<RunFinished, StorageError> {
-        let run = self.store().run_take()?;
+        let mut run = self.store().run_take()?;
         let finished = match finish {
             RunFinish::Threw => Ok(RunFinished::default()),
             RunFinish::Returned {
@@ -1360,7 +1396,7 @@ impl Txn<'_> {
             } => self.run_stage(&effects.files).and_then(|stages| {
                 let committed = self.atomic(|| {
                     self.run_commit(
-                        run,
+                        &mut run,
                         (result, commit_ts),
                         effects,
                         (changes, project),
@@ -1380,6 +1416,7 @@ impl Txn<'_> {
                 })
             }),
         };
+        *self.store().spare.lock() = run.spare();
         self.store().gate().delete();
         finished
     }
@@ -1408,7 +1445,7 @@ impl Txn<'_> {
 
     fn run_commit(
         &self,
-        mut run: Run,
+        run: &mut Run,
         (result, result_commit_ts): (Option<Value>, bool),
         mut effects: RunEffects,
         (changes, project): (bool, &mut crate::room::Projector<'_>),
@@ -1423,7 +1460,7 @@ impl Txn<'_> {
             written,
             pending,
             images_pending,
-        } = self.run_batch(&mut run, changes)?;
+        } = self.run_batch(run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
@@ -1469,7 +1506,8 @@ impl Txn<'_> {
             mutation_result_commit_ts: result_commit_ts && terminal,
         };
         let changed_tables = batch.tables();
-        let commit = self.commit_batch(batch, options)?;
+        let commit = self.commit_batch(&mut batch, options)?;
+        run.doc_writes = std::mem::take(&mut batch.doc_writes);
         if let Some(timestamp) = commit.commit_ts {
             for change in &mut changed {
                 if let Some(row) = &mut change.row {
@@ -1519,11 +1557,11 @@ impl Txn<'_> {
                 }),
             ..Built::default()
         };
+        built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
-        let masks = std::mem::take(&mut run.masks);
-        let mut bases = std::mem::take(&mut run.bases);
-        for (index, row) in std::mem::take(&mut run.rows).into_iter().enumerate() {
+        let (masks, bases) = (&run.masks, &mut run.bases);
+        for (index, row) in run.rows.drain(..).enumerate() {
             let runtime = self.store().runtime(&row.table)?;
             if row.fresh && !run.device {
                 built.batch.fresh_ids.push(RowKey {

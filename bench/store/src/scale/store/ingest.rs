@@ -119,13 +119,21 @@ fn ingest(dir: &Path, shape: Shape, n: usize) -> Result<Ingest, StorageError> {
 
 const N: usize = 1_000;
 
-const FLOOR: u64 = 7;
-
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let mut pass = true;
-    for (shape, label) in [
-        (Shape::One, "one mutation"),
-        (Shape::Many, "a mutation a row"),
+    for (shape, label, gate, floor) in [
+        (
+            Shape::One,
+            "one mutation",
+            "ingest one mutation, allocations a row (1.6x its floor)",
+            7,
+        ),
+        (
+            Shape::Many,
+            "a mutation a row",
+            "ingest one mutation a row, allocations a row (1.6x its floor)",
+            9,
+        ),
     ] {
         let (small, large) = (ingest(dir, shape, N)?, ingest(dir, shape, 10 * N)?);
         let per = |count: u64, cost: &Ingest| count / cost.commits.max(1);
@@ -156,17 +164,15 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
                 per(at_m, &large),
             );
         }
-        if let Shape::One = shape {
-            pass &= bench_trace::within(
-                "P1",
-                "ingest one mutation, allocations a row (1.6x its floor)",
-                "allocations",
-                N as u64,
-                FLOOR * 8 / 5,
-                per(small.blocks, &small),
-                per(large.blocks, &large),
-            );
-        }
+        pass &= bench_trace::within(
+            "P1",
+            gate,
+            "allocations",
+            N as u64,
+            floor * 8 / 5,
+            per(small.blocks, &small),
+            per(large.blocks, &large),
+        );
         pass &= bench_trace::within(
             "P1",
             &format!("ingest {label}, syncs a run (one fence)"),

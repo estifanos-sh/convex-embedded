@@ -572,14 +572,19 @@ impl Engine {
     /// Publishes what `state` holds to readers, and lets go of each replaced segment no pinned
     /// version still reads.
     fn publish(&self, state: &mut State) {
-        let version = Arc::new(Self::captured(state, self.options.filtered));
+        let mut version = Self::captured(state, self.options.filtered);
         // The replaced version may hold the last reference to a folded memtable: it is dropped
         // after the pin's lock is released, and before the sweep counts the segments it held.
-        let replaced = std::mem::replace(
-            &mut *self.current.lock().unwrap_or_else(PoisonError::into_inner),
-            version,
-        );
-        drop(replaced);
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = Arc::get_mut(&mut current) {
+            std::mem::swap(held, &mut version);
+            drop(current);
+            drop(version);
+        } else {
+            let replaced = std::mem::replace(&mut *current, Arc::new(version));
+            drop(current);
+            drop(replaced);
+        }
         self.sweep(state);
     }
 

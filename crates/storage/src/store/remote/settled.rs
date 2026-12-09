@@ -144,7 +144,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let commit = self.commit(
-            WriteBatch {
+            &mut WriteBatch {
                 deletes: vec![DeleteIn {
                     table: member.table.clone(),
                     id: local_id.clone(),

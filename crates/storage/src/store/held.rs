@@ -865,7 +865,7 @@ impl Txn<'_> {
                 continue;
             };
             committed.push(self.commit(
-                WriteBatch {
+                &mut WriteBatch {
                     doc_writes: vec![write],
                     ..WriteBatch::default()
                 },

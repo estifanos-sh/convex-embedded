@@ -204,6 +204,7 @@ impl EmbeddedStore {
                 held: Guarded::new(super::held::Holds::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
+                spare: Guarded::new(super::run::Spare::default()),
                 names: Guarded::new(value::Names::default()),
                 loads: super::AtomicU64::new(0),
                 met: super::AtomicU64::new(0),

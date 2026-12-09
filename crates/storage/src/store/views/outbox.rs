@@ -175,7 +175,7 @@ impl Outbox<'_> {
                     })?;
                 }
                 let now_ms = crate::clock::millis(txn.store().clock.lock().next());
-                let batch = replayed_batch(&inserts, now_ms);
+                let mut batch = replayed_batch(&inserts, now_ms);
                 let written = crate::types::Writes {
                     images: after_images.clone(),
                     unset: Vec::new(),
@@ -233,7 +233,7 @@ impl Outbox<'_> {
                     commit_ts: false,
                     mutation_result_commit_ts: false,
                 };
-                txn.commit_batch(batch, options).map(|_| ())
+                txn.commit_batch(&mut batch, options).map(|_| ())
             })
         })
     }
@@ -605,13 +605,13 @@ impl Txn<'_> {
         rows.bytes = 0;
         self.atomic(|| {
             self.id_keep(&pairs)?;
-            for (batch, source) in [
+            for (mut batch, source) in [
                 (device, CommitSource::Device),
                 (remote, CommitSource::Remote),
             ] {
                 if !batch.doc_writes.is_empty() {
                     self.commit(
-                        batch,
+                        &mut batch,
                         &CommitOptions {
                             source,
                             ..CommitOptions::default()

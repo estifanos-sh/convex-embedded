@@ -2938,6 +2938,8 @@ pub(crate) struct Outbox {
     /// docs/spec/storage/outbox.md, Batch
     packed: Vec<u8>,
     piece: Vec<u8>,
+    pieces: Vec<(usize, Piece<'static>)>,
+    records: Vec<(usize, usize, Taken<'static>)>,
 }
 
 /// docs/spec/storage/outbox.md, Left: what the open leaves for the store's to write.
@@ -3236,6 +3238,8 @@ impl Outbox {
             packer: lsm::Packer::default(),
             packed: Vec::new(),
             piece: Vec::new(),
+            pieces: Vec::new(),
+            records: Vec::new(),
         }
     }
 
@@ -3763,7 +3767,11 @@ impl Outbox {
         let naming = self.naming.clone();
         #[cfg(feature = "counters")]
         let stage = crate::Phase::enter("outbox stage");
-        let mut staged = Self::staging(frames)?;
+        let mut staged = Self::staging(
+            frames,
+            std::mem::take(&mut self.pieces),
+            std::mem::take(&mut self.records),
+        )?;
         if let Some(batch) = batch {
             if self.index.store != Some(batch.store) {
                 staged.begin(STORE, Taken::Store(batch.store))?;
@@ -3828,6 +3836,8 @@ impl Outbox {
         if naming.is_some() {
             self.named();
         }
+        self.pieces = spare(laid.pieces);
+        self.records = spare(laid.records);
         Ok(first)
     }
 
@@ -3918,8 +3928,12 @@ impl Outbox {
 
     /// `frames` staged as one frame's records, each call's body as it was coded
     /// (docs/spec/storage/outbox.md, Coded).
-    fn staging(frames: &[Frame]) -> Result<Staged<'_>, StorageError> {
-        let mut staged = Staged::new(frames.len() + 2);
+    fn staging<'a>(
+        frames: &'a [Frame],
+        pieces: Vec<(usize, Piece<'a>)>,
+        records: Vec<(usize, usize, Taken<'a>)>,
+    ) -> Result<Staged<'a>, StorageError> {
+        let mut staged = Staged::new(frames.len() + 2, pieces, records);
         let mut at = 0;
         while let Some(frame) = frames.get(at) {
             at += 1;
@@ -5282,11 +5296,17 @@ struct Staged<'a> {
 }
 
 impl<'a> Staged<'a> {
-    fn new(count: usize) -> Self {
+    fn new(
+        count: usize,
+        mut pieces: Vec<(usize, Piece<'a>)>,
+        mut records: Vec<(usize, usize, Taken<'a>)>,
+    ) -> Self {
+        pieces.reserve(2 * count);
+        records.reserve(count);
         Self {
             text: String::new(),
-            pieces: Vec::with_capacity(2 * count),
-            records: Vec::with_capacity(count),
+            pieces,
+            records,
             open: None,
             spliced: 0,
         }
@@ -5332,8 +5352,15 @@ impl<'a> Staged<'a> {
             at,
             length,
             records: self.records,
+            pieces: self.pieces,
         })
     }
+}
+
+/// docs/spec/storage/segments.md, Staged
+fn spare<T, U>(mut buffer: Vec<T>) -> Vec<U> {
+    lsm::keep(&mut buffer);
+    buffer.into_iter().filter_map(|_| None).collect()
 }
 
 /// One append's frame: where it lies and its length, and its records, where each one's body
@@ -5342,6 +5369,7 @@ struct Lay<'a> {
     at: u64,
     length: u64,
     records: Vec<(usize, usize, Taken<'a>)>,
+    pieces: Vec<(usize, Piece<'a>)>,
 }
 
 impl Lay<'_> {

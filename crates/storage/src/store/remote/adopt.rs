@@ -63,7 +63,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         let accepted = accepted_row.is_some();
-        let batch = match accepted_row {
+        let mut batch = match accepted_row {
             Some(row) => {
                 let mut row = value::Shared::from(&row);
                 self.fields_overlay(table, local_id, &mut row)?;
@@ -100,7 +100,7 @@ impl Txn<'_> {
             None
         } else {
             Some(self.commit(
-                batch,
+                &mut batch,
                 &CommitOptions {
                     source: CommitSource::Remote,
                     ..CommitOptions::default()
@@ -310,7 +310,7 @@ impl Txn<'_> {
                         batch.doc_writes.clear();
                     }
                     committed.push(self.commit(
-                        batch,
+                        &mut batch,
                         &CommitOptions {
                             source: CommitSource::Remote,
                             ..CommitOptions::default()
