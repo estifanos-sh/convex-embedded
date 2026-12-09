@@ -13,7 +13,11 @@ import { Hex } from "../lib/digest";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
+import { inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { Prints } from "../lib/prints";
+import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
@@ -29,6 +33,7 @@ import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type {
+  Cost,
   Fingerprint,
   Known,
   Lean,
@@ -164,7 +169,7 @@ type StoredFile = {
   document: DocumentByName<SystemDataModel, "_storage">;
 };
 
-type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
+type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta">;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
@@ -257,20 +262,35 @@ export class Answer {
     const sent: Sent[] = [];
     const none: string[] = [];
     const withholds = new WithheldSum();
+    const part = resultPart(value, rows, returned, minted);
+    const carried = part.resultHash === ask.result ? undefined : Answer.#part(value, rows, part);
+    let bytes = prints.byteLength + DocumentSize.value(carried ?? null);
+    const changes: Answered["changes"] = [];
+    /** {@link Cost} */
+    const send = async (held: Sent) => {
+      const change = Answer.#change(held);
+      bytes += DocumentSize.value(change);
+      if (bytes > LIMITS.functionResultBytes) {
+        const { name } = await ctx.meta.getFunctionMetadata();
+        throw inadmissible("limitExceeded", Limit.result(name, bytes));
+      }
+      sent.push(held);
+      changes.push(change);
+    };
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
       if (row === undefined) continue;
       if (!returned.has(row)) {
         if (printing) prints.set(hashes.withheld(row.table, row.rowId), at * 8);
         if (!printing || ask.whole || !known.has(printed, at * 8)) {
-          sent.push({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
+          await send({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
           withholds.unknown();
         } else withholds.add(memberKey(row.table, row.rowId), printed, at * 8);
         continue;
       }
       const files = await Answer.#stored(ctx, installation, row, stored);
       if (!printing) {
-        sent.push({ row, files });
+        await send({ row, files });
         continue;
       }
       const print = hashes.member(
@@ -286,9 +306,8 @@ export class Answer {
         }),
       );
       prints.set(print, at * 8);
-      if (!known.has(printed, at * 8)) sent.push({ row, files });
+      if (!known.has(printed, at * 8)) await send({ row, files });
     }
-    const part = resultPart(value, rows, returned, minted);
     const follows = new Set(ask.follows);
     const left = !ask.whole && printing && withholds.names(ask.withholds);
     return {
@@ -308,22 +327,24 @@ export class Answer {
       ...(ask.whole && sent.length !== rows.length
         ? { members: rows.map(({ table, rowId }) => ({ table, rowId })) }
         : {}),
-      changes: sent.map(({ row, files, text }) => {
-        if (text !== undefined) return text;
-        const { table, rowId } = row;
-        const { _id: _named, ...body } = record(row.fields) ?? {};
-        return {
-          table,
-          rowId,
-          fields: body,
-          ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
-          ...(files.length === 0 ? {} : { files }),
-          ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
-        };
-      }),
+      changes,
       files: await Answer.#files(ctx, sent, stored),
-      ...(part.resultHash === ask.result ? {} : { part: Answer.#part(value, rows, part) }),
+      ...(carried === undefined ? {} : { part: carried }),
       resultHash: part.resultHash,
+    };
+  }
+
+  static #change(this: void, { row, files, text }: Sent): Answered["changes"][number] {
+    if (text !== undefined) return text;
+    const { table, rowId } = row;
+    const { _id: _named, ...body } = record(row.fields) ?? {};
+    return {
+      table,
+      rowId,
+      fields: body,
+      ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
+      ...(files.length === 0 ? {} : { files }),
+      ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
     };
   }
 
