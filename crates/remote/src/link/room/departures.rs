@@ -421,7 +421,6 @@ impl Stream {
                             true,
                         )?,
                         effect: write.effect,
-                        motion: write.motion,
                     })
                 })
                 .collect()
@@ -487,9 +486,10 @@ impl Stream {
         let frame = order.room.compose(
             &mut |header| {
                 let values = named.iter().map(|write| write.value.clone()).collect();
-                let writes = keyed(facts, header, &named);
-                admitted &= writes.is_some();
-                (writes.unwrap_or_default(), values)
+                let keyed = keyed(facts, header, &named);
+                admitted &= keyed.is_some();
+                let (writes, motions) = keyed.unwrap_or_default();
+                (writes, motions, values)
             },
             body,
             (principal.writer, principal.counter),
@@ -537,7 +537,7 @@ pub(super) fn keyed(
     facts: &storage::room::Facts<'_, '_>,
     header: &Header,
     named: &[Named],
-) -> Option<Vec<Write>> {
+) -> Option<(Vec<Write>, Vec<(u32, Motion)>)> {
     let opened = Epoch {
         author: header.author,
         turn: header.turn,
@@ -564,8 +564,16 @@ pub(super) fn keyed(
                     true,
                 )?,
                 effect: write.effect,
-                motion: write.motion,
             })
         })
-        .collect()
+        .collect::<Option<Vec<Write>>>()
+        .map(|writes| {
+            let motions = named
+                .iter()
+                .enumerate()
+                .filter(|(_, write)| write.motion != Motion::Stay)
+                .filter_map(|(op, write)| Some((u32::try_from(op).ok()?, write.motion)))
+                .collect();
+            (writes, motions)
+        })
 }

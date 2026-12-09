@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::room::Author;
 
-use crate::room::{Epoch, UnitKey, Write};
+use crate::room::{Epoch, Frame, UnitKey};
 
 /// docs/spec/sync/peers.yaml, Departed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,28 +65,25 @@ pub struct Moved {
 }
 
 impl Moved {
-    pub(crate) fn note(
-        &mut self,
-        key: (Author, u32),
-        digest: [u8; 32],
-        own: bool,
-        writes: &[Write],
-    ) {
+    pub(crate) fn note(&mut self, key: (Author, u32), digest: [u8; 32], own: bool, frame: &Frame) {
         let opened = Epoch {
             author: key.0,
             turn: key.1,
             digest,
         };
-        for (op, write) in writes.iter().enumerate() {
-            if write.motion == Motion::Stay {
+        for &(op, motion) in &frame.motions {
+            let Some(write) = usize::try_from(op)
+                .ok()
+                .and_then(|at| frame.writes.get(at))
+                .filter(|_| motion != Motion::Stay)
+            else {
                 continue;
-            }
-            let op = u32::try_from(op).unwrap_or(u32::MAX);
+            };
             let row = write.cell.unit.clone();
             self.motions
-                .insert((key.0, key.1, op), (write.motion, row.clone()));
+                .insert((key.0, key.1, op), (motion, row.clone()));
             let held = self.rows.entry(row.clone()).or_default();
-            match write.motion {
+            match motion {
                 Motion::Arrive(departure) => {
                     held.arrivals.insert(key, (opened, departure));
                     if own {
@@ -151,6 +148,21 @@ impl Moved {
                 self.rows.remove(&row);
             }
         }
+    }
+
+    #[must_use]
+    pub fn motion(&self, key: (Author, u32, u32)) -> Motion {
+        self.motions
+            .get(&key)
+            .map_or(Motion::Stay, |(motion, _)| *motion)
+    }
+
+    #[must_use]
+    pub fn motions(&self, key: (Author, u32)) -> Vec<(u32, Motion)> {
+        self.motions
+            .range((key.0, key.1, 0)..=(key.0, key.1, u32::MAX))
+            .map(|((.., op), (motion, _))| (*op, *motion))
+            .collect()
     }
 
     #[must_use]

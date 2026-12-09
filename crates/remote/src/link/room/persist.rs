@@ -371,7 +371,8 @@ impl Stream {
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();
-                        let Some(writes) = super::departures::keyed(&order.facts, &header, &writes)
+                        let Some((writes, motions)) =
+                            super::departures::keyed(&order.facts, &header, &writes)
                         else {
                             return Ok(());
                         };
@@ -380,6 +381,7 @@ impl Stream {
                                 header,
                                 signature,
                                 writes,
+                                motions,
                                 values,
                             },
                             &mut Read(&order.facts),

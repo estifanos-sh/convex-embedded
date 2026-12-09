@@ -488,8 +488,14 @@ impl Stream {
             let arrivals = writes
                 .unwrap_or_default()
                 .iter()
-                .filter(|write| matches!(write.motion, Motion::Arrive(_)))
-                .filter_map(|write| order.facts.spell(&write.cell.unit))
+                .zip(0..)
+                .filter(|(_, op)| {
+                    matches!(
+                        room.motion(header.author, header.turn, *op),
+                        Motion::Arrive(_)
+                    )
+                })
+                .filter_map(|(write, _)| order.facts.spell(&write.cell.unit))
                 .map(|(table, row, _)| (table, row))
                 .collect();
             Some((header_bytes(header), *signature, arrivals))

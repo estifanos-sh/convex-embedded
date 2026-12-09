@@ -381,7 +381,6 @@ impl Product {
                         Act::Set(_) => Effect::Reset,
                         Act::Add => Effect::Sum(1),
                     },
-                    motion: storage::room::Motion::Stay,
                 })
             })
             .collect()
@@ -546,6 +545,7 @@ impl End for Product {
         self.room.take(
             None,
             &rooms::Frame {
+                motions: Vec::new(),
                 values: Vec::new(),
                 header,
                 signature,

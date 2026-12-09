@@ -24,7 +24,7 @@ impl Stream {
             let deletes: Vec<[u8; 32]> = stream.deletes.keys().copied().collect();
             let mut writes = Some(writes);
             let frame = order.room.compose(
-                &mut |_| (writes.take().unwrap_or_default(), Vec::new()),
+                &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
                 body,
                 (principal.writer, principal.counter),
                 deletes,
@@ -284,6 +284,7 @@ impl Stream {
             header: header.clone(),
             signature,
             writes: Vec::new(),
+            motions: Vec::new(),
             values: Vec::new(),
         };
         let takers: Vec<u32> = self

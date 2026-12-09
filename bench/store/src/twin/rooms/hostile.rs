@@ -77,7 +77,6 @@ impl Room {
         Write {
             cell: self.key(unit, cell),
             effect,
-            motion: storage::room::Motion::Stay,
         }
     }
 
@@ -116,6 +115,7 @@ fn depth() -> Result<(), String> {
         depth: u64::MAX,
     };
     let frame = Frame {
+        motions: Vec::new(),
         values: Vec::new(),
         header: header(author(1, 1), 0, vec![named], 1),
         signature: [0; 64],
@@ -131,6 +131,7 @@ fn depth() -> Result<(), String> {
 
 fn sums() -> Result<(), String> {
     let frame = |account: u32, amount: i64, cell: &CellKey| Frame {
+        motions: Vec::new(),
         values: Vec::new(),
         header: header(
             author(account, 1),
@@ -142,7 +143,6 @@ fn sums() -> Result<(), String> {
         writes: vec![Write {
             cell: cell.clone(),
             effect: Effect::Sum(amount),
-            motion: storage::room::Motion::Stay,
         }],
     };
     let mut shown = Vec::new();
@@ -176,6 +176,7 @@ fn tops() -> Result<(), String> {
     let convicted = header(author(1, 1), 0, Vec::new(), 1);
     for header in [&convicted, &honest] {
         room.take(&Frame {
+            motions: Vec::new(),
             values: Vec::new(),
             header: header.clone(),
             signature: [0; 64],
@@ -187,6 +188,7 @@ fn tops() -> Result<(), String> {
         ..convicted
     };
     if room.take(&Frame {
+        motions: Vec::new(),
         values: Vec::new(),
         header: proof,
         signature: [0; 64],
@@ -196,7 +198,7 @@ fn tops() -> Result<(), String> {
         return Err("an equivocation is not Convicted".to_owned());
     }
     let frame = room
-        .compose(&mut |_| (Vec::new(), Vec::new()), &mut |_| {
+        .compose(&mut |_| (Vec::new(), Vec::new(), Vec::new()), &mut |_| {
             ([5; 32], [0; 64])
         })
         .ok_or("the room composed no frame")?;
@@ -225,12 +227,15 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
     let mut next = 0u32;
     let frames: Vec<Frame> = (0..size)
         .filter_map(|_| {
-            source.compose(&mut |_| (vec![write.clone()], vec![None]), &mut |_| {
-                next += 1;
-                let mut digest = [0; 32];
-                digest[..4].copy_from_slice(&next.to_le_bytes());
-                (digest, [0; 64])
-            })
+            source.compose(
+                &mut |_| (vec![write.clone()], Vec::new(), vec![None]),
+                &mut |_| {
+                    next += 1;
+                    let mut digest = [0; 32];
+                    digest[..4].copy_from_slice(&next.to_le_bytes());
+                    (digest, [0; 64])
+                },
+            )
         })
         .collect();
     let mut room = Room::new(author(9, 1));
@@ -243,6 +248,7 @@ fn repeated(size: u32) -> Result<(u64, u64), String> {
         let mut header = frame.header.clone();
         header.digest[31] ^= 1;
         let taken = room.take(&Frame {
+            motions: Vec::new(),
             values: Vec::new(),
             header,
             signature: [0; 64],
@@ -267,6 +273,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
         let mut stuck = header(author(account, 1), 0, Vec::new(), 1);
         stuck.anchor = 1;
         if room.take(&Frame {
+            motions: Vec::new(),
             values: Vec::new(),
             header: stuck,
             signature: [0; 64],
@@ -284,6 +291,7 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
     live.anchor = 1;
     live.log = [6; 32];
     room.take(&Frame {
+        motions: Vec::new(),
         values: Vec::new(),
         header: live,
         signature: [0; 64],
@@ -345,6 +353,7 @@ fn buried(size: u32) -> (u64, u64) {
     let (zero, one) = (room.key(0, 0), room.key(1, 1));
     for account in 1..=size {
         room.take(&Frame {
+            motions: Vec::new(),
             values: Vec::new(),
             header: header(author(account, 1), 0, Vec::new(), 1),
             signature: [0; 64],
@@ -378,6 +387,7 @@ fn wide(size: u32) -> u64 {
     let mut writes = vec![room.write(0, 0, Effect::Reset)];
     writes.extend((1..=size).map(|cell| room.write(1, cell, Effect::Reset)));
     room.take(&Frame {
+        motions: Vec::new(),
         values: Vec::new(),
         header: header(author(1, 1), 0, Vec::new(), 1),
         signature: [0; 64],
@@ -422,6 +432,7 @@ fn hello() -> Result<(), String> {
     let mut room = Room::new(author(9, 1));
     for (account, digest) in [(1, 1), (2, 2)] {
         let frame = Frame {
+            motions: Vec::new(),
             values: Vec::new(),
             header: header(author(account, 1), 0, Vec::new(), digest),
             signature: [0; 64],

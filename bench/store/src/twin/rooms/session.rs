@@ -792,6 +792,7 @@ fn headed() -> Result<String, String> {
         header: frame.header.clone(),
         signature: frame.signature,
         writes: reader.number(&named),
+        motions: Vec::new(),
         values: named.iter().map(|write| write.value.clone()).collect(),
     };
     let taken = reader.take(None, &keyed);

@@ -276,7 +276,6 @@ impl CellKey {
 pub struct Write {
     pub cell: CellKey,
     pub effect: Effect,
-    pub motion: Motion,
 }
 
 impl Write {
@@ -305,6 +304,7 @@ pub struct Frame {
     pub header: Header,
     pub signature: [u8; 64],
     pub writes: Vec<Write>,
+    pub motions: Vec<(u32, Motion)>,
     pub values: Vec<Option<value::Value>>,
 }
 
@@ -419,11 +419,12 @@ struct Held {
 }
 
 impl Held {
-    fn frame(&self) -> Frame {
+    fn frame(&self, moves: &Moved) -> Frame {
         Frame {
             header: self.header.clone(),
             signature: self.signature,
             writes: self.writes.clone(),
+            motions: moves.motions((self.header.author, self.header.turn)),
             values: self.values.clone(),
         }
     }
@@ -726,7 +727,7 @@ impl Stored {
 pub type Hold<'a> = (&'a Header, &'a [u8; 64], Option<&'a [Write]>);
 
 /// What a frame this end writes writes, given its signed header: its writes and the value each sets.
-pub type Composed = (Vec<Write>, Vec<Option<value::Value>>);
+pub type Composed = (Vec<Write>, Vec<(u32, Motion)>, Vec<Option<value::Value>>);
 
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
@@ -1132,11 +1133,12 @@ impl Room {
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
         self.chain = header.chained();
-        let (writes, values) = writes(&header);
+        let (writes, motions, values) = writes(&header);
         let frame = Frame {
             header,
             signature,
             writes,
+            motions,
             values,
         };
         self.take(&frame, landings);
@@ -1177,6 +1179,7 @@ impl Room {
                 header: header.clone(),
                 signature,
                 writes: Vec::new(),
+                motions: Vec::new(),
                 values: Vec::new(),
             },
             None,
@@ -1321,7 +1324,7 @@ impl Room {
             held.values.clone_from(&frame.values);
         }
         self.moves
-            .note(key, frame.header.digest, key.0 == self.me, &frame.writes);
+            .note(key, frame.header.digest, key.0 == self.me, frame);
         if waits {
             self.stage(key, Stage::BodyAhead);
             return Taken::Waits;
@@ -1369,7 +1372,7 @@ impl Room {
         };
         if bodied && !cut {
             self.moves
-                .note(key, header.digest, header.author == self.me, &writes);
+                .note(key, header.digest, header.author == self.me, frame);
         }
         let stage = match (bodied, cut) {
             (false, _) => Stage::Header,
@@ -2177,10 +2180,14 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
     pub fn motion(&self, author: Author, turn: u32, op: u32) -> Motion {
-        self.frames
+        if self
+            .frames
             .get(&(author, turn))
-            .and_then(|held| held.writes.get(usize::try_from(op).ok()?))
-            .map_or(Motion::Stay, |write| write.motion)
+            .is_none_or(|held| held.writes.len() <= usize::try_from(op).unwrap_or(usize::MAX))
+        {
+            return Motion::Stay;
+        }
+        self.moves.motion((author, turn, op))
     }
 
     /// docs/spec/sync/peers.yaml, Departed
@@ -2487,7 +2494,7 @@ impl Room {
         self.frames
             .get(&(author, turn))
             .filter(|held| self.relays(&held.header))
-            .map(Held::frame)
+            .map(|held| held.frame(&self.moves))
     }
 
     /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none
@@ -2499,7 +2506,7 @@ impl Room {
         self.frames
             .range((author, from)..=(author, u32::MAX))
             .filter(|(_, held)| self.relays(&held.header))
-            .map(|(_, held)| held.frame())
+            .map(|(_, held)| held.frame(&self.moves))
             .collect()
     }
 
