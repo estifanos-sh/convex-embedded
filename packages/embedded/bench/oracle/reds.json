@@ -7,5 +7,19 @@
     "counter": "bytes",
     "growth": 2.4,
     "owner": "wkeptdiff"
+  },
+  {
+    "side": "scale",
+    "harness": "lsm scale",
+    "gate": "read cold open",
+    "owner": "wfilter",
+    "cause": "fetched bytes 662 -> 4,508 (6.8x): the resident tables, some 36 B a partition, grow with the data (partitions 12 -> 105) and each segment adds its 44 B footer and fixed fields (segments 2 -> 5, the tier rule's depth at rest); a two-level table keeps the per-segment part flat but stays 2.5x by depth and adds a fourth unit to every cold get"
+  },
+  {
+    "side": "scale",
+    "harness": "lsm scale",
+    "gate": "read cold scan 16",
+    "owner": "wfilter",
+    "cause": "decoded 4 -> 10, fetched 7,281 -> 22,026 B, allocations 14 -> 35: one index partition and one block a segment, flat a segment (2 units, about 3.6 -> 4.4 KB), times segments 2 -> 5, the tier rule's depth at rest (each segment outweighs all newer twice over); a scan never reads a filter since wfilter"
   }
 ]

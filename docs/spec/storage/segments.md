@@ -80,15 +80,17 @@ files stay bounded and replayed logs within three backlogs at any depth.
 ## Partitions
 
 A segment's block index and Bloom filter are cut into partitions, each the index of a run of
-consecutive blocks and the filter of their keys, closed once it reaches 4 KiB and written right
-after its run (as RocksDB partitions its index and filters, wiki "Partitioned Index/Filters",
-`metadata_block_size`). A segment keeps resident only its table: each partition's first key and
-place, its range deletions and its counts, some 20 bytes and a key a partition: 7 KB at 100,000
-rows of 100 bytes, where the whole index and filter took 0.9 MiB. A
-read finds the partition by the table, then its block by the partition, both read through the
-block cache; a scan's read of blocks ahead stays within one partition. A builder holds the open
-block, the open partition's index and its keys' hashes, and the partitions' first keys and
-places: a fold or merge never holds a whole segment's index or filter.
+consecutive blocks, closed once it and the filter of their keys reach 4 KiB, and written right
+after its run, the filter a unit of its own right after it (as RocksDB partitions its index and
+filters, wiki "Partitioned Index/Filters", `metadata_block_size`). A segment keeps resident only
+its table: each partition's first key, its place and its filter's size, its range deletions and
+its counts, some 24 bytes and a key a partition: 7 KB at 100,000 rows of 100 bytes, where the
+whole index and filter took 0.9 MiB. A point read finds the partition by the table, probes its
+filter, and only where the filter may hold the key reads the partition and then its block; a scan
+reads the partition and its blocks and never a filter, which is some 60% of a partition's bytes.
+Each is read through the block cache; a scan's read of blocks ahead stays within one partition.
+A builder holds the open block, the open partition's index and its keys' hashes, and the
+partitions' first keys and places: a fold or merge never holds a whole segment's index or filter.
 
 ## Admission
 

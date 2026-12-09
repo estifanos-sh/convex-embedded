@@ -1,10 +1,11 @@
 //! A segment's block index and Bloom filter, partitioned (`RocksDB`'s partitioned index and
-//! filters, wiki "Partitioned Index/Filters"): the blocks are cut into runs, each run's index
-//! and filter one partition, a unit of its own the file holds right after the run's blocks, which
-//! reads go through the block cache for. A segment keeps resident only its table ([`Table`]): the
-//! first key and place of each partition, its range deletions and its counts, some 20 bytes and a
-//! key a partition. A builder writes each partition as it fills ([`PART`]), so it holds one
-//! partition's index and key hashes, never a whole segment's.
+//! filters, wiki "Partitioned Index/Filters"): the blocks are cut into runs, each run's index one
+//! partition and its filter ([`crate::filter::Filter`]) another unit, both right after the run's
+//! blocks, which reads go through the block cache for: a point read probes the filter, then the
+//! partition, and a scan reads the partition alone. A segment keeps resident only its table
+//! ([`Table`]): the first key and places of each partition, its range deletions and its counts,
+//! some 24 bytes and a key a partition. A builder writes each partition and filter as they fill
+//! ([`PART`]), so it holds one partition's index and key hashes, never a whole segment's.
 //!
 //! Both levels search first keys alike ([`Firsts`]): `[count u32][prefix length u32][prefix]`, a
 //! `[word u64]` each, a `[key end u32]` each (where its first key's bytes past the prefix end in
@@ -15,29 +16,29 @@
 //!
 //! A partition ([`Part`]): `[number u64]` (its first block's number in the segment), `[start
 //! u64]` (where that block starts in the file), `[before u64]` (the work of the entries before
-//! it), its blocks' [`Firsts`], `[end u64]` a block (where it ends in the file), `[work u64]` a
-//! block (the work of its entries and those before it), then its filter `[length u32][bits]`
-//! over the keys of its blocks that `Options::filtered` admits. A key past a block's last reads
-//! that block and finds nothing there, which its filter makes rare.
+//! it), its blocks' [`Firsts`], `[end u64]` a block (where it ends in the file), then `[work u64]`
+//! a block (the work of its entries and those before it). Its filter, right after it, holds the
+//! keys of its blocks that `Options::filtered` admits. A key past a block's last reads that block
+//! and finds nothing there, which its filter makes rare.
 //!
-//! The table: its partitions' [`Firsts`], `[at u64]`, `[size u32]` and `[number u32]` a
-//! partition, the segment's block count `[u32]`, its largest key `[length u32][last]`, its range
-//! deletions `[count u32]` and `[lower length u32][lower][upper length u32][upper]` each, the work
-//! its entries stand for `[work u64]`, the entries it holds that are values `[values u64]`, the
-//! bytes its deletions hide in older segments `[hidden u64]`, and the segment's own id `[id u64]`.
+//! The table: its partitions' [`Firsts`], `[at u64]`, `[size u32]`, `[filter u32]` (its filter's
+//! size, right after it) and `[number u32]` a partition, the segment's block count `[u32]`, its
+//! largest key `[length u32][last]`, its range deletions `[count u32]` and `[lower length
+//! u32][lower][upper length u32][upper]` each, the work its entries stand for `[work u64]`, the
+//! entries it holds that are values `[values u64]`, the bytes its deletions hide in older segments
+//! `[hidden u64]`, and the segment's own id `[id u64]`.
 
 use std::cmp::Ordering;
 use std::ops::Bound;
 use std::range::Range;
 
 use crate::Error;
-use crate::filter::{self, Filter};
 use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
 
 /// Bytes of index and filter a partition closes at, once a block closes past them: `RocksDB`'s
-/// `metadata_block_size`, so a read of a partition costs about a block's.
+/// `metadata_block_size`, so a point read's partition and filter cost about a block's.
 pub(crate) const PART: usize = 4 * 1024;
 
 /// Bytes a page of keys holds; a key longer gets a page of its own.
@@ -392,10 +393,12 @@ impl Firsts {
     }
 }
 
-/// Where a partition lies, as a builder records it: its place in the file and its first block.
+/// Where a partition lies, as a builder records it: its place in the file, its filter's size
+/// right after it, and its first block.
 pub(crate) struct Placed {
     pub(crate) at: u64,
     pub(crate) size: u32,
+    pub(crate) filter: u32,
     pub(crate) number: u32,
 }
 
@@ -405,7 +408,7 @@ pub(crate) struct Ended {
     pub(crate) work: u64,
 }
 
-/// One partition of a segment's block index and filter, read in place: in the buffer its file was
+/// One partition of a segment's block index, read in place: in the buffer its file was
 /// read into, its tag past its end, since a shrink to its length would copy it whole.
 pub(crate) struct Part {
     bytes: Vec<u8>,
@@ -418,18 +421,14 @@ pub(crate) struct Part {
     firsts: Firsts,
     ends: usize,
     works: usize,
-    filter: Range<usize>,
 }
 
 impl Part {
     /// Appends the partition of `blocks`, the first numbered `number` in the segment and
-    /// starting at `start` after entries of `before` work, whose filter holds the keys whose
-    /// hashes are `hashes`, built in `bits`.
+    /// starting at `start` after entries of `before` work.
     pub(crate) fn encode(
         (number, start, before): (usize, u64, u64),
         blocks: &Closed<Ended>,
-        hashes: &[u64],
-        bits: &mut Vec<u64>,
         out: &mut Vec<u8>,
     ) {
         out.extend_from_slice(&(number as u64).to_le_bytes());
@@ -442,12 +441,11 @@ impl Part {
         for at in 0..blocks.len() {
             out.extend_from_slice(&blocks.place(at).work.to_le_bytes());
         }
-        Filter::build(hashes, bits, out);
     }
 
-    /// The bytes the partition of `blocks` and `keys` filtered keys takes.
-    pub(crate) fn encoded(blocks: &Closed<Ended>, keys: usize) -> usize {
-        24 + blocks.encoded() + blocks.len() * 16 + 4 + Filter::bytes(keys)
+    /// The bytes the partition of `blocks` takes.
+    pub(crate) fn encoded(blocks: &Closed<Ended>) -> usize {
+        24 + blocks.encoded() + blocks.len() * 16
     }
 
     /// The partition in `bytes`, of segment `segment`, its offsets checked so every read of it
@@ -466,11 +464,8 @@ impl Part {
         }
         let ends = cursor.ascending::<8>(firsts.count, start.saturating_add(1), true)?;
         let works = cursor.ascending::<8>(firsts.count, before, false)?;
-        let size = cursor.u32()?;
-        let (filter, _) = cursor.take(size / filter::LINE * filter::LINE)?;
-        cursor.take(size % filter::LINE)?;
         if cursor.at != bytes.len() {
-            return Err(malformed("bytes past its filter"));
+            return Err(malformed("bytes past its works"));
         }
         Ok(Self {
             bytes,
@@ -481,7 +476,6 @@ impl Part {
             firsts,
             ends,
             works,
-            filter,
         })
     }
 
@@ -537,12 +531,6 @@ impl Part {
     pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
         self.number + self.firsts.bound(&self.bytes, key, inclusive)
     }
-
-    /// Whether its filter may hold the key whose hash is `hash` (`None` for a key the filter
-    /// leaves out).
-    pub(crate) fn may_hold(&self, hash: Option<u64>) -> bool {
-        hash.is_none_or(|hash| Filter::holds(&self.bytes[self.filter], hash))
-    }
 }
 
 /// A sealed segment's table, read in place and resident: its partitions, last key, range
@@ -552,6 +540,7 @@ pub(crate) struct Table {
     firsts: Firsts,
     ats: usize,
     sizes: usize,
+    filters: usize,
     numbers: usize,
     /// Its blocks.
     pub(crate) blocks: usize,
@@ -581,6 +570,9 @@ impl Table {
             out.extend_from_slice(&parts.place(at).size.to_le_bytes());
         }
         for at in 0..parts.len() {
+            out.extend_from_slice(&parts.place(at).filter.to_le_bytes());
+        }
+        for at in 0..parts.len() {
             out.extend_from_slice(&parts.place(at).number.to_le_bytes());
         }
         out.extend_from_slice(&length(blocks).to_le_bytes());
@@ -601,7 +593,7 @@ impl Table {
     /// The bytes the table of `parts` takes, with `ranges` bytes of range deletions and a last
     /// key of `last` bytes.
     pub(crate) fn encoded(parts: &Closed<Placed>, ranges: usize, last: usize) -> usize {
-        parts.encoded() + parts.len() * 16 + 8 + last + 4 + ranges + 32
+        parts.encoded() + parts.len() * 20 + 8 + last + 4 + ranges + 32
     }
 
     /// The table in `bytes`, its offsets checked so every read of it stays within it.
@@ -614,6 +606,7 @@ impl Table {
         let count = firsts.count;
         let (ats, _) = cursor.take(count.saturating_mul(8))?;
         let (sizes, _) = cursor.take(count.saturating_mul(4))?;
+        let (filters, _) = cursor.take(count.saturating_mul(4))?;
         let numbers = cursor.ascending::<4>(count, 0, true)?;
         let blocks = cursor.u32()?;
         let numbered = match count.checked_sub(1) {
@@ -646,6 +639,7 @@ impl Table {
             firsts,
             ats: ats.start,
             sizes: sizes.start,
+            filters: filters.start,
             numbers,
             blocks,
             last,
@@ -668,6 +662,15 @@ impl Table {
         (
             u64_at(&self.bytes, self.ats + part * 8),
             u32_at(&self.bytes, self.sizes + part * 4),
+        )
+    }
+
+    /// Where partition `part`'s filter lies in the file, and its bytes.
+    pub(crate) fn filter(&self, part: usize) -> (u64, u32) {
+        let (at, size) = self.place(part);
+        (
+            at.saturating_add(u64::from(size)),
+            u32_at(&self.bytes, self.filters + part * 4),
         )
     }
 

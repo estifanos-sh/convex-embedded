@@ -10,9 +10,10 @@
 //! `RESTART`th entry, from the first, shares nothing and so holds its whole key: a restart. The
 //! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
 //! a key in a block unpacked, by a search of its restarts and a walk of one run, and the cache
-//! keeps blocks unpacked. Each run of blocks is followed by its partition of the block index and
-//! Bloom filter ([`crate::index::Part`]), sealed at `PARTS` past its number under the salt and
-//! read through the cache like a block (docs/spec/storage/segments.md, Partitions). Then the
+//! keeps blocks unpacked. Each run of blocks is followed by its partition of the block index
+//! ([`crate::index::Part`]), sealed at `PARTS` past its number under the salt, then its Bloom
+//! filter ([`crate::filter::Filter`]), sealed at `FILTERS` past its number, each read through the
+//! cache like a block (docs/spec/storage/segments.md, Partitions). Then the
 //! segment's table ([`crate::index::Table`]), resident from open: its partitions' first keys and
 //! places, its range deletions, the work its entries stand for ([`Segment::work`]), the bytes its
 //! deletions hide in older segments ([`Segment::hidden`]) and the segment's own id, which an open
@@ -27,7 +28,7 @@ use crate::block;
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Data, Kind, NONCE, TAG};
 use crate::engine::Admit;
-use crate::filter;
+use crate::filter::{self, Filter};
 use crate::frame::{Item, Source, length, varint};
 use crate::index::{Closed, Ended, PART, Part, Placed, Table};
 use crate::range::Ranges;
@@ -49,7 +50,7 @@ const FOOTER: usize = 16 + NONCE + TAG;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d3a;
+const MAGIC: u32 = 0x4c53_4d3b;
 /// A block's length and size.
 const HEADER: usize = 8;
 /// Where a segment's table is sealed under its salt: past every block's number.
@@ -57,6 +58,8 @@ const TABLE: u64 = u64::MAX;
 /// Where a segment's partitions are sealed under its salt, each at this plus its number: past
 /// every block's number, below the table's.
 const PARTS: u64 = 1 << 63;
+/// docs/spec/storage/cipher.md, Nonce
+const FILTERS: u64 = PARTS | 1 << 62;
 /// Entries from one restart to the next: a read of a key walks at most this many.
 pub(crate) const RESTART: usize = 16;
 
@@ -102,7 +105,7 @@ pub(crate) struct Builder {
     before: u64,
     /// The hashes of the keys `filtered` admits in the open partition's blocks and the open block.
     hashes: Vec<u64>,
-    /// Scratch a partition's filter is built in, and the partition encoded and sealed in.
+    /// Scratch a partition's filter is built in, and the units encoded and sealed in.
     bits: Vec<u64>,
     unit: Vec<u8>,
     /// The first and last keys of the block closed last, which a merge's hot check reads.
@@ -301,7 +304,7 @@ impl Builder {
         self.buffered += packed.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
         self.block.clear();
-        if Part::encoded(&self.blocks, self.hashes.len()) >= PART {
+        if Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len()) >= PART {
             self.close_part();
         }
         if self.out.len() >= WRITE {
@@ -310,42 +313,48 @@ impl Builder {
         Ok(())
     }
 
-    /// Writes the open partition after its blocks: their index and the filter of their keys.
+    /// Writes the open partition after its blocks, their index, then the filter of their keys.
     fn close_part(&mut self) {
         let Some(last) = self.blocks.len().checked_sub(1) else {
             return;
         };
         let number = self.count - self.blocks.len();
+        let part = self.parts.len() as u64;
         self.unit.clear();
         Part::encode(
             (number, self.start, self.before),
             &self.blocks,
-            &self.hashes,
-            &mut self.bits,
             &mut self.unit,
         );
         let at = self.at + self.out.len() as u64;
-        let part = self.parts.len() as u64;
-        let nonce = Cipher::at(self.salt, PARTS + part);
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.seal(&nonce);
-        let data = Segment::part_data(&self.cipher, self.id, at);
-        let tag = self.cipher.seal(&data, &nonce, &mut self.unit);
-        self.out.extend_from_slice(&self.unit);
-        self.out.extend_from_slice(&tag);
-        let size = self.unit.len() + TAG;
+        let size = self.seal_unit(Kind::Part, PARTS + part, at);
+        self.unit.clear();
+        Filter::build(&self.hashes, &mut self.bits, &mut self.unit);
+        let filter = self.seal_unit(Kind::Filter, FILTERS + part, at + size as u64);
         self.parts.push(
             self.blocks.first(0),
             Placed {
                 at,
                 size: length(size),
+                filter: length(filter),
                 number: length(number),
             },
         );
-        self.start = at + size as u64;
+        self.start = at + (size + filter) as u64;
         self.before = self.blocks.place(last).work;
         self.blocks.clear();
         self.hashes.clear();
+    }
+
+    fn seal_unit(&mut self, kind: Kind, position: u64, at: u64) -> usize {
+        let nonce = Cipher::at(self.salt, position);
+        #[cfg(feature = "counters")]
+        crate::counted::AEAD.seal(&nonce);
+        let data = Segment::unit_data(kind, &self.cipher, self.id, at);
+        let tag = self.cipher.seal(&data, &nonce, &mut self.unit);
+        self.out.extend_from_slice(&self.unit);
+        self.out.extend_from_slice(&tag);
+        self.unit.len() + TAG
     }
 
     fn flush(&mut self) -> Result<(), Error> {
@@ -365,7 +374,7 @@ impl Builder {
     /// bytes, and the table, which grows with each partition written until the seal.
     pub(crate) fn sealing(&self) -> u64 {
         let part = if !self.blocks.is_empty() || !self.block.is_empty() {
-            Part::encoded(&self.blocks, self.hashes.len())
+            Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len())
         } else {
             0
         };
@@ -374,7 +383,7 @@ impl Builder {
 
     /// Writes what follows the last entry: the open block, the open partition, the table and the
     /// footer, then syncs the file, and hands the builder to `then`, which may carry the block
-    /// it closed last. Answers the bytes written. The table holds some 20 bytes and a key a
+    /// it closed last. Answers the bytes written. The table holds some 24 bytes and a key a
     /// partition, so it is written whole.
     pub(crate) fn seal(
         mut self,
@@ -1299,11 +1308,12 @@ impl Run {
 }
 
 /// What a walk of ascending lookups in one segment keeps from one lookup to the next: the
-/// partition it last read, the block it last read, and the run of blocks a batched read last
-/// decoded. Each serves the next lookup while the key lies in it.
+/// partition and filter it last read, the block it last read, and the run of blocks a batched
+/// read last decoded. Each serves the next lookup while the key lies in it.
 #[derive(Default)]
 pub(crate) struct Near {
     part: Option<Arc<Part>>,
+    filter: Option<Arc<Filter>>,
     block: Option<(usize, Arc<Block>)>,
     run: Option<Run>,
 }
@@ -1376,13 +1386,35 @@ impl Segment {
         })
     }
 
-    /// The additional data of the partition of segment `id` at `at`.
-    fn part_data(cipher: &Cipher, id: u64, at: u64) -> Data {
+    /// The additional data of the partition or filter of segment `id` at `at`.
+    fn unit_data(kind: Kind, cipher: &Cipher, id: u64, at: u64) -> Data {
         Data::new(
-            Kind::Part,
+            kind,
             cipher.store(),
             &[&id.to_le_bytes(), &at.to_le_bytes()],
         )
+    }
+
+    fn unit(&self, kind: Kind, (at, size): Site, position: u64) -> Result<Vec<u8>, Error> {
+        let mut bytes = vec![0; size as usize];
+        self.file.read(at, &mut bytes)?;
+        let body = bytes
+            .len()
+            .checked_sub(TAG)
+            .ok_or_else(|| Error::corrupt("segment", "a unit shorter than its tag"))?;
+        let (sealed, tag) = bytes.split_at_mut(body);
+        let nonce = Cipher::at(self.salt, position);
+        if !self.cipher.open(
+            &Self::unit_data(kind, &self.cipher, self.id, at),
+            &nonce,
+            sealed,
+            tag,
+        ) {
+            return Err(Error::corrupt("segment", "a unit's tag does not hold"));
+        }
+        bytes.truncate(body);
+        self.cache.missed();
+        Ok(bytes)
     }
 
     /// The bytes its table holds in memory.
@@ -1403,24 +1435,7 @@ impl Segment {
         if let Some(held) = self.cache.part(self.id, part, touch) {
             return Ok(held);
         }
-        let (at, size) = self.table.place(part);
-        let mut bytes = vec![0; size as usize];
-        self.file.read(at, &mut bytes)?;
-        let body = bytes
-            .len()
-            .checked_sub(TAG)
-            .ok_or_else(|| Error::corrupt("segment", "a partition shorter than its tag"))?;
-        let (sealed, tag) = bytes.split_at_mut(body);
-        let nonce = Cipher::at(self.salt, PARTS + part as u64);
-        if !self.cipher.open(
-            &Self::part_data(&self.cipher, self.id, at),
-            &nonce,
-            sealed,
-            tag,
-        ) {
-            return Err(Error::corrupt("segment", "a partition's tag does not hold"));
-        }
-        bytes.truncate(body);
+        let bytes = self.unit(Kind::Part, self.table.place(part), PARTS + part as u64)?;
         let decoded = Part::decode(bytes, self.id)?;
         if decoded.number != self.table.number(part)
             || decoded.last() + 1 != self.table.number(part + 1)
@@ -1431,11 +1446,37 @@ impl Segment {
             ));
         }
         let decoded = Arc::new(decoded);
-        self.cache.missed();
         if touch {
             self.cache.write_part(self.id, part, &decoded);
         }
         Ok(decoded)
+    }
+
+    fn filter_at<'h>(
+        &self,
+        part: usize,
+        kept: &'h mut Option<Arc<Filter>>,
+        admit: Admit,
+    ) -> Result<&'h Filter, Error> {
+        let held = kept
+            .as_ref()
+            .is_some_and(|held| held.segment == self.id && held.part == part);
+        if !held {
+            let touch = admit != Admit::Pass;
+            let filter = if let Some(cached) = self.cache.filter(self.id, part, touch) {
+                cached
+            } else {
+                let place = self.table.filter(part);
+                let bytes = self.unit(Kind::Filter, place, FILTERS + part as u64)?;
+                let decoded = Arc::new(Filter::decode(bytes, self.id, part)?);
+                if touch {
+                    self.cache.write_filter(self.id, part, &decoded);
+                }
+                decoded
+            };
+            *kept = Some(filter);
+        }
+        kept.as_deref().ok_or_else(beyond)
     }
 
     /// Partition `part`, kept in `held` for the lookups after it.
@@ -1592,13 +1633,14 @@ impl Segment {
         Ok(block)
     }
 
-    /// The block that may hold `key`, whose filter hash is `hash`, by the table, the partition
-    /// and its filter: its number and place, or `None` when the segment cannot hold the key.
+    /// The block that may hold `key`, whose filter hash is `hash`, by the table, the partition's
+    /// filter and the partition: its number and place, or `None` when the segment cannot hold the
+    /// key. A key the filter rules out reads no partition.
     fn find(
         &self,
         key: &[u8],
         hash: Option<u64>,
-        held: &mut Option<Arc<Part>>,
+        (held, kept): (&mut Option<Arc<Part>>, &mut Option<Arc<Filter>>),
         admit: Admit,
     ) -> Result<Option<(usize, Site)>, Error> {
         if !self.table.within(key) {
@@ -1607,10 +1649,10 @@ impl Segment {
         let Some(part) = self.table.containing(key) else {
             return Ok(None);
         };
-        let part = self.part_at(part, held, admit)?;
-        if !part.may_hold(hash) {
+        if hash.is_some() && !self.filter_at(part, kept, admit)?.may_hold(hash) {
             return Ok(None);
         }
+        let part = self.part_at(part, held, admit)?;
         let Some(number) = part.bound(key, true).checked_sub(1) else {
             return Ok(None);
         };
@@ -1632,7 +1674,8 @@ impl Segment {
             None => false,
         };
         if !close {
-            let Some((number, place)) = self.find(key, hash, &mut near.part, Admit::Pass)? else {
+            let found = self.find(key, hash, (&mut near.part, &mut near.filter), Admit::Pass)?;
+            let Some((number, place)) = found else {
                 return Ok(None);
             };
             near.block = Some((number, self.block(number, place, Admit::Pass)?));
@@ -1704,8 +1747,7 @@ impl Segment {
         admit: Admit,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<bool, Error> {
-        let mut held = None;
-        let Some((number, place)) = self.find(key, hash, &mut held, admit)? else {
+        let Some((number, place)) = self.find(key, hash, (&mut None, &mut None), admit)? else {
             return Ok(false);
         };
         self.block(number, place, admit)?.find(key, visit)
@@ -1757,7 +1799,8 @@ impl Segment {
             None => None,
         };
         if at.is_none() {
-            let Some((number, _)) = self.find(key, hash, &mut near.part, admit)? else {
+            let found = self.find(key, hash, (&mut near.part, &mut near.filter), admit)?;
+            let Some((number, _)) = found else {
                 return Ok(false);
             };
             *seeks += 1;

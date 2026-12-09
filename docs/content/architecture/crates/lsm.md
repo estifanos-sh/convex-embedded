@@ -40,8 +40,9 @@ What `crates/lsm` keeps from that lineage, and where it says so:
 - **A blocked [Bloom filter](https://doi.org/10.1007/978-3-540-72845-0_9)** per partition of a segment: every probe of a key falls in one 64-byte cache line,
   at 10 bits a key, so a key the partition does not hold passes about 1% of the time.
 - **[RocksDB's partitioned index and filters](https://github.com/facebook/rocksdb/wiki/Partitioned-Index-Filters).** Each run of blocks is
-  followed by its partition of the block index and filter, about 4 KiB, read through the block
-  cache; a segment keeps only its table of partitions resident, and a builder holds one
+  followed by its partition of the block index, then that partition's filter as a unit of its own,
+  about 4 KiB together, read through the block cache: a point read probes the filter before the
+  partition, and a scan never reads a filter; a segment keeps only its table of partitions resident, and a builder holds one
   partition, never a whole segment's index and filter. At 100,000 rows of 100 bytes the resident
   tables take 7 KB, where the whole index and filter took 0.9 MiB (`docs/spec/storage/segments.md`,
   Partitions).
@@ -191,7 +192,7 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
   number of files.
 - **Merge:** a k-way merge, O(log sources) per entry; range deletions are swept through an
   ordered set, and memtable range deletions live in a [treap](https://doi.org/10.1007/BF01940876).
-- **Resident memory:** each segment's table, some 20 bytes and a key a partition
+- **Resident memory:** each segment's table, some 24 bytes and a key a partition
   (`Engine::resident`), the logs' writes up to `backlog` each (a sorted run, about half to four
   fifths of its logged bytes, and a memtable within half of the two), and the cache.
 

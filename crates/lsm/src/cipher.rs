@@ -42,6 +42,8 @@ pub enum Kind {
     Outbox = 6,
     /// docs/spec/storage/segments.md, Partitions
     Part = 7,
+    /// docs/spec/storage/segments.md, Partitions
+    Filter = 8,
 }
 
 /// The store's key and the fresh bytes of this open: what an engine opens under.

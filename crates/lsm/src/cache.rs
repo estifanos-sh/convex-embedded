@@ -3,13 +3,15 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::filter::Filter;
 use crate::index::Part;
 use crate::segment::Block;
 
 /// Where a partition is cached among its segment's blocks: past every block number.
 const PART: usize = 1 << (usize::BITS - 1);
+const FILTER: usize = 1 << (usize::BITS - 2);
 
-/// Segment blocks as they lie in their files, and the partitions of their block indexes and
+/// Segment blocks as they lie in their files, and the partitions of their block indexes and their
 /// filters (docs/spec/storage/segments.md, Partitions), shared by every segment of one engine,
 /// bounded together by the bytes they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
 /// last passed goes to the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
@@ -27,10 +29,11 @@ pub(crate) struct Cache {
     decoded: AtomicU64,
 }
 
-/// What the cache holds for one key: a block, or a partition.
+/// What the cache holds for one key: a block, a partition or a partition's filter.
 enum Unit {
     Block(Arc<Block>),
     Part(Arc<Part>),
+    Filter(Arc<Filter>),
 }
 
 impl Unit {
@@ -38,6 +41,7 @@ impl Unit {
         match self {
             Self::Block(block) => block.size(),
             Self::Part(part) => part.held(),
+            Self::Filter(filter) => filter.held(),
         }
     }
 }
@@ -149,6 +153,16 @@ impl Cache {
         Some(part)
     }
 
+    pub(crate) fn filter(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Filter>> {
+        let Unit::Filter(filter) = self.find((segment, FILTER | part), touch)? else {
+            return None;
+        };
+        if touch {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(filter)
+    }
+
     fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry(key)?;
@@ -158,10 +172,11 @@ impl Cache {
         Some(match &entry.unit {
             Unit::Block(block) => Unit::Block(Arc::clone(block)),
             Unit::Part(part) => Unit::Part(Arc::clone(part)),
+            Unit::Filter(filter) => Unit::Filter(Arc::clone(filter)),
         })
     }
 
-    /// Counts a block or partition a read decoded from its file.
+    /// Counts a block, partition or filter a read decoded from its file.
     pub(crate) fn missed(&self) {
         self.misses.fetch_add(1, Ordering::Relaxed);
     }
@@ -233,6 +248,15 @@ impl Cache {
         self.insert(
             (segment, PART | part),
             Unit::Part(Arc::clone(decoded)),
+            false,
+            Mark::Cold,
+        );
+    }
+
+    pub(crate) fn write_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
+        self.insert(
+            (segment, FILTER | part),
+            Unit::Filter(Arc::clone(decoded)),
             false,
             Mark::Cold,
         );
