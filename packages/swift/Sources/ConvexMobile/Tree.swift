@@ -34,23 +34,13 @@ final class Node {
     decoded = held.made.isEmpty ? held : Decodes(replacing: old)
   }
 
-  /// The value `encoded` encodes, read straight from the value encoding into the tree `read(json:)`
-  /// builds from its Convex JSON, with no JSON written or parsed between.
+  /// The value `encoded` encodes, read straight from the value encoding into the tree of its Convex
+  /// JSON, with no JSON written or parsed between.
   static func read(_ encoded: [UInt8]) throws -> Node {
     try encoded.withUnsafeBufferPointer { bytes in
       var values = Values(bytes)
       return try values.document()
     }
-  }
-
-  static func read(json: String) throws -> Node {
-    var json = json
-    return try json.withUTF8(read(utf8:))
-  }
-
-  private static func read(utf8: UnsafeBufferPointer<UInt8>) throws -> Node {
-    var reader = Reader(utf8)
-    return try reader.document()
   }
 
   /// Its Convex JSON as `storage::json::write` spells it.
@@ -509,8 +499,8 @@ extension Array {
   }
 }
 
-/// The value encoding (`Value` in `crates/value`) read straight into nodes, each the node `Reader`
-/// reads from the Convex JSON `storage::json::write` spells of it: an `Int64`, bytes, a float JSON
+/// The value encoding (`Value` in `crates/value`) read straight into nodes, each the node of the
+/// Convex JSON `storage::json::write` spells of it: an `Int64`, bytes, a float JSON
 /// has no number for and a pending commit timestamp as their tagged objects, a minted id as the
 /// text it spells, and a float an integer wherever that JSON spells it with neither fraction nor
 /// exponent within 64 bits. A run of records (`Tag::RECORDS`) is refused, as that JSON refuses it.
@@ -540,7 +530,7 @@ private struct Values {
     self.bytes = bytes
   }
 
-  /// What `Reader` throws for text it cannot read, so the client reports both alike.
+  /// What `JSONSerialization` throws for text it cannot read.
   private static var corrupt: CocoaError { CocoaError(.propertyListReadCorrupt) }
 
   mutating func document() throws -> Node {
@@ -632,7 +622,7 @@ private struct Values {
     Node(.object([(key: tag, node: Node(.string(bytes.base64EncodedString())))]))
   }
 
-  /// `value` as `Reader` reads the number `storage::json::number` spells, or its `$float` where
+  /// `value` as the node of the number `storage::json::number` spells, or its `$float` where
   /// JSON has none: an integral double below 2^53 is that integer, and one up to 2^64 the integer
   /// its shortest round-tripping digits spell, as JavaScript writes it and `JSONDecoder` reads it.
   private static func number(_ value: Double, _ raw: UnsafeBufferPointer<UInt8>) -> Node {
@@ -678,230 +668,6 @@ private struct Values {
       text.append(hex[Int(byte & 0x0f)])
     }
     return String(decoding: text, as: UTF8.self)
-  }
-}
-
-/// Convex JSON as `storage::json::write` writes it, read straight into nodes: RFC 8259 text, each
-/// object's keys strictly ascending (docs/spec/runtime/limits/documents.yaml, Document).
-private struct Reader {
-  /// A tagged value (`$integer`, `$bytes`) is an object one level below the deepest container.
-  private static let nesting = Wire.Limits.valueNesting + 1
-
-  private let bytes: UnsafeBufferPointer<UInt8>
-  private var at = 0
-  private var depth = 0
-  private var items: [Node] = []
-  private var fields: [Node.Field] = []
-  private var text: [UInt8] = []
-
-  init(_ bytes: UnsafeBufferPointer<UInt8>) {
-    self.bytes = bytes
-  }
-
-  /// What `JSONSerialization` throws for text it cannot read, so the client reports it alike.
-  private static var corrupt: CocoaError { CocoaError(.propertyListReadCorrupt) }
-
-  private var byte: UInt8 { at < bytes.count ? bytes[at] : 0 }
-
-  mutating func document() throws -> Node {
-    let node = try value()
-    space()
-    guard at == bytes.count else { throw Reader.corrupt }
-    return node
-  }
-
-  private mutating func value() throws -> Node {
-    space()
-    switch byte {
-    case UInt8(ascii: "{"): return try object()
-    case UInt8(ascii: "["): return try array()
-    case UInt8(ascii: "\""): return Node(.string(try string()))
-    case UInt8(ascii: "t"):
-      try word("true")
-      return Node(.bool(true))
-    case UInt8(ascii: "f"):
-      try word("false")
-      return Node(.bool(false))
-    case UInt8(ascii: "n"):
-      try word("null")
-      return Node(.null)
-    default: return try number()
-    }
-  }
-
-  private mutating func space() {
-    while true {
-      switch byte {
-      case 0x20, 0x09, 0x0a, 0x0d: at += 1
-      default: return
-      }
-    }
-  }
-
-  private mutating func skip(_ expected: UInt8) throws {
-    guard byte == expected else { throw Reader.corrupt }
-    at += 1
-  }
-
-  private mutating func word(_ spelled: String) throws {
-    for expected in spelled.utf8 { try skip(expected) }
-  }
-
-  private mutating func more() -> Bool {
-    space()
-    guard byte == UInt8(ascii: ",") else { return false }
-    at += 1
-    return true
-  }
-
-  private mutating func enter() throws {
-    at += 1
-    depth += 1
-    guard depth <= Reader.nesting else { throw Reader.corrupt }
-    space()
-  }
-
-  private mutating func object() throws -> Node {
-    try enter()
-    let start = fields.count
-    if byte != UInt8(ascii: "}") {
-      repeat {
-        space()
-        guard byte == UInt8(ascii: "\"") else { throw Reader.corrupt }
-        let key = try string()
-        if fields.count > start, !(fields[fields.count - 1].key < key) { throw Reader.corrupt }
-        space()
-        try skip(UInt8(ascii: ":"))
-        fields.append((key: key, node: try value()))
-      } while more()
-    }
-    try skip(UInt8(ascii: "}"))
-    depth -= 1
-    let node = Node(.object([].spliced(0, 0, fields[start...])))
-    fields.removeSubrange(start...)
-    return node
-  }
-
-  private mutating func array() throws -> Node {
-    try enter()
-    let start = items.count
-    if byte != UInt8(ascii: "]") {
-      repeat { items.append(try value()) } while more()
-    }
-    try skip(UInt8(ascii: "]"))
-    depth -= 1
-    let node = Node(.array([].spliced(0, 0, items[start...])))
-    items.removeSubrange(start...)
-    return node
-  }
-
-  private mutating func string() throws -> String {
-    at += 1
-    text.removeAll(keepingCapacity: true)
-    var run = at
-    while byte != UInt8(ascii: "\"") {
-      switch byte {
-      case 0..<0x20: throw Reader.corrupt
-      case UInt8(ascii: "\\"):
-        text.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[run..<at]))
-        at += 1
-        try escape()
-        run = at
-      default: at += 1
-      }
-    }
-    text.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[run..<at]))
-    at += 1
-    return String(decoding: text, as: UTF8.self)
-  }
-
-  private mutating func escape() throws {
-    let escaped = byte
-    at += 1
-    switch escaped {
-    case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): text.append(escaped)
-    case UInt8(ascii: "b"): text.append(0x08)
-    case UInt8(ascii: "f"): text.append(0x0c)
-    case UInt8(ascii: "n"): text.append(0x0a)
-    case UInt8(ascii: "r"): text.append(0x0d)
-    case UInt8(ascii: "t"): text.append(0x09)
-    case UInt8(ascii: "u"):
-      var unit = try self.unit()
-      if 0xd800..<0xdc00 ~= unit {
-        try skip(UInt8(ascii: "\\"))
-        try skip(UInt8(ascii: "u"))
-        let low = try self.unit()
-        guard 0xdc00..<0xe000 ~= low else { throw Reader.corrupt }
-        unit = 0x10000 + (unit - 0xd800) << 10 + (low - 0xdc00)
-      }
-      guard let scalar = Unicode.Scalar(unit) else { throw Reader.corrupt }
-      text.append(contentsOf: scalar.utf8)
-    default: throw Reader.corrupt
-    }
-  }
-
-  private mutating func unit() throws -> UInt32 {
-    var unit: UInt32 = 0
-    for _ in 0..<4 {
-      let digit: UInt8
-      switch byte {
-      case UInt8(ascii: "0")...UInt8(ascii: "9"): digit = byte - UInt8(ascii: "0")
-      case UInt8(ascii: "a")...UInt8(ascii: "f"): digit = byte - UInt8(ascii: "a") + 10
-      case UInt8(ascii: "A")...UInt8(ascii: "F"): digit = byte - UInt8(ascii: "A") + 10
-      default: throw Reader.corrupt
-      }
-      unit = unit << 4 | UInt32(digit)
-      at += 1
-    }
-    return unit
-  }
-
-  private mutating func number() throws -> Node {
-    let start = at
-    let negative = byte == UInt8(ascii: "-")
-    if negative { at += 1 }
-    var magnitude: UInt64 = 0
-    var exact = true
-    var nonzero = false
-    switch byte {
-    case UInt8(ascii: "0"): at += 1
-    case UInt8(ascii: "1")...UInt8(ascii: "9"):
-      nonzero = true
-      while case UInt8(ascii: "0")...UInt8(ascii: "9") = byte {
-        let (tens, over) = magnitude.multipliedReportingOverflow(by: 10)
-        let (sum, past) = tens.addingReportingOverflow(UInt64(byte - UInt8(ascii: "0")))
-        exact = exact && !over && !past
-        magnitude = sum
-        at += 1
-      }
-    default: throw Reader.corrupt
-    }
-    if byte == UInt8(ascii: ".") {
-      at += 1
-      exact = false
-      nonzero = try nonzeroDigits() || nonzero
-    }
-    if byte == UInt8(ascii: "e") || byte == UInt8(ascii: "E") {
-      at += 1
-      exact = false
-      if byte == UInt8(ascii: "+") || byte == UInt8(ascii: "-") { at += 1 }
-      _ = try nonzeroDigits()
-    }
-    if exact { return Node(.integer(magnitude, negative: negative)) }
-    guard let value = Double(String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<at]), as: UTF8.self)),
-      value.isFinite, value != 0 || !nonzero
-    else { throw Reader.corrupt }
-    return Node(.number(value))
-  }
-
-  private mutating func nonzeroDigits() throws -> Bool {
-    guard case UInt8(ascii: "0")...UInt8(ascii: "9") = byte else { throw Reader.corrupt }
-    var nonzero = false
-    while case UInt8(ascii: "0")...UInt8(ascii: "9") = byte {
-      nonzero = nonzero || byte != UInt8(ascii: "0")
-      at += 1
-    }
-    return nonzero
   }
 }
 

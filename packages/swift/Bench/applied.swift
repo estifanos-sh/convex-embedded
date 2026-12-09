@@ -38,16 +38,14 @@ struct AppliedBench {
   }
 
   static func list(_ rows: Int) throws -> Node {
-    var text = "{\"rows\":["
-    for row in 0..<rows { text += (row > 0 ? "," : "") + "{\"id\":\(row),\"title\":\"t\(row)\"}" }
-    return try Node.read(json: text + "]}")
+    try Input.object([("rows", .array((0..<rows).map { .object([("id", .number(Double($0))), ("title", .string("t\($0)"))]) }))]).node()
   }
 
   /// One `set` per hundred rows, each at its own row's title.
   static func sets(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.set(path: ["rows", String($0 * 100), "title"]) }
-    let puts = try Node.read(json: "[" + (0..<count).map { "\"u\($0)\"" }.joined(separator: ",") + "]")
+    let puts = try Input.array((0..<count).map { .string("u\($0)") }).node()
     var landing = Applied()
     let landed = try list(rows).landing(edits, puts, in: &landing)
     let expected = (0..<rows).map { "{\"id\":\($0),\"title\":\"" + ($0 % 100 == 0 && $0 / 100 < count ? "u\($0 / 100)" : "t\($0)") + "\"}" }
@@ -64,7 +62,7 @@ struct AppliedBench {
   static func inserts(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.splice(path: ["rows"], at: UInt32($0 * 101), cut: 0, put: 1) }
-    let puts = try Node.read(json: "[" + (0..<count).map { "{\"id\":\($0 + rows),\"title\":\"n\"}" }.joined(separator: ",") + "]")
+    let puts = try Input.array((0..<count).map { .object([("id", .number(Double($0 + rows))), ("title", .string("n"))]) }).node()
     var landing = Applied()
     let landed = try list(rows).landing(edits, puts, in: &landing)
     var expected: [String] = []
@@ -87,7 +85,7 @@ struct AppliedBench {
     let edits = (0..<count).map { Wire.WatchEdit.text(path: ["note"], at: UInt32(length / 2 + $0), cut: 0, put: "x") }
     let base = String(repeating: "a", count: length)
     var landing = Applied()
-    let landed = try Node.read(json: "{\"note\":\"\(base)\"}").landing(edits, try Node.read(json: "[]"), in: &landing)
+    let landed = try Input.object([("note", .string(base))]).node().landing(edits, try Input.array([]).node(), in: &landing)
     let middle = length / 2
     let expected = String(base.prefix(middle)) + String(repeating: "x", count: count) + String(base.dropFirst(middle))
     try require(landed.json(capacity: 16) == "{\"note\":\"\(expected)\"}")
@@ -110,10 +108,61 @@ struct AppliedBench {
     var reads = 0
     let publication = Publication(nil, [.set(path: ["rows", "0", "title"])], [0]) { _ in
       reads += 1
-      return try Node.read(json: "[\"u\"]")
+      return try Input.array([.string("u")]).node()
     }
     for _ in 0..<subscribers { _ = publication.landing(held) }
     return (publication.lands, reads)
+  }
+}
+
+/// An input in the value encoding (`Value` in `crates/value`) the core answers in, each object's
+/// keys ascending.
+indirect enum Input {
+  case number(Double)
+  case string(String)
+  case array([Input])
+  case object([(String, Input)])
+
+  func node() throws -> Node {
+    var out: [UInt8] = []
+    write(&out)
+    return try Node.read(out)
+  }
+
+  private func write(_ out: inout [UInt8]) {
+    switch self {
+    case .number(let value):
+      out.append(2)
+      withUnsafeBytes(of: value.bitPattern.littleEndian) { out.append(contentsOf: $0) }
+    case .string(let value):
+      out.append(5)
+      Input.text(value, &out)
+    case .array(let items):
+      out.append(7)
+      Input.varint(items.count, &out)
+      for item in items { item.write(&out) }
+    case .object(let fields):
+      out.append(8)
+      Input.varint(fields.count, &out)
+      for (key, value) in fields {
+        Input.text(key, &out)
+        value.write(&out)
+      }
+    }
+  }
+
+  private static func text(_ text: String, _ out: inout [UInt8]) {
+    varint(text.utf8.count, &out)
+    out.append(contentsOf: text.utf8)
+  }
+
+  private static func varint(_ value: Int, _ out: inout [UInt8]) {
+    var rest = UInt64(value)
+    while rest >= 0x80 {
+      out.append(UInt8(rest & 0x7f) | 0x80)
+      rest >>= 7
+    }
+    out.append(UInt8(rest))
   }
 }
 
