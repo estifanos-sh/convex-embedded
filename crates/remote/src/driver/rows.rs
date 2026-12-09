@@ -2450,7 +2450,7 @@ impl RowsLane {
                 continue;
             }
             match self.start(&subscription) {
-                Start::Orphan => self.abandoned(session, pulls, &key),
+                Start::Orphan => self.abandoned(session, pulls, &key)?,
                 start => {
                     self.send(session, Self::begin(&key, &subscription, start), true)?;
                     sent = true;
@@ -4348,9 +4348,14 @@ impl RowsLane {
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
     /// its own query the first time, and releases the rows its retained result alone named.
-    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &Key) {
+    fn abandoned(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        key: &Key,
+    ) -> RemoteResult<()> {
         if self.mark(key, Mark::Orphaned, true) {
-            Self::orphan(session, pulls, key);
+            Self::orphan(session, pulls, key)?;
             self.refusals.insert(
                 key.clone(),
                 Some(
@@ -4363,23 +4368,25 @@ impl RowsLane {
             );
         }
         self.orphans.insert(key.clone());
+        Ok(())
     }
 
     /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
     /// alone named leave the store: no held page returns them.
-    fn orphan(session: &Session, pulls: &mut PullLane, scope: &Key) {
+    fn orphan(session: &Session, pulls: &mut PullLane, scope: &Key) -> RemoteResult<()> {
         let Some(descriptor) = pulls.scope.get(scope) else {
-            return;
+            return Ok(());
         };
         let page = Self::empty(None);
         let key = format!("{ORPHAN_KEY}{}", scope.hex());
         let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
-        let (mut write, _) = PullLane::prepare_page(session, page, &key);
+        let (mut write, _) = PullLane::prepare_page(session, page, &key)?;
         write.results = vec![part];
         pulls.writes.stage_last(PendingRemoteWrite {
             subscription: key,
             write: RemoteWrite::Result(Box::new(write)),
         });
+        Ok(())
     }
 
     /// docs/spec/sync/pages.yaml, Untaken: a split's later pieces are written before the page it
@@ -4586,7 +4593,7 @@ impl RowsLane {
             }
             let read_at = page.read_at;
             pulls.paged.take(&page.changes)?;
-            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key);
+            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key)?;
             let from = split.filter(|parent| *parent != page_id).map(Self::key);
             if let (Some(from), storage::Membership::Whole(members)) = (from, &write.members) {
                 let carried = write

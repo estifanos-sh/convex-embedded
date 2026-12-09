@@ -476,6 +476,13 @@ enum Scoped {
     Reconcile,
 }
 
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy)]
+enum Fault {
+    Refused,
+    Panicked,
+}
+
 /// docs/spec/sync/pages.yaml, Held: whether rows applied settlements wrote may still wait to
 /// leave the device.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -516,6 +523,8 @@ pub struct RemoteDriver {
     reset: Reset,
     settled: Settled,
     run: Run,
+    #[cfg(feature = "counters")]
+    fault: Option<Fault>,
 }
 
 impl RemoteDriver {
@@ -555,6 +564,8 @@ impl RemoteDriver {
             reset: Reset::Clear,
             settled: Settled::Kept,
             run: Run::Live,
+            #[cfg(feature = "counters")]
+            fault: None,
         };
         driver.authenticate(reader, provider)?;
         Ok(driver)
@@ -678,6 +689,32 @@ impl RemoteDriver {
     #[cfg(feature = "counters")]
     pub fn refuse_write(&self) {
         self.session.store.refuse();
+    }
+
+    /// docs/spec/storage/close.md, Settled
+    #[cfg(feature = "counters")]
+    pub const fn refuse_close(&mut self) {
+        self.fault = Some(Fault::Refused);
+    }
+
+    /// docs/spec/storage/close.md, Settled
+    #[cfg(feature = "counters")]
+    pub const fn panic_close(&mut self) {
+        self.fault = Some(Fault::Panicked);
+    }
+
+    #[cfg(feature = "counters")]
+    #[expect(
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        reason = "docs/spec/storage/close.md, Settled"
+    )]
+    fn fault(&mut self) -> RemoteResult<()> {
+        match self.fault.take() {
+            None => Ok(()),
+            Some(Fault::Refused) => Err(storage::StorageError::withdrawn().into()),
+            Some(Fault::Panicked) => panic!("a close step panicked"),
+        }
     }
 
     /// Held records the driver's mints read to size their calls.
@@ -1027,9 +1064,11 @@ impl RemoteDriver {
 
     /// The driver ended by a panic its host caught: what it held is let go, and every call
     /// answers the panic.
+    /// docs/spec/storage/close.md, Settled
     pub fn panicked(&mut self, exit: RemoteExit) {
-        if self.live() {
-            self.finish(Err(exit));
+        match self.run {
+            Run::Live | Run::Fenced { .. } => self.finish(Err(exit)),
+            Run::Ended(_) => {}
         }
     }
 
@@ -1345,7 +1384,7 @@ impl RemoteDriver {
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
                 #[cfg(feature = "counters")]
-                self.session.store.refused()?;
+                self.fault()?;
                 self.session.flush()?;
                 self.finish(Ok(()));
             }
@@ -1607,7 +1646,6 @@ impl RemoteDriver {
                 held.retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
                 Identity::Unaccepted { held }
             }
-            Identity::Accepted if unaccepted => Identity::Unaccepted { held: Vec::new() },
             Identity::Paused { held } | Identity::Unaccepted { held } => Identity::Paused { held },
             Identity::Accepted => Identity::Accepted,
         };

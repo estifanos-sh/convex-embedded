@@ -36,7 +36,8 @@ Unaccepted:
     it, never taking it up: a held answer goes, a later one is stale on the socket that carries it,
     no later connection sends the call again, and its records stay queued, no push going until a
     read accepts, through any pause or reconnect between, so no write fails and no halving
-    (sync/push.yaml, Untyped) or reconnect is spent on an answer no accept was sent under.
+    (sync/push.yaml, Untyped) or reconnect is spent on an answer no accept was sent under. Every
+    identity read follows a pause, so an identity answer reaches only a session not yet accepted.
   from:
     [
       Mismatch,

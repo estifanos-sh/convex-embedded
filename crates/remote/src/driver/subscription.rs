@@ -268,7 +268,7 @@ impl PullLane {
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
-    ) -> (storage::RemotePageWrite, usize) {
+    ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
         let rows = |members: &[pull::PullMember]| {
             members
                 .iter()
@@ -344,15 +344,13 @@ impl PullLane {
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
             tails: Vec::new(),
-            landed: page
-                .roomed
-                .as_deref()
-                .and_then(|units| {
-                    crate::link::room::landed(units, authoritative_at.map(i64::from)).ok()
-                })
-                .unwrap_or_default(),
+            landed: match page.roomed.as_deref() {
+                Some(units) => crate::link::room::landed(units, authoritative_at.map(i64::from))
+                    .map_err(|_| RemoteError::protocol("a page's roomed units are malformed"))?,
+                None => storage::room::LandedUnits::default(),
+            },
         };
-        (write, pull_changes)
+        Ok((write, pull_changes))
     }
 
     /// One page's part of the retained result `descriptor` names, at `position` among its

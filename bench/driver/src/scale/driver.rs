@@ -4337,7 +4337,7 @@ fn closed(dir: &Path) -> Result<bool, String> {
     .map_err(|error| error.to_string())?;
     let (mut driver, _, _) = linked(store, entropy)?;
     let now = value::Time::ZERO;
-    driver.refuse_write();
+    driver.refuse_close();
     let mut effects = Vec::new();
     for call in [2, 3] {
         driver.input(
@@ -4369,6 +4369,60 @@ fn closed(dir: &Path) -> Result<bool, String> {
         .any(|effect| matches!(effect, Effect::Ended(Err(_))));
     Ok(report(
         "close: a close whose own step fails",
+        "closes unanswered",
+        1,
+        i64::from(first.is_none()),
+        i64::from(second.is_none()),
+        "none, both the one outcome",
+        ended && first.is_some() && first == second,
+    ))
+}
+
+/// docs/spec/storage/close.md, Settled: a close whose own step panics answers, and a second close
+/// answers as the first.
+fn panicked(dir: &Path) -> Result<bool, String> {
+    let (store, entropy) = store(dir, "panicked")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.panic_close();
+    let mut effects = Vec::new();
+    for call in [2, 3] {
+        let input = Input::Call {
+            call,
+            command: Command::Close,
+        };
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.input(now, input)))
+        {
+            driver.panicked(remote::RemoteExit::panic(payload.as_ref(), None));
+        }
+        effects.extend(driver.effects());
+    }
+    let answer = |call: u64| {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Answer {
+                call: answered,
+                answer,
+            } if *answered == call => Some(
+                answer
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(remote::RemoteError::code),
+            ),
+            _ => None,
+        })
+    };
+    let (first, second) = (answer(2), answer(3));
+    let ended = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Ended(Err(_))));
+    Ok(report(
+        "close: a close whose own step panics",
         "closes unanswered",
         1,
         i64::from(first.is_none()),
@@ -4591,8 +4645,9 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 36] = [
+const GROUPS: [Group; 37] = [
     ("closed", closed),
+    ("panicked", panicked),
     ("unaccepted", super::late::unaccepted_gate),
     ("unconfirmed", super::late::unconfirmed_gate),
     ("placed", placed),
