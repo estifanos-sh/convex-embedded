@@ -149,7 +149,7 @@ impl Stream {
         self.lend(|stream, order| stream.tell_in(order.room, link, reply));
     }
 
-    /// [`Self::tell`] in the event under way.
+    /// docs/spec/sync/peers.yaml, Keyrings
     fn tell_in(&mut self, room: &Room, link: u32, reply: bool) {
         if (self.tips.is_empty() && !reply) || !self.reaches(room, link) {
             return;

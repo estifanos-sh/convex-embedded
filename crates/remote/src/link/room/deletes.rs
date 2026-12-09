@@ -67,8 +67,8 @@ impl Stream {
         true
     }
 
-    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held
-    /// in the room's order, withholding its account at once.
+    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held,
+    /// withholding its account at once.
     pub(super) fn held(&mut self, room: &mut Room, deletion: &Deletion) -> Deleted {
         let statement =
             Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
@@ -128,7 +128,7 @@ impl Stream {
         self.withheld.contains(&account) || room.withholds(account)
     }
 
-    /// docs/spec/sync/peers.yaml, Room: each delete the room's order holds, in its signed form.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn deletions(&self, room: &Room) -> Vec<Deletion> {
         room.deletes()
             .filter_map(|(.., entry)| match Wired::decode(entry, &self.name) {
