@@ -7,7 +7,11 @@
 //! Shown), and the note must read as the deployment's once everything is answered and fed.
 //!
 //! `BURST_STEPS`, `BURST_OWN`, `BURST_THEIRS`, `BURST_ANSWERS`, `BURST_REFUSED`, `BURST_HEAD`,
-//! `BURST_EARLY`, `BURST_MORE` and `BURST_ROUND` override the draws, to isolate one interleaving:
+//! `BURST_EARLY`, `BURST_MORE`, `BURST_ROUND`, `BURST_BLANK` and `BURST_UNWRITTEN` override the
+//! draws, to isolate one interleaving: `BURST_BLANK` (0.2) types a record into the second field
+//! alone, so the device's counters in the case's field skip, as in the live `kinds` check, whose
+//! records each write one field; `BURST_UNWRITTEN` (0.3) answers a refusal as a committed run
+//! that did not write the field, which refuses only that row (docs/spec/fields/log.yaml, Written);
 //! `BURST_EARLY` (0.3) feeds a record's row before its answer lands, which a driver does when the
 //! two race, so a page stops at an own row whose answer has not landed; `BURST_MORE` (0.3) ends a
 //! page short of the log with more to come, and `BURST_ROUND` (0.3) holds the row's round open by
@@ -50,6 +54,8 @@ pub(super) struct Burst {
     pub(super) early: u64,
     pub(super) more: u64,
     pub(super) rounds: u64,
+    pub(super) blank: u64,
+    pub(super) unwritten: u64,
     /// The most rows a field's window kept at once.
     pub(super) window: u64,
 }
@@ -65,6 +71,8 @@ struct Draws {
     early: f64,
     more: f64,
     round: f64,
+    blank: f64,
+    unwritten: f64,
 }
 
 impl Draws {
@@ -88,6 +96,8 @@ impl Draws {
             early: knob("BURST_EARLY", 0.3),
             more: knob("BURST_MORE", 0.3),
             round: knob("BURST_ROUND", 0.3),
+            blank: knob("BURST_BLANK", 0.2),
+            unwritten: knob("BURST_UNWRITTEN", 0.3),
         }
     }
 }
@@ -102,7 +112,7 @@ struct Case {
     model: Fold,
     log: Vec<(Row, bool)>,
     fed: usize,
-    pending: VecDeque<Sent>,
+    pending: VecDeque<(Sent, bool)>,
     others: Vec<Other>,
     stamp: u64,
     random: Random,
@@ -154,12 +164,20 @@ impl Case {
 
     fn type_own(&mut self, counted: &mut Burst) -> Out<()> {
         let shown = self.note.value()?;
+        if self.draws.blank > 0.0 && self.random.next() < self.draws.blank {
+            let other = self.note.value_of(self.second)?;
+            let value = self.second.edited(&mut self.random, &other);
+            let sent = self.note.put_to(self.second, value)?;
+            self.pending.push_back((sent, true));
+            counted.records += 1;
+            return Ok(());
+        }
         let value = self.shape.edited(&mut self.random, &shown);
         let sent = self
             .note
             .put(value.clone())
             .map_err(|error| format!("{error}; the note showed {shown:?}, the write {value:?}"))?;
-        self.pending.push_back(sent);
+        self.pending.push_back((sent, false));
         counted.records += 1;
         Ok(())
     }
@@ -232,7 +250,7 @@ impl Case {
     /// logged as sent; or run at head under its dot, minted under its Head writer, as the
     /// deployment does where the queued row no longer fits.
     fn answer(&mut self, counted: &mut Burst) -> Out<()> {
-        let Some(sent) = self.pending.pop_front() else {
+        let Some((sent, blank)) = self.pending.pop_front() else {
             return Ok(());
         };
         let queued = self.note.queued(&sent, self.shape)?;
@@ -240,6 +258,12 @@ impl Case {
         self.stamp += 1;
         let stamp = self.stamp;
         let Some(queued) = queued else {
+            if blank {
+                counted.blank += 1;
+                if roll < self.draws.refused {
+                    return self.note.rejected(&sent);
+                }
+            }
             return self.note.merged(&sent, stamp);
         };
         if roll < self.draws.refused {
@@ -256,6 +280,10 @@ impl Case {
             ));
             self.raced(counted)?;
             counted.refused += 1;
+            if self.draws.unwritten > 0.0 && self.random.next() < self.draws.unwritten {
+                counted.unwritten += 1;
+                return self.note.unwritten(&sent, stamp, self.shape);
+            }
             return self.note.rejected(&sent);
         }
         let merged = Row { stamp, ..queued };
@@ -477,6 +505,8 @@ impl Burst {
         self.early += other.early;
         self.more += other.more;
         self.rounds += other.rounds;
+        self.blank += other.blank;
+        self.unwritten += other.unwritten;
         if other.window > self.window {
             self.window = other.window;
         }
@@ -484,7 +514,7 @@ impl Burst {
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come, {} rounds held open by the second field, a window keeping {} rows at most",
+            "{} case(s), {} records ({} merged, {} run at head, {} refused, {} fed before their answer), {} rows by other writers, {} pages with more to come, {} rounds held open by the second field, {} records of the second field alone, {} refused as a run that did not write the field, a window keeping {} rows at most",
             self.cases,
             self.records,
             self.merged,
@@ -494,6 +524,8 @@ impl Burst {
             self.theirs,
             self.more,
             self.rounds,
+            self.blank,
+            self.unwritten,
             self.window
         )
     }

@@ -879,6 +879,20 @@ impl Note {
         )
     }
 
+    /// docs/spec/fields/log.yaml, Written: the deployment's run of `sent` committed at `stamp` and
+    /// did not write `shape`'s field, so its answer refuses the row the record carried there.
+    pub(super) fn unwritten(&self, sent: &Sent, stamp: u64, shape: Shape) -> Out<()> {
+        self.settle(
+            sent,
+            Self::applied(),
+            SettledRows::Stamped {
+                stamp,
+                refused: vec![storage::reference(NOTES, &self.id, shape.field())],
+                archives: false,
+            },
+        )
+    }
+
     /// docs/spec/mutations/revisions.yaml, Origin
     pub(super) fn rejected(&self, sent: &Sent) -> Out<()> {
         self.settle(
