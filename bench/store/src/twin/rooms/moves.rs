@@ -28,6 +28,8 @@
 //!   each departed, and the landing, in all 120 orders, likewise;
 //! - **late**: an end holding a row's arrival as its header alone decides a write stated in the
 //!   arrival's epoch at the row's landing, as an end holding the arrival whole does;
+//! - **decided**: two epochs' moves decided by landings in the commit order and in 1208-b R1's
+//!   D, A2, A1, D2 leave the departer, a co-member and a late joiner in the last landing's epoch;
 //! - **withheld**: an end that holds a co-member's departure and no landing keeps the row, and
 //!   holds the row's undecided frames until a signed fact decides them.
 
@@ -780,6 +782,80 @@ fn orders() -> Result<String, String> {
     ))
 }
 
+/// docs/spec/sync/peers.yaml, Departed
+fn decided() -> Result<String, String> {
+    let mut said = Vec::new();
+    for named in ["commit", "R1"] {
+        let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 2, 3, 4, 5]), ("sC", &[4])]);
+        let (_, first) = world.moved(1, "sA", "sB", &["title"])?;
+        world.carry(1, 2, "sB", &first)?;
+        world.land(2, "sB", &[&first], Some(&first))?;
+        let left = world
+            .held(2, "sB")?
+            .departure(TABLE, ROW)
+            .ok_or("account 2 holds the first arrival in no epoch")?;
+        let departed = world.frame(2, "sB", &[left])?;
+        let (_, second) = world.moved(4, "sC", "sB", &["title"])?;
+        world.carry(4, 2, "sB", &second)?;
+        world.land(2, "sB", &[&first, &departed, &second], Some(&second))?;
+        let left = world
+            .held(2, "sB")?
+            .departure(TABLE, ROW)
+            .ok_or("account 2 holds the second arrival in no epoch")?;
+        let again = world.frame(2, "sB", &[left])?;
+        for (from, frame) in [(1, &first), (2, &departed), (4, &second), (2, &again)] {
+            world.carry(from, 3, "sB", frame)?;
+        }
+        world.header(1, 5, "sB", &first)?;
+        world.carry(2, 5, "sB", &departed)?;
+        world.header(4, 5, "sB", &second)?;
+        world.carry(2, 5, "sB", &again)?;
+        let steps: [(&Frame, Option<&Frame>); 4] = if named == "commit" {
+            [
+                (&first, Some(&first)),
+                (&departed, Some(&first)),
+                (&second, Some(&second)),
+                (&again, Some(&second)),
+            ]
+        } else {
+            [
+                (&departed, None),
+                (&second, Some(&second)),
+                (&first, Some(&first)),
+                (&again, Some(&first)),
+            ]
+        };
+        let mut taken: Vec<&Frame> = Vec::new();
+        let mut last = None;
+        for (frame, epoch) in steps {
+            taken.push(frame);
+            last = epoch;
+            for end in [2, 3, 5] {
+                world.land(end, "sB", &taken, epoch)?;
+            }
+        }
+        let expected = Presence::Here(last.map(opened));
+        let seen = [
+            world.presence(2, "sB")?,
+            world.presence(3, "sB")?,
+            world.presence(5, "sB")?,
+        ];
+        if seen.iter().any(|presence| *presence != expected) {
+            return Err(format!(
+                "decided in the {named} order, the departer, the co-member and the late joiner hold the row {seen:?} ({expected:?}, the last landing's epoch, expected at each)"
+            ));
+        }
+        said.push(format!(
+            "{named}: account {}'s arrival",
+            last.map_or(0, |frame| frame.header.author.account)
+        ));
+    }
+    Ok(format!(
+        "decided in the commit order and in D, A2, A1, D2, the departer, a co-member and a late joiner each stand in the last landing's epoch: {}",
+        said.join(", ")
+    ))
+}
+
 /// A device that holds a row's arrival as its signed header alone (it joined after the arrival
 /// was decided) takes a co-member's write stated in the arrival's epoch; the row's landing then
 /// decides that write there as at an end that held the arrival whole, and both render the row
@@ -992,6 +1068,7 @@ pub(super) fn run() -> bool {
         ("sealed", sealed()),
         ("orders", orders()),
         ("late", late()),
+        ("decided", decided()),
         ("withheld", withheld()),
     ];
     for (name, outcome) in seeds {
