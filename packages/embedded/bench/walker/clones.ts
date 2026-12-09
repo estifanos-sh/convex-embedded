@@ -110,7 +110,7 @@ export class CloneCost {
     const answers = new Answers(core as unknown as Core);
     const decoded = answers.plain({ kind: "returned", value });
     const set = decoded.spots.length;
-    const swapped = await answers.swapped(decoded, undefined);
+    const swapped = await answers.swapped(decoded, true);
     const first: unknown = Array.isArray(swapped) ? swapped[0] : undefined;
     return Reflect.get(Object(first), "file") === "blob:local" ? set + read : Number.NaN;
   }

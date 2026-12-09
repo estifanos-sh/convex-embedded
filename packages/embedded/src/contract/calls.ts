@@ -823,8 +823,7 @@ export const BINDING_DECLARATION = {
         landed: { at: "i64" },
         // The answer of the watch \`watch\` at the commit sequence \`at\`, encoded once for the
         // \`subscribers\` it reaches: what its query returned or threw, or, with neither, loading;
-        // or \`edits\` from the value each of them holds, \`puts\` the encoded array of what they put,
-        // and \`dropped\` the file each file URL they took out names, once an occurrence.
+        // or \`edits\` from the value each holds, \`puts\` the encoded array of what they put.
         publish: {
           watch: "u32",
           subscribers: "u32[]",
@@ -832,8 +831,9 @@ export const BINDING_DECLARATION = {
           answer: "CoreAnswer?",
           edits: "WatchEdit[]?",
           puts: "bytes?",
-          dropped: "str[]?",
         },
+        // docs/spec/queries/watches.yaml, Urls
+        urls: { held: "str[]", released: "str[]" },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
         // The console output of a deployment answer, for the client of \`provider\` that made the

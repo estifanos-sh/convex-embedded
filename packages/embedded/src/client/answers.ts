@@ -3,7 +3,6 @@ import type { Spot } from "../lib/reader";
 import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
 import { Decoded } from "./decoded";
-import type { Lease } from "./lease";
 import type { WatchEdit as PatchEdit, WatchPatch } from "./patch";
 import type { Core } from "./core";
 
@@ -15,9 +14,9 @@ export class Answers {
   constructor(private readonly core: Core) {}
 
   /** The value a call returned, or the error it ended with. */
-  async value(answer: CoreAnswer, lease?: Lease, source?: HostedSource): Promise<unknown> {
+  async value(answer: CoreAnswer, source?: HostedSource): Promise<unknown> {
     const decoded = this.plain(answer, source);
-    return decoded.spots.length === 0 ? decoded.value : await this.swapped(decoded, lease);
+    return decoded.spots.length === 0 ? decoded.value : await this.swapped(decoded, true);
   }
 
   /**
@@ -91,11 +90,11 @@ export class Answers {
 
   /**
    * Every file URL the handler was handed is a local URL the host mints from the file's bytes,
-   * held by `lease` when an evaluation reads it, all looked up in one read. The decoded value is
+   * kept for good when `pinned`, all looked up in one read. The decoded value is
    * the answer's own, which nothing else holds, so each URL is set where it stands: the swap costs
    * the files the answer names, not the answer.
    */
-  async swapped({ value, spots }: Decoded, lease: Lease | undefined): Promise<unknown> {
+  async swapped({ value, spots }: Decoded, pinned: boolean): Promise<unknown> {
     const ids = [...new Set(spots.map(Answers.file))];
     const files = await this.core.store.file.readMany(ids);
     const minted = await Promise.all(
@@ -105,7 +104,7 @@ export class Answers {
           this.core.objects.delete(id);
           return null;
         }
-        return (await this.core.objects.open(metadata, lease)) ?? null;
+        return (await this.core.objects.open(metadata, pinned)) ?? null;
       }),
     );
     const urls = new Map(ids.map((id, at) => [id, minted[at] ?? null]));

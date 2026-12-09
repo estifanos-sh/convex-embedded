@@ -1,13 +1,12 @@
 import type { BlobUrlSurface, FileMetadata } from "../storage/types";
-import { Lease } from "./lease";
+import type { Urls } from "../../../../docs/spec/queries/watches.yaml";
 
 /**
  * The local URLs `getUrl` handed out, by the local file each names. A URL keeps a whole copy of
- * the file (an object URL its Blob, a mobile one its file) until it is given up. A URL handed to
- * a watch's evaluation is held by that evaluation's `Lease` from the moment `getUrl` returns it,
- * and goes once no lease holds it; one handed to a caller with no lifetime (a one-off query, a
- * mutation, an action) is kept until its file or partition goes. The URL itself is minted and
- * given up by the host's port (`BlobUrlSurface`), so every host follows the same rules.
+ * the file (an object URL its Blob, a mobile one its file) until it is given up. A URL a watch's
+ * answer names is held while the core holds it ({@link Urls}); one handed to a caller with no
+ * lifetime (a one-off query, a mutation, an action) is kept until its file or partition goes. The
+ * URL itself is minted and given up by the host's port (`BlobUrlSurface`).
  */
 export class Objects {
   private readonly urls = new Map<string, string>();
@@ -18,20 +17,14 @@ export class Objects {
 
   constructor(private readonly minted: BlobUrlSurface) {}
 
-  /** A lease for one evaluation, empty until it is handed a URL. */
-  lease(): Lease {
-    return new Lease(this);
-  }
-
   /**
-   * The URL of the stored `file`, minted once however many callers ask at once, held by `lease`
-   * before it is returned, or kept for good when there is none. `undefined` when the store holds
-   * no bytes or the host has no local URL to give.
+   * The URL of the stored `file`, minted once however many callers ask at once, kept for good
+   * when `pinned`, else while the core holds it. `undefined` when the store holds no bytes or the
+   * host has no local URL to give.
    */
-  async open(file: FileMetadata, lease: Lease | undefined): Promise<string | undefined> {
+  async open(file: FileMetadata, pinned: boolean): Promise<string | undefined> {
     const local = file.storageId;
-    if (lease === undefined) this.pinned.add(local);
-    else lease.take(local);
+    if (pinned) this.pinned.add(local);
     const held = this.urls.get(local);
     if (held !== undefined) return held;
     let minting = this.minting.get(local);
@@ -81,13 +74,15 @@ export class Objects {
     this.pinned.delete(local);
   }
 
-  /** Gives up every URL: the partition they were handed out in was left. */
+  /**
+   * Gives up every URL: the partition they were handed out in was left. The core's holds stay,
+   * so a held file's URL is minted again when an answer names it.
+   */
   clear(): void {
     for (const url of this.urls.values()) this.minted.delete(url);
     this.urls.clear();
     this.locals.clear();
     this.pinned.clear();
-    this.holders.clear();
   }
 
   private giveUp(local: string): void {

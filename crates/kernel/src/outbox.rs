@@ -11,7 +11,7 @@ use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 
 use crate::edits;
-use crate::fan::{FIRST, Fan};
+use crate::fan::{FIRST, Fan, Named};
 use crate::journal::REPLAYED;
 use crate::sealer::{Sealer, Withheld};
 
@@ -463,10 +463,23 @@ impl Outbox {
             }
             _ => None,
         };
-        let (answer, edited, edits, puts, dropped) = match edits {
-            Some((edits, puts, dropped)) => (None, answer, Some(edits), Some(puts), Some(dropped)),
-            None => (answer, None, None, None, None),
+        let (answer, edited, edits, puts, named) = if let Some((edits, puts, dropped)) = edits {
+            let put = edits::named_files(&puts);
+            (
+                None,
+                answer,
+                Some(edits),
+                Some(puts),
+                Named::Edited { put, dropped },
+            )
+        } else {
+            let named = match &answer {
+                Some(CoreAnswer::Returned { value }) => edits::named_files(value),
+                _ => Vec::new(),
+            };
+            (answer, None, None, None, Named::Whole(named))
         };
+        let mut moved = self.fan.name(watch, named);
         let mut by: BTreeMap<Client, Vec<u32>> = BTreeMap::new();
         for subscriber in subscribers {
             by.entry(self.fan.client(subscriber))
@@ -480,13 +493,15 @@ impl Outbox {
             answer,
             edits,
             puts,
-            dropped,
         };
         for (client, reached) in by {
+            let leases = moved.remove(&client).unwrap_or_default();
+            self.lease(client, leases.held, Vec::new());
             if let CoreEffect::Publish { subscribers, .. } = &mut effect {
                 *subscribers = reached;
             }
             self.hand(&effect, Some(client), true);
+            self.lease(client, Vec::new(), leases.released);
         }
         let CoreEffect::Publish { answer, .. } = effect else {
             return;
@@ -505,6 +520,21 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/queries/watches.yaml, Urls
+    fn lease(&mut self, client: Client, held: Vec<String>, released: Vec<String>) {
+        if held.is_empty() && released.is_empty() {
+            return;
+        }
+        self.hand(&CoreEffect::Urls { held, released }, Some(client), true);
+    }
+
+    /// Hands each client what the subscribers that joined or left moved of its local URLs.
+    pub(crate) fn leases(&mut self) {
+        for (client, leases) in self.fan.moved() {
+            self.lease(client, leases.held, leases.released);
+        }
+    }
+
     /// Hands `subscriber`, which just joined a watch or holds no answer of it
     /// (docs/spec/queries/watches.yaml, Unheld), the answer that watch last published.
     pub(crate) fn joined(&mut self, subscriber: u32) {
@@ -516,7 +546,6 @@ impl Outbox {
                 answer: Some(answer),
                 edits: None,
                 puts: None,
-                dropped: None,
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }
@@ -533,7 +562,6 @@ impl Outbox {
                 answer: None,
                 edits: None,
                 puts: None,
-                dropped: None,
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }

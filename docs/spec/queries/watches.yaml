@@ -475,8 +475,7 @@ Shared:
     reader of the answer redoes follows what changed, not the answer's size. An answer is read-only
     to the app: one it mutates in place is the base the next edits land over (owner, 2026-10-30).
     A host whose subscribers of a publication all read its edits alone, as the worker's, keeps no
-    copy of the answer and lands nothing: it forwards the edits, and counts the files the answer
-    names by what the edits put and the files the core names them dropping.
+    copy of the answer and lands nothing: it forwards the edits.
   from: [Publish, principles.Cost]
 
 Ordered:
@@ -525,9 +524,14 @@ Transition:
 
 Urls:
   rule: >-
-    A publication holds the local URLs of the files it names until each subscriber was handed it or
-    closed, and gives up those no subscriber then holds.
-  from: [Publish]
+    The core holds a client's local URL of a file while the answer last published to any of that
+    client's subscribers names it, counting the files an answer names by what its edits put and
+    took out: it tells the host the URLs it holds before the publication that first names them,
+    and those it gives up after the publication that names them no more, or once the client's
+    last subscriber of the watch closed; the host gives a URL up only once every publication
+    before was delivered, so no subscriber is handed a URL already given up, and none stays held
+    that no open subscriber's answer names.
+  from: [Publish, Fan]
 
 Race:
   rule: A watch reads at a snapshot and never loses an OCC race to a writer.

@@ -59,6 +59,8 @@ pub use crate::handlers::{Placed, mapped, place};
 
 use crate::calls::{Calls, Tenure};
 use crate::client::Client;
+#[cfg(feature = "counters")]
+pub use crate::fan::Bench as Fan;
 use crate::files::Urls;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;

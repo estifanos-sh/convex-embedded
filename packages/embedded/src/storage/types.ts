@@ -16,7 +16,7 @@ import type {
   WatchEdit,
 } from "./call";
 import type { Transition } from "../lib/transition";
-import type { Publish, Taken } from "../../../../docs/spec/queries/watches.yaml";
+import type { Publish, Taken, Urls } from "../../../../docs/spec/queries/watches.yaml";
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
@@ -327,8 +327,6 @@ export interface Released {
   readonly answer: CoreAnswer | undefined;
   readonly edits: readonly WatchEdit[] | undefined;
   readonly puts: Uint8Array | undefined;
-  /** The files the answer its edits land over named and this one names no more, once each time. */
-  readonly dropped: readonly string[] | undefined;
   /** The subscribers the host hands it to, each handed it once, delivered or closed. */
   readonly recipients: number;
   /** Every one of them reads its edits alone, keeping no answer ({@link WatchHandler}). */
@@ -368,6 +366,8 @@ export interface WatchSurface {
   close(watch: number): void;
   /** The subscriber `watch` holds no answer to land edits over: the core hands it one whole. */
   unheld(watch: number): void;
+  /** {@link Urls} */
+  leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void;
   /**
    * Reports what a change the host made to the store reached. Resolves with the commit sequence
    * once every watch it reached has published its answer, never before.

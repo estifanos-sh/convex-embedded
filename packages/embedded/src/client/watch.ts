@@ -6,7 +6,6 @@ import type { Core, Stop } from "./core";
 import type { RunOptions } from "./runner";
 import { Answers } from "./answers";
 import type { Decoded } from "./decoded";
-import type { Lease } from "./lease";
 import type { CallRequest } from "../storage/call";
 import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
@@ -40,47 +39,34 @@ type Shown =
   | { kind: "unlanded" };
 
 /**
+ * Whether an answer landed over a publication may write its containers in place
+ * ({@link Shared}): `owned` while no recipient that keeps the value was handed it, `shared` once
+ * one was or for a whole answer, `landed` once an answer is landed over it, which takes the
+ * containers it owns, and `spent` once none may be; none is landed over it again.
+ */
+type Base =
+  | { kind: "owned"; owned: WeakSet<object> }
+  | { kind: "shared" }
+  | { kind: "landed"; owned: WeakSet<object> }
+  | { kind: "spent" };
+
+/**
  * One answer the core released, decoded and its file URLs swapped once for every subscriber it
- * reaches. Its lease holds the URLs it names while any subscriber holds it, and while any of its
- * recipients is yet to be handed it: each recipient's hold is taken up by its delivery, or let go
- * when it closed first, so one that closes mid-batch revokes no URL a later one is handed, and
- * one that reaches no subscriber gives its URLs up.
- *
- * An answer landed over another holds only the files its edits added, and its files' counts are
- * the other's, moved on: the other's lease covers the rest while it is held, and is handed down to
- * the first answer landed after it that is still held when it is let go, less the files dropped on
- * the way. So a publish holds and releases the files its edits touched, not every file the answer
- * names ({@link Urls}).
+ * reaches; the core holds the URLs it names ({@link Urls}).
  */
 class Publication {
-  private holders: number;
   private undelivered: number;
-  /**
-   * The containers of its answer no recipient was handed, which the answer landed over it writes
-   * in place: none once a recipient that keeps the value was handed it.
-   */
-  owned: WeakSet<object> | undefined;
-  /** A later answer was landed over this one, taking its files' counts: none lands over it again. */
-  spent = false;
-  /** The answer landed over this one. */
-  successor: Publication | undefined;
-  /** The lease of the answer being landed over this one, until it lands or fails. */
-  heir: Lease | undefined;
 
   constructor(
     public shown: Shown,
     readonly patch: WatchPatch | undefined,
     readonly transition: Transition | undefined,
-    private readonly lease: Lease | undefined,
     recipients: number,
-    readonly files: Map<string, number> = new Map(),
     public held?: { value: unknown },
-    /** The files the answer it was landed over named and it names no more. */
-    readonly dropped: readonly string[] = [],
+    public base: Base = { kind: "shared" },
     /** Every recipient reads the patch alone, so none keeps its value once handed it. */
     private readonly forwarded = false,
   ) {
-    this.holders = recipients;
     this.undelivered = recipients;
   }
 
@@ -92,68 +78,46 @@ class Publication {
   /** One recipient was handed it, keeping its value when `kept`. */
   delivered(kept: boolean): void {
     this.undelivered -= 1;
-    if (kept) this.owned = undefined;
+    if (kept && this.base.kind === "owned") this.base = { kind: "shared" };
+    if (kept && this.base.kind === "landed") this.base = { kind: "spent" };
     if (this.forwarded && this.handed && this.shown.kind === "value")
       this.shown = { kind: "value", value: undefined };
   }
 
-  release(): void {
-    this.holders -= 1;
-    if (this.holders > 0) return;
-    this.held = undefined;
-    callSafely(() => this.handOver());
-  }
-
-  private handOver(): void {
-    const dropped: string[] = [];
-    let heir = this.heir;
-    for (let next = this.successor; next !== undefined; next = next.successor) {
-      for (const local of next.dropped) dropped.push(local);
-      heir = next.holders > 0 ? next.lease : next.heir;
-      if (next.holders > 0) break;
+  /** An answer is landed over it: whether one may be. */
+  land(): boolean {
+    switch (this.base.kind) {
+      case "owned":
+        this.base = { kind: "landed", owned: this.base.owned };
+        return true;
+      case "shared":
+        this.base = { kind: "spent" };
+        return true;
+      case "landed":
+      case "spent":
+        return false;
     }
-    if (heir === undefined || this.lease === undefined) return this.lease?.release();
-    heir.adopt(this.lease, dropped);
+  }
+
+  /** The containers the answer landed over it may write in place, which it owns no more. */
+  take(): WeakSet<object> {
+    const owned =
+      this.handed && this.base.kind === "landed" ? this.base.owned : new WeakSet<object>();
+    this.base = { kind: "spent" };
+    return owned;
   }
 }
 
-/** How often an answer names each file, as one landing moves the counts: what it added and dropped. */
-class Files {
-  private readonly before = new Map<string, number>();
-
-  constructor(private readonly counts: Map<string, number>) {}
-
-  get added(): string[] {
-    return [...this.before].flatMap(([local, was]) =>
-      was === 0 && this.counts.has(local) ? [local] : [],
-    );
-  }
-
-  get dropped(): string[] {
-    return [...this.before].flatMap(([local, was]) =>
-      was > 0 && !this.counts.has(local) ? [local] : [],
-    );
-  }
-
-  has(local: string): boolean {
-    return this.counts.has(local);
-  }
-
-  add(local: string, by: number): void {
-    const count = this.counts.get(local) ?? 0;
-    if (!this.before.has(local)) this.before.set(local, count);
-    if (count + by > 0) this.counts.set(local, count + by);
-    else this.counts.delete(local);
-  }
-}
+/**
+ * Whether a subscriber holds a value the next edits land over: `empty` before its first or after
+ * an error or loading, `unheld` once it told the core it holds none ({@link Unheld}).
+ */
+type Hold = { kind: "empty" } | { kind: "value" } | { kind: "unheld" } | { kind: "closed" };
 
 /** One subscriber of a watch: the core knows it by `id`, and hands it every answer in order. */
 class Subscriber implements WatchHandler {
   id = 0;
-  closed = false;
-  /** It told the core it holds no answer, and waits for one whole ({@link Unheld}). */
-  unheld = false;
-  held: Publication | undefined;
+  hold: Hold = { kind: "empty" };
   last: Publication | Promise<Publication> | undefined;
 
   constructor(
@@ -169,10 +133,7 @@ class Subscriber implements WatchHandler {
   }
 
   end(error: Error): void {
-    void this.watch.hand(
-      this,
-      new Publication({ kind: "error", error }, undefined, undefined, undefined, 1),
-    );
+    void this.watch.hand(this, new Publication({ kind: "error", error }, undefined, undefined, 1));
   }
 }
 
@@ -228,12 +189,10 @@ export class Watch {
     );
     this.subscribers += 1;
     return () => {
-      if (subscriber.closed) return;
-      subscriber.closed = true;
+      if (subscriber.hold.kind === "closed") return;
+      subscriber.hold = { kind: "closed" };
       this.subscribers -= 1;
       this.core.store.watch.close(subscriber.id);
-      subscriber.held?.release();
-      subscriber.held = undefined;
     };
   }
 
@@ -303,10 +262,10 @@ export class Watch {
 
   /**
    * `released` as its recipients are handed it: one whose recipients all read the patch alone is
-   * landed over no value, its files counted by what the core names it dropped ({@link Shared}).
+   * landed over no value ({@link Shared}).
    */
   private decode(
-    { answer, dropped: removed, edits, patched, puts, transition }: Released,
+    { answer, edits, patched, puts, transition }: Released,
     base: Publication | undefined,
     recipients: number,
   ): Publication | Promise<Publication> {
@@ -315,7 +274,6 @@ export class Watch {
         edits === undefined ? { kind: "error", error } : { kind: "unlanded" },
         undefined,
         transition,
-        undefined,
         recipients,
       );
     const held = base?.held;
@@ -326,86 +284,50 @@ export class Watch {
         if (held === undefined && !patched) return failed(undefined);
         ({ decoded, patch } = this.answers.edited(edits, puts));
       } else if (answer === undefined)
-        return new Publication({ kind: "unloaded" }, undefined, transition, undefined, recipients);
+        return new Publication({ kind: "unloaded" }, undefined, transition, recipients);
       else decoded = this.answers.plain(answer);
     } catch (error) {
       return failed(error);
     }
     const over = patch === undefined ? undefined : base;
-    if (over?.spent === true) return failed(undefined);
-    const lease = this.core.objects.lease();
-    if (over !== undefined) {
-      over.spent = true;
-      over.heir = lease;
-    }
-    const unlanded = (error: unknown): Publication => {
-      if (over !== undefined) over.heir = undefined;
-      callSafely(() => lease.release());
-      return failed(error);
-    };
+    if (over !== undefined && !over.land()) return failed(undefined);
     const shown = (value: unknown): Publication => {
-      const files = over?.files ?? new Map<string, number>();
-      const counted = new Files(files);
-      const owned = (over?.handed === true ? over.owned : undefined) ?? new WeakSet<object>();
-      if (over !== undefined) over.owned = undefined;
+      const owned = over?.take() ?? new WeakSet<object>();
       try {
-        for (const local of removed ?? []) if (counted.has(local)) counted.add(local, -1);
         const next =
           patch === undefined
             ? value
             : patched || held === undefined
               ? undefined
               : Patch.apply(held.value, patch, owned);
-        for (const spot of decoded.spots) {
-          const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
-          if (typeof url === "string") counted.add(Answers.file(spot), 1);
-        }
-        const dropped = counted.dropped;
-        lease.drop(dropped);
-        for (const local of counted.added) lease.take(local);
-        const publication = new Publication(
+        return new Publication(
           { kind: "value", value: next },
           patch,
           transition,
-          lease,
           recipients,
-          files,
           patched ? undefined : { value: next },
-          dropped,
+          patch === undefined ? { kind: "shared" } : { kind: "owned", owned },
           patched,
         );
-        if (patch !== undefined) publication.owned = owned;
-        if (over !== undefined) {
-          over.successor = publication;
-          over.heir = undefined;
-        }
-        return publication;
       } catch (error) {
-        return unlanded(error);
+        return failed(error);
       }
     };
     if (decoded.spots.length === 0) return shown(decoded.value);
-    return this.answers.swapped(decoded, lease).then(shown, unlanded);
+    return this.answers.swapped(decoded, false).then(shown, failed);
   }
 
   private deliver(subscriber: Subscriber, publication: Publication): void {
-    if (subscriber.closed) {
-      publication.delivered(false);
-      return publication.release();
-    }
+    if (subscriber.hold.kind === "closed") return publication.delivered(false);
     if (publication.shown.kind === "unlanded") {
       publication.delivered(false);
-      publication.release();
-      if (subscriber.unheld) return;
-      subscriber.unheld = true;
+      if (subscriber.hold.kind === "unheld") return;
+      subscriber.hold = { kind: "unheld" };
       return this.core.store.watch.unheld(subscriber.id);
     }
-    const whole = subscriber.unheld || subscriber.held?.shown.kind !== "value";
-    subscriber.unheld = false;
-    // The new answer's lease already holds what it names; the last one lets go after it.
-    subscriber.held?.release();
-    subscriber.held = publication;
+    const whole = subscriber.hold.kind !== "value";
     const { shown, transition } = publication;
+    subscriber.hold = shown.kind === "value" ? { kind: "value" } : { kind: "empty" };
     const patch = whole ? undefined : publication.patch;
     publication.delivered(patch === undefined || !subscriber.patched);
     if (shown.kind === "error") {

@@ -43,6 +43,10 @@ export class Core {
     this.remoteEnabled = options.remote === true;
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
+    store.watch.leased((held, released) => {
+      this.objects.hold(held);
+      this.objects.release(released);
+    });
   }
 
   get layout(): Promise<Layout> {

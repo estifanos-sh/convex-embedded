@@ -22,6 +22,7 @@ import type { Slot } from "./slot";
 import type { Invited, Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { NativeEndpoints, Peers, Shared } from "./peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Urls } from "../../../../docs/spec/queries/watches.yaml";
 
 /**
  * What a store calls back on its host: the token source each client's provider was set to, the
@@ -33,6 +34,9 @@ export class Host {
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
   private readonly holders = new Set<(provider: number | undefined) => void>();
+  private readonly leases = new Set<
+    (held: readonly string[], released: readonly string[]) => void
+  >();
   private readonly attends = new Set<(client: string) => void>();
   private readonly unattended: string[] = [];
   private readonly deposals = new Set<(error: Error) => void>();
@@ -102,14 +106,13 @@ export class Host {
   /** Hands `released` to each of `subscribers`: one promise for those delivered asynchronously. */
   publish(
     subscribers: readonly number[],
-    { answer, dropped, edits, puts, transition }: Omit<Released, "recipients" | "patched">,
+    { answer, edits, puts, transition }: Omit<Released, "recipients" | "patched">,
   ): Promise<void> | undefined {
     // Taken before any is handed it: a callback that closes another subscriber must not make
     // the batch smaller than the count its publication holds.
     const handlers = subscribers.flatMap((subscriber) => this.watched.get(subscriber) ?? []);
     const released: Released = {
       answer,
-      dropped,
       edits,
       puts,
       transition,
@@ -122,6 +125,16 @@ export class Host {
       if (delivery !== undefined) (delivering ??= []).push(delivery);
     }
     return delivering === undefined ? undefined : Promise.all(delivering).then(() => undefined);
+  }
+
+  /** {@link Urls} */
+  leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void {
+    this.leases.add(listener);
+    return () => this.leases.delete(listener);
+  }
+
+  lease(held: readonly string[], released: readonly string[]): void {
+    for (const listener of this.leases) listener(held, released);
   }
 
   /** Told once the core ends under its host; a core already ended tells it at once. */

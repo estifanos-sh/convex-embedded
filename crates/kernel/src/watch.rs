@@ -40,6 +40,7 @@ impl Core {
                     },
                     Joined::Shared { watch, scoped } => {
                         self.outbox.reach(watch, asked);
+                        self.outbox.leases();
                         if scoped.is_some_and(|hosted| self.scoped(watch, hosted, false)) {
                             self.outbox.rescoped(subscriber);
                         } else {
@@ -51,7 +52,9 @@ impl Core {
                 }
             }
             CoreInput::Unwatch { watch: subscriber } if subscriber & FIRST == 0 => {
-                match self.outbox.fan.leave(subscriber) {
+                let left = self.outbox.fan.leave(subscriber);
+                self.outbox.leases();
+                match left {
                     Left::Closed(watch) => CoreInput::Unwatch { watch },
                     Left::Stays { watch, scoped } => {
                         if let Some(hosted) = scoped {
@@ -78,7 +81,9 @@ impl Core {
 
     /// docs/spec/runtime/tabs.yaml, Leave
     pub(super) fn depart(&mut self, provider: u32) {
-        for left in self.outbox.fan.depart(provider) {
+        let departed = self.outbox.fan.depart(provider);
+        self.outbox.leases();
+        for left in departed {
             match left {
                 Left::Closed(watch) if self.routing() => {
                     self.unrouted.push(CoreInput::Unwatch { watch });

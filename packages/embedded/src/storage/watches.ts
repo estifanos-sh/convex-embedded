@@ -26,6 +26,10 @@ export class CoreWatches implements WatchSurface {
     this.loop.give({ kind: "unheld", watch });
   }
 
+  leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void {
+    return this.host.leased(listener);
+  }
+
   async commit(change: WatchChange): Promise<number> {
     const answer = await this.loop.ask({ kind: "commit", change });
     if (answer.kind !== "committed")

@@ -423,12 +423,19 @@ export class Performer {
         transition.defer(hand);
         const delivery = this.host.publish(effect.subscribers, {
           answer: effect.answer,
-          dropped: effect.dropped,
           edits: effect.edits,
           puts: effect.puts,
           transition,
         });
         if (delivery !== undefined) this.deliver(delivery);
+        return;
+      }
+      case "urls": {
+        this.host.lease(effect.held, []);
+        const { released } = effect;
+        if (released.length === 0) return;
+        if (this.delivering === undefined) this.host.lease([], released);
+        else void this.delivering.then(() => this.host.lease([], released));
         return;
       }
       case "migrated":

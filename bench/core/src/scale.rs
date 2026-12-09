@@ -256,9 +256,45 @@ impl Listed {
     }
 }
 
+/// docs/spec/queries/watches.yaml, Urls: the core's lease accounting over seeded random histories
+/// of subscribers and publications, at `n` and `10n` cases.
+fn urls() -> Result<Vec<String>, String> {
+    let (n, m) = (100, 1_000);
+    let (differ, idle) = kernel::Fan::urls(n);
+    let (differ_m, idle_m) = kernel::Fan::urls(m);
+    let held = differ == 0 && differ_m == 0;
+    let quiet = idle == 0 && idle_m == 0;
+    let lines = vec![
+        gate(
+            "S2",
+            "fan URLs",
+            "random subscriber histories whose held URLs differ from those their answers name",
+            (u64::from(n), u64::from(m)),
+            (differ, differ_m),
+            "= 0",
+            held,
+        ),
+        gate(
+            "S2",
+            "fan URL leases, no file changed",
+            "leases an edit naming no file moved",
+            (u64::from(n), u64::from(m)),
+            (idle, idle_m),
+            "= 0",
+            quiet,
+        ),
+    ];
+    if held && quiet {
+        Ok(lines)
+    } else {
+        Err(lines.join("\n"))
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
+        Some("urls") => lines(urls()),
         Some("rooms") => lines(sealer::rooms()),
         Some("device") => device::run(&args[1..]),
         Some("deleted") => deleted::run(&args[1..]),

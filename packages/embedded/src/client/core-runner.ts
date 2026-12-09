@@ -328,7 +328,7 @@ export class CoreRunner implements Runner {
       );
       decoded ??= this.answers.plain(answer, source);
       const value =
-        decoded.spots.length === 0 ? decoded.value : await this.answers.swapped(decoded, undefined);
+        decoded.spots.length === 0 ? decoded.value : await this.answers.swapped(decoded, true);
       hear({ value });
       return value;
     } catch (error) {

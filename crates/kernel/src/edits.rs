@@ -46,8 +46,8 @@ impl Shape {
 
 /// The edits from `previous`, whose shape is `shape`, to `next`, the encoded array of what they
 /// put, in order, and the file each file URL they took out of `previous` names, once an
-/// occurrence, so a host forwarding the edits counts the files its answer names without holding
-/// it (docs/spec/queries/watches.yaml, Urls); `shape` becomes `next`'s. `None` when `next` is not
+/// occurrence, so the fan counts the files the answer names by what changed
+/// (docs/spec/queries/watches.yaml, Urls); `shape` becomes `next`'s. `None` when `next` is not
 /// one value's encoding, holds `Tag::RECORDS` in an array, or replaces its root, and `shape` is
 /// then no answer's.
 pub(crate) fn between(
@@ -420,6 +420,15 @@ impl Edits<'_> {
     fn took(&mut self, gone: &[u8]) -> Result<(), Refusal> {
         files(&mut Reader::new(gone), &mut self.dropped)
     }
+}
+
+/// The file each file URL of the value `value` encodes names, once an occurrence.
+pub(crate) fn named_files(value: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    if files(&mut Reader::new(value), &mut out).is_err() {
+        out.clear();
+    }
+    out
 }
 
 /// The file each file URL of the value `input` starts with names, read past it, into `out`.

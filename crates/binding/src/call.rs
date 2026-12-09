@@ -5079,7 +5079,10 @@ pub enum CoreEffect {
         answer: Option<CoreAnswer>,
         edits: Option<Vec<WatchEdit>>,
         puts: Option<Vec<u8>>,
-        dropped: Option<Vec<String>>,
+    },
+    Urls {
+        held: Vec<String>,
+        released: Vec<String>,
     },
     Fetch {
         op: u32,
@@ -5199,6 +5202,7 @@ impl CoreEffect {
             Self::Trace { .. } => self.encode_trace(out),
             Self::Landed { .. } => self.encode_landed(out),
             Self::Publish { .. } => self.encode_publish(out),
+            Self::Urls { .. } => self.encode_urls(out),
             Self::Fetch { .. } => self.encode_fetch(out),
             Self::Log { .. } => self.encode_log(out),
             Self::Tick { .. } => self.encode_tick(out),
@@ -5214,7 +5218,7 @@ impl CoreEffect {
             Self::Keyed { .. } => self.encode_keyed(out),
             Self::Share { .. } => self.encode_share(out),
             Self::Listen { .. } => self.encode_listen(out),
-            Self::Unlisten => out.u64(32),
+            Self::Unlisten => out.u64(33),
             Self::Dial { .. } => self.encode_dial(out),
             Self::Transmit { .. } => self.encode_transmit(out),
             Self::Channel { .. } => self.encode_channel(out),
@@ -5406,7 +5410,6 @@ impl CoreEffect {
             answer,
             edits,
             puts,
-            dropped,
         } = self
         else {
             return;
@@ -5428,10 +5431,19 @@ impl CoreEffect {
         out.option(puts.as_ref(), &mut |out, v0| {
             out.bytes(v0);
         });
-        out.option(dropped.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
+    }
+
+    #[inline(never)]
+    fn encode_urls(&self, out: &mut Writer) {
+        let Self::Urls { held, released } = self else {
+            return;
+        };
+        out.u64(17);
+        out.list(held, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(released, &mut |out, v0| {
+            out.str(v0);
         });
     }
 
@@ -5440,7 +5452,7 @@ impl CoreEffect {
         let Self::Fetch { op, request } = self else {
             return;
         };
-        out.u64(17);
+        out.u64(18);
         out.u32(*op);
         request.encode(out);
     }
@@ -5450,7 +5462,7 @@ impl CoreEffect {
         let Self::Log { provider, logged } = self else {
             return;
         };
-        out.u64(18);
+        out.u64(19);
         out.option(provider.as_ref(), &mut |out, v0| {
             out.u32(*v0);
         });
@@ -5462,7 +5474,7 @@ impl CoreEffect {
         let Self::Tick { tick } = self else {
             return;
         };
-        out.u64(19);
+        out.u64(20);
         tick.encode(out);
     }
 
@@ -5471,7 +5483,7 @@ impl CoreEffect {
         let Self::Status { status } = self else {
             return;
         };
-        out.u64(20);
+        out.u64(21);
         status.encode(out);
     }
 
@@ -5480,7 +5492,7 @@ impl CoreEffect {
         let Self::Migrated { phase, records } = self else {
             return;
         };
-        out.u64(21);
+        out.u64(22);
         out.str(phase);
         out.u32(*records);
     }
@@ -5490,7 +5502,7 @@ impl CoreEffect {
         let Self::Ended { failure } = self else {
             return;
         };
-        out.u64(22);
+        out.u64(23);
         failure.encode(out);
     }
 
@@ -5499,7 +5511,7 @@ impl CoreEffect {
         let Self::Took { writes } = self else {
             return;
         };
-        out.u64(23);
+        out.u64(24);
         out.u32(*writes);
     }
 
@@ -5508,7 +5520,7 @@ impl CoreEffect {
         let Self::Browse { add, drop } = self else {
             return;
         };
-        out.u64(24);
+        out.u64(25);
         out.bytes(add);
         out.bytes(drop);
     }
@@ -5524,7 +5536,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(25);
+        out.u64(26);
         out.u32(*op);
         out.str(name);
         out.bool(*synced);
@@ -5545,7 +5557,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(26);
+        out.u64(27);
         out.u32(*op);
         out.str(name);
         out.bytes(secret);
@@ -5560,7 +5572,7 @@ impl CoreEffect {
         let Self::Empty { op, name, synced } = self else {
             return;
         };
-        out.u64(27);
+        out.u64(28);
         out.u32(*op);
         out.str(name);
         out.bool(*synced);
@@ -5571,7 +5583,7 @@ impl CoreEffect {
         let Self::Mark { op, name, count } = self else {
             return;
         };
-        out.u64(28);
+        out.u64(29);
         out.u32(*op);
         out.str(name);
         out.u32(*count);
@@ -5582,7 +5594,7 @@ impl CoreEffect {
         let Self::Keyed { key } = self else {
             return;
         };
-        out.u64(29);
+        out.u64(30);
         out.option(key.as_ref(), &mut |out, v0| {
             out.bytes(v0);
         });
@@ -5593,7 +5605,7 @@ impl CoreEffect {
         let Self::Share { link, token } = self else {
             return;
         };
-        out.u64(30);
+        out.u64(31);
         out.str(link);
         out.str(token);
     }
@@ -5608,7 +5620,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(31);
+        out.u64(32);
         out.str(contract);
         out.str(schema);
         out.option(relay.as_ref(), &mut |out, v0| {
@@ -5626,7 +5638,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(33);
+        out.u64(34);
         out.bytes(key);
         out.bytes(addresses);
         out.bool(*relay);
@@ -5642,7 +5654,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(34);
+        out.u64(35);
         out.u32(*link);
         out.u32(*channel);
         out.bytes(bytes);
@@ -5653,7 +5665,7 @@ impl CoreEffect {
         let Self::Channel { link } = self else {
             return;
         };
-        out.u64(35);
+        out.u64(36);
         out.u32(*link);
     }
 
@@ -5662,7 +5674,7 @@ impl CoreEffect {
         let Self::Unlink { link, refusal } = self else {
             return;
         };
-        out.u64(36);
+        out.u64(37);
         out.u32(*link);
         out.option(refusal.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -5679,7 +5691,7 @@ impl CoreEffect {
         else {
             return;
         };
-        out.u64(37);
+        out.u64(38);
         out.bool(*open);
         out.u32(*links);
         out.option(refused.as_ref(), &mut |out, v0| {
@@ -5692,7 +5704,7 @@ impl CoreEffect {
         let Self::Advertise { key, port } = self else {
             return;
         };
-        out.u64(38);
+        out.u64(39);
         out.bytes(key);
         out.u32(*port);
     }
@@ -5702,7 +5714,7 @@ impl CoreEffect {
         let Self::Peers { report } = self else {
             return;
         };
-        out.u64(39);
+        out.u64(40);
         report.encode(out);
     }
 
@@ -5711,12 +5723,12 @@ impl CoreEffect {
         let Self::Keys { report } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(41);
         report.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(41)? {
+        Ok(match input.tag(42)? {
             0 => Self::decode_settle(input)?,
             1 => Self::decode_connect(input)?,
             2 => Self::decode_send(input)?,
@@ -5734,29 +5746,30 @@ impl CoreEffect {
             14 => Self::decode_trace(input)?,
             15 => Self::decode_landed(input)?,
             16 => Self::decode_publish(input)?,
-            17 => Self::decode_fetch(input)?,
-            18 => Self::decode_log(input)?,
-            19 => Self::decode_tick(input)?,
-            20 => Self::decode_status(input)?,
-            21 => Self::decode_migrated(input)?,
-            22 => Self::decode_ended(input)?,
-            23 => Self::decode_took(input)?,
-            24 => Self::decode_browse(input)?,
-            25 => Self::decode_slot(input)?,
-            26 => Self::decode_fill(input)?,
-            27 => Self::decode_empty(input)?,
-            28 => Self::decode_mark(input)?,
-            29 => Self::decode_keyed(input)?,
-            30 => Self::decode_share(input)?,
-            31 => Self::decode_listen(input)?,
-            32 => Self::Unlisten,
-            33 => Self::decode_dial(input)?,
-            34 => Self::decode_transmit(input)?,
-            35 => Self::decode_channel(input)?,
-            36 => Self::decode_unlink(input)?,
-            37 => Self::decode_shared(input)?,
-            38 => Self::decode_advertise(input)?,
-            39 => Self::decode_peers(input)?,
+            17 => Self::decode_urls(input)?,
+            18 => Self::decode_fetch(input)?,
+            19 => Self::decode_log(input)?,
+            20 => Self::decode_tick(input)?,
+            21 => Self::decode_status(input)?,
+            22 => Self::decode_migrated(input)?,
+            23 => Self::decode_ended(input)?,
+            24 => Self::decode_took(input)?,
+            25 => Self::decode_browse(input)?,
+            26 => Self::decode_slot(input)?,
+            27 => Self::decode_fill(input)?,
+            28 => Self::decode_empty(input)?,
+            29 => Self::decode_mark(input)?,
+            30 => Self::decode_keyed(input)?,
+            31 => Self::decode_share(input)?,
+            32 => Self::decode_listen(input)?,
+            33 => Self::Unlisten,
+            34 => Self::decode_dial(input)?,
+            35 => Self::decode_transmit(input)?,
+            36 => Self::decode_channel(input)?,
+            37 => Self::decode_unlink(input)?,
+            38 => Self::decode_shared(input)?,
+            39 => Self::decode_advertise(input)?,
+            40 => Self::decode_peers(input)?,
             _ => Self::decode_keys(input)?,
         })
     }
@@ -5887,7 +5900,14 @@ impl CoreEffect {
             answer: input.option(&mut |input| CoreAnswer::decode(input))?,
             edits: input.option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
             puts: input.option(&mut |input| input.bytes())?,
-            dropped: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_urls(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Urls {
+            held: input.list(&mut |input| input.str())?,
+            released: input.list(&mut |input| input.str())?,
         })
     }
 
@@ -6092,7 +6112,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(41)? {
+        Ok(match input.tag(42)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -6123,7 +6143,7 @@ impl CoreEffect {
                 Upload::skip(input)?;
                 Err(Unread::Platform)
             }
-            7 | 28 => {
+            7 | 29 => {
                 input.u32()?;
                 input.slice()?;
                 input.u32()?;
@@ -6144,11 +6164,11 @@ impl CoreEffect {
                 input.slice()?;
                 Err(Unread::Passed)
             }
-            12 | 22 => {
+            12 | 23 => {
                 Failure::skip(input)?;
                 Err(Unread::Passed)
             }
-            14 | 30 => {
+            14 | 31 => {
                 input.slice()?;
                 input.slice()?;
                 Err(Unread::Passed)
@@ -6174,58 +6194,52 @@ impl CoreEffect {
                 if input.bool()? {
                     input.slice()?;
                 }
-                if input.bool()? {
-                    for _ in 0..input.count()? {
-                        input.slice()?;
-                    }
-                }
                 Err(Unread::Passed)
             }
             17 => {
+                for _ in 0..input.count()? {
+                    input.slice()?;
+                }
+                for _ in 0..input.count()? {
+                    input.slice()?;
+                }
+                Err(Unread::Passed)
+            }
+            18 => {
                 input.u32()?;
                 FetchRequest::skip(input)?;
                 Err(Unread::Platform)
             }
-            18 => {
+            19 => {
                 if input.bool()? {
                     input.u32()?;
                 }
                 Logged::skip(input)?;
                 Err(Unread::Passed)
             }
-            19 => {
+            20 => {
                 Tick::skip(input)?;
                 Err(Unread::Passed)
             }
-            20 => {
+            21 => {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
-            21 | 38 => {
+            22 | 39 => {
                 input.slice()?;
                 input.u32()?;
                 Err(Unread::Passed)
             }
-            23 => {
+            24 => {
                 input.u32()?;
                 Err(Unread::Passed)
             }
-            24 => Ok(Self::Browse {
+            25 => Ok(Self::Browse {
                 add: input.bytes()?,
                 drop: input.bytes()?,
             }),
-            25 => {
-                input.u32()?;
-                input.slice()?;
-                input.bool()?;
-                if input.bool()? {
-                    input.u32()?;
-                }
-                Err(Unread::Platform)
-            }
             26 => {
                 input.u32()?;
-                input.slice()?;
                 input.slice()?;
                 input.bool()?;
                 if input.bool()? {
@@ -6236,37 +6250,47 @@ impl CoreEffect {
             27 => {
                 input.u32()?;
                 input.slice()?;
+                input.slice()?;
+                input.bool()?;
+                if input.bool()? {
+                    input.u32()?;
+                }
+                Err(Unread::Platform)
+            }
+            28 => {
+                input.u32()?;
+                input.slice()?;
                 input.bool()?;
                 Err(Unread::Platform)
             }
-            29 => {
+            30 => {
                 if input.bool()? {
                     input.slice()?;
                 }
                 Err(Unread::Passed)
             }
-            31 => Ok(Self::Listen {
+            32 => Ok(Self::Listen {
                 contract: input.str()?,
                 schema: input.str()?,
                 relay: input.option(&mut |input| input.str())?,
             }),
-            32 => Ok(Self::Unlisten),
-            33 => Ok(Self::Dial {
+            33 => Ok(Self::Unlisten),
+            34 => Ok(Self::Dial {
                 key: input.bytes()?,
                 addresses: input.bytes()?,
                 relay: input.bool()?,
             }),
-            34 => Ok(Self::Transmit {
+            35 => Ok(Self::Transmit {
                 link: input.u32()?,
                 channel: input.u32()?,
                 bytes: input.bytes()?,
             }),
-            35 => Ok(Self::Channel { link: input.u32()? }),
-            36 => Ok(Self::Unlink {
+            36 => Ok(Self::Channel { link: input.u32()? }),
+            37 => Ok(Self::Unlink {
                 link: input.u32()?,
                 refusal: input.option(&mut |input| input.str())?,
             }),
-            37 => {
+            38 => {
                 input.bool()?;
                 input.u32()?;
                 if input.bool()? {
@@ -6274,7 +6298,7 @@ impl CoreEffect {
                 }
                 Err(Unread::Passed)
             }
-            39 => {
+            40 => {
                 PeersReport::skip(input)?;
                 Err(Unread::Passed)
             }

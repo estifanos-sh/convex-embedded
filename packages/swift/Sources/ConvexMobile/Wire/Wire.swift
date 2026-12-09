@@ -1139,7 +1139,8 @@ extension Wire {
     case moved(key: String)
     case trace(span: String, error: String)
     case landed(at: Int64)
-    case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil, dropped: [String]? = nil)
+    case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil)
+    case urls(held: [String], released: [String])
     case fetch(op: UInt32, request: FetchRequest)
     case log(provider: UInt32? = nil, logged: Logged)
     case tick(tick: Tick)
@@ -3343,7 +3344,7 @@ extension Wire {
       case .landed(let f_at):
       out.u32(15)
       out.i64(f_at)
-      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits, let f_puts, let f_dropped):
+      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits, let f_puts):
       out.u32(16)
       out.u32(f_watch)
       try out.list(f_subscribers) { v0 in out.u32(v0) }
@@ -3351,109 +3352,112 @@ extension Wire {
       try out.option(f_answer) { o0 in try Wire.writeCoreAnswer(out, o0) }
       try out.option(f_edits) { o0 in try out.list(o0) { v1 in try Wire.writeWatchEdit(out, v1) } }
       try out.option(f_puts) { o0 in out.bytes(o0) }
-      try out.option(f_dropped) { o0 in try out.list(o0) { v1 in out.str(v1) } }
-      case .fetch(let f_op, let f_request):
+      case .urls(let f_held, let f_released):
       out.u32(17)
+      try out.list(f_held) { v0 in out.str(v0) }
+      try out.list(f_released) { v0 in out.str(v0) }
+      case .fetch(let f_op, let f_request):
+      out.u32(18)
       out.u32(f_op)
       try Wire.writeFetchRequest(out, f_request)
       case .log(let f_provider, let f_logged):
-      out.u32(18)
+      out.u32(19)
       try out.option(f_provider) { o0 in out.u32(o0) }
       try Wire.writeLogged(out, f_logged)
       case .tick(let f_tick):
-      out.u32(19)
+      out.u32(20)
       try Wire.writeTick(out, f_tick)
       case .status(let f_status):
-      out.u32(20)
+      out.u32(21)
       try Wire.writeStatus(out, f_status)
       case .migrated(let f_phase, let f_records):
-      out.u32(21)
+      out.u32(22)
       out.str(f_phase)
       out.u32(f_records)
       case .ended(let f_failure):
-      out.u32(22)
+      out.u32(23)
       try Wire.writeFailure(out, f_failure)
       case .took(let f_writes):
-      out.u32(23)
+      out.u32(24)
       out.u32(f_writes)
       case .browse(let f_add, let f_drop):
-      out.u32(24)
+      out.u32(25)
       out.bytes(f_add)
       out.bytes(f_drop)
       case .slot(let f_op, let f_name, let f_synced, let f_count):
-      out.u32(25)
+      out.u32(26)
       out.u32(f_op)
       out.str(f_name)
       out.bool(f_synced)
       try out.option(f_count) { o0 in out.u32(o0) }
       case .fill(let f_op, let f_name, let f_secret, let f_synced, let f_count):
-      out.u32(26)
+      out.u32(27)
       out.u32(f_op)
       out.str(f_name)
       out.bytes(f_secret)
       out.bool(f_synced)
       try out.option(f_count) { o0 in out.u32(o0) }
       case .empty(let f_op, let f_name, let f_synced):
-      out.u32(27)
+      out.u32(28)
       out.u32(f_op)
       out.str(f_name)
       out.bool(f_synced)
       case .mark(let f_op, let f_name, let f_count):
-      out.u32(28)
+      out.u32(29)
       out.u32(f_op)
       out.str(f_name)
       out.u32(f_count)
       case .keyed(let f_key):
-      out.u32(29)
+      out.u32(30)
       try out.option(f_key) { o0 in out.bytes(o0) }
       case .share(let f_link, let f_token):
-      out.u32(30)
+      out.u32(31)
       out.str(f_link)
       out.str(f_token)
       case .listen(let f_contract, let f_schema, let f_relay):
-      out.u32(31)
+      out.u32(32)
       out.str(f_contract)
       out.str(f_schema)
       try out.option(f_relay) { o0 in out.str(o0) }
       case .unlisten:
-      out.u32(32)
-      case .dial(let f_key, let f_addresses, let f_relay):
       out.u32(33)
+      case .dial(let f_key, let f_addresses, let f_relay):
+      out.u32(34)
       out.bytes(f_key)
       out.bytes(f_addresses)
       out.bool(f_relay)
       case .transmit(let f_link, let f_channel, let f_bytes):
-      out.u32(34)
+      out.u32(35)
       out.u32(f_link)
       out.u32(f_channel)
       out.bytes(f_bytes)
       case .channel(let f_link):
-      out.u32(35)
+      out.u32(36)
       out.u32(f_link)
       case .unlink(let f_link, let f_refusal):
-      out.u32(36)
+      out.u32(37)
       out.u32(f_link)
       try out.option(f_refusal) { o0 in out.str(o0) }
       case .shared(let f_open, let f_links, let f_refused):
-      out.u32(37)
+      out.u32(38)
       out.bool(f_open)
       out.u32(f_links)
       try out.option(f_refused) { o0 in out.str(o0) }
       case .advertise(let f_key, let f_port):
-      out.u32(38)
+      out.u32(39)
       out.bytes(f_key)
       out.u32(f_port)
       case .peers(let f_report):
-      out.u32(39)
+      out.u32(40)
       try Wire.writePeersReport(out, f_report)
       case .keys(let f_report):
-      out.u32(40)
+      out.u32(41)
       try Wire.writeKeysReport(out, f_report)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(41) {
+    switch try input.tag(42) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -3520,100 +3524,103 @@ extension Wire {
       let f_answer = try input.option { try Wire.readCoreAnswer(input) }
       let f_edits = try input.option { try input.list { try Wire.readWatchEdit(input) } }
       let f_puts = try input.option { try input.bytes() }
-      let f_dropped = try input.option { try input.list { try input.str() } }
-      return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits, puts: f_puts, dropped: f_dropped)
+      return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits, puts: f_puts)
       case 17:
+      let f_held = try input.list { try input.str() }
+      let f_released = try input.list { try input.str() }
+      return .urls(held: f_held, released: f_released)
+      case 18:
       let f_op = try input.u32()
       let f_request = try Wire.readFetchRequest(input)
       return .fetch(op: f_op, request: f_request)
-      case 18:
+      case 19:
       let f_provider = try input.option { try input.u32() }
       let f_logged = try Wire.readLogged(input)
       return .log(provider: f_provider, logged: f_logged)
-      case 19:
+      case 20:
       let f_tick = try Wire.readTick(input)
       return .tick(tick: f_tick)
-      case 20:
+      case 21:
       let f_status = try Wire.readStatus(input)
       return .status(status: f_status)
-      case 21:
+      case 22:
       let f_phase = try input.str()
       let f_records = try input.u32()
       return .migrated(phase: f_phase, records: f_records)
-      case 22:
+      case 23:
       let f_failure = try Wire.readFailure(input)
       return .ended(failure: f_failure)
-      case 23:
+      case 24:
       let f_writes = try input.u32()
       return .took(writes: f_writes)
-      case 24:
+      case 25:
       let f_add = try input.bytes()
       let f_drop = try input.bytes()
       return .browse(add: f_add, drop: f_drop)
-      case 25:
+      case 26:
       let f_op = try input.u32()
       let f_name = try input.str()
       let f_synced = try input.bool()
       let f_count = try input.option { try input.u32() }
       return .slot(op: f_op, name: f_name, synced: f_synced, count: f_count)
-      case 26:
+      case 27:
       let f_op = try input.u32()
       let f_name = try input.str()
       let f_secret = try input.bytes()
       let f_synced = try input.bool()
       let f_count = try input.option { try input.u32() }
       return .fill(op: f_op, name: f_name, secret: f_secret, synced: f_synced, count: f_count)
-      case 27:
+      case 28:
       let f_op = try input.u32()
       let f_name = try input.str()
       let f_synced = try input.bool()
       return .empty(op: f_op, name: f_name, synced: f_synced)
-      case 28:
+      case 29:
       let f_op = try input.u32()
       let f_name = try input.str()
       let f_count = try input.u32()
       return .mark(op: f_op, name: f_name, count: f_count)
-      case 29:
+      case 30:
       let f_key = try input.option { try input.bytes() }
       return .keyed(key: f_key)
-      case 30:
+      case 31:
       let f_link = try input.str()
       let f_token = try input.str()
       return .share(link: f_link, token: f_token)
-      case 31:
+      case 32:
       let f_contract = try input.str()
       let f_schema = try input.str()
       let f_relay = try input.option { try input.str() }
       return .listen(contract: f_contract, schema: f_schema, relay: f_relay)
-      case 32:
-      return .unlisten
       case 33:
+      return .unlisten
+      case 34:
       let f_key = try input.bytes()
       let f_addresses = try input.bytes()
       let f_relay = try input.bool()
       return .dial(key: f_key, addresses: f_addresses, relay: f_relay)
-      case 34:
+      case 35:
       let f_link = try input.u32()
       let f_channel = try input.u32()
       let f_bytes = try input.bytes()
       return .transmit(link: f_link, channel: f_channel, bytes: f_bytes)
-      case 35:
+      case 36:
       let f_link = try input.u32()
       return .channel(link: f_link)
-      case 36:
+      case 37:
       let f_link = try input.u32()
       let f_refusal = try input.option { try input.str() }
       return .unlink(link: f_link, refusal: f_refusal)
-      case 37:
+      case 38:
       let f_open = try input.bool()
       let f_links = try input.u32()
       let f_refused = try input.option { try input.str() }
       return .shared(open: f_open, links: f_links, refused: f_refused)
-      case 38:
+      case 39:
       let f_key = try input.bytes()
       let f_port = try input.u32()
       return .advertise(key: f_key, port: f_port)
-      case 39:
+      case 40:
       let f_report = try Wire.readPeersReport(input)
       return .peers(report: f_report)
       default:

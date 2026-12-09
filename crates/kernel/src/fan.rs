@@ -24,6 +24,10 @@ struct Shared {
     hosted: usize,
     /// What it last published, which every subscriber holds; none while it loads.
     last: Option<(i64, Last)>,
+    /// How often the answer its subscribers were handed last names each file.
+    files: BTreeMap<String, u32>,
+    /// How many of its subscribers each client has.
+    clients: BTreeMap<u32, u32>,
 }
 
 enum Last {
@@ -57,6 +61,24 @@ impl Shared {
     fn ids(&self) -> Vec<u32> {
         self.subscribers.keys().copied().collect()
     }
+}
+
+/// What a watch's next answer names of files, against the one its subscribers were handed last.
+pub(crate) enum Named {
+    /// A whole answer, and every file it names; none for loading or an error.
+    Whole(Vec<String>),
+    /// Edits: the files what they put names, and those they took out.
+    Edited {
+        put: Vec<String>,
+        dropped: Vec<String>,
+    },
+}
+
+/// docs/spec/queries/watches.yaml, Urls
+#[derive(Default)]
+pub(crate) struct Leases {
+    pub(crate) held: Vec<String>,
+    pub(crate) released: Vec<String>,
 }
 
 /// What a subscriber's arrival asks of the core.
@@ -102,6 +124,36 @@ pub(crate) struct Fan {
     /// The provider of the client each subscriber is, whatever identity its watch reads as.
     clients: BTreeMap<u32, u32>,
     by_client: BTreeSet<(u32, u32)>,
+    /// docs/spec/queries/watches.yaml, Urls
+    leased: BTreeMap<(u32, String), u32>,
+    /// What a join or a leave moved of the clients' leases, until the outbox hands it.
+    moved: Vec<(u32, Leases)>,
+}
+
+fn lease(
+    leased: &mut BTreeMap<(u32, String), u32>,
+    client: u32,
+    file: &str,
+    up: bool,
+    out: &mut Vec<String>,
+) {
+    let key = (client, file.to_owned());
+    if up {
+        let count = leased.entry(key).or_default();
+        *count += 1;
+        if *count == 1 {
+            out.push(file.to_owned());
+        }
+        return;
+    }
+    let Some(count) = leased.get_mut(&key) else {
+        return;
+    };
+    *count -= 1;
+    if *count == 0 {
+        leased.remove(&key);
+        out.push(file.to_owned());
+    }
 }
 
 impl Fan {
@@ -126,6 +178,21 @@ impl Fan {
             };
             shared.subscribers.insert(subscriber, hosted);
             shared.hosted += usize::from(hosted);
+            let count = shared.clients.entry(client).or_default();
+            *count += 1;
+            if *count == 1 && !shared.files.is_empty() {
+                let mut held = Vec::new();
+                for file in shared.files.keys() {
+                    lease(&mut self.leased, client, file, true, &mut held);
+                }
+                self.moved.push((
+                    client,
+                    Leases {
+                        held,
+                        released: Vec::new(),
+                    },
+                ));
+            }
             let scoped = (hosted && shared.hosted == 1).then_some(true);
             return Joined::Shared { watch, scoped };
         }
@@ -141,6 +208,8 @@ impl Fan {
                 subscribers: BTreeMap::from([(subscriber, hosted)]),
                 hosted: usize::from(hosted),
                 last: None,
+                files: BTreeMap::new(),
+                clients: BTreeMap::from([(client, 1)]),
             }),
         );
         Joined::Opened(watch)
@@ -193,7 +262,8 @@ impl Fan {
         if let Some(provider) = self.early_of.remove(&subscriber) {
             self.early.remove(&(provider, subscriber));
         }
-        if let Some(client) = self.clients.remove(&subscriber) {
+        let client = self.clients.remove(&subscriber);
+        if let Some(client) = client {
             self.by_client.remove(&(client, subscriber));
         }
         let Some(watch) = self.by_subscriber.remove(&subscriber) else {
@@ -202,6 +272,27 @@ impl Fan {
         let Some(shared) = self.shared.get_mut(&watch) else {
             return Left::Unknown;
         };
+        if let Some(client) = client
+            && let Some(count) = shared.clients.get_mut(&client)
+        {
+            *count -= 1;
+            if *count == 0 {
+                shared.clients.remove(&client);
+                let mut released = Vec::new();
+                for file in shared.files.keys() {
+                    lease(&mut self.leased, client, file, false, &mut released);
+                }
+                if !released.is_empty() {
+                    self.moved.push((
+                        client,
+                        Leases {
+                            held: Vec::new(),
+                            released,
+                        },
+                    ));
+                }
+            }
+        }
         let hosted = shared.subscribers.remove(&subscriber).unwrap_or(false);
         if shared.subscribers.is_empty() {
             if let Some(shared) = self.shared.remove(&watch) {
@@ -295,6 +386,78 @@ impl Fan {
         }
     }
 
+    /// What joins and leaves moved of the clients' leases since the last ask.
+    pub(crate) fn moved(&mut self) -> Vec<(u32, Leases)> {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// `watch`'s next answer names `named`: what each client that subscribes to it holds of
+    /// local URLs from now on, and what it gives up once that answer is delivered.
+    pub(crate) fn name(&mut self, watch: u32, named: Named) -> BTreeMap<u32, Leases> {
+        let mut moved = BTreeMap::new();
+        let Some(shared) = self.shared.get_mut(&watch) else {
+            return moved;
+        };
+        let (added, gone): (Vec<String>, Vec<String>) = match named {
+            Named::Whole(next) => {
+                let mut files = BTreeMap::<String, u32>::new();
+                for file in next {
+                    *files.entry(file).or_default() += 1;
+                }
+                let added = files
+                    .keys()
+                    .filter(|file| !shared.files.contains_key(*file))
+                    .cloned()
+                    .collect();
+                let gone = shared
+                    .files
+                    .keys()
+                    .filter(|file| !files.contains_key(*file))
+                    .cloned()
+                    .collect();
+                shared.files = files;
+                (added, gone)
+            }
+            Named::Edited { put, dropped } => {
+                let touched: BTreeSet<String> = put.iter().chain(&dropped).cloned().collect();
+                let was: BTreeSet<&String> = touched
+                    .iter()
+                    .filter(|file| shared.files.contains_key(*file))
+                    .collect();
+                for file in dropped {
+                    if let Some(count) = shared.files.get_mut(&file) {
+                        *count -= 1;
+                        if *count == 0 {
+                            shared.files.remove(&file);
+                        }
+                    }
+                }
+                for file in put {
+                    *shared.files.entry(file).or_default() += 1;
+                }
+                touched
+                    .iter()
+                    .filter(|file| was.contains(file) != shared.files.contains_key(*file))
+                    .cloned()
+                    .partition(|file| shared.files.contains_key(file))
+            }
+        };
+        if added.is_empty() && gone.is_empty() {
+            return moved;
+        }
+        for &client in shared.clients.keys() {
+            let mut leases = Leases::default();
+            for file in &added {
+                lease(&mut self.leased, client, file, true, &mut leases.held);
+            }
+            for file in &gone {
+                lease(&mut self.leased, client, file, false, &mut leases.released);
+            }
+            moved.insert(client, leases);
+        }
+        moved
+    }
+
     /// The watches the subscribers share, as the inputs that open them in a reopened store: each
     /// keeps its id, and the answer its subscribers hold, which its next publication edits.
     pub(crate) fn reopened(&self) -> Vec<CoreInput<'static>> {
@@ -307,5 +470,147 @@ impl Fan {
                 hosted: shared.hosted > 0,
             })
             .collect()
+    }
+}
+
+/// The fan's lease accounting driven by seeded random histories, as the bench's `urls` gate
+/// counts it (docs/spec/queries/watches.yaml, Urls).
+#[cfg(feature = "counters")]
+pub struct Bench;
+
+#[cfg(feature = "counters")]
+impl Bench {
+    /// Histories of subscribers of three clients joining and leaving two watches whose answers
+    /// are published whole or as edits naming, dropping and moving files, counted when after any
+    /// step the URLs a client holds differ from those its subscribers' answers name, or the core
+    /// told it to hold one held or give up one not held; and the leases a publish that changed no
+    /// file moved.
+    #[must_use]
+    pub fn urls(cases: u32) -> (u32, usize) {
+        let mut seed: u32 = 4_241;
+        let mut draw = move |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) % below.max(1)
+        };
+        let request = CallRequest {
+            kind: binding::CallKind::Query,
+            name: "q".to_owned(),
+            args: Vec::new(),
+            stand: binding::Stand::Any,
+            internal: false,
+            replay: None,
+            job: None,
+            landed: None,
+        };
+        let mut differ = 0;
+        let mut idle = 0;
+        for _ in 0..cases {
+            let mut fan = Fan::default();
+            let mut answers: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+            let mut held: BTreeMap<(u32, String), u32> = BTreeMap::new();
+            let mut open: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+            let mut next = 0;
+            let mut wrong = false;
+            let apply = |held: &mut BTreeMap<(u32, String), u32>, client: u32, leases: Leases| {
+                let mut wrong = false;
+                for file in leases.held {
+                    let count = held.entry((client, file)).or_default();
+                    wrong |= *count > 0;
+                    *count += 1;
+                }
+                for file in leases.released {
+                    wrong |= held.remove(&(client, file)).is_none();
+                }
+                wrong
+            };
+            for _ in 0..24 {
+                match draw(5) {
+                    0 | 1 => {
+                        next += 1;
+                        let client = 1 + draw(3);
+                        let provider = 1 + draw(2);
+                        fan.join((next, client), provider, &request, false);
+                        if let Some(&watch) = fan.by_subscriber.get(&next) {
+                            open.insert(next, (client, watch));
+                        }
+                    }
+                    2 if !open.is_empty() => {
+                        let at = draw(u32::try_from(open.len()).unwrap_or(u32::MAX));
+                        if let Some(subscriber) = open.keys().nth(at as usize).copied() {
+                            open.remove(&subscriber);
+                            if let Left::Closed(watch) = fan.leave(subscriber) {
+                                answers.remove(&watch);
+                            }
+                        }
+                    }
+                    _ => {
+                        for (client, leases) in
+                            Self::publish(&mut fan, &mut answers, &mut draw, &mut idle)
+                        {
+                            wrong |= apply(&mut held, client, leases);
+                        }
+                    }
+                }
+                for (client, leases) in fan.moved() {
+                    wrong |= apply(&mut held, client, leases);
+                }
+                let mut named: BTreeSet<(u32, String)> = BTreeSet::new();
+                for (client, watch) in open.values() {
+                    for file in answers.get(watch).into_iter().flatten() {
+                        named.insert((*client, file.clone()));
+                    }
+                }
+                wrong |= !held.keys().cloned().eq(named);
+            }
+            for &subscriber in open.keys() {
+                fan.leave(subscriber);
+            }
+            for (client, leases) in fan.moved() {
+                wrong |= apply(&mut held, client, leases);
+            }
+            wrong |= !held.is_empty() || !fan.leased.is_empty();
+            differ += u32::from(wrong);
+        }
+        (differ, idle)
+    }
+
+    /// Publishes one of `fan`'s watches whole or as edits, `answers` holding what each names:
+    /// what it moved of the clients' leases, an edit naming no file counted in `idle` by what it
+    /// moved.
+    fn publish(
+        fan: &mut Fan,
+        answers: &mut BTreeMap<u32, Vec<String>>,
+        draw: &mut dyn FnMut(u32) -> u32,
+        idle: &mut usize,
+    ) -> BTreeMap<u32, Leases> {
+        let watches: Vec<u32> = fan.shared.keys().copied().collect();
+        let Some(&watch) = watches.get(draw(2) as usize) else {
+            return BTreeMap::new();
+        };
+        let current = answers.entry(watch).or_default();
+        let named = if draw(3) == 0 || current.is_empty() {
+            let whole: Vec<String> = (0..draw(5)).map(|_| format!("f{}", draw(6))).collect();
+            current.clone_from(&whole);
+            Named::Whole(whole)
+        } else {
+            let mut dropped = Vec::new();
+            for _ in 0..draw(3) {
+                if current.is_empty() {
+                    break;
+                }
+                let at = draw(u32::try_from(current.len()).unwrap_or(1)) as usize;
+                dropped.push(current.remove(at));
+            }
+            let put: Vec<String> = (0..draw(3)).map(|_| format!("f{}", draw(6))).collect();
+            current.extend(put.iter().cloned());
+            if put.is_empty() && dropped.is_empty() {
+                let before = fan.leased.len();
+                let moved = fan.name(watch, Named::Edited { put, dropped });
+                *idle += moved.len() + fan.leased.len() - before;
+                return BTreeMap::new();
+            }
+            Named::Edited { put, dropped }
+        };
+        fan.name(watch, named)
     }
 }
