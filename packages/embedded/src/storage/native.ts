@@ -13,13 +13,12 @@ import { CoreWatches } from "./watches";
 import { CoreSchedule } from "./schedule";
 import { CoreFunctions } from "./functions";
 import { type Decoder, ScriptDecoder } from "./decoder";
-import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
 import { storeSlot, type Slot } from "./slot";
 import type { Performer } from "./performer";
 import type { NativeEndpoints } from "./peer";
-import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
+import { decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
@@ -79,7 +78,7 @@ export class NativeStore implements StorePort {
   /**
    * @param transport The store's loop, and the client that performs the effects of each of its
    * turns.
-   * @param decoder How the host's engine turns a page's rows and a call's values into JavaScript.
+   * @param decoder How the host's engine turns a call's values into JavaScript.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
    */
@@ -105,7 +104,6 @@ export class NativeStore implements StorePort {
     const installs = new CoreIdentity(client, host);
     const identity = native.identity();
     const reads = new StoreReads(native);
-    const shapes = new Shapes(decoder, reads);
     const id = native.id();
     const transfer = native.transfer();
 
@@ -124,19 +122,12 @@ export class NativeStore implements StorePort {
       held: (listener) => host.held(listener),
     };
     this.doc = {
-      read: async (table, ids) =>
-        decodeRows(
-          shapes,
-          (await reads.one({ kind: "doc", table, ids: [...ids] }, "page")).page,
-          ids,
-        ),
       counts: async () => (await reads.one({ kind: "counts" }, "counts")).counts,
       page: {
-        read: async (spec) =>
-          decodePage(
-            shapes,
-            (await reads.one({ kind: "page", spec: encodeSpec(spec) }, "page")).page,
-          ),
+        read: async (spec) => {
+          const { docs, next } = await reads.one({ kind: "page", spec: encodeSpec(spec) }, "page");
+          return decodePage(docs, next);
+        },
       },
     };
     this.id = {

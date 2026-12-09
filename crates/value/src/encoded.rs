@@ -1,4 +1,4 @@
-use crate::{Reader, Refusal, Value};
+use crate::{Reader, Refusal, Value, Writer};
 
 /// A value held as its canonical encoding, built into a [`Value`] only by a reader that walks it:
 /// a schema's validators stay one block each rather than a tree of them.
@@ -24,6 +24,10 @@ impl Encoded {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    pub fn write(&self, out: &mut Writer) {
+        out.raw(&self.0);
     }
 
     /// The value it encodes, built.

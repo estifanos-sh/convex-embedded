@@ -25,10 +25,9 @@ impl Tally {
         self.rereads.set(self.rereads.get() + count);
     }
 
-    pub(crate) fn page(&self, page: &binding::Page) {
+    pub(crate) fn page(&self, rows: usize) {
         self.pages.set(self.pages.get() + 1);
-        self.decoded
-            .set(self.decoded.get() + page.records.len() as u64);
+        self.decoded.set(self.decoded.get() + rows as u64);
     }
 }
 
@@ -48,18 +47,10 @@ impl Reads<'_> {
         let store = self.store;
         let tally = self.tally;
         Ok(match read {
-            Read::Doc { table, ids } => {
-                let page: binding::Page = store.doc().read(&table, &ids)?.page.try_into()?;
-                tally.page(&page);
-                ReadAnswer::Page { page }
-            }
-            Read::Names { shape } => ReadAnswer::Names {
-                names: store.doc().names(shape)?.to_vec(),
-            },
             Read::Page { spec } => {
-                let page: binding::Page = store.doc().page().read(&spec.try_into()?)?.try_into()?;
-                tally.page(&page);
-                ReadAnswer::Page { page }
+                let page = store.doc().page().read(&spec.try_into()?)?;
+                tally.page(page.0.len());
+                page.try_into()?
             }
             Read::File { storage_id } => ReadAnswer::File {
                 file: store.file().read(&storage_id)?.map(Into::into),

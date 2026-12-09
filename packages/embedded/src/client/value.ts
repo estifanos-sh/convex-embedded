@@ -12,7 +12,6 @@ import {
 import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
-import { Stored } from "../lib/stored";
 
 // convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
 // and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
@@ -477,15 +476,6 @@ class Walk {
     this.nesting = Math.max(this.nesting, depth + 1);
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
-    // An observed view reads through to the document it wraps, marker and all, but is not it.
-    const stored = view ? undefined : Stored.read(value);
-    if (stored !== undefined) {
-      if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(this.#path());
-      this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
-      // `node` counted the container's own two bytes, which its mark's size holds too.
-      if (this.size !== undefined) this.size.bytes += stored.size - 2;
-      return value;
-    }
     const frozen = Object.isFrozen(value);
     if (!frozen) this.aliasable = false;
     const shared = (frozen || this.copying === "share") && !view;
@@ -504,20 +494,6 @@ class Walk {
           throw new EmbeddedInvalidArgumentError(
             `undefined array element at ${this.#path()}[${index}]`,
           );
-        // A stored item is shared as it is, measured by its mark, as `#visit` shares it, without
-        // the call: a list a handler read and wrote back holds thousands. A view, whose read
-        // traps forward its document's fields, holds no mark of its own.
-        const stored = typeof entry === "object" && entry !== null ? Stored.read(entry) : undefined;
-        if (stored !== undefined) {
-          if (depth + 2 + stored.depth > LIMITS.valueNesting) {
-            this.#trail.push(index);
-            Walk.nested(this.#path());
-          }
-          if (depth + 2 + stored.depth > this.nesting) this.nesting = depth + 2 + stored.depth;
-          if (this.size !== undefined) this.size.bytes += stored.size;
-          if (out !== undefined) out[index] = entry;
-          continue;
-        }
         this.#trail.push(index);
         const next = this.#visit(entry, depth + 1, copy);
         this.#trail.pop();
@@ -602,11 +578,6 @@ class Walk {
     if (value instanceof ArrayBuffer) {
       this.binary = true;
       return 24 + value.byteLength;
-    }
-    const stored = Stored.read(value);
-    if (stored !== undefined) {
-      this.deepest = Math.max(this.deepest, level + 1 + stored.depth);
-      return stored.bytes;
     }
     this.deepest = Math.max(this.deepest, level + 1);
     let bytes: number;

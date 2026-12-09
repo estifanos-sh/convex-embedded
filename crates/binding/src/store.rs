@@ -4,8 +4,8 @@
 use storage::{EmbeddedStore, StorageError};
 
 use crate::{
-    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMap, IdentityState, Page,
-    PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
+    Bound, Encoded, Failure, FileMetadata, FileStoreInput, Handler, IdMap, IdentityState,
+    PendingUpload, ReadAnswer, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
 impl From<StorageError> for Failure {
@@ -448,14 +448,16 @@ impl From<storage::PendingUpload> for PendingUpload {
     }
 }
 
-impl TryFrom<storage::Page> for Page {
+/// A page read's documents as one array, and the key past its last one when more follow.
+impl TryFrom<(storage::Objects, Option<Vec<storage::ColValue>>)> for ReadAnswer {
     type Error = Failure;
 
-    fn try_from(page: storage::Page) -> Result<Self, Failure> {
-        Ok(Self {
-            shape: page.shape,
-            records: page.rows,
-            next: page.next.map(scalars),
+    fn try_from(
+        (rows, next): (storage::Objects, Option<Vec<storage::ColValue>>),
+    ) -> Result<Self, Failure> {
+        Ok(Self::Page {
+            docs: Encoded::decode(&rows.array())?,
+            next: next.map(scalars),
         })
     }
 }

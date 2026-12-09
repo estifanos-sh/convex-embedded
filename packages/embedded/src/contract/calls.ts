@@ -101,21 +101,11 @@ export const BINDING_DECLARATION = {
     Walk: {
       fields: { created: "bool", order: "Order", time: "i64?", id: "str?", limit: "u32" },
     },
-    Page: {
-      fields: {
-        shape: "u32",
-        records: "records",
-        next: "Scalar[]?",
-      },
-    },
     // One read of the core's store. The core answers a call's reads in order, at one state; a
     // read that fails answers \`failed\` and the others still answer.
     Read: {
       tag: "kind",
       variants: {
-        // The rows of a table that ids name, one for each id found, in the order given.
-        doc: { table: "str", ids: "str[]" },
-        names: { shape: "u32" },
         page: { spec: "ReadSpec" },
         file: { storageId: "str" },
         // Up to \`limit\` of the device's uploads past the upload \`after\`, by local storage id.
@@ -145,8 +135,8 @@ export const BINDING_DECLARATION = {
     ReadAnswer: {
       tag: "kind",
       variants: {
-        page: { page: "Page" },
-        names: { names: "str[]" },
+        // A page's documents as one array, and the key past its last one when more follow.
+        page: { docs: "encoded", next: "Scalar[]?" },
         value: { value: "value?" },
         flag: { flag: "bool" },
         file: { file: "FileMetadata?" },

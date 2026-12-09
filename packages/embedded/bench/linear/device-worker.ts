@@ -390,6 +390,18 @@ class DeviceHost implements ThreadHost {
     });
   }
 
+  /** The row `id` of `table` as the store holds it, read through its `by_id` index. */
+  private async row(table: string, id: string): Promise<Record<string, unknown> | undefined> {
+    const { docs } = await this.opened.doc.page.read({
+      table,
+      index: "by_id",
+      bounds: [{ kind: "eq", value: id }],
+      order: "asc",
+      pageSize: 1,
+    });
+    return docs[0];
+  }
+
   private async answer(asked: Asked): Promise<void> {
     switch (asked.op) {
       case "answer":
@@ -437,15 +449,9 @@ class DeviceHost implements ThreadHost {
         this.outage.close(asked.code, asked.reason);
         return;
       case "holds":
-        return this.reply(
-          asked.id,
-          (await this.opened.doc.read(asked.table, [asked.row]))[0] !== undefined,
-        );
+        return this.reply(asked.id, (await this.row(asked.table, asked.row)) !== undefined);
       case "read":
-        return this.reply(
-          asked.id,
-          (await this.opened.doc.read(asked.table, [asked.row]))[0]?.doc ?? null,
-        );
+        return this.reply(asked.id, (await this.row(asked.table, asked.row)) ?? null);
       case "allocations":
         return this.reply(asked.id, this.allocations.read());
       case "calls":

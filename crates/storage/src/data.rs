@@ -654,10 +654,11 @@ pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {
     }
 }
 
-/// What a read writes its rows into: [`Records`] for a host, [`Objects`] for a handler. Each
-/// appends the row `bytes` encode under a shape of `names`, with each field `set` names (in
-/// ascending order, each a name of the shape, each value as its own encoding) in place of the
-/// row's own value of it, and answers the row's size as [`value::Object::size`] counts it.
+/// What a read writes its rows into: [`Records`] for a returned result, [`Objects`] for a
+/// handler or a page. Each appends the row `bytes` encode under a shape of `names`, with each
+/// field `set` names (in ascending order, each a name of the shape, each value as its own
+/// encoding) in place of the row's own value of it, and answers the row's size as
+/// [`value::Object::size`] counts it.
 pub(crate) trait Sink {
     fn push(
         &mut self,

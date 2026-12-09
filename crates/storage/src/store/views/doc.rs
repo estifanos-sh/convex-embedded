@@ -1,5 +1,7 @@
 use super::{scoped, subviews};
+use crate::objects::Objects;
 use crate::store::{Page, ReadSpec, StorageError};
+use crate::types::ColValue;
 
 scoped! {
     Doc,
@@ -37,17 +39,6 @@ pub struct Documents {
 }
 
 impl Doc<'_> {
-    /// Reads the documents of `table` that `ids` names, in that order, from one snapshot; an id no
-    /// row holds is left out.
-    pub fn read(&self, table: &str, ids: &[String]) -> Result<Documents, StorageError> {
-        self.store.snapshot(|txn| {
-            Ok(Documents {
-                page: txn.doc_rows_by_id(table, ids)?,
-                unnamed: txn.unnamed(),
-            })
-        })
-    }
-
     /// The documents of `table` that `ids` names, in that order, as a result the deployment
     /// returned holds them under their top-level `keys` (every key when `keys` is empty); an id
     /// no row holds is left out (docs/spec/fields/disclosure.yaml, Manifest).
@@ -104,7 +95,9 @@ impl Doc<'_> {
 }
 
 impl DocPage<'_> {
-    pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
+    /// The documents of one page `spec` reads, and the key past which the next page starts, one
+    /// value per physical order column, when more rows follow.
+    pub fn read(&self, spec: &ReadSpec) -> Result<(Objects, Option<Vec<ColValue>>), StorageError> {
         self.store.read(|txn| txn.read_page(spec))
     }
 }

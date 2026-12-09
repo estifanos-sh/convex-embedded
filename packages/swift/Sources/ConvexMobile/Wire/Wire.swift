@@ -116,21 +116,7 @@ extension Wire {
     }
   }
 
-  struct Page {
-    var shape: UInt32
-    var records: [UInt8]
-    var next: [Scalar]?
-
-    init(shape: UInt32, records: [UInt8], next: [Scalar]? = nil) {
-      self.shape = shape
-      self.records = records
-      self.next = next
-    }
-  }
-
   enum Read {
-    case doc(table: String, ids: [String])
-    case names(shape: UInt32)
     case page(spec: ReadSpec)
     case file(storageId: String)
     case uploads(after: String? = nil, limit: UInt32)
@@ -163,8 +149,7 @@ extension Wire {
   }
 
   enum ReadAnswer {
-    case page(page: Page)
-    case names(names: [String])
+    case page(docs: Value, next: [Scalar]? = nil)
     case value(value: Value? = nil)
     case flag(flag: Bool)
     case file(file: FileMetadata? = nil)
@@ -1446,76 +1431,49 @@ extension Wire {
     return Walk(created: f_created, order: f_order, time: f_time, id: f_id, limit: f_limit)
   }
 
-  static func writePage(_ out: Writer, _ value: Page) throws {
-    out.u32(value.shape)
-    out.bytes(value.records)
-    try out.option(value.next) { o0 in try out.list(o0) { v1 in try Wire.writeScalar(out, v1) } }
-  }
-
-  static func readPage(_ input: Reader) throws -> Page {
-    let f_shape = try input.u32()
-    let f_records = try input.bytes()
-    let f_next = try input.option { try input.list { try Wire.readScalar(input) } }
-    return Page(shape: f_shape, records: f_records, next: f_next)
-  }
-
   static func writeRead(_ out: Writer, _ value: Read) throws {
     switch value {
-      case .doc(let f_table, let f_ids):
-      out.u32(0)
-      out.str(f_table)
-      try out.list(f_ids) { v0 in out.str(v0) }
-      case .names(let f_shape):
-      out.u32(1)
-      out.u32(f_shape)
       case .page(let f_spec):
-      out.u32(2)
+      out.u32(0)
       try Wire.writeReadSpec(out, f_spec)
       case .file(let f_storageId):
-      out.u32(3)
+      out.u32(1)
       out.str(f_storageId)
       case .uploads(let f_after, let f_limit):
-      out.u32(4)
+      out.u32(2)
       try out.option(f_after) { o0 in out.str(o0) }
       out.u32(f_limit)
       case .counts:
-      out.u32(5)
+      out.u32(3)
       case .stand(let f_stand):
-      out.u32(6)
+      out.u32(4)
       try Wire.writeStand(out, f_stand)
       case .jobs(let f_walk):
-      out.u32(7)
+      out.u32(5)
       try Wire.writeWalk(out, f_walk)
       case .functions:
-      out.u32(8)
+      out.u32(6)
     }
   }
 
   static func readRead(_ input: Reader) throws -> Read {
-    switch try input.tag(9) {
+    switch try input.tag(7) {
       case 0:
-      let f_table = try input.str()
-      let f_ids = try input.list { try input.str() }
-      return .doc(table: f_table, ids: f_ids)
-      case 1:
-      let f_shape = try input.u32()
-      return .names(shape: f_shape)
-      case 2:
       let f_spec = try Wire.readReadSpec(input)
       return .page(spec: f_spec)
-      case 3:
+      case 1:
       let f_storageId = try input.str()
       return .file(storageId: f_storageId)
-      case 4:
+      case 2:
       let f_after = try input.option { try input.str() }
       let f_limit = try input.u32()
       return .uploads(after: f_after, limit: f_limit)
-      case 5:
+      case 3:
       return .counts
-      case 6:
+      case 4:
       let f_stand = try Wire.readStand(input)
       return .stand(stand: f_stand)
-      case 7:
+      case 5:
       let f_walk = try Wire.readWalk(input)
       return .jobs(walk: f_walk)
       default:
@@ -1548,70 +1506,66 @@ extension Wire {
 
   static func writeReadAnswer(_ out: Writer, _ value: ReadAnswer) throws {
     switch value {
-      case .page(let f_page):
+      case .page(let f_docs, let f_next):
       out.u32(0)
-      try Wire.writePage(out, f_page)
-      case .names(let f_names):
-      out.u32(1)
-      try out.list(f_names) { v0 in out.str(v0) }
+      try out.value(f_docs)
+      try out.option(f_next) { o0 in try out.list(o0) { v1 in try Wire.writeScalar(out, v1) } }
       case .value(let f_value):
-      out.u32(2)
+      out.u32(1)
       try out.option(f_value) { o0 in try out.value(o0) }
       case .flag(let f_flag):
-      out.u32(3)
+      out.u32(2)
       out.bool(f_flag)
       case .file(let f_file):
-      out.u32(4)
+      out.u32(3)
       try out.option(f_file) { o0 in try Wire.writeFileMetadata(out, o0) }
       case .uploads(let f_uploads):
-      out.u32(5)
+      out.u32(4)
       try out.list(f_uploads) { v0 in try Wire.writePendingUpload(out, v0) }
       case .counts(let f_counts):
-      out.u32(6)
+      out.u32(5)
       try Wire.writeReadCounts(out, f_counts)
       case .stood(let f_serves, let f_moves, let f_identity):
-      out.u32(7)
+      out.u32(6)
       out.bool(f_serves)
       out.u32(f_moves)
       try out.option(f_identity) { o0 in try out.value(o0) }
       case .jobs(let f_jobs):
-      out.u32(8)
+      out.u32(7)
       try out.list(f_jobs) { v0 in try Wire.writeScheduledJob(out, v0) }
       case .failed(let f_failure):
-      out.u32(9)
+      out.u32(8)
       try Wire.writeFailure(out, f_failure)
     }
   }
 
   static func readReadAnswer(_ input: Reader) throws -> ReadAnswer {
-    switch try input.tag(10) {
+    switch try input.tag(9) {
       case 0:
-      let f_page = try Wire.readPage(input)
-      return .page(page: f_page)
+      let f_docs = try input.value()
+      let f_next = try input.option { try input.list { try Wire.readScalar(input) } }
+      return .page(docs: f_docs, next: f_next)
       case 1:
-      let f_names = try input.list { try input.str() }
-      return .names(names: f_names)
-      case 2:
       let f_value = try input.option { try input.value() }
       return .value(value: f_value)
-      case 3:
+      case 2:
       let f_flag = try input.bool()
       return .flag(flag: f_flag)
-      case 4:
+      case 3:
       let f_file = try input.option { try Wire.readFileMetadata(input) }
       return .file(file: f_file)
-      case 5:
+      case 4:
       let f_uploads = try input.list { try Wire.readPendingUpload(input) }
       return .uploads(uploads: f_uploads)
-      case 6:
+      case 5:
       let f_counts = try Wire.readReadCounts(input)
       return .counts(counts: f_counts)
-      case 7:
+      case 6:
       let f_serves = try input.bool()
       let f_moves = try input.u32()
       let f_identity = try input.option { try input.value() }
       return .stood(serves: f_serves, moves: f_moves, identity: f_identity)
-      case 8:
+      case 7:
       let f_jobs = try input.list { try Wire.readScheduledJob(input) }
       return .jobs(jobs: f_jobs)
       default:

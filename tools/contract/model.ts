@@ -16,7 +16,6 @@ const SCALARS = new Set([
   "name",
   "id",
   "bytes",
-  "records",
   "value",
   "encoded",
   "b16",
@@ -38,8 +37,8 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
  * is a `str` in ASCII, a Convex field name or an array index, which TypeScript reads as
  * `Reader.name` reads a field name: hash-shared, with no `TextDecoder` call. `id`
  * is a `str` holding a document id, one a device minted encoded as its table and sixteen bytes.
- * `records` is bytes an answer writes from the buffers a page's rows were built in. `encoded` is a
- * `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than a tree.
+ * `encoded` is a `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than
+ * a tree.
  * `b8` to `b64` are that many bytes with no length before them: a key, digest, nonce or
  * signature of a frozen layout, which Rust holds as an array.
  */

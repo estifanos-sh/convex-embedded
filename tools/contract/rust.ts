@@ -32,7 +32,6 @@ const TYPES: Record<string, string> = {
   value: "Value",
   encoded: "Encoded",
   bytes: "Vec<u8>",
-  records: "Parts",
   b16: "[u8; 16]",
   b8: "[u8; 8]",
   b12: "[u8; 12]",
@@ -55,7 +54,6 @@ const WRITE: Record<string, string> = {
   value: "Value::write({0}, out)",
   encoded: "Encoded::write({0}, out)",
   bytes: "out.bytes({0})",
-  records: "Parts::encode({0}, out)",
   b16: "out.raw({0})",
   b8: "out.raw({0})",
   b12: "out.raw({0})",
@@ -78,7 +76,6 @@ const READ: Record<string, string> = {
   value: "Value::read(input)",
   encoded: "Encoded::read(input)",
   bytes: "input.bytes()",
-  records: "Parts::decode(input)",
   b16: "input.array::<16>()",
   b8: "input.array::<8>()",
   b12: "input.array::<12>()",
@@ -101,7 +98,6 @@ const SKIP: Record<string, string> = {
   value: "Value::skip(input)?;",
   encoded: "Value::skip(input)?;",
   bytes: "input.slice()?;",
-  records: "input.slice()?;",
   b16: "input.take(16)?;",
   b8: "input.take(8)?;",
   b12: "input.take(12)?;",
@@ -119,7 +115,6 @@ const VIEWED: Record<string, [string, string]> = {
   value: ["&'a [u8]", "Value::span(input)"],
   encoded: ["&'a [u8]", "Value::span(input)"],
   bytes: ["&'a [u8]", "input.slice()"],
-  records: ["&'a [u8]", "input.slice()"],
 };
 // A store operation borrows its bytes from the call they arrived in rather than copying them.
 const BORROWED: Record<string, [string, string]> = { bytes: ["&[u8]", "input.slice()?"] };
@@ -1045,7 +1040,7 @@ export class Rust {
       (shapes.includes("Cow<") ? "use std::borrow::Cow;\n" : "") +
       (shapes.includes("BTreeMap<") ? "use std::collections::BTreeMap;\n\n" : "") +
       "use crate::FRAME;\n" +
-      "use crate::{Encoded, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
+      "use crate::{Encoded, Message, Mode, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
       `${this.peek()}${this.modes()}${this.store(store)}` +
       `${this.readings(reading)}\n${this.coreCall(core)}\n${this.helpers(native)}`

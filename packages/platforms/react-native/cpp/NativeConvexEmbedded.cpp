@@ -821,11 +821,6 @@ void NativeConvexEmbedded::give(jsi::Runtime &rt, double handle, jsi::Object inp
   if (error.len > 0) throw jsi::JSError(rt, consume(error, ""));
 }
 
-jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi::Object rows,
-                                       jsi::Object commitTs) {
-  return convex_embedded::docs(rt, names, rows, commitTs);
-}
-
 jsi::Object NativeConvexEmbedded::value(jsi::Runtime &rt, jsi::Object encoded,
                                         jsi::Object commitTs, std::string marker) {
   return convex_embedded::value(rt, encoded, commitTs, marker);

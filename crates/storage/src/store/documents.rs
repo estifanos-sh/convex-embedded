@@ -12,6 +12,7 @@ use super::{
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
+use crate::objects::Objects;
 use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
@@ -348,10 +349,14 @@ fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<S
 }
 
 impl Txn<'_> {
-    pub(super) fn read_page(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
-        let mut rows = Records::default();
-        let (runtime, next) = self.scan_page(spec, &mut rows)?;
-        Ok(self.page_of(&runtime, rows, next))
+    /// The documents of one page `spec` reads, and the key the next page resumes after.
+    pub(super) fn read_page(
+        &self,
+        spec: &ReadSpec,
+    ) -> Result<(Objects, Option<Vec<ColValue>>), StorageError> {
+        let mut rows = Objects::default();
+        let (_, next) = self.scan_page(spec, &mut rows)?;
+        Ok((rows, next))
     }
 
     /// The rows of one page `spec` reads, written to `rows`, with the table they belong to and
@@ -410,20 +415,6 @@ impl Txn<'_> {
             data.row(rows, found.id(hit), hit.creation_time, stored)?;
             Ok(true)
         })
-    }
-
-    /// The page `rows` make, the rows `found` read.
-    pub(super) fn page_of(
-        &self,
-        runtime: &TableRuntime,
-        rows: Records,
-        next: Option<Vec<ColValue>>,
-    ) -> Page {
-        Page {
-            shape: self.store().shape_id(&runtime.layout.data),
-            rows: rows.finish(),
-            next,
-        }
     }
 
     /// Runs `work` on `table`'s documents in this store's identity partition.
@@ -549,28 +540,6 @@ impl Txn<'_> {
             value::Value::Float64(doc.creation_time()),
         );
         Ok(Some(value::Value::Object(fields)))
-    }
-
-    /// The documents of `table` that `ids` names, in that order, as the rows its table stores; an
-    /// id no row holds is left out.
-    pub(super) fn doc_rows_by_id(&self, table: &str, ids: &[String]) -> Result<Page, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        debug_assert!(Ident::decode(&runtime.def.name).is_ok());
-        let data = &runtime.layout.data;
-        let mut rows = Records::default();
-        self.documents(&runtime, |documents| {
-            documents.visit(
-                &mut ids.iter().map(String::as_str),
-                &mut |id, creation_time, bytes| {
-                    data.row(&mut rows, id, creation_time, bytes).map(drop)
-                },
-            )
-        })?;
-        Ok(Page {
-            shape: self.store().shape_id(data),
-            rows: rows.finish(),
-            next: None,
-        })
     }
 
     /// The document `id` of `table` as a handler receives it, encoded, and the size of its fields

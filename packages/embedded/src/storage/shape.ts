@@ -2,6 +2,7 @@ import type { UserIdentity } from "convex/server";
 import { CommitTsPlaceholder, type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
+import { record } from "../lib/record";
 import { ADMISSION_CODES } from "../lib/refusal";
 import { Value as RuntimeValue } from "../client/value";
 import type * as Call from "./call";
@@ -15,9 +16,7 @@ import type {
   RemoteMutationSettlement,
   RemoteTick,
   StoreSchema,
-  StoredDoc,
 } from "./types";
-import type { Shapes } from "./shapes";
 import { PENDING_COMMIT_TS, pendingColumn } from "./types";
 
 /*
@@ -85,38 +84,17 @@ export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | n
   return { ...fields, tokenIdentifier, subject, issuer };
 }
 
-/**
- * The documents a read of `ids` answered, one for each id in its order: the page holds the rows
- * found in that order, so a row stands at its id and an id it skips holds none.
- */
-export async function decodeRows(
-  rows: Shapes,
-  page: Call.Page,
-  ids: readonly string[],
-): Promise<(StoredDoc | undefined)[]> {
-  const { docs } = await rows.decode(page.shape, page.records);
-  let at = 0;
-  return ids.map((id) => {
-    const doc = docs[at];
-    if (doc?._id !== id) return undefined;
-    at += 1;
-    return doc;
-  });
-}
-
-/**
- * A page as its rows decode: every document frozen, and the page with them, costed so the read
- * cache holds it without walking it again.
- */
-export async function decodePage(shapes: Shapes, page: Call.Page): Promise<DocPage> {
-  const rows = await shapes.decode(page.shape, page.records);
-  const sidecars = { next: page.next?.map((value) => column(value)) ?? null };
-  const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
-  return Object.freeze({
-    ...sidecars,
-    docs: rows.docs,
-    ...(rows.cost === undefined ? {} : { cost: held + rows.cost }),
-  });
+/** A page's documents as the core answers them, one array, and the key past its last one. */
+export function decodePage(docs: ConvexValue, next: Call.Scalar[] | undefined): DocPage {
+  if (!Array.isArray(docs)) throw new EmbeddedInvariantError("a page answered no documents");
+  return {
+    docs: docs.map((value) => {
+      const doc = record(value);
+      if (doc === undefined) throw new EmbeddedInvariantError("a page answered a non-document");
+      return doc;
+    }),
+    next: next?.map((value) => column(value)) ?? null,
+  };
 }
 
 export function encodeSpec(spec: ReadSpec): Call.ReadSpec {

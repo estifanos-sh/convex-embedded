@@ -1786,7 +1786,6 @@ const C_SYMBOLS = [
   "cem_transfer_chunk",
   "cem_transfer_append",
   "cem_close",
-  "cem_rows_walk",
   "cem_value_walk",
   "cem_map",
   "cem_place",
@@ -1816,7 +1815,6 @@ const JNI_SYMBOLS = [
 // The C the Android module (`android/CMakeLists.txt`) links against: its row and value builders,
 // its placing of a device pack, and its platform (`crates/host/src/abi/jni/android.rs`).
 const MODULE_SYMBOLS = [
-  "cem_rows_walk",
   "cem_value_walk",
   "cem_buffer_free",
   "cem_place",

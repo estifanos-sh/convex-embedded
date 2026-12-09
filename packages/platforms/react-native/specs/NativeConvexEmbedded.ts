@@ -35,8 +35,6 @@ export interface Spec extends TurboModule {
   call(handle: number, request: UnsafeObject): Promise<UnsafeObject>;
   /** Queues the core inputs `inputs`, a `Uint8Array` of each encoded in turn; throws once the store ended. */
   give(handle: number, inputs: UnsafeObject): void;
-  /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
-  docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
   /**
    * `[value, spots]` of one encoded value, a call's result or a watch's answer or puts, each string
    * beginning `http` and holding `marker` a spot of three items; throws the walk's refusal.

@@ -44,7 +44,7 @@ method or getter on the class that owns the data (`new TableNumber(number).lengt
 `new Pointer(path).read(root)`, `new Seal(key).cap(...)`).
 
 One class per file (**enforced** for exported classes: `one-class-per-file`): a data record beside
-its owner goes in a file of its own too (`client/decoded.ts`, `lib/mark.ts`).
+its owner goes in a file of its own too (`client/decoded.ts`).
 
 Instead of:
 

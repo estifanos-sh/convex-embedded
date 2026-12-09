@@ -72,14 +72,7 @@ export interface Walk {
   id?: string;
   limit: number;
 }
-export interface Page {
-  shape: number;
-  records: Uint8Array;
-  next?: Scalar[];
-}
 export type Read =
-  | { kind: "doc"; table: string; ids: string[] }
-  | { kind: "names"; shape: number }
   | { kind: "page"; spec: ReadSpec }
   | { kind: "file"; storageId: string }
   | { kind: "uploads"; after?: string; limit: number }
@@ -98,8 +91,7 @@ export interface ReadCounts {
   rereads: number;
 }
 export type ReadAnswer =
-  | { kind: "page"; page: Page }
-  | { kind: "names"; names: string[] }
+  | { kind: "page"; docs: ConvexValue; next?: Scalar[] }
   | { kind: "value"; value?: ConvexValue }
   | { kind: "flag"; flag: boolean }
   | { kind: "file"; file?: FileMetadata }
@@ -884,38 +876,18 @@ function writeWalk(out: Writer, value: Walk): void {
   }
   out.u32(value.limit);
 }
-function readPage(input: Reader): Page {
-  const $shape = input.u32();
-  const $records = input.bytes();
-  const $next = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const result: Page = { shape: $shape, records: $records };
-  if ($next !== undefined) result.next = $next;
-  return result;
-}
 function writeRead(out: Writer, value: Read): void {
   switch (value.kind) {
-    case "doc":
-      out.u32(0);
-      out.str(value.table);
-      out.count(value.ids.length);
-      for (const v0 of value.ids) {
-        out.str(v0);
-      }
-      return;
-    case "names":
-      out.u32(1);
-      out.u32(value.shape);
-      return;
     case "page":
-      out.u32(2);
+      out.u32(0);
       writeReadSpec(out, value.spec);
       return;
     case "file":
-      out.u32(3);
+      out.u32(1);
       out.str(value.storageId);
       return;
     case "uploads":
-      out.u32(4);
+      out.u32(2);
       if (value.after === undefined || value.after === null) out.byte(0);
       else {
         out.byte(1);
@@ -924,19 +896,19 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(value.limit);
       return;
     case "counts":
-      out.u32(5);
+      out.u32(3);
 
       return;
     case "stand":
-      out.u32(6);
+      out.u32(4);
       writeStand(out, value.stand);
       return;
     case "jobs":
-      out.u32(7);
+      out.u32(5);
       writeWalk(out, value.walk);
       return;
     case "functions":
-      out.u32(8);
+      out.u32(6);
 
       return;
   }
@@ -963,35 +935,32 @@ function readReadCounts(input: Reader): ReadCounts {
   return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(10)) {
+  switch (input.tag(9)) {
     case 0: {
-      const $page = readPage(input);
-      const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", page: $page };
+      const $docs = input.value();
+      const $next = input.bool() ? input.list(() => readScalar(input)) : undefined;
+      const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", docs: $docs };
+      if ($next !== undefined) result.next = $next;
       return result;
     }
     case 1: {
-      const $names = input.list(() => input.str());
-      const result: Extract<ReadAnswer, { kind: "names" }> = { kind: "names", names: $names };
-      return result;
-    }
-    case 2: {
       const $value = input.bool() ? input.value() : undefined;
       const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value" };
       if ($value !== undefined) result.value = $value;
       return result;
     }
-    case 3: {
+    case 2: {
       const $flag = input.bool();
       const result: Extract<ReadAnswer, { kind: "flag" }> = { kind: "flag", flag: $flag };
       return result;
     }
-    case 4: {
+    case 3: {
       const $file = input.bool() ? readFileMetadata(input) : undefined;
       const result: Extract<ReadAnswer, { kind: "file" }> = { kind: "file" };
       if ($file !== undefined) result.file = $file;
       return result;
     }
-    case 5: {
+    case 4: {
       const $uploads = input.list(() => readPendingUpload(input));
       const result: Extract<ReadAnswer, { kind: "uploads" }> = {
         kind: "uploads",
@@ -999,12 +968,12 @@ function readReadAnswer(input: Reader): ReadAnswer {
       };
       return result;
     }
-    case 6: {
+    case 5: {
       const $counts = readReadCounts(input);
       const result: Extract<ReadAnswer, { kind: "counts" }> = { kind: "counts", counts: $counts };
       return result;
     }
-    case 7: {
+    case 6: {
       const $serves = input.bool();
       const $moves = input.u32();
       const $identity = input.bool() ? input.value() : undefined;
@@ -1016,7 +985,7 @@ function readReadAnswer(input: Reader): ReadAnswer {
       if ($identity !== undefined) result.identity = $identity;
       return result;
     }
-    case 8: {
+    case 7: {
       const $jobs = input.list(() => readScheduledJob(input));
       const result: Extract<ReadAnswer, { kind: "jobs" }> = { kind: "jobs", jobs: $jobs };
       return result;

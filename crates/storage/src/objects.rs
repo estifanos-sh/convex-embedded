@@ -88,6 +88,16 @@ impl Objects {
             })
     }
 
+    /// The documents as one array of the value encoding.
+    #[must_use]
+    pub fn array(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.bytes.len() + 11);
+        out.push(Tag::ARRAY);
+        Writer::varint(&mut out, self.ends.len() as u64);
+        out.extend_from_slice(&self.bytes);
+        out
+    }
+
     /// The documents' bytes, one after another, and where each ends in them.
     #[must_use]
     pub fn into_parts(self) -> (Vec<u8>, Vec<usize>) {

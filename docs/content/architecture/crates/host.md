@@ -66,7 +66,7 @@ loop.
 | `cem_suspend`, `cem_resume`                                    | letting the store's lease go at the process's suspension, and taking it again               |
 | `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
 | `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |
-| `cem_rows_walk`, `cem_value_walk`                              | walks a page's rows (`binding::rows`) or one value (`binding::values`) into a sink          |
+| `cem_value_walk`                                               | walks one value (`binding::values`) into a sink                                             |
 | `cem_json_read`, `cem_buffer_free`                             | Convex JSON into the value encoding; freeing a returned buffer                              |
 | `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
 | `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |
@@ -167,7 +167,6 @@ when bytes had already gone into it.
 - Every ABI entry point copies its input bytes once into the core's queue; the performer decodes
   only the effects the loop answers itself, and copies the platform's effects once into their own
   reply, the rest compacted in place.
-- `cem_rows_walk` reads rows in place: its allocations scale with the page, not the rows.
 - JNI chunk reads reuse the caller's direct buffer when it fits.
 
 ## Further reading

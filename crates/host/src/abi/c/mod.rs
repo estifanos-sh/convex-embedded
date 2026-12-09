@@ -6,7 +6,7 @@ use std::{
     ptr,
 };
 
-use binding::rows::{Mark, Rows, Sink};
+use binding::values::Sink;
 use binding::values::Values;
 use pack::Renamed;
 
@@ -856,13 +856,11 @@ unsafe fn owned_bytes(bytes: *const u8, len: usize) -> Result<Vec<u8>, BridgeErr
     Ok(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec())
 }
 
-/// The host's builder of the documents a walk of rows hands it (`rows::Sink`): each callback
-/// takes `context`, and a name or text is UTF-8 borrowed for the call alone.
+/// The host's builder of the value a walk hands it (`values::Sink`): each callback takes
+/// `context`, and a name or text is UTF-8 borrowed for the call alone.
 #[repr(C)]
 pub struct CemRowSink {
     pub context: *mut c_void,
-    pub row: extern "C" fn(*mut c_void),
-    pub field: extern "C" fn(*mut c_void, usize),
     pub key: extern "C" fn(*mut c_void, *const u8, usize),
     pub null: extern "C" fn(*mut c_void),
     pub boolean: extern "C" fn(*mut c_void, bool),
@@ -873,17 +871,10 @@ pub struct CemRowSink {
     pub commit_ts: extern "C" fn(*mut c_void),
     pub array: extern "C" fn(*mut c_void, usize),
     pub object: extern "C" fn(*mut c_void, usize),
-    pub close: extern "C" fn(*mut c_void, u32, f64, bool, f64, *const f64),
-    pub end: extern "C" fn(*mut c_void, u32, f64, bool, f64),
+    pub close: extern "C" fn(*mut c_void),
 }
 
 impl Sink for &CemRowSink {
-    fn row(&mut self) {
-        (self.row)(self.context);
-    }
-    fn field(&mut self, index: usize) {
-        (self.field)(self.context, index);
-    }
     fn key(&mut self, name: &str) {
         (self.key)(self.context, name.as_ptr(), name.len());
     }
@@ -914,55 +905,13 @@ impl Sink for &CemRowSink {
     fn object(&mut self, fields: usize) {
         (self.object)(self.context, fields);
     }
-    fn close(&mut self, mark: Mark) {
-        (self.close)(
-            self.context,
-            mark.depth,
-            mark.bytes,
-            mark.binary,
-            mark.size,
-            mark.records.as_ptr(),
-        );
+    fn close(&mut self) {
+        (self.close)(self.context);
     }
-    fn end(&mut self, mark: Mark) {
-        (self.end)(self.context, mark.depth, mark.bytes, mark.binary, mark.size);
-    }
-}
-
-/// Walks a page's rows into `sink`, answering whether every row was walked.
-///
-/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
-///
-/// # Safety
-///
-/// `names` must point to `names_len` bytes of UTF-8 and `rows` to `rows_len` bytes, both for this
-/// synchronous call; `sink` must point to a `CemRowSink` whose callbacks accept its `context`. A
-/// non-null `error` must point to writable `CemBuffer` storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_rows_walk(
-    names: *const u8,
-    names_len: usize,
-    rows: *const u8,
-    rows_len: usize,
-    sink: *const CemRowSink,
-    error: *mut CemBuffer,
-) -> bool {
-    ffi_result(error, || {
-        // SAFETY: the caller's contract above.
-        let (names, rows) =
-            unsafe { (borrowed_text(names, names_len)?, borrowed(rows, rows_len)?) };
-        // SAFETY: the caller's contract above.
-        let Some(sink) = (unsafe { sink.as_ref() }) else {
-            return Err(BridgeError::Protocol("the row sink is null".to_owned()));
-        };
-        Rows::walk(names, rows, &mut { sink })
-            .map_err(|refusal| BridgeError::Protocol(refusal.to_string()))
-    })
-    .is_some()
 }
 
 /// Walks the one value `value` encodes, a call's result or a watch's answer or puts, into `sink`,
-/// answering whether it was walked whole; `row`, `field` and `end` are never called.
+/// answering whether it was walked whole.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///

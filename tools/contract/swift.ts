@@ -18,7 +18,6 @@ const TYPES: Record<string, string> = {
   value: "Value",
   encoded: "Value",
   bytes: "[UInt8]",
-  records: "[UInt8]",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool({0})",
@@ -33,7 +32,6 @@ const WRITE: Record<string, string> = {
   value: "try out.value({0})",
   encoded: "try out.value({0})",
   bytes: "out.bytes({0})",
-  records: "out.bytes({0})",
 };
 const READ: Record<string, string> = {
   bool: "try input.bool()",
@@ -48,7 +46,6 @@ const READ: Record<string, string> = {
   value: "try input.value()",
   encoded: "try input.value()",
   bytes: "try input.bytes()",
-  records: "try input.bytes()",
 };
 const KEYWORDS = new Set([
   "Any",

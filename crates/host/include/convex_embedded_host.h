@@ -45,8 +45,6 @@ typedef void (*CemPlaced)(void*, const struct CemPlacement*, struct CemBuffer);
 
 typedef struct CemRowSink {
   void *context;
-  void (*row)(void*);
-  void (*field)(void*, uintptr_t);
   void (*key)(void*, const uint8_t*, uintptr_t);
   void (*null)(void*);
   void (*boolean)(void*, bool);
@@ -57,8 +55,7 @@ typedef struct CemRowSink {
   void (*commit_ts)(void*);
   void (*array)(void*, uintptr_t);
   void (*object)(void*, uintptr_t);
-  void (*close)(void*, uint32_t, double, bool, double, const double*);
-  void (*end)(void*, uint32_t, double, bool, double);
+  void (*close)(void*);
 } CemRowSink;
 
 #if defined(__ANDROID__)
@@ -170,13 +167,6 @@ struct CemBuffer cem_dial(const char *deployment, const char *header);
 struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
 void cem_buffer_free(struct CemBuffer buffer);
-
-bool cem_rows_walk(const uint8_t *names,
-                   uintptr_t names_len,
-                   const uint8_t *rows,
-                   uintptr_t rows_len,
-                   const struct CemRowSink *sink,
-                   struct CemBuffer *error);
 
 bool cem_value_walk(const uint8_t *value,
                     uintptr_t value_len,

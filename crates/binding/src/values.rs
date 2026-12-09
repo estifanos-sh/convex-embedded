@@ -3,18 +3,24 @@
 //! runtime as `Reader.value` in `lib/reader.ts` reads them, a run of a read's records
 //! (`Tag::RECORDS`) among them, and refused where it refuses.
 
-use crate::rows::{Mark, Sink};
 use crate::{Limits, Reader, Refusal};
 use value::{Minted, Tag};
 
-/// A value's walk hands no mark: only a page's rows say what holding them costs.
-const UNMARKED: Mark = Mark {
-    depth: 0,
-    bytes: 0.0,
-    binary: false,
-    size: 0.0,
-    records: [0.0; 4],
-};
+/// What a walk hands its host, in value order; an object's field names are handed whole.
+pub trait Sink {
+    fn key(&mut self, name: &str);
+    fn null(&mut self);
+    fn boolean(&mut self, value: bool);
+    fn number(&mut self, value: f64);
+    fn bigint(&mut self, value: i64);
+    fn string(&mut self, value: &str);
+    fn bytes(&mut self, value: &[u8]);
+    fn commit_ts(&mut self);
+    fn array(&mut self, items: usize);
+    fn object(&mut self, fields: usize);
+    /// Closes the innermost open array or object.
+    fn close(&mut self);
+}
 
 pub struct Values;
 
@@ -66,7 +72,7 @@ impl Values {
                         held += 1;
                     }
                 }
-                sink.close(UNMARKED);
+                sink.close();
             }
             Tag::OBJECT => {
                 let count = input.count()?;
@@ -82,7 +88,7 @@ impl Values {
                     sink.key(name);
                     Self::nested(input, depth + 1, sink)?;
                 }
-                sink.close(UNMARKED);
+                sink.close();
             }
             Tag::COMMIT_TS => sink.commit_ts(),
             Tag::RECORDS => {
@@ -158,7 +164,7 @@ impl Values {
                 for _ in 0..count {
                     Self::record(rows, text, depth + 1, sink)?;
                 }
-                sink.close(UNMARKED);
+                sink.close();
             }
             Tag::OBJECT => {
                 let count = rows.count()?;
@@ -174,7 +180,7 @@ impl Values {
                     sink.key(name);
                     Self::record(rows, text, depth + 1, sink)?;
                 }
-                sink.close(UNMARKED);
+                sink.close();
             }
             _ => return Err(rows.refusal_at(at, "a value a read's records hold")),
         }

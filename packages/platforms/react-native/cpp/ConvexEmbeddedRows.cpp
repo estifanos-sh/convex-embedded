@@ -32,52 +32,20 @@ class Bytes final : public jsi::MutableBuffer {
   std::vector<uint8_t> bytes_;
 };
 
-/// Numbers handed over as the bytes of one `Float64Array`: one buffer, where an array of numbers
-/// costs the runtime a call for each.
-class Doubles final : public jsi::MutableBuffer {
- public:
-  explicit Doubles(std::vector<double> values) : values_(std::move(values)) {}
-  size_t size() const override { return values_.size() * sizeof(double); }
-  uint8_t *data() override { return reinterpret_cast<uint8_t *>(values_.data()); }
-
- private:
-  std::vector<double> values_;
-};
-
-/// The documents a walk of rows (`crates/binding/src/rows.rs`) builds, a value at a time,
-/// straight into the runtime: each name made once a walk, whether a row's field or an object's
-/// key, and every string made once from the row's own UTF-8.
+/// The value a walk (`crates/binding/src/values.rs`) builds, a value at a time, straight into the
+/// runtime: each name made once a walk, and every string made once from the value's own UTF-8.
 class Builder {
  public:
-  Builder(jsi::Runtime &runtime, const std::string &names, const jsi::Value &commitTs)
-      : runtime_(runtime), commitTs_(commitTs) {
-    size_t start = 0;
-    while (!names.empty()) {
-      size_t end = names.find('\0', start);
-      size_t stop = end == std::string::npos ? names.size() : end;
-      name(std::string_view(names).substr(start, stop - start));
-      if (end == std::string::npos) break;
-      start = end + 1;
-    }
-    name("_creationTime");
-    name("_id");
-  }
-
   /// A builder of one value, which stands as the only item of a root array while it is built;
   /// each string that begins `http` and holds `marker` is a spot (`Spot` in `lib/reader.ts`).
   Builder(jsi::Runtime &runtime, const jsi::Value &commitTs, std::string marker)
-      : runtime_(runtime), commitTs_(commitTs), rows_(false), marker_(std::move(marker)) {
+      : runtime_(runtime), commitTs_(commitTs), marker_(std::move(marker)) {
     array(1);
   }
 
   CemRowSink sink() {
     return CemRowSink{
         .context = this,
-        .row = [](void *self) noexcept { guard(self, [](Builder &builder) { builder.object(); }); },
-        .field =
-            [](void *self, uintptr_t index) noexcept {
-              guard(self, [index](Builder &builder) { builder.key(index); });
-            },
         .key =
             [](void *self, const uint8_t *name, uintptr_t len) noexcept {
               guard(self, [name, len](Builder &builder) {
@@ -129,25 +97,7 @@ class Builder {
             [](void *self, uintptr_t) noexcept {
               guard(self, [](Builder &builder) { builder.object(); });
             },
-        .close =
-            [](void *self, uint32_t depth, double bytes, bool binary, double size,
-               const double *records) noexcept {
-              guard(self, [=](Builder &builder) {
-                builder.close(depth, bytes, binary, size, records);
-              });
-            },
-        .end =
-            [](void *self, uint32_t depth, double bytes, bool binary, double size) noexcept {
-              guard(self, [=](Builder &builder) {
-                Frame frame = std::move(builder.frames_.back());
-                builder.frames_.pop_back();
-                builder.docs_.push_back(jsi::Value(builder.runtime_, std::move(*frame.object)));
-                builder.marks_.push_back(depth);
-                builder.marks_.push_back(bytes);
-                builder.marks_.push_back(binary ? 1 : 0);
-                builder.marks_.push_back(size);
-              });
-            },
+        .close = [](void *self) noexcept { guard(self, [](Builder &builder) { builder.close(); }); },
     };
   }
 
@@ -167,28 +117,6 @@ class Builder {
     jsi::Array out(runtime_, 2);
     out.setValueAtIndex(runtime_, 0, std::move(root));
     out.setValueAtIndex(runtime_, 1, std::move(spots));
-    return jsi::Value(runtime_, std::move(out));
-  }
-
-  /// `[docs, marks, nested, nestedMarks]`: the documents and each one's mark as four numbers,
-  /// then every array and object inside them, children first, and each one's as eight, where the
-  /// page holds it among them (`Rows.built`); the marks as the bytes of a `Float64Array`.
-  jsi::Value finish() {
-    jsi::Array docs(runtime_, docs_.size());
-    for (size_t index = 0; index < docs_.size(); index++) {
-      docs.setValueAtIndex(runtime_, index, std::move(docs_[index]));
-    }
-    jsi::ArrayBuffer marks(runtime_, std::make_shared<Doubles>(std::move(marks_)));
-    jsi::Array nested(runtime_, nested_.size());
-    for (size_t index = 0; index < nested_.size(); index++) {
-      nested.setValueAtIndex(runtime_, index, std::move(nested_[index]));
-    }
-    jsi::ArrayBuffer nestedMarks(runtime_, std::make_shared<Doubles>(std::move(nestedMarks_)));
-    jsi::Array out(runtime_, 4);
-    out.setValueAtIndex(runtime_, 0, std::move(docs));
-    out.setValueAtIndex(runtime_, 1, std::move(marks));
-    out.setValueAtIndex(runtime_, 2, std::move(nested));
-    out.setValueAtIndex(runtime_, 3, std::move(nestedMarks));
     return jsi::Value(runtime_, std::move(out));
   }
 
@@ -246,29 +174,17 @@ class Builder {
     frames_.push_back(std::move(frame));
   }
 
-  /// `records`: where the page's bytes hold the value's records and its strings' text, four numbers.
-  void close(uint32_t depth, double bytes, bool binary, double size, const double *records) {
+  void close() {
     Frame frame = std::move(frames_.back());
     frames_.pop_back();
-    jsi::Value value = frame.array ? jsi::Value(runtime_, std::move(*frame.array))
-                                   : jsi::Value(runtime_, std::move(*frame.object));
-    if (!rows_) {
-      place(std::move(value));
-      return;
-    }
-    nested_.push_back(jsi::Value(runtime_, value));
-    nestedMarks_.push_back(depth);
-    nestedMarks_.push_back(bytes);
-    nestedMarks_.push_back(binary ? 1 : 0);
-    nestedMarks_.push_back(size);
-    nestedMarks_.insert(nestedMarks_.end(), records, records + 4);
-    place(std::move(value));
+    place(frame.array ? jsi::Value(runtime_, std::move(*frame.array))
+                      : jsi::Value(runtime_, std::move(*frame.object)));
   }
 
   void string(const uint8_t *text, size_t len) {
     jsi::String made = jsi::String::createFromUtf8(runtime_, text, len);
     std::string_view view(reinterpret_cast<const char *>(text), len);
-    if (!rows_ && view.starts_with("http") && view.find(marker_) != std::string_view::npos) {
+    if (view.starts_with("http") && view.find(marker_) != std::string_view::npos) {
       spot(made);
     }
     place(std::move(made));
@@ -318,39 +234,19 @@ class Builder {
 
   jsi::Runtime &runtime_;
   const jsi::Value &commitTs_;
-  bool rows_ = true;
   std::string marker_;
   std::vector<jsi::Value> spots_;
   std::vector<jsi::PropNameID> names_;
   std::vector<bool> protos_;
-  /// Each name's index by its spelling, which borrows the walk's input or `names`: both outlive
-  /// the builder.
+  /// Each name's index by its spelling, which borrows the walk's input: it outlives the builder.
   std::unordered_map<std::string_view, size_t> named_;
   std::vector<Frame> frames_;
-  std::vector<jsi::Value> docs_;
-  std::vector<double> marks_;
-  std::vector<jsi::Value> nested_;
-  std::vector<double> nestedMarks_;
   std::exception_ptr failure_;
 };
 
 }  // namespace
 
 namespace convex_embedded {
-
-jsi::Object docs(jsi::Runtime &runtime, const std::string &names, const jsi::Object &rows,
-                 const jsi::Object &commitTs) {
-  auto [bytes, length] = viewed(runtime, rows);
-  jsi::Value placeholder(runtime, commitTs);
-  Builder builder(runtime, names, placeholder);
-  CemRowSink sink = builder.sink();
-  Buffer error;
-  bool walked = cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), bytes,
-                              length, &sink, error.out());
-  builder.rethrow();
-  if (!walked) throw jsi::JSError(runtime, error.text());
-  return builder.finish().asObject(runtime);
-}
 
 jsi::Object value(jsi::Runtime &runtime, const jsi::Object &encoded, const jsi::Object &commitTs,
                   const std::string &marker) {

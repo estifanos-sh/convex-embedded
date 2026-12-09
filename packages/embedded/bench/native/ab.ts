@@ -5,9 +5,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import native from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { MobileCrypto } from "../../src/native/crypto";
 import { MobileRuntime } from "../../src/native/runtime";
-import { tables } from "../../src/client/tables";
 import { ProcessClient } from "../../src/client/process";
-import type { StorePort } from "../../src/storage/port";
 import { CASES } from "../ab/cases";
 import { Pairs, type Meter } from "../ab/pairs";
 
@@ -38,20 +36,17 @@ export class DeviceAb {
   async run(path: string): Promise<void> {
     const runtime = MobileRuntime.open(native);
     MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
-    let store: StorePort | undefined;
     const client = new ProcessClient({
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
-        open: async () => (store = await runtime.store(path)),
+        open: async () => await runtime.store(path),
       },
     });
     await client.open();
     try {
-      if (store === undefined) throw new Error("the client opened no store");
-      const opened = store;
       const meter: Meter =
         allocated() === undefined
           ? { now: () => performance.now() }
@@ -72,9 +67,6 @@ export class DeviceAb {
             return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
           },
         },
-        read: async (table: string, id: string) =>
-          (await opened.doc.read(table, [id]))[0]?.doc ?? null,
-        schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: this.items,
       };

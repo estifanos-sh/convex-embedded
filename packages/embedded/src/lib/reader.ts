@@ -5,8 +5,6 @@ import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
-import { StoredMark } from "./mark";
-import { Stored } from "./stored";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
@@ -27,13 +25,11 @@ export type Fault = "truncated" | "nonCanonical" | "overflow" | "trailing" | "ma
 export class Reader {
   #view: DataView | undefined;
   private at = 0;
-  #measured = 0;
   /** The halves of the last 64-bit varint {@link wide} read, 35 bits low and the rest high. */
   #low = 0;
   #high = 0;
-  /** The page's or run's strings once {@link records} or a run read them, none before. */
+  /** A run's strings once it read them, none before. */
   #text: Text | undefined;
-  readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
   /** Field names read so far by their hash, so a name every row repeats is built once. */
   #names = new Map<number, string>();
   #spots: Spot[] = [];
@@ -101,22 +97,6 @@ export class Reader {
   part(): number {
     const length = this.count();
     return this.at + length;
-  }
-
-  /** The length of a part framed in four little-endian bytes, read, and where it ends. */
-  framed(): number {
-    const start = this.at;
-    if (start + 4 > this.message.length) this.fault("truncated", "a part's length");
-    const length = this.view.getUint32(start, true);
-    this.at = start + 4;
-    if (length > this.message.length - this.at)
-      this.fault("truncated", "a part within the message");
-    return this.at + length;
-  }
-
-  /** Refuses unless the nested part ending at `end` was read to exactly there. */
-  reach(end: number): void {
-    if (this.at !== end) this.refuse("the end of a nested part");
   }
 
   byte(): number {
@@ -236,49 +216,16 @@ export class Reader {
     return slice;
   }
 
-  /** The UTF-8 length of the text {@link str} read last. */
-  get measured(): number {
-    return this.#measured;
-  }
-
   str(): string {
     const start = this.at;
     const length = this.count();
-    this.#measured = length;
     const from = this.at;
     const end = from + length;
     this.at = end;
     return this.text(from, end, start);
   }
 
-  /**
-   * Reads a page's text, its length first as four little-endian bytes, which every string value
-   * of its rows, and each row's id, is then read from: one call into the decoder for the page,
-   * where one a string costs several times that.
-   */
-  records(): void {
-    const start = this.at;
-    if (start + 4 > this.message.length) this.refuse("a page's text length");
-    const length = this.view.getUint32(start, true);
-    if (length > this.message.length - start - 4) this.refuse("a page's text within the message");
-    const from = start + 4;
-    this.at = from + length;
-    this.#text = {
-      value: length === 0 ? "" : this.text(from, this.at, start),
-      cursor: 0,
-      unread: length,
-      end: this.at,
-    };
-  }
-
-  /** Refuses unless the page's rows read its text whole. */
-  recorded(): void {
-    const text = this.#text;
-    if (text === undefined || text.cursor !== text.value.length || text.unread !== 0)
-      this.refuse("a page's text read whole by its rows");
-  }
-
-  /** A string of the page's text: its length in UTF-8 bytes and in UTF-16 units, then its text. */
+  /** A string of the run's text: its length in UTF-8 bytes and in UTF-16 units, then its text. */
   string(): string {
     const bytes = this.varint();
     const units = this.varint();
@@ -290,13 +237,7 @@ export class Reader {
       this.refuse("a string within the page's text");
     text.cursor = end;
     text.unread -= bytes;
-    this.#measured = bytes;
     return text.value.substring(from, end);
-  }
-
-  private get unread(): number | undefined {
-    const text = this.#text;
-    return text?.end === undefined ? undefined : text.end - text.unread;
   }
 
   /** The text of a string tagged at `start`, which no minted id spells: `Tag.ID` writes those. */
@@ -318,7 +259,6 @@ export class Reader {
       this.fault("nonCanonical", "a minted id's table");
     }
     const text = Minted.text(table, this.take(16));
-    this.#measured += Minted.SUFFIX;
     return text;
   }
 
@@ -396,183 +336,6 @@ export class Reader {
     return this.nested(0);
   }
 
-  /**
-   * A value one level inside a document, as a stored row holds its fields. A row's fields are
-   * mostly strings and numbers, read here without the calls the general path makes for each,
-   * which a first read in a fresh worker pays in full.
-   */
-  field(): ConvexValue {
-    const message = this.message;
-    const at = this.at;
-    const tag = message[at];
-    if (tag === Tag.STRING && this.#text !== undefined) {
-      this.at = at + 1;
-      return this.string();
-    } else if (tag === Tag.ID) {
-      this.at = at + 1;
-      return this.minted();
-    } else if (tag === Tag.FLOAT64 && at + 9 <= message.length) {
-      const value = this.view.getFloat64(at + 1, true);
-      if (value === value) {
-        this.at = at + 9;
-        return value;
-      }
-    }
-    return this.nested(1);
-  }
-
-  /**
-   * A value one level inside a document, as {@link field} reads it, each array and object frozen
-   * as it is built, with what `Value.freeze` counts of it: what holding it costs, how deep its
-   * arrays and objects nest, and whether it holds bytes, which no shared value may; and its size
-   * as Convex measures it (`DocumentSize`), read off the encoding. Every field is answered in the
-   * one record, which the next read overwrites.
-   */
-  held(): Held {
-    const held = this.#held;
-    held.value = null;
-    held.bytes = 0;
-    held.depth = 0;
-    held.binary = false;
-    held.size = 0;
-    const start = this.at;
-    const tag = this.message[start];
-    if (tag === Tag.ARRAY || tag === Tag.OBJECT || tag === Tag.RECORDS) {
-      held.value = this.frozen(1, 0, held);
-      return held;
-    }
-    const value = this.field();
-    held.value = value;
-    if (typeof value === "string") {
-      held.bytes = 24 + value.length * 2;
-      held.size = 2 + this.#measured;
-    } else if (typeof value === "number") {
-      held.bytes = 8;
-      held.size = 9;
-    } else Reader.scalar(held, value, tag, this.#measured);
-    return held;
-  }
-
-  /**
-   * Counts a scalar `value` of `tag` into `held`: what holding it costs, and its Convex size, a
-   * string's from its UTF-8 length, `measured`.
-   */
-  private static scalar(held: Held, value: ConvexValue, tag: number, measured: number): void {
-    switch (tag) {
-      case Tag.STRING:
-      case Tag.ID:
-        held.bytes += 24 + (typeof value === "string" ? value.length * 2 : 0);
-        held.size += 2 + measured;
-        return;
-      case Tag.FLOAT64:
-        held.bytes += 8;
-        held.size += 9;
-        return;
-      case Tag.FALSE:
-      case Tag.TRUE:
-        held.bytes += 8;
-        held.size += 1;
-        return;
-      case Tag.BYTES: {
-        const length = value instanceof ArrayBuffer ? value.byteLength : 0;
-        held.binary = true;
-        held.bytes += 24 + length;
-        held.size += 2 + length;
-        return;
-      }
-      case Tag.NULL:
-        held.bytes += 16;
-        held.size += 1;
-        return;
-      default:
-        held.bytes += 16;
-        held.size += 9;
-    }
-  }
-
-  /** {@link nested}, freezing each array and object it builds and counting them into `held`. */
-  private frozen(depth: number, level: number, held: Held): ConvexValue {
-    const start = this.at;
-    const tag = this.message[start];
-    if (tag === Tag.RECORDS) {
-      this.at = start + 1;
-      const one: ConvexValue[] = [];
-      if (this.run(1, one, (run) => run.frozen(depth, level, held)) !== 1) {
-        this.at = start;
-        this.refuse("a run of one value standing as a value");
-      }
-      return one[0] ?? null;
-    }
-    if (tag !== Tag.ARRAY && tag !== Tag.OBJECT) {
-      const value = this.nested(depth);
-      Reader.scalar(held, value, tag, this.#measured);
-      return value;
-    }
-    if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
-    this.at = start + 1;
-    const text = this.unread;
-    const { depth: deepest, binary, bytes, size } = held;
-    held.depth = level + 1;
-    held.binary = false;
-    held.size += 2;
-    const value =
-      tag === Tag.ARRAY ? this.items(depth, level, held) : this.fields(depth, level, held);
-    const after = this.unread;
-    if (!held.binary)
-      Stored.write(
-        value,
-        text === undefined || after === undefined
-          ? new StoredMark(held.depth - level - 1, held.bytes - bytes, held.size - size)
-          : new StoredMark(
-              held.depth - level - 1,
-              held.bytes - bytes,
-              held.size - size,
-              this.message,
-              start,
-              this.at,
-              text,
-              after,
-            ),
-      );
-    if (deepest > held.depth) held.depth = deepest;
-    held.binary ||= binary;
-    Object.freeze(value);
-    return value;
-  }
-
-  private items(depth: number, level: number, held: Held): ConvexValue[] {
-    const count = this.count();
-    held.bytes += 32 + count * 8;
-    const items: ConvexValue[] = [];
-    while (items.length < count) {
-      if (this.message[this.at] === Tag.RECORDS) {
-        this.at += 1;
-        this.run(count - items.length, items, (run) => run.frozen(depth + 1, level + 1, held));
-      } else items.push(this.frozen(depth + 1, level + 1, held));
-    }
-    return items;
-  }
-
-  private fields(depth: number, level: number, held: Held): Record<string, ConvexValue> {
-    const count = this.count();
-    held.bytes += 48;
-    const values: Record<string, ConvexValue> = {};
-    let last: string | undefined;
-    for (let index = 0; index < count; index++) {
-      const at = this.at;
-      const name = this.name();
-      if (last !== undefined && last >= name) {
-        this.at = at;
-        this.fault("nonCanonical", "map keys in ascending order");
-      }
-      last = name;
-      held.size += name.length + 1;
-      held.bytes += 24 + name.length * 2;
-      put(values, name, this.frozen(depth + 1, level + 1, held));
-    }
-    return values;
-  }
-
   /** A Convex object's fields, each behind its {@link name}, in ascending order. */
   private object(depth: number): Record<string, ConvexValue> {
     const count = this.count();
@@ -616,7 +379,7 @@ export class Reader {
       this.at = from;
       return this.refuse("UTF-8 text");
     }
-    const strings: Text = { value, cursor: 0, unread: text.length, end: undefined };
+    const strings: Text = { value, cursor: 0, unread: text.length };
     run.#text = strings;
     for (let index = 0; index < count; index++) {
       out.push(read(run));
@@ -713,25 +476,13 @@ export interface Spot {
 }
 
 /**
- * A page's or a run's strings (`data::Records` in `crates/storage`), how far its rows have read
- * them, and how many of their UTF-8 bytes they have not; `end` is where a page's text ends in the
- * message, none for a run's, decoded from bytes of its own.
+ * A run's strings (`data::Records` in `crates/storage`), how far its values have read them, and
+ * how many of their UTF-8 bytes they have not.
  */
 interface Text {
   readonly value: string;
   cursor: number;
   unread: number;
-  readonly end: number | undefined;
-}
-
-/** A field {@link Reader.held} read, frozen, and what holding it costs. */
-export interface Held {
-  value: ConvexValue;
-  bytes: number;
-  depth: number;
-  binary: boolean;
-  /** Its size as Convex measures it (`DocumentSize.value`). */
-  size: number;
 }
 
 /** Stores a decoded key as an own data property, never through the `__proto__` accessor. */

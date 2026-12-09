@@ -1,5 +1,3 @@
-import { Reader } from "../../src/lib/reader";
-import { Writer } from "../../src/lib/writer";
 import { Value } from "../../src/client/value";
 import type { Case } from "./pairs";
 import type { Host } from "./host";
@@ -7,14 +5,9 @@ import type { Host } from "./host";
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const CARDS = 50;
 
-/**
- * Refuses unless the note's list holds `0` to `count - 1` in order: every append carried the
- * items it read back as the page's records, which the store expanded.
- */
+/** Refuses unless the note's list holds `0` to `count - 1` in order. */
 async function held(host: Host, id: string, count: number): Promise<void> {
-  const def = host.schema.get("notes");
-  if (def === undefined) throw new Error("the bench application declares no notes");
-  const doc = await host.read(def.name, id);
+  const doc = await host.calls.query("notes:whole", { id });
   const items = typeof doc === "object" && doc !== null && "items" in doc ? doc.items : undefined;
   const ns = Array.isArray(items) ? items.map((item: unknown) => Value.plain(item)?.n) : [];
   if (ns.length !== count || ns.some((n, at) => n !== at))
@@ -121,32 +114,4 @@ export const CASES: readonly Case<Host>[] = [
   reading("reads: page of 500 (a/a)", 500, 500),
   reading("reads: item of 50 (a/a)", 50, 1),
   reading("reads: item of 500 (a/a)", 500, 1),
-  {
-    // A list the handler read and appended to, written as the store reads it: each item the read
-    // answered carried back as the page's records (`Writer.stored`), or encoded again.
-    name: "list write: encode / page records",
-    workload: "items",
-    local: true,
-    async open(host) {
-      const id = await note(host);
-      for (let n = 0; n < host.items; n += 1) await host.calls.mutation("notes:append", { id, n });
-      const def = host.schema.get("notes");
-      if (def === undefined) throw new Error("the bench application declares no notes");
-      const read = await host.read(def.name, id);
-      const items = typeof read === "object" && read !== null && "items" in read ? read.items : [];
-      const written = { items: [...(Array.isArray(items) ? items : []), { n: -1 }] };
-      const encode = () => Writer.encode((out) => out.value(written));
-      const copy = () => Writer.encode((out) => out.stored(written));
-      return {
-        a: encode,
-        b: copy,
-        same: (a, b) =>
-          a instanceof Uint8Array &&
-          b instanceof Uint8Array &&
-          Value.equal(new Reader(a).value(), new Reader(b).value()) &&
-          Value.equal(new Reader(a).held().value, new Reader(b).held().value),
-        crossed: { a: encode().length, b: copy().length },
-      };
-    },
-  },
 ];

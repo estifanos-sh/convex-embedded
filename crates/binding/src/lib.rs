@@ -17,12 +17,11 @@
 )]
 mod call;
 mod remote;
-pub mod rows;
 mod store;
 pub mod values;
 
 pub use call::*;
-pub use value::{Encoded, Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
+pub use value::{Encoded, Limits, Message, Reader, Refusal, Shape, Value, Writer};
 
 impl Failure {
     /// A failure of the lexicon's `code`.

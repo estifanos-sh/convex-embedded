@@ -67,11 +67,7 @@ data class ScheduledJob(val jobId: String, val kind: dev.convex.embedded.wire.Fu
 
 data class Walk(val created: Boolean, val order: dev.convex.embedded.wire.Order, val limit: Long, val time: Long? = null, val id: String? = null)
 
-data class Page(val shape: Long, val records: ByteArray, val next: List<dev.convex.embedded.wire.Scalar>? = null)
-
 sealed interface Read {
-  data class Doc(val table: String, val ids: List<String>) : Read
-  data class Names(val shape: Long) : Read
   data class Page(val spec: dev.convex.embedded.wire.ReadSpec) : Read
   data class File(val storageId: String) : Read
   data class Uploads(val limit: Long, val after: String? = null) : Read
@@ -84,8 +80,7 @@ sealed interface Read {
 data class ReadCounts(val reads: Long, val pages: Long, val decoded: Long, val operations: Long, val steps: Long, val hits: Long, val misses: Long, val rereads: Long)
 
 sealed interface ReadAnswer {
-  data class Page(val page: dev.convex.embedded.wire.Page) : ReadAnswer
-  data class Names(val names: List<String>) : ReadAnswer
+  data class Page(val docs: dev.convex.embedded.wire.Value, val next: List<dev.convex.embedded.wire.Scalar>? = null) : ReadAnswer
   data class Value(val value: dev.convex.embedded.wire.Value? = null) : ReadAnswer
   data class Flag(val flag: Boolean) : ReadAnswer
   data class File(val file: dev.convex.embedded.wire.FileMetadata? = null) : ReadAnswer
@@ -689,92 +684,61 @@ internal fun readWalk(input: Reader): Walk {
   return Walk(created = f_created, order = f_order, time = f_time, id = f_id, limit = f_limit)
 }
 
-internal fun writePage(out: Writer, value: Page) {
-  out.u32(value.shape)
-  out.bytes(value.records)
-  out.option(value.next) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-}
-
-internal fun readPage(input: Reader): Page {
-  val f_shape = input.u32()
-  val f_records = input.bytes()
-  val f_next = input.option { input.list { readScalar(input) } }
-  return Page(shape = f_shape, records = f_records, next = f_next)
-}
-
 internal fun writeRead(out: Writer, value: Read) {
   when (value) {
-    is Read.Doc -> {
-      out.u32(0L)
-      out.str(value.table)
-      out.list(value.ids) { v0 -> out.str(v0) }
-    }
-    is Read.Names -> {
-      out.u32(1L)
-      out.u32(value.shape)
-    }
     is Read.Page -> {
-      out.u32(2L)
+      out.u32(0L)
       writeReadSpec(out, value.spec)
     }
     is Read.File -> {
-      out.u32(3L)
+      out.u32(1L)
       out.str(value.storageId)
     }
     is Read.Uploads -> {
-      out.u32(4L)
+      out.u32(2L)
       out.option(value.after) { o0 -> out.str(o0) }
       out.u32(value.limit)
     }
     is Read.Counts -> {
-      out.u32(5L)
+      out.u32(3L)
     }
     is Read.Stand -> {
-      out.u32(6L)
+      out.u32(4L)
       writeStand(out, value.stand)
     }
     is Read.Jobs -> {
-      out.u32(7L)
+      out.u32(5L)
       writeWalk(out, value.walk)
     }
     is Read.Functions -> {
-      out.u32(8L)
+      out.u32(6L)
     }
   }
 }
 
 internal fun readRead(input: Reader): Read {
-  return when (input.tag(9)) {
+  return when (input.tag(7)) {
     0 -> {
-      val f_table = input.str()
-      val f_ids = input.list { input.str() }
-      Read.Doc(table = f_table, ids = f_ids)
-    }
-    1 -> {
-      val f_shape = input.u32()
-      Read.Names(shape = f_shape)
-    }
-    2 -> {
       val f_spec = readReadSpec(input)
       Read.Page(spec = f_spec)
     }
-    3 -> {
+    1 -> {
       val f_storageId = input.str()
       Read.File(storageId = f_storageId)
     }
-    4 -> {
+    2 -> {
       val f_after = input.option { input.str() }
       val f_limit = input.u32()
       Read.Uploads(after = f_after, limit = f_limit)
     }
-    5 -> {
+    3 -> {
       Read.Counts
     }
-    6 -> {
+    4 -> {
       val f_stand = readStand(input)
       Read.Stand(stand = f_stand)
     }
-    7 -> {
+    5 -> {
       val f_walk = readWalk(input)
       Read.Jobs(walk = f_walk)
     }
@@ -811,86 +775,80 @@ internal fun writeReadAnswer(out: Writer, value: ReadAnswer) {
   when (value) {
     is ReadAnswer.Page -> {
       out.u32(0L)
-      writePage(out, value.page)
-    }
-    is ReadAnswer.Names -> {
-      out.u32(1L)
-      out.list(value.names) { v0 -> out.str(v0) }
+      out.value(value.docs)
+      out.option(value.next) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
     }
     is ReadAnswer.Value -> {
-      out.u32(2L)
+      out.u32(1L)
       out.option(value.value) { o0 -> out.value(o0) }
     }
     is ReadAnswer.Flag -> {
-      out.u32(3L)
+      out.u32(2L)
       out.bool(value.flag)
     }
     is ReadAnswer.File -> {
-      out.u32(4L)
+      out.u32(3L)
       out.option(value.file) { o0 -> writeFileMetadata(out, o0) }
     }
     is ReadAnswer.Uploads -> {
-      out.u32(5L)
+      out.u32(4L)
       out.list(value.uploads) { v0 -> writePendingUpload(out, v0) }
     }
     is ReadAnswer.Counts -> {
-      out.u32(6L)
+      out.u32(5L)
       writeReadCounts(out, value.counts)
     }
     is ReadAnswer.Stood -> {
-      out.u32(7L)
+      out.u32(6L)
       out.bool(value.serves)
       out.u32(value.moves)
       out.option(value.identity) { o0 -> out.value(o0) }
     }
     is ReadAnswer.Jobs -> {
-      out.u32(8L)
+      out.u32(7L)
       out.list(value.jobs) { v0 -> writeScheduledJob(out, v0) }
     }
     is ReadAnswer.Failed -> {
-      out.u32(9L)
+      out.u32(8L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readReadAnswer(input: Reader): ReadAnswer {
-  return when (input.tag(10)) {
+  return when (input.tag(9)) {
     0 -> {
-      val f_page = readPage(input)
-      ReadAnswer.Page(page = f_page)
+      val f_docs = input.value()
+      val f_next = input.option { input.list { readScalar(input) } }
+      ReadAnswer.Page(docs = f_docs, next = f_next)
     }
     1 -> {
-      val f_names = input.list { input.str() }
-      ReadAnswer.Names(names = f_names)
-    }
-    2 -> {
       val f_value = input.option { input.value() }
       ReadAnswer.Value(value = f_value)
     }
-    3 -> {
+    2 -> {
       val f_flag = input.bool()
       ReadAnswer.Flag(flag = f_flag)
     }
-    4 -> {
+    3 -> {
       val f_file = input.option { readFileMetadata(input) }
       ReadAnswer.File(file = f_file)
     }
-    5 -> {
+    4 -> {
       val f_uploads = input.list { readPendingUpload(input) }
       ReadAnswer.Uploads(uploads = f_uploads)
     }
-    6 -> {
+    5 -> {
       val f_counts = readReadCounts(input)
       ReadAnswer.Counts(counts = f_counts)
     }
-    7 -> {
+    6 -> {
       val f_serves = input.bool()
       val f_moves = input.u32()
       val f_identity = input.option { input.value() }
       ReadAnswer.Stood(serves = f_serves, moves = f_moves, identity = f_identity)
     }
-    8 -> {
+    7 -> {
       val f_jobs = input.list { readScheduledJob(input) }
       ReadAnswer.Jobs(jobs = f_jobs)
     }

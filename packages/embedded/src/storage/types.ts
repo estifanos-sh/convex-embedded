@@ -93,11 +93,6 @@ export interface StoreSchema {
   tables: TableDef[];
 }
 
-export type StoredDoc = Record<string, unknown> & {
-  _id: string;
-  _creationTime: number;
-};
-
 export type Bound =
   | { kind: "eq"; value: ColValue }
   | {
@@ -119,11 +114,9 @@ export interface ReadSpec {
 }
 
 export interface DocPage {
-  docs: StoredDoc[];
+  docs: Record<string, unknown>[];
   /** The key past which the next page starts, when more rows follow. */
   next: ColValue[] | null;
-  /** What holding the page costs, when its decoder froze it; a page holding binary has none. */
-  cost?: number;
 }
 
 type IdMappingBase = {
@@ -204,11 +197,6 @@ export interface Walk {
 }
 
 export interface DocSurface {
-  /**
-   * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
-   * no row holds it), read from one snapshot.
-   */
-  read(table: string, ids: readonly string[]): Promise<readonly (StoredDoc | undefined)[]>;
   /** What the core's reads have cost so far: plain integers (`crates/kernel/src/reads.rs`). */
   counts(): Promise<ReadCounts>;
   page: { read(spec: ReadSpec): Promise<DocPage> };

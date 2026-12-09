@@ -11,7 +11,7 @@ Entities:
 Storage:
   rule: >-
     The binding's receivers use `read`, `write`, `delete`, `clear`, `list`, `pull`, `commit`,
-    `close`, `wake` and `step`, and name a read by the subset it answers (`Read::Doc`,
+    `close`, `wake` and `step`, and name a read by the subset it answers (`Read::Page`,
     `Read::Uploads`, `Read::Jobs`). Inside the store, a step that takes what a keyspace holds and
     writes its effect elsewhere `apply`s it (`remote_push_apply`, `fields_kept_apply`), beside the
     `write` that stores it (`field_kept_write`, `result_kept_write`).

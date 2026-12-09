@@ -19,7 +19,6 @@ const TYPES: Record<string, string> = {
   value: `${WIRE}.Value`,
   encoded: `${WIRE}.Value`,
   bytes: "ByteArray",
-  records: "ByteArray",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool({0})",
@@ -34,7 +33,6 @@ const WRITE: Record<string, string> = {
   value: "out.value({0})",
   encoded: "out.value({0})",
   bytes: "out.bytes({0})",
-  records: "out.bytes({0})",
 };
 const READ: Record<string, string> = {
   bool: "input.bool()",
@@ -49,7 +47,6 @@ const READ: Record<string, string> = {
   value: "input.value()",
   encoded: "input.value()",
   bytes: "input.bytes()",
-  records: "input.bytes()",
 };
 const KEYWORDS = new Set([
   "as",
