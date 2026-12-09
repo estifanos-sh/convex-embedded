@@ -6,6 +6,7 @@ import dev.convex.embedded.wire.HostFailure
 import dev.convex.embedded.wire.HostFailureKind
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,35 +27,57 @@ internal class Sockets(private val device: Device) {
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .writeTimeout(0, TimeUnit.MILLISECONDS)
     .build()
-  private var line: Line? = null
-  private var early: Line? = null
-  private var dialed = false
+  private var state: State = State.Idle
+
+  /**
+   * The line the host holds, changed on the host's thread alone: none yet, one primed before the
+   * core dialed (docs/spec/sync/driver.yaml, Early), the one the core dialed, or none since the
+   * core dialed, until it dials again.
+   */
+  private sealed interface State {
+    data object Idle : State
+
+    data class Primed(val line: Line) : State
+
+    data class Held(val line: Line) : State
+
+    data object Down : State
+  }
+
+  /**
+   * Where a socket stands: dialed, opened before the core asked for it (primed), told to the core
+   * as connected, or let go of. Written on the host's thread, except that a line's own end moves
+   * it to [Dropped] from OkHttp's thread, so the frame reader sees it.
+   */
+  private enum class Link { Dialed, Accepted, Open, Dropped }
 
   private inner class Line(socket: Long, val url: String, val header: String) : WebSocketListener() {
+    /** The core's number for the socket, 0 while primed; set on the host's thread before [ready] opens. */
     @Volatile var socket = socket
-    @Volatile var dropped = false
+    val link = AtomicReference(Link.Dialed)
     /** Open once the core holds this line as connected, or it went; `onMessage` waits for it. */
     val ready = CountDownLatch(1)
     var web: WebSocket? = null
-    var opened = false
+    /** Whether a frame was read yet, on OkHttp's reader thread alone. */
     var framed = false
 
-    /** Whether the host still holds this line: a superseded line's events reach nothing. */
-    val live: Boolean get() = line === this
+    /** Whether the host holds this line as the one the core dialed: a superseded line's events reach nothing. */
+    val live: Boolean get() = (state as? State.Held)?.line === this
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
       device.scope.launch {
-        if (early === this@Line) opened = true else if (live) open(this@Line)
+        if ((state as? State.Primed)?.line === this@Line) link.compareAndSet(Link.Dialed, Link.Accepted) else if (live) open(this@Line)
       }
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
       ready.await()
-      if (dropped) return
+      if (link.get() != Link.Open) return
       if (!framed) {
         framed = true
         Device.mark("frame")
       }
+      val socket = socket
       val unread = Native.frame(device.handle, socket, text) ?: return
       device.scope.launch {
         if (!live) return@launch
@@ -77,13 +100,13 @@ internal class Sockets(private val device: Device) {
     }
 
     private fun gone(reason: String, code: Long? = null) {
-      dropped = true
+      val was = link.getAndSet(Link.Dropped)
       ready.countDown()
       device.scope.launch {
-        if (early === this@Line) early = null
+        if ((state as? State.Primed)?.line === this@Line) state = State.Idle
         if (!live) return@launch
-        line = null
-        if (opened) {
+        state = State.Down
+        if (was == Link.Open) {
           device.give(CoreInput.Closed(socket, reason, code))
         } else {
           device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
@@ -94,36 +117,42 @@ internal class Sockets(private val device: Device) {
 
   /** docs/spec/sync/driver.yaml, Early */
   fun prime(url: String, convexClientHeader: String) {
-    if (dialed || early != null) return
+    if (state != State.Idle) return
     val made = Line(0, url, convexClientHeader)
-    early = made
+    state = State.Primed(made)
     made.web = client.newWebSocket(request(url, convexClientHeader), made)
   }
 
   fun connect(socket: Long, url: String, convexClientHeader: String) {
-    line?.let { drop(it, null, null) }
-    dialed = true
-    early?.let { primed ->
-      early = null
-      if (primed.url == url && primed.header == convexClientHeader) {
-        primed.socket = socket
-        line = primed
-        if (primed.opened) open(primed)
-        return
+    val was = state
+    state = State.Down
+    when (was) {
+      is State.Held -> drop(was.line, null, null)
+      is State.Primed -> {
+        val primed = was.line
+        if (primed.url == url && primed.header == convexClientHeader) {
+          primed.socket = socket
+          state = State.Held(primed)
+          if (primed.link.get() == Link.Accepted) open(primed)
+          return
+        }
+        drop(primed, null, null)
       }
-      drop(primed, null, null)
+      State.Idle, State.Down -> Unit
     }
     val made = Line(socket, url, convexClientHeader)
-    line = made
+    state = State.Held(made)
     made.web = client.newWebSocket(request(url, convexClientHeader), made)
   }
 
   private fun request(url: String, convexClientHeader: String): Request =
     Request.Builder().url(url).header("Convex-Client", convexClientHeader).build()
 
+  /** Tells the core [held] is connected, unless its own end came first, and lets its frames through. */
   private fun open(held: Line) {
+    val was = held.link.get()
+    if (was == Link.Dropped || !held.link.compareAndSet(was, Link.Open)) return
     Device.mark("connected")
-    held.opened = true
     device.give(CoreInput.Connected(held.socket))
     held.ready.countDown()
   }
@@ -133,12 +162,13 @@ internal class Sockets(private val device: Device) {
    * here, once; a socket the host no longer holds had its end reported when it was let go of.
    */
   fun send(socket: Long, message: String) {
-    val held = line
+    val held = (state as? State.Held)?.line
     if (held == null || held.socket != socket) return
-    if (held.opened && held.web?.send(message) == true) return
+    val open = held.link.get() == Link.Open
+    if (open && held.web?.send(message) == true) return
     drop(held, null, null)
     val reason = "FailedToSendMessage: websocket is not connected"
-    if (held.opened) {
+    if (open) {
       device.give(CoreInput.Closed(socket, reason))
     } else {
       device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
@@ -146,13 +176,17 @@ internal class Sockets(private val device: Device) {
   }
 
   fun close(socket: Long) {
-    val held = line ?: return
+    val held = (state as? State.Held)?.line ?: return
     if (held.socket == socket) drop(held, null, null)
   }
 
   fun closeAll() {
-    early?.let { drop(it, 1001, "the store closed") }
-    line?.let { drop(it, 1001, "the store closed") }
+    when (val was = state) {
+      is State.Primed -> drop(was.line, 1001, "the store closed")
+      is State.Held -> drop(was.line, 1001, "the store closed")
+      State.Idle, State.Down -> Unit
+    }
+    state = State.Down
   }
 
   /**
@@ -161,10 +195,14 @@ internal class Sockets(private val device: Device) {
    * otherwise keep its connection for good.
    */
   private fun drop(held: Line, code: Int?, reason: String?) {
-    if (line === held) line = null
-    if (early === held) early = null
-    held.dropped = true
+    val owned = when (val now = state) {
+      is State.Primed -> now.line === held
+      is State.Held -> now.line === held
+      State.Idle, State.Down -> false
+    }
+    if (owned) state = State.Down
+    val was = held.link.getAndSet(Link.Dropped)
     held.ready.countDown()
-    if (held.opened) held.web?.close(code ?: 1000, reason) else held.web?.cancel()
+    if (was == Link.Accepted || was == Link.Open) held.web?.close(code ?: 1000, reason) else held.web?.cancel()
   }
 }

@@ -38,13 +38,18 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,8 +99,9 @@ internal interface Follower {
 /**
  * A store opened on this device: its core, which runs on a thread the library owns and hands this
  * class each turn's effects, and the one serial thread of this class's host code, which performs
- * them and takes every event that reaches it (sockets, transfers, the application's calls). No
- * state of the class is touched from another thread.
+ * them and takes every event that reaches it (sockets, transfers, the application's calls). Every
+ * input reaches the core from that thread, and no state of the class is written from another;
+ * [state] alone is read elsewhere, as one whole value.
  */
 internal class Device private constructor(
   val deployment: Deployment?,
@@ -104,17 +110,11 @@ internal class Device private constructor(
    * (docs/spec/fields/base.yaml, Device); the client's, shared with it.
    */
   private val handed: Handed,
+  private val context: Context,
 ) : Transport {
-  var handle: Long = 0L
-    private set
-
-  private lateinit var app: EmbeddedApp
   private var key: String? = null
   private var cache: String? = null
   private var slot: Slot? = null
-
-  val schemaHash: String get() = app.schemaHash
-  val moduleGraphHash: String get() = app.moduleGraphHash
 
   private val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-host") }
   val host = executor.asCoroutineDispatcher()
@@ -124,22 +124,42 @@ internal class Device private constructor(
   private val writes = HashSet<Long>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Follower>()
-  /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
-  @Volatile private var shut = false
   /** The landing the core's last `landed` effect named, on this class's thread. */
   private var stamp: Long? = null
 
-  /** The state of the host. */
-  var state: State = State.Open
+  /**
+   * Where the host stands, written on its thread alone: [State.Asked] waits on the store's open,
+   * and [State.Fenced] holds the close under way, whose `done` a second close awaits. A failure
+   * keeps the handle, null when the open had not answered yet, for close to free
+   * (docs/spec/storage/close.md, Settled, Drained).
+   */
+  @Volatile
+  var state: State = State.Asked
     private set
 
   sealed interface State {
-    data object Open : State
+    data object Asked : State
 
-    data object Fenced : State
+    data class Open(val handle: Long) : State
 
-    data class Closed(val error: Throwable?) : State
+    data class Ended(val handle: Long?, val error: StoreFailure) : State
+
+    data class Fenced(val done: CompletableDeferred<Unit>) : State
+
+    data class Closed(val outcome: Result<Unit>) : State
   }
+
+  /** The native host's number while it holds a store, else 0, which the native side refuses. */
+  val handle: Long
+    get() = when (val now = state) {
+      is State.Open -> now.handle
+      is State.Ended -> now.handle ?: 0L
+      is State.Asked, is State.Fenced, is State.Closed -> 0L
+    }
+
+  /** What a call made once the store stopped taking inputs fails with, read off the state. */
+  private val refusal: StoreFailure
+    get() = (state as? State.Ended)?.error ?: StoreFailure(ENDED)
 
   val sockets = Sockets(this)
   val transfers = Transfers(this)
@@ -172,7 +192,6 @@ internal class Device private constructor(
       give(CoreInput.Browsed)
     }
   }
-  private lateinit var context: Context
 
   /**
    * Where replication stands, each time the core reports it moved; one set on the core's thread
@@ -206,44 +225,43 @@ internal class Device private constructor(
       }
     }
 
-  /** Guards the one direct buffer lent to the core, which reads it before `give` returns. */
-  private val lent = Any()
+  /** The one direct buffer lent to the core, which reads it before `give` returns. */
   private var inputs = ByteBuffer.allocateDirect(256)
 
   /**
-   * One reader of the rooms begins, or ends, observing them: the core is told when they gain their
-   * first reader and lose their last.
+   * One reader of the rooms begins, or ends, observing them, from any thread: the core is told,
+   * on the host's thread, when they gain their first reader and lose their last.
    */
   fun report(on: Boolean) {
-    val moved = synchronized(lent) {
+    scope.launch {
       val was = observers > 0
       observers = maxOf(0, observers + if (on) 1 else -1)
-      if (was != observers > 0) observers > 0 else null
+      if (was != observers > 0) give(CoreInput.Observe(observers > 0, false))
     }
-    if (moved != null) give(CoreInput.Observe(moved, false))
   }
 
-  /** Queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
+  /**
+   * On the host's thread: queues `input` for the core's next turn; the number the core gave a call
+   * or watch it opens, 0 once the store stopped taking inputs.
+   */
   fun give(input: CoreInput): Long {
-    if (state is State.Closed) return 0L
+    val open = state as? State.Open ?: return 0L
     val out = Writer()
     writeInput(out, input)
     val bytes = out.finish()
-    synchronized(lent) {
-      if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
-      inputs.clear()
-      inputs.put(bytes)
-      try {
-        return Native.give(handle, inputs, bytes.size)
-      } catch (error: IllegalStateException) {
-        fail(StoreFailure.bridge(error.message ?: "the store failed"))
-        return 0L
-      } finally {
-        if (input is CoreInput.Slotted && input.secret != null) {
-          out.wipe()
-          bytes.fill(0)
-          for (at in bytes.indices) inputs.put(at, 0)
-        }
+    if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
+    inputs.clear()
+    inputs.put(bytes)
+    try {
+      return Native.give(open.handle, inputs, bytes.size)
+    } catch (error: IllegalStateException) {
+      fail(StoreFailure.bridge(error.message ?: "the store failed"))
+      return 0L
+    } finally {
+      if (input is CoreInput.Slotted && input.secret != null) {
+        out.wipe()
+        bytes.fill(0)
+        for (at in bytes.indices) inputs.put(at, 0)
       }
     }
   }
@@ -287,10 +305,9 @@ internal class Device private constructor(
     val answered = CompletableDeferred<CoreAnswer>()
     val input = build(0L)
     val call = give(input)
-    val closed = state as? State.Closed
-    if (closed != null) {
+    if (state !is State.Open) {
       if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) handed.unmake()
-      answered.completeExceptionally(closed.error ?: StoreFailure(ENDED))
+      answered.completeExceptionally(refusal)
     } else {
       answers[call] = answered
       if (input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation)) writes.add(call)
@@ -306,12 +323,10 @@ internal class Device private constructor(
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
   fun watch(handler: Follower, build: (Long) -> CoreInput): Long {
     val watch = give(build(0L))
-    val closed = state as? State.Closed
-    if (closed == null) {
+    if (state is State.Open) {
       watches[watch] = handler
     } else {
-      val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(Publication(CoreAnswer.Failed(failure), null, null)) {}?.let { hand -> main { hand() } }
+      handler.publish(Publication(CoreAnswer.Failed(refusal.failure), null, null)) {}?.let { hand -> main { hand() } }
     }
     return watch
   }
@@ -349,7 +364,7 @@ internal class Device private constructor(
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
    * Transition), unless a mutation the client made is still untaken (Taken): [handed] holds it
-   * then. A block still queued once [close] began hands nothing. The landing the turn stood at,
+   * then. A block still queued once the store stopped taking inputs hands nothing. The landing the turn stood at,
    * [stood] when it moved, is the one its calls name once the block handed it. Its settlements are
    * told once it is queued, so a caller resumed on the main thread runs after it, and a main
    * thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml, Device).
@@ -358,7 +373,7 @@ internal class Device private constructor(
     if (turn.landing.isEmpty() && stood == null && turn.took == 0) return
     val at = stamp
     main {
-      if (!shut) {
+      if (state is State.Open) {
         for (hand in handed.land(at, turn.landing, turn.took)) hand()
       }
     }
@@ -389,17 +404,11 @@ internal class Device private constructor(
         }
         turn.settled.add { settle() }
       }
-      is CoreEffect.Connect -> {
-        mark("connect")
-        sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
-      }
-      is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
+      is CoreEffect.Connect, is CoreEffect.Send, is CoreEffect.Cancel, is CoreEffect.Close, is CoreEffect.Auth,
+      is CoreEffect.Upload, is CoreEffect.Download, is CoreEffect.Fetch, is CoreEffect.Slot, is CoreEffect.Fill,
+      is CoreEffect.Empty, is CoreEffect.Browse, is CoreEffect.Advertise ->
+        if (state is State.Open) platform(effect) else if (effect is CoreEffect.Fill) effect.secret.fill(0)
       is CoreEffect.Taken -> Unit
-      is CoreEffect.Cancel -> transfers.cancel(effect.op)
-      is CoreEffect.Close -> sockets.close(effect.socket)
-      is CoreEffect.Auth -> identity.token(effect.op, effect.forceRefreshToken)
-      is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)
-      is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Identity -> Unit
       is CoreEffect.Holder -> Unit
       is CoreEffect.Attend -> Unit
@@ -421,24 +430,15 @@ internal class Device private constructor(
               ?.let { turn.landing.add(subscriber to it) }
           }
         }
-      is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
-      is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
-      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced)
-      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced)
-      is CoreEffect.Empty -> emptied(effect.op, effect.name, effect.synced)
       is CoreEffect.Keyed -> Unit
       is CoreEffect.Share -> share(effect.link)
       is CoreEffect.Listen -> Unit
       is CoreEffect.Unlisten -> {
         nearby?.close()
         nearby = null
-      }
-      is CoreEffect.Advertise -> {
-        nearby?.close()
-        nearby = Nearby(reports, context, effect.key, effect.port.toInt())
       }
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit
@@ -449,6 +449,32 @@ internal class Device private constructor(
       is CoreEffect.Shared ->
         shared.value =
           if (effect.open) SessionState.Open(effect.links.toInt(), PeerRefusal.decode(effect.refused)) else SessionState.Closed
+    }
+  }
+
+  /** Performs an effect that reaches the platform, which only an open store asks for. */
+  private fun platform(effect: CoreEffect) {
+    when (effect) {
+      is CoreEffect.Connect -> {
+        mark("connect")
+        sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
+      }
+      is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
+      is CoreEffect.Cancel -> transfers.cancel(effect.op)
+      is CoreEffect.Close -> sockets.close(effect.socket)
+      is CoreEffect.Auth -> identity.token(effect.op, effect.forceRefreshToken)
+      is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)
+      is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
+      is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
+      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced)
+      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced)
+      is CoreEffect.Empty -> emptied(effect.op, effect.name, effect.synced)
+      is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
+      is CoreEffect.Advertise -> {
+        nearby?.close()
+        nearby = Nearby(reports, context, effect.key, effect.port.toInt())
+      }
+      else -> Unit
     }
   }
 
@@ -476,8 +502,11 @@ internal class Device private constructor(
       } catch (error: Exception) {
         CoreInput.Slotted(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
-      give(input)
-      input.secret?.fill(0)
+      try {
+        withContext(host) { give(input) }
+      } finally {
+        input.secret?.fill(0)
+      }
     }
   }
 
@@ -494,7 +523,7 @@ internal class Device private constructor(
       } finally {
         secret.fill(0)
       }
-      give(input)
+      withContext(host) { give(input) }
     }
   }
 
@@ -509,7 +538,7 @@ internal class Device private constructor(
       } catch (error: Exception) {
         CoreInput.Emptied(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
-      give(input)
+      withContext(host) { give(input) }
     }
   }
 
@@ -518,11 +547,15 @@ internal class Device private constructor(
    * and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
    */
   fun fail(error: Throwable) {
-    if (state is State.Closed) return
+    val handle = when (val now = state) {
+      is State.Asked -> null
+      is State.Open -> now.handle
+      is State.Ended, is State.Fenced, is State.Closed -> return
+    }
     val ended = error as? StoreFailure
       ?: StoreFailure(Failure(code = "EMBEDDED_RUNTIME", message = "embedded store ended: $error"))
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
-    state = State.Closed(ended)
+    state = State.Ended(handle, ended)
     handed.clear()
     for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
@@ -556,36 +589,71 @@ internal class Device private constructor(
   }
 
   /**
-   * Closes the store once every write is durable and releases everything the host holds. The core
-   * settles the calls in flight before its close completes; whatever is still waiting after it is
-   * refused `EMBEDDED_CLOSED`. Throws the failure of the store's last sync, after releasing everything.
+   * Closes the store once every write is durable and releases everything the host holds, a failed
+   * store's handle included. The core settles the calls in flight before its close completes;
+   * whatever is still waiting after it is refused `EMBEDDED_CLOSED`. Throws the failure of the
+   * store's last sync, after releasing everything; a second close awaits the first and answers as
+   * it did (docs/spec/storage/close.md, Settled).
    */
   suspend fun close() {
-    val closing = withContext(host) {
-      if (state !is State.Open) return@withContext false
-      state = State.Fenced
-      shut = true
-      handed.clear()
-      edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
-      edges = null
-      true
-    }
-    if (!closing) return
-    try {
-      Native.closed(handle)
-    } finally {
-      withContext(NonCancellable + host) {
-        if (state is State.Fenced) state = State.Closed(null)
-        transfers.abort()
-        sockets.closeAll()
-        nearby?.close()
-        nearby = null
-        for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
-        answers.clear()
-        writes.clear()
+    fenced().await()
+  }
+
+  /**
+   * The close under way, begun on the host's thread unless one already was. A device that closed
+   * has shut that thread, so a close that finds it shut reads the outcome off the state.
+   */
+  private suspend fun fenced(): Deferred<Unit> =
+    awaited(state)
+      ?: try {
+        withContext(host) { awaited(state) ?: fence() }
+      } catch (error: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        awaited(state) ?: throw error
       }
+
+  /** The close [now] already holds, under way or done; null when none began. */
+  private fun awaited(now: State): Deferred<Unit>? =
+    when (now) {
+      is State.Fenced -> now.done
+      is State.Closed -> CompletableDeferred<Unit>().apply { completeWith(now.outcome) }
+      is State.Asked, is State.Open, is State.Ended -> null
+    }
+
+  /**
+   * On the host's thread: fences the store and frees it. The sockets go before the core closes,
+   * so no frame reaches a closing core.
+   */
+  private fun fence(): Deferred<Unit> {
+    val handle = when (val now = state) {
+      is State.Open -> now.handle
+      is State.Ended -> now.handle
+      is State.Asked, is State.Fenced, is State.Closed -> null
+    }
+    val done = CompletableDeferred<Unit>()
+    state = State.Fenced(done)
+    handed.clear()
+    edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
+    edges = null
+    transfers.abort()
+    sockets.closeAll()
+    nearby?.close()
+    nearby = null
+    scope.launch {
+      val outcome = runCatching { if (handle != null) Native.closed(handle) else Unit }
+      for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
+      answers.clear()
+      writes.clear()
+      state = State.Closed(outcome)
+      done.completeWith(outcome)
       release()
     }
+    return done
+  }
+
+  /** On the host's thread: the store opened as [handle], which a device that failed meanwhile keeps for close to free. */
+  private fun opened(handle: Long) {
+    state = (state as? State.Ended)?.copy(handle = handle) ?: State.Open(handle)
   }
 
   private fun release() {
@@ -593,7 +661,7 @@ internal class Device private constructor(
     executor.shutdown()
   }
 
-  private suspend fun start() {
+  private suspend fun start(app: EmbeddedApp) {
     // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
     val calls = withContext(host) {
       val install = open { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
@@ -608,8 +676,8 @@ internal class Device private constructor(
               it,
               RemoteOptions(
                 url = deployment.url,
-                schemaHash = schemaHash,
-                moduleGraphHash = moduleGraphHash,
+                schemaHash = app.schemaHash,
+                moduleGraphHash = app.moduleGraphHash,
                 contractId = Contract.WIRE,
                 label = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
                 convexClientHeader = deployment.clientId,
@@ -671,16 +739,16 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
-      val device = Device(deployment, handed)
+      val device = Device(deployment, handed, store.application)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
-      device.context = store.application
       val slot = Slot(store.path)
       device.slot = slot
       try {
         val key = withContext(Dispatchers.IO) { key(slot, store.path) }
         try {
-          device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, key, device.performer)
+          val handle = Native.opened(store.path, store.path, UNAUTHENTICATED, key, device.performer)
+          withContext(device.host) { device.opened(handle) }
         } finally {
           key.fill(0)
         }
@@ -692,14 +760,14 @@ internal class Device private constructor(
         throw error
       }
       try {
-        device.app = placing.await().getOrThrow()
+        val app = placing.await().getOrThrow()
         device.key =
           try {
             store.assets.open(store.key).use { String(it.readBytes()) }
           } catch (_: FileNotFoundException) {
             null
           }
-        device.start()
+        device.start(app)
       } catch (error: Exception) {
         device.close()
         throw error

@@ -18,6 +18,10 @@ import dev.convex.embedded.wire.Writer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -52,15 +56,28 @@ class MobileConvexClient(
     private val opening = Mutex()
     /** The landing this client was last handed, which its mutations name (docs/spec/fields/base.yaml, Device). */
     private val handed = Handed()
+    /**
+     * Where the client's device stands, changed under [opening] alone: not opened yet, open, or
+     * fenced by the close that `done` ends, which every later close awaits
+     * (docs/spec/storage/close.md, Settled).
+     */
     @Volatile
-    private var device: Device? = null
-    @Volatile
-    private var closed = false
-    private var monitor: NetworkMonitor? = null
+    private var phase: Phase = Phase.Idle
+
+    private sealed interface Phase {
+        data object Idle : Phase
+
+        data class Open(val device: Device, val monitor: NetworkMonitor?) : Phase
+
+        data class Fenced(val done: Deferred<Unit>) : Phase
+    }
 
     private suspend fun opened(): Device = opening.withLock {
-        if (closed) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
-        device ?: open().also { device = it }
+        when (val now = phase) {
+            is Phase.Fenced -> throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
+            is Phase.Open -> now.device
+            Phase.Idle -> open().also { phase = it }.device
+        }
     }
 
     /**
@@ -69,7 +86,7 @@ class MobileConvexClient(
      * a main thread is drawing.
      */
     private suspend fun <T> hosted(block: suspend (Device) -> T): T {
-        val held = device
+        val held = (phase as? Phase.Open)?.device
         if (held != null) return on(held, block)
         return withContext(Dispatchers.IO) { on(opened(), block) }
     }
@@ -83,11 +100,11 @@ class MobileConvexClient(
             withContext(device.host) { block(device) }
         } catch (error: CancellationException) {
             currentCoroutineContext().ensureActive()
-            if (closed) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
+            if (phase is Phase.Fenced) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
             throw error
         }
 
-    private suspend fun open(): Device {
+    private suspend fun open(): Phase.Open {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }
         val opened = try {
             Device.open(store, deployment, handed)
@@ -135,12 +152,12 @@ class MobileConvexClient(
                 }
             }
         }
-        if (deployment != null) {
-            monitor = NetworkMonitor(EmbeddedContext.application) { online ->
+        val monitor = deployment?.let {
+            NetworkMonitor(EmbeddedContext.application) { online ->
                 opened.scope.launch { opened.give(CoreInput.Network(online)) }
             }.also { it.start() }
         }
-        return opened
+        return Phase.Open(opened, monitor)
     }
 
     /** Runs the query [name] once, on the device or the deployment where it is placed. */
@@ -271,14 +288,18 @@ class MobileConvexClient(
      * call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
      */
     override suspend fun close() {
-        val device = opening.withLock {
-            closed = true
-            device.also { device = null }
-        } ?: return
-        monitor?.stop()
-        monitor = null
+        val begun = CompletableDeferred<Unit>()
+        val was = opening.withLock { phase.also { if (it !is Phase.Fenced) phase = Phase.Fenced(begun) } }
+        val done = when (was) {
+            is Phase.Fenced -> was.done
+            Phase.Idle -> begun.apply { complete(Unit) }
+            is Phase.Open -> begun.apply {
+                was.monitor?.stop()
+                withContext(NonCancellable) { completeWith(runCatching { was.device.close() }) }
+            }
+        }
         try {
-            device.close()
+            done.await()
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }

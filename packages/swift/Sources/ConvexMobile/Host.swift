@@ -44,9 +44,23 @@ final class Host: CorePerformer, @unchecked Sendable {
     return family.isEmpty || family == "arm" || family == "x" ? "Mac" : family
   }
 
+  /// Where the host stands, changed on its queue alone. `asked` waits on the core's open, and
+  /// `fenced` holds the close under way, which a second `close` awaits. A failure keeps the core,
+  /// nil when the open had not answered yet, and the activity holding its lease, for `close` to
+  /// free (docs/spec/storage/close.md, Settled, Drained).
   enum State {
-    case open
+    case asked
+    case open(Core, Hold)
+    case ended(Core?, Wire.Refused, DispatchSemaphore?)
+    case fenced(Task<Void, Error>)
     case closed(Error?)
+  }
+
+  /// An open store's lease: kept, under the expiring activity that holds background time for it,
+  /// or let go for the process's suspension (docs/spec/storage/owner.yaml, Suspended).
+  enum Hold {
+    case kept(DispatchSemaphore)
+    case suspended
   }
 
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
@@ -57,17 +71,13 @@ final class Host: CorePerformer, @unchecked Sendable {
   let deployment: Deployment?
   let queue = DispatchQueue(label: "dev.convex.embedded.host")
   private var placed: Placed?
-  private(set) var core: Core?
-  private(set) var state = State.open
+  private(set) var state = State.asked
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var writes: Set<UInt32> = []
   private var edges: [NSObjectProtocol] = []
-  /// Whether the store let its lease go in the background.
-  private var suspended = false
-  /// What ends the expiring activity held while the store holds its lease.
-  private var held: DispatchSemaphore?
   private var watches: [UInt32: Follower] = [:]
-  /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
+  /// Whether the state left `open`, published with that move to the main thread, which a turn's
+  /// block reads before it hands anything.
   private let shut = Shut()
   /// The landing the core's last `landed` effect named, on the core's thread.
   private var stamp: Int64?
@@ -132,7 +142,7 @@ final class Host: CorePerformer, @unchecked Sendable {
         device.queue.async {
           switch result {
           case .success(let core):
-            device.core = core
+            device.opened(core)
             continuation.resume(returning: .success(()))
           case .failure(let error):
             continuation.resume(returning: .failure(error))
@@ -186,31 +196,52 @@ final class Host: CorePerformer, @unchecked Sendable {
         fenced.wait()
       },
     ]
-    hold()
   }
 
-  /// On the queue: holds background time, under a fresh activity, for as long as the store holds
+  /// On the queue: the core's open answered `core`, which a host that failed meanwhile keeps for
+  /// `close` to free.
+  private func opened(_ core: Core) {
+    if case .ended(_, let refused, let held) = state {
+      state = .ended(core, refused, held)
+    } else {
+      state = .open(core, .kept(activity()))
+    }
+  }
+
+  /// On the queue: holds background time under a fresh activity for as long as the store holds
   /// its lease, so the process is never suspended holding it: the activity's expiry, which comes
   /// before every suspension, lets the lease go even when no background edge came first, as after
-  /// a background launch (docs/spec/storage/owner.yaml, Suspended). The activity before it ends,
-  /// and its expiry, if it comes late, finds it gone, so a lease is never held under an activity
-  /// whose time was called in.
-  private func hold() {
-    self.held?.signal()
+  /// a background launch (docs/spec/storage/owner.yaml, Suspended). An expiry that comes late
+  /// finds its activity no longer the state's, so a lease is never held under an activity whose
+  /// time was called in.
+  private func activity() -> DispatchSemaphore {
     let held = DispatchSemaphore(value: 0)
-    self.held = held
     ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded holds its store") {
       [weak self] expired in
       guard expired else { return held.wait() }
       guard let self else { return }
-      self.run { if self.held === held { self.leave() } }
+      self.run { self.expire(held) }
+    }
+    return held
+  }
+
+  /// On the queue: the activity `held` expired; the lease it held goes with it.
+  private func expire(_ held: DispatchSemaphore) {
+    switch state {
+    case .open(_, .kept(let kept)) where kept === held:
+      leave()
+    case .ended(let core, let refused, let kept?) where kept === held:
+      state = .ended(core, refused, nil)
+      held.signal()
+    case .asked, .open, .ended, .fenced, .closed:
+      return
     }
   }
 
   /// Fences the store; a suspended one wrote nothing since the fence before its suspension.
   private func fence(_ fenced: @escaping () -> Void) {
     run {
-      if self.suspended { return fenced() }
+      if case .open(_, .suspended) = self.state { return fenced() }
       self.open({ .flush(call: $0) }, answered: { _ in fenced() })
     }
   }
@@ -218,22 +249,26 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// On the queue: lets the store's lease go, its suspension fencing it first, then the activity
   /// that held it.
   private func leave() {
-    guard !suspended, let core else { return }
-    suspended = true
-    let held = self.held
-    self.held = nil
+    guard case .open(let core, .kept(let held)) = state else { return }
+    state = .open(core, .suspended)
     core.suspend { error in
       if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
-      held?.signal()
+      held.signal()
     }
   }
 
+  /// On the queue: an open store holds background time under a fresh activity, its lease taken
+  /// again if it was let go; a store no longer open holds nothing again.
   private func resume() {
-    hold()
-    guard suspended, let core else { return }
-    suspended = false
-    core.resume { error in
-      if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
+    guard case .open(let core, let hold) = state else { return }
+    state = .open(core, .kept(activity()))
+    switch hold {
+    case .kept(let held):
+      held.signal()
+    case .suspended:
+      core.resume { error in
+        if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
+      }
     }
   }
 
@@ -251,7 +286,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   private func start() async throws {
-    guard core != nil, let placed else { return }
+    guard let placed else { return }
     let hosted = deployment != nil
     // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
     let results: [Result<Wire.CoreAnswer, Error>] = await withCheckedContinuation { continuation in
@@ -332,7 +367,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// a watch, 0 once the store stopped taking inputs.
   @discardableResult
   private func numbered(_ input: Wire.CoreInput) -> UInt32 {
-    guard case .open = state, let core else { return 0 }
+    guard let core else { return 0 }
     do {
       return try core.give([input])
     } catch {
@@ -342,13 +377,19 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   private func network(online: Bool) {
-    guard case .open = state, let core else { return }
-    core.network(online: online)
+    core?.network(online: online)
   }
 
-  /// What a call made once the store stopped taking inputs fails with.
+  /// The core while the store takes inputs; read on the queue.
+  var core: Core? {
+    guard case .open(let core, _) = state else { return nil }
+    return core
+  }
+
+  /// What a call made once the store stopped taking inputs fails with, read off the state:
+  /// `EMBEDDED_CLOSED` once a close began, the failure that ended it before that.
   private var refusal: Error {
-    if case .closed(let error?) = state { return error }
+    if case .ended(_, let refused, _) = state { return refused }
     return Wire.Refused(failure: Self.ended)
   }
 
@@ -383,11 +424,16 @@ final class Host: CorePerformer, @unchecked Sendable {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
-          call.id = self.open(build) { continuation.resume(with: $0) }
+          let id = self.open(build) { continuation.resume(with: $0) }
+          if case .abandoned = call.state, id != 0 { self.give(.abandon(call: id)) }
+          call.state = .numbered(id)
         }
       }
     } onCancel: {
-      queue.async { if let id = call.id, id != 0 { self.give(.abandon(call: id)) } }
+      queue.async {
+        if case .numbered(let id) = call.state, id != 0 { self.give(.abandon(call: id)) }
+        call.state = .abandoned
+      }
     }
   }
 
@@ -437,7 +483,21 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// The core or this host failed: everything waiting on the core is refused with `error`, typed,
   /// and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
   func fail(_ error: Error) {
-    guard case .open = state else { return }
+    let core: Core?
+    let held: DispatchSemaphore?
+    switch state {
+    case .asked:
+      core = nil
+      held = nil
+    case .open(let open, .kept(let kept)):
+      core = open
+      held = kept
+    case .open(let open, .suspended):
+      core = open
+      held = nil
+    case .ended, .fenced, .closed:
+      return
+    }
     let ended =
       error as? Wire.Refused
       ?? Wire.Refused(
@@ -445,7 +505,8 @@ final class Host: CorePerformer, @unchecked Sendable {
           code: "EMBEDDED_RUNTIME", message: "embedded store ended: \(String(describing: error))"))
     let unknown = Wire.Refused(
       failure: Wire.Failure(code: "EMBEDDED_COMMIT_INDETERMINATE", message: ended.failure.message))
-    state = .closed(ended)
+    state = .ended(core, ended, held)
+    shut.close()
     handed.clear()
     let waiting = answers
     let written = writes
@@ -454,40 +515,67 @@ final class Host: CorePerformer, @unchecked Sendable {
     for (call, answered) in waiting { answered(.failure(written.contains(call) ? unknown : ended)) }
   }
 
-  /// Closes the store once every write is durable and releases everything the host holds. The
-  /// core settles every call in flight as it closes; one still unanswered once it closed fails
-  /// `EMBEDDED_CLOSED`. Throws the failure of the store's last sync, after releasing everything.
+  /// Closes the store once every write is durable and releases everything the host holds, a
+  /// failed store's core included. The core settles every call in flight as it closes; one still
+  /// unanswered once it closed fails `EMBEDDED_CLOSED`. Throws the failure of the store's last
+  /// sync, after releasing everything; a second close awaits the first and answers as it did
+  /// (docs/spec/storage/close.md, Settled).
   func close() async throws {
-    let closing: Core? = await withCheckedContinuation { continuation in
-      queue.async {
-        guard case .open = self.state else { return continuation.resume(returning: nil) }
-        self.state = .closed(nil)
-        self.shut.close()
-        self.handed.clear()
-        for edge in self.edges { NotificationCenter.default.removeObserver(edge) }
-        self.edges = []
-        self.reachability.cancel()
-        self.transfers.abort()
-        self.sockets.closeAll()
-        continuation.resume(returning: self.core)
+    let done: Task<Void, Error> = await withCheckedContinuation { continuation in
+      queue.async { continuation.resume(returning: self.fenced()) }
+    }
+    try await done.value
+  }
+
+  /// On the queue: the close under way, begun here unless one already was.
+  private func fenced() -> Task<Void, Error> {
+    let core: Core?
+    let held: DispatchSemaphore?
+    switch state {
+    case .fenced(let done):
+      return done
+    case .closed(let failure):
+      return Task { if let failure { throw failure } }
+    case .asked:
+      core = nil
+      held = nil
+    case .open(let open, .kept(let kept)):
+      core = open
+      held = kept
+    case .open(let open, .suspended):
+      core = open
+      held = nil
+    case .ended(let ended, _, let kept):
+      core = ended
+      held = kept
+    }
+    shut.close()
+    handed.clear()
+    for edge in edges { NotificationCenter.default.removeObserver(edge) }
+    edges = []
+    reachability.cancel()
+    transfers.abort()
+    sockets.closeAll()
+    let done = Task {
+      let failure: Error? = await withCheckedContinuation { continuation in
+        guard let core else { return continuation.resume(returning: nil) }
+        core.close { continuation.resume(returning: $0) }
       }
-    }
-    guard let closing else { return }
-    let failure: Error? = await withCheckedContinuation { continuation in
-      closing.close { continuation.resume(returning: $0) }
-    }
-    await withCheckedContinuation { continuation in
-      queue.async {
-        self.held?.signal()
-        self.held = nil
-        let waiting = self.answers
-        self.answers = [:]
-        self.writes = []
-        for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
-        continuation.resume()
+      await withCheckedContinuation { continuation in
+        self.queue.async {
+          held?.signal()
+          self.state = .closed(failure)
+          let waiting = self.answers
+          self.answers = [:]
+          self.writes = []
+          for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
+          continuation.resume()
+        }
       }
+      if let failure { throw failure }
     }
-    if let failure { throw failure }
+    state = .fenced(done)
+    return done
   }
 
   // MARK: CorePerformer, called on the core's thread
@@ -812,7 +900,8 @@ final class Handed: @unchecked Sendable {
   }
 }
 
-/// Whether a device's `close` began: set on its queue, read on the main thread.
+/// Whether a device's state left `open`, failed or closing: set on its queue with that move, read
+/// on the main thread.
 private final class Shut: @unchecked Sendable {
   private let lock = NSLock()
   private var began = false
@@ -830,7 +919,14 @@ private final class Shut: @unchecked Sendable {
   }
 }
 
-/// A call's id, known once the queue made it, read by its cancellation.
+/// A call as its cancellation finds it, on the host's queue: not yet made, abandoned by a caller
+/// cancelled before it was, or numbered by the core, 0 when refused.
 private final class Handle: @unchecked Sendable {
-  var id: UInt32?
+  enum State {
+    case unnumbered
+    case abandoned
+    case numbered(UInt32)
+  }
+
+  var state = State.unnumbered
 }

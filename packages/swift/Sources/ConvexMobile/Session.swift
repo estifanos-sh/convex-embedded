@@ -76,14 +76,25 @@ public struct PeerMember: Equatable, Hashable, Sendable {
 public final class Session: @unchecked Sendable {
   private let client: MobileConvexClient
   private let current: CurrentValueSubject<SessionState, Never>
-  private let lock = NSLock()
-  private var closed = false
-  private var followed: AnyCancellable?
+  /// Guards `phase` and every send to `current`, so the state a handle reports moves with its phase;
+  /// recursive because a subscriber may close the handle from the send it hears.
+  private let lock = NSRecursiveLock()
+  private var phase = Phase.open(nil)
+
+  /// Where this handle stands: open, following the store's `shared` once its subscription is
+  /// made, or closed.
+  private enum Phase {
+    case open(AnyCancellable?)
+    case closed
+  }
 
   private init(client: MobileConvexClient, device: Host) {
     self.client = client
     current = CurrentValueSubject(Session.opened(device.shared.value))
-    followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }
+    let followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }
+    lock.withLock {
+      if case .open = phase { phase = .open(followed) } else { followed.cancel() }
+    }
   }
 
   /// The state of this open handle as the store's `shared` names it: open while it is, whatever
@@ -122,22 +133,26 @@ public final class Session: @unchecked Sendable {
   /// drops every write of another member the deployment has not answered
   /// (docs/spec/sync/peers.yaml, Closed). A second close returns at once.
   public func close() async {
-    let closing = lock.withLock { () -> Bool in
-      defer { closed = true }
-      return !closed
+    let was = lock.withLock { () -> Phase in
+      let was = phase
+      guard case .open(let followed) = was else { return was }
+      phase = .closed
+      followed?.cancel()
+      current.send(.closed)
+      return was
     }
-    guard closing else { return }
-    followed?.cancel()
-    current.send(.closed)
+    guard case .open = was else { return }
     _ = try? await client.share(false)
   }
 
   private func follow(_ state: SessionState) {
-    let open = lock.withLock { !closed }
-    if open && current.value != state { current.send(state) }
+    lock.withLock {
+      guard case .open = phase, current.value != state else { return }
+      current.send(state)
+    }
   }
 
   deinit {
-    followed?.cancel()
+    if case .open(let followed) = phase { followed?.cancel() }
   }
 }

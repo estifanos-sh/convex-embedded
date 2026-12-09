@@ -23,10 +23,18 @@ func unboundedConfiguration() -> URLSessionConfiguration {
 /// socket, its reconnect backoff and its silence close, and closes the socket through `close`
 /// when one fires. Every method runs on the device's queue.
 final class Sockets {
+  /// The line the host holds, changed on the device's queue alone: none yet, one primed before the
+  /// core dialed (docs/spec/sync/driver.yaml, Early), the one the core dialed, or none since the
+  /// core dialed, until it dials again.
+  private enum State {
+    case idle
+    case primed(Line)
+    case held(Line)
+    case down
+  }
+
   private unowned let device: Host
-  private var line: Line?
-  private var early: Line?
-  private var dialed = false
+  private var state = State.idle
 
   init(device: Host) {
     self.device = device
@@ -34,31 +42,35 @@ final class Sockets {
 
   /// docs/spec/sync/driver.yaml, Early
   func prime(url: String, client: String) {
-    guard !dialed, early == nil, let request = Self.request(url, client) else { return }
+    guard case .idle = state, let request = Self.request(url, client) else { return }
     let made = Line(socket: 0, request: request, sockets: self)
-    early = made
+    state = .primed(made)
     made.task.resume()
   }
 
   func connect(socket: UInt32, url: String, client: String) {
-    if let line { drop(line, code: .normalClosure, reason: nil) }
-    dialed = true
-    if let primed = early {
-      early = nil
+    let was = state
+    state = .down
+    switch was {
+    case .held(let line):
+      drop(line, code: .normalClosure, reason: nil)
+    case .primed(let primed):
       if primed.request.url?.absoluteString == url, primed.request.value(forHTTPHeaderField: Self.header) == client {
         primed.socket = socket
-        line = primed
-        if primed.opened { open(primed) }
+        state = .held(primed)
+        if case .accepted = primed.link { open(primed) }
         return
       }
       drop(primed, code: .normalClosure, reason: nil)
+    case .idle, .down:
+      break
     }
     guard let request = Self.request(url, client) else {
       return device.give(
         .connected(socket: socket, failure: Wire.HostFailure(kind: .network, message: "The websocket URL is invalid.")))
     }
     let made = Line(socket: socket, request: request, sockets: self)
-    line = made
+    state = .held(made)
     made.task.resume()
   }
 
@@ -72,13 +84,19 @@ final class Sockets {
     return request
   }
 
+  /// The line the core dialed, while the host holds it.
+  private var held: Line? {
+    guard case .held(let line) = state else { return nil }
+    return line
+  }
+
   /// Sends `message` on `socket`. A socket that cannot take it is let go of and its end reported,
   /// once; a socket the host no longer holds had its end reported when it was let go of.
   func send(socket: UInt32, message: String) {
-    guard let held = line, held.socket == socket else { return }
-    guard held.opened else {
-      drop(held, code: .normalClosure, reason: nil)
-      return gone(held, "FailedToSendMessage: websocket is not connected")
+    guard let held = self.held, held.socket == socket else { return }
+    guard case .open = held.link else {
+      gone(held, "FailedToSendMessage: websocket is not connected")
+      return drop(held, code: .normalClosure, reason: nil)
     }
     held.task.send(.string(message)) { [weak self] error in
       guard let error, let self else { return }
@@ -87,46 +105,53 @@ final class Sockets {
   }
 
   func close(socket: UInt32) {
-    guard let held = line, held.socket == socket else { return }
+    guard let held = self.held, held.socket == socket else { return }
     drop(held, code: .normalClosure, reason: nil)
   }
 
   func closeAll() {
-    if let early { drop(early, code: .goingAway, reason: "the store closed") }
-    if let line { drop(line, code: .goingAway, reason: "the store closed") }
+    switch state {
+    case .primed(let line), .held(let line): drop(line, code: .goingAway, reason: "the store closed")
+    case .idle, .down: break
+    }
+    state = .down
   }
 
-  fileprivate func opened(_ held: Line) {
+  fileprivate func opened(_ line: Line) {
     device.run {
-      if self.early === held {
-        held.opened = true
-      } else if self.line === held {
-        self.open(held)
+      switch self.state {
+      case .primed(let primed) where primed === line:
+        if case .dialed = line.link { line.link = .accepted }
+      case .held(let held) where held === line:
+        self.open(line)
+      case .idle, .primed, .held, .down:
+        return
       }
     }
   }
 
+  /// Tells the core `held` is connected and starts reading it into the core that holds it now.
   private func open(_ held: Line) {
+    guard let core = device.core else { return }
     Host.mark("connected")
-    held.opened = true
+    held.link = .open
     device.give(.connected(socket: held.socket))
-    held.receive()
+    held.receive(into: core, socket: held.socket)
   }
 
-  /// Hands the core one frame, waiting until it took it; whether the line reads on. Called on the
-  /// line's own delegate queue, never the device's.
-  fileprivate func frame(_ held: Line, _ text: String) -> Bool {
-    guard let core = device.core else { return false }
+  /// Hands `core` one frame of `socket`, waiting until it took it; whether the line reads on.
+  /// Called on the line's own delegate queue, never the device's.
+  fileprivate func frame(_ held: Line, _ text: String, into core: Core, socket: UInt32) -> Bool {
     if !held.framed {
       held.framed = true
       Host.mark("frame")
     }
     do {
-      guard let unread = try core.frame(socket: held.socket, text: text) else { return true }
+      guard let unread = try core.frame(socket: socket, text: text) else { return true }
       device.run {
-        guard self.line === held else { return }
+        guard self.held === held else { return }
         self.drop(held, code: .normalClosure, reason: unread)
-        self.device.give(.closed(socket: held.socket, reason: unread))
+        self.device.give(.closed(socket: socket, reason: unread))
       }
       return false
     } catch {
@@ -139,17 +164,25 @@ final class Sockets {
     device.run { self.ended(held, reason, code) }
   }
 
-  /// `held` ended by its own event: its end is reported once, if the host still holds it.
-  private func ended(_ held: Line, _ reason: String, _ code: UInt32?) {
-    held.session.finishTasksAndInvalidate()
-    if early === held { early = nil }
-    guard line === held else { return }
-    line = nil
-    gone(held, reason, code: code)
+  /// `line` ended by its own event: its end is reported once, if the host still holds it.
+  private func ended(_ line: Line, _ reason: String, _ code: UInt32?) {
+    line.session.finishTasksAndInvalidate()
+    switch state {
+    case .primed(let primed) where primed === line:
+      line.link = .dropped
+      state = .idle
+    case .held(let held) where held === line:
+      gone(line, reason, code: code)
+      line.link = .dropped
+      state = .down
+    case .idle, .primed, .held, .down:
+      return
+    }
   }
 
+  /// Reports the end of `held` to the core: a close once it was open, else a failed connect.
   private func gone(_ held: Line, _ reason: String, code: UInt32? = nil) {
-    if held.opened {
+    if case .open = held.link {
       device.give(.closed(socket: held.socket, reason: reason, code: code))
     } else {
       device.give(
@@ -157,31 +190,46 @@ final class Sockets {
     }
   }
 
-  /// Lets go of `held`: none of its events reaches the host again. One still connecting has no
+  /// Lets go of `line`: none of its events reaches the host again. One still connecting has no
   /// close to send and is cancelled, so a handshake that never answers keeps no connection.
-  private func drop(_ held: Line, code: URLSessionWebSocketTask.CloseCode, reason: String?) {
-    if line === held { line = nil }
-    if early === held { early = nil }
-    if held.opened {
-      held.task.cancel(with: code, reason: reason.map { Data($0.utf8) })
-    } else {
-      held.task.cancel()
+  private func drop(_ line: Line, code: URLSessionWebSocketTask.CloseCode, reason: String?) {
+    switch state {
+    case .primed(let held), .held(let held):
+      if held === line { state = .down }
+    case .idle, .down:
+      break
     }
-    held.session.finishTasksAndInvalidate()
+    switch line.link {
+    case .accepted, .open:
+      line.task.cancel(with: code, reason: reason.map { Data($0.utf8) })
+    case .dialed, .dropped:
+      line.task.cancel()
+    }
+    line.link = .dropped
+    line.session.finishTasksAndInvalidate()
   }
 }
 
 /// One socket's session and its delegate, on a delegate queue of its own: its receive handler
 /// waits until the core takes each frame.
 private final class Line: NSObject, URLSessionWebSocketDelegate {
-  /// Written on the device's queue alone, and read by `frame` only once a dial holds the line.
+  /// Where the socket stands, on the device's queue alone: dialed, opened before the core asked
+  /// for it (primed), told to the core as connected, or let go of.
+  enum Link {
+    case dialed
+    case accepted
+    case open
+    case dropped
+  }
+
+  /// The core's number for the socket, 0 while primed; on the device's queue alone.
   var socket: UInt32
+  var link = Link.dialed
   let request: URLRequest
   private weak var sockets: Sockets?
   private(set) var session: URLSession!
   private(set) var task: URLSessionWebSocketTask!
-  /// Read and written on the device's queue alone.
-  var opened = false
+  /// Whether a frame was read yet, on the delegate queue alone.
   var framed = false
 
   init(socket: UInt32, request: URLRequest, sockets: Sockets) {
@@ -217,14 +265,16 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     finish(error.map { "websocket error: \($0.localizedDescription)" } ?? "websocket closed")
   }
 
-  func receive() {
+  /// Reads the next message into `core` as the frame of `socket`, both fixed when the core was
+  /// told the socket connected, so this queue reads nothing the device's queue writes.
+  func receive(into core: Core, socket: UInt32) {
     task.receive { [weak self] result in
       guard let self, let sockets = self.sockets else { return }
       switch result {
       case .success(.string(let text)):
-        if sockets.frame(self, text) { self.receive() }
+        if sockets.frame(self, text, into: core, socket: socket) { self.receive(into: core, socket: socket) }
       case .success:
-        self.receive()
+        self.receive(into: core, socket: socket)
       case .failure(let error):
         self.finish("websocket error: \(error.localizedDescription)")
       }

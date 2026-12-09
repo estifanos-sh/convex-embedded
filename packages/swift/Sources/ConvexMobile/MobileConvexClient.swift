@@ -253,8 +253,17 @@ private actor Opener {
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
   private let handed: Handed
-  private var opened: Task<Host, Error>?
-  private var closed = false
+  private var phase = Phase.idle
+
+  /// Where the client's device stands, on this actor: not opened yet, its open asked, open, or
+  /// fenced by the close that `done` ends, which every later close awaits
+  /// (docs/spec/storage/close.md, Settled).
+  private enum Phase {
+    case idle
+    case asked(Task<Host, Error>)
+    case open(Host)
+    case fenced(Task<Void, Error>)
+  }
 
   init(
     deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore,
@@ -267,11 +276,17 @@ private actor Opener {
   }
 
   func device() async throws -> Host {
-    if closed {
+    switch phase {
+    case .fenced:
       throw ClientError.EmbeddedError(
         msg: "method called after shutdown began", code: .closed, refusal: nil)
+    case .open(let device):
+      return device
+    case .asked(let opening):
+      return try await opening.value
+    case .idle:
+      break
     }
-    if let opened { return try await opened.value }
     let (deployment, subscriber, store, handed) = (deployment, subscriber, store, handed)
     let opening = Task {
       let device: Host
@@ -314,21 +329,36 @@ private actor Opener {
       }
       return device
     }
-    opened = opening
+    phase = .asked(opening)
     do {
-      return try await opening.value
+      let device = try await opening.value
+      if case .asked(let asked) = phase, asked == opening { phase = .open(device) }
+      return device
     } catch {
-      opened = nil
+      if case .asked(let asked) = phase, asked == opening { phase = .idle }
       throw error
     }
   }
 
+  /// Closes the device once, whether it is open or its open is still asked; a second close awaits
+  /// the first and answers as it did.
   func close() async throws {
-    closed = true
-    guard let opening = opened else { return }
-    opened = nil
-    guard let device = try? await opening.value else { return }
-    try await device.close()
+    let done: Task<Void, Error>
+    switch phase {
+    case .fenced(let fenced):
+      done = fenced
+    case .idle:
+      done = Task {}
+    case .open(let device):
+      done = Task { try await device.close() }
+    case .asked(let opening):
+      done = Task {
+        guard let device = try? await opening.value else { return }
+        try await device.close()
+      }
+    }
+    phase = .fenced(done)
+    try await done.value
   }
 }
 

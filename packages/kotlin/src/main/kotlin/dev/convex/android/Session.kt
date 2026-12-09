@@ -7,6 +7,8 @@ import dev.convex.embedded.wire.PeersUser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason (docs/spec/sync/peers.yaml, Gated). */
@@ -79,15 +81,14 @@ data class PeerMember(val user: String, val held: Long, val heard: Long, val via
  * device advertises and is dialed by its peers, and dials them through a relay.
  */
 class Session private constructor(private val client: MobileConvexClient, device: Device) {
+    /** The handle's state, the one value its close and the collector change, each atomically. */
     private val state = MutableStateFlow(opened(device.shared.value))
-    @Volatile
-    private var closed = false
 
     /** The session's state: the current one, then each move. */
     val stateFlow: StateFlow<SessionState> = state.asStateFlow()
 
     private val following = device.scope.launch {
-        device.shared.collect { if (!closed) state.value = opened(it) }
+        device.shared.collect { shared -> state.update { if (it is SessionState.Closed) it else opened(shared) } }
     }
 
     /**
@@ -102,12 +103,8 @@ class Session private constructor(private val client: MobileConvexClient, device
      * (docs/spec/sync/peers.yaml, Closed). A second close returns at once.
      */
     suspend fun close() {
-        synchronized(this) {
-            if (closed) return
-            closed = true
-        }
+        if (state.getAndUpdate { SessionState.Closed } is SessionState.Closed) return
         following.cancel()
-        state.value = SessionState.Closed
         try {
             client.share(false)
         } catch (_: ClientException) {

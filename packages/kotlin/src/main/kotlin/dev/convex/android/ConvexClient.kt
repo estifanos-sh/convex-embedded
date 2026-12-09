@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -380,7 +382,23 @@ class ConvexClientWithAuth<T>(
     ffiClientFactory: (deploymentUrl: String, clientId: String, webSocketSocketStateSubscriber: WebSocketStateSubscriber?) -> MobileConvexClientInterface = ::MobileConvexClient
 ) : ConvexClient(deploymentUrl, ffiClientFactory) {
     private val _authState = MutableStateFlow<AuthState<T>>(AuthState.Unauthenticated())
-    private var authBridge: AuthTokenProviderBridge? = null
+    /** Owns [auth] and every change of [_authState], so the two move together. */
+    private val owner = Mutex()
+    private var auth: Auth<T> = Auth.SignedOut()
+
+    /**
+     * Where authentication stands, the bridge the client's calls read tokens from inside it: a
+     * login [Auth.Asked] waits on its provider and ends only if the state is still that same
+     * login, so a logout or a later login in between supersedes it; it remembers the settled
+     * state it left, restored if installing its bridge fails.
+     */
+    private sealed interface Auth<T> {
+        class SignedOut<T> : Auth<T>
+
+        class Asked<T>(val previous: Auth<T>, val shown: AuthState<T>) : Auth<T>
+
+        class SignedIn<T>(val bridge: AuthTokenProviderBridge, val data: T) : Auth<T>
+    }
 
     /**
      * A [Flow] of [AuthState] that represents the authentication state of this client instance.
@@ -425,9 +443,11 @@ class ConvexClientWithAuth<T>(
     suspend fun logout(context: Context): Result<Void?> {
         val result = authProvider.logout(context)
         if (result.isSuccess) {
-            authBridge = null
-            ffiClient.setAuthCallback(null)
-            _authState.emit(AuthState.Unauthenticated())
+            owner.withLock {
+                ffiClient.setAuthCallback(null)
+                auth = Auth.SignedOut()
+                _authState.value = AuthState.Unauthenticated()
+            }
         }
         return result
     }
@@ -435,22 +455,49 @@ class ConvexClientWithAuth<T>(
     private suspend fun loginWithStrategy(
         strategy: suspend (onIdToken: (String?) -> Unit) -> Result<T>
     ): Result<T> {
-        _authState.emit(AuthState.AuthLoading())
+        val asked = owner.withLock {
+            val now = auth
+            Auth.Asked(if (now is Auth.Asked) now.previous else now, if (now is Auth.Asked) now.shown else _authState.value)
+                .also {
+                    auth = it
+                    _authState.value = AuthState.AuthLoading()
+                }
+        }
         val idTokenHandler = onIdTokenHandler()
         val result = strategy(idTokenHandler)
-        return result.onSuccess { authData ->
-            val token = authProvider.extractIdToken(authData)
-            val bridge = AuthTokenProviderBridge(
-                token = token,
-                getValidToken = {
-                    authProvider.loginFromCache(idTokenHandler).getOrNull()
-                        ?.let { authProvider.extractIdToken(it) }
+        owner.withLock {
+            if (auth !== asked) return result
+            result.onSuccess { authData ->
+                val token = authProvider.extractIdToken(authData)
+                val bridge = AuthTokenProviderBridge(
+                    token = token,
+                    getValidToken = {
+                        authProvider.loginFromCache(idTokenHandler).getOrNull()
+                            ?.let { authProvider.extractIdToken(it) }
+                    }
+                )
+                try {
+                    ffiClient.setAuthCallback(bridge)
+                } catch (error: Exception) {
+                    auth = asked.previous
+                    _authState.value = asked.shown
+                    throw error
                 }
-            )
-            authBridge = bridge
-            ffiClient.setAuthCallback(bridge)
-            _authState.emit(AuthState.Authenticated(authData))
-        }.onFailure { _authState.emit(AuthState.Unauthenticated()) }
+                auth = Auth.SignedIn(bridge, authData)
+                _authState.value = AuthState.Authenticated(authData)
+            }.onFailure {
+                if (asked.previous is Auth.SignedIn) {
+                    try {
+                        ffiClient.setAuthCallback(null)
+                    } catch (error: Exception) {
+                        Log.e("ConvexClientWithAuth", "Error clearing the previous login", error)
+                    }
+                }
+                auth = Auth.SignedOut()
+                _authState.value = AuthState.Unauthenticated()
+            }
+        }
+        return result
     }
 
     /**
@@ -461,21 +508,23 @@ class ConvexClientWithAuth<T>(
      */
     private fun onIdTokenHandler(): (String?) -> Unit = { token ->
         coroutineScope.launch {
-            try {
-                if (token != null) {
-                    authBridge?.let { current ->
-                        val next = AuthTokenProviderBridge(token, current.getValidToken)
-                        authBridge = next
+            owner.withLock {
+                try {
+                    if (token != null) {
+                        val current = auth as? Auth.SignedIn ?: return@withLock
+                        val next = AuthTokenProviderBridge(token, current.bridge.getValidToken)
                         ffiClient.setAuthCallback(next)
+                        auth = Auth.SignedIn(next, current.data)
+                    } else {
+                        ffiClient.setAuthCallback(null)
+                        auth = Auth.SignedOut()
+                        _authState.value = AuthState.Unauthenticated()
                     }
-                } else {
-                    authBridge = null
-                    ffiClient.setAuthCallback(null)
-                    _authState.emit(AuthState.Unauthenticated())
+                } catch (e: Exception) {
+                    Log.e("ConvexClientWithAuth", "Error handling token refresh", e)
+                    auth = Auth.SignedOut()
+                    _authState.value = AuthState.Unauthenticated()
                 }
-            } catch (e: Exception) {
-                Log.e("ConvexClientWithAuth", "Error handling token refresh", e)
-                _authState.emit(AuthState.Unauthenticated())
             }
         }
     }
