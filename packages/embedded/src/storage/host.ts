@@ -106,7 +106,7 @@ export class Host {
   /** Hands `released` to each of `subscribers`: one promise for those delivered asynchronously. */
   publish(
     subscribers: readonly number[],
-    { answer, edits, puts, transition }: Omit<Released, "recipients" | "patched">,
+    { answer, edits, puts, transition, owed }: Omit<Released, "recipients" | "patched">,
   ): Promise<void> | undefined {
     // Taken before any is handed it: a callback that closes another subscriber must not make
     // the batch smaller than the count its publication holds.
@@ -116,6 +116,7 @@ export class Host {
       edits,
       puts,
       transition,
+      owed,
       recipients: handlers.length,
       patched: handlers.every((handler) => handler.patched),
     };

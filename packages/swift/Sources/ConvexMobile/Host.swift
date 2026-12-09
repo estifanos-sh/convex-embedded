@@ -650,11 +650,14 @@ final class Host: CorePerformer, @unchecked Sendable {
     case .status(let status):
       self.status = status
       onStatus?(status)
-    case .publish(_, let subscribers, _, let answer, let edits, let puts):
+    case .publish(_, let subscribers, _, let answer, let edits, let puts, let owed):
       let publication = Publication(answer, edits, puts)
       for subscriber in subscribers {
         let hand = watches[subscriber]?.publish(publication) { give(.unheld(watch: subscriber)) }
-        if let hand { turn.landing.append((subscriber, hand)) }
+        guard let hand else { continue }
+        turn.landing.append((subscriber, hand))
+        // docs/spec/queries/watches.yaml, Urls
+        if let owed { give(.shown(watch: subscriber, owed: owed)) }
       }
     case .landed(let at):
       stamp = at

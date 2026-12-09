@@ -428,7 +428,11 @@ internal class Device private constructor(
           effect.subscribers.forEach { subscriber ->
             watches[subscriber]
               ?.publish(publication) { give(CoreInput.Unheld(subscriber)) }
-              ?.let { turn.landing.add(subscriber to it) }
+              ?.let {
+                turn.landing.add(subscriber to it)
+                // docs/spec/queries/watches.yaml, Urls
+                effect.owed?.let { give(CoreInput.Shown(subscriber, it)) }
+              }
           }
         }
       is CoreEffect.Urls -> Unit

@@ -48,6 +48,7 @@ export class PublishCost {
         },
         close: () => undefined,
         unheld: () => undefined,
+        shown: () => undefined,
         leased: () => () => undefined,
         commit: () => Promise.resolve(0),
       },
@@ -66,6 +67,7 @@ export class PublishCost {
         recipients: 1,
         patched: false,
         transition: new Transition(),
+        owed: undefined,
       });
     };
     const changed = [2, Math.floor(rows * 0.9)];
@@ -111,6 +113,7 @@ export class PublishCost {
         },
         close: () => undefined,
         unheld: () => undefined,
+        shown: () => undefined,
         leased: () => () => undefined,
         commit: () => Promise.resolve(0),
       },
@@ -136,6 +139,7 @@ export class PublishCost {
         recipients: 1,
         patched: true,
         transition: new Transition(),
+        owed: undefined,
       });
     };
     publish();

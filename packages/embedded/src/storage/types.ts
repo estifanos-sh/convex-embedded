@@ -333,6 +333,8 @@ export interface Released {
   readonly patched: boolean;
   /** The turn it was published in, whose end its subscribers hear it at. */
   readonly transition: Transition;
+  /** {@link Urls} */
+  readonly owed: number | undefined;
 }
 
 /** What a watch's subscriber asks of its host when the core released an answer to it. */
@@ -366,6 +368,8 @@ export interface WatchSurface {
   close(watch: number): void;
   /** The subscriber `watch` holds no answer to land edits over: the core hands it one whole. */
   unheld(watch: number): void;
+  /** {@link Urls} */
+  shown(watch: number, owed: number): void;
   /** {@link Urls} */
   leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void;
   /**

@@ -506,6 +506,7 @@ impl Client {
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
             | CoreInput::Unheld { .. }
+            | CoreInput::Shown { .. }
             | CoreInput::Commit { .. }
             | CoreInput::Call { .. }
             | CoreInput::Install { .. }

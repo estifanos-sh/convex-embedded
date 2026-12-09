@@ -524,14 +524,18 @@ Transition:
 
 Urls:
   rule: >-
-    The core holds a client's local URL of a file while the answer last published to any of that
-    client's subscribers names it, counting the files an answer names by what its edits put and
-    took out: it tells the host the URLs it holds before the publication that first names them,
-    and those it gives up after the publication that names them no more, or once the client's
-    last subscriber of the watch closed; the host gives a URL up only once every publication
-    before was delivered, so no subscriber is handed a URL already given up, and none stays held
-    that no open subscriber's answer names.
-  from: [Publish, Fan]
+    The core holds a client's local URL of a file while an answer any of that client's
+    subscribers may show names it, counting the files an answer names by what its edits put and
+    took out: it tells the host the URLs it holds before the publication that first names them;
+    those a whole answer names no more it gives up after that publication; those edits take out
+    it holds, publishing the edits `owed` a number, until each subscriber of the client they were
+    released to tells it `shown` that number or a later one once it landed them or a later answer
+    (the whole answer it is handed after it asked again is owed its own), or closes, and gives
+    them up after; and all of them once the client's last subscriber of the watch closed. The
+    host gives a URL up only once every publication before was delivered, so no subscriber is
+    handed or keeps showing a URL already given up, and none stays held that no open
+    subscriber's answer names once every subscriber told the core what it owed.
+  from: [Publish, Fan, Unheld]
 
 Race:
   rule: A watch reads at a snapshot and never loses an OCC race to a writer.

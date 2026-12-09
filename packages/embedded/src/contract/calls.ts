@@ -620,6 +620,8 @@ export const BINDING_DECLARATION = {
         watch: { watch: "u32", provider: "u32", request: "CallRequest", hosted: "bool" },
         unwatch: { watch: "u32" },
         unheld: { watch: "u32" },
+        // docs/spec/queries/watches.yaml, Urls
+        shown: { watch: "u32", owed: "u32" },
         // A change the host made to the store itself (the devtools' rows, a file an upload
         // stored, a remote turn's rows): the watches it reaches run again, and its call is
         // answered once every one of them has published.
@@ -831,6 +833,8 @@ export const BINDING_DECLARATION = {
           answer: "CoreAnswer?",
           edits: "WatchEdit[]?",
           puts: "bytes?",
+          // docs/spec/queries/watches.yaml, Urls
+          owed: "u32?",
         },
         // docs/spec/queries/watches.yaml, Urls
         urls: { held: "str[]", released: "str[]" },

@@ -26,6 +26,10 @@ export class CoreWatches implements WatchSurface {
     this.loop.give({ kind: "unheld", watch });
   }
 
+  shown(watch: number, owed: number): void {
+    this.loop.give({ kind: "shown", watch, owed });
+  }
+
   leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void {
     return this.host.leased(listener);
   }

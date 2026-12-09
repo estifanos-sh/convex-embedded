@@ -426,6 +426,7 @@ export class Performer {
           edits: effect.edits,
           puts: effect.puts,
           transition,
+          owed: effect.owed,
         });
         if (delivery !== undefined) this.deliver(delivery);
         return;

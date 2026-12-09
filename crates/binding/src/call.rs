@@ -3268,6 +3268,10 @@ pub enum CoreInput<'a> {
     Unheld {
         watch: u32,
     },
+    Shown {
+        watch: u32,
+        owed: u32,
+    },
     Commit {
         call: u32,
         change: WatchChange,
@@ -3465,6 +3469,7 @@ impl<'a> CoreInput<'a> {
             Self::Watch { .. } => self.encode_watch(out),
             Self::Unwatch { .. } => self.encode_unwatch(out),
             Self::Unheld { .. } => self.encode_unheld(out),
+            Self::Shown { .. } => self.encode_shown(out),
             Self::Commit { .. } => self.encode_commit(out),
             Self::Call { .. } => self.encode_call(out),
             Self::Abandon { .. } => self.encode_abandon(out),
@@ -3492,7 +3497,7 @@ impl<'a> CoreInput<'a> {
             Self::Downloaded { .. } => self.encode_downloaded(out),
             Self::Network { .. } => self.encode_network(out),
             Self::Found { .. } => self.encode_found(out),
-            Self::Browsed => out.u64(36),
+            Self::Browsed => out.u64(37),
             Self::Endpoint { .. } => self.encode_endpoint(out),
             Self::Session { .. } => self.encode_session(out),
             Self::Dialed { .. } => self.encode_dialed(out),
@@ -3612,11 +3617,21 @@ impl<'a> CoreInput<'a> {
     }
 
     #[inline(never)]
+    fn encode_shown(&self, out: &mut Writer) {
+        let Self::Shown { watch, owed } = self else {
+            return;
+        };
+        out.u64(9);
+        out.u32(*watch);
+        out.u32(*owed);
+    }
+
+    #[inline(never)]
     fn encode_commit(&self, out: &mut Writer) {
         let Self::Commit { call, change } = self else {
             return;
         };
-        out.u64(9);
+        out.u64(10);
         out.u32(*call);
         change.encode(out);
     }
@@ -3626,7 +3641,7 @@ impl<'a> CoreInput<'a> {
         let Self::Call { call, request } = self else {
             return;
         };
-        out.u64(10);
+        out.u64(11);
         out.u32(*call);
         request.encode(out);
     }
@@ -3636,7 +3651,7 @@ impl<'a> CoreInput<'a> {
         let Self::Abandon { call } = self else {
             return;
         };
-        out.u64(11);
+        out.u64(12);
         out.u32(*call);
     }
 
@@ -3653,7 +3668,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(12);
+        out.u64(13);
         out.u32(*call);
         out.str(root);
         out.list(files, &mut |out, v0| {
@@ -3675,7 +3690,7 @@ impl<'a> CoreInput<'a> {
         let Self::Fetched { op, reply, failure } = self else {
             return;
         };
-        out.u64(13);
+        out.u64(14);
         out.u32(*op);
         out.option(reply.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -3690,7 +3705,7 @@ impl<'a> CoreInput<'a> {
         let Self::Arrive { call, hosted } = self else {
             return;
         };
-        out.u64(14);
+        out.u64(15);
         out.u32(*call);
         out.bool(*hosted);
     }
@@ -3710,7 +3725,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(15);
+        out.u64(16);
         out.u32(*call);
         out.str(worker);
         out.str(client);
@@ -3732,7 +3747,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(16);
+        out.u64(17);
         out.str(client);
         out.list(mutation_ids, &mut |out, v0| {
             out.str(v0);
@@ -3748,7 +3763,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(17);
+        out.u64(18);
         out.str(client);
         out.list(mutation_ids, &mut |out, v0| {
             out.str(v0);
@@ -3760,7 +3775,7 @@ impl<'a> CoreInput<'a> {
         let Self::Gone { worker } = self else {
             return;
         };
-        out.u64(18);
+        out.u64(19);
         out.str(worker);
     }
 
@@ -3769,7 +3784,7 @@ impl<'a> CoreInput<'a> {
         let Self::Ended { client } = self else {
             return;
         };
-        out.u64(19);
+        out.u64(20);
         out.str(client);
     }
 
@@ -3778,7 +3793,7 @@ impl<'a> CoreInput<'a> {
         let Self::Heard { fence, leader } = self else {
             return;
         };
-        out.u64(20);
+        out.u64(21);
         out.str(fence);
         out.str(leader);
     }
@@ -3794,7 +3809,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(21);
+        out.u64(22);
         out.u32(*call);
         out.u32(*provider);
         out.bool(*source);
@@ -3806,7 +3821,7 @@ impl<'a> CoreInput<'a> {
         let Self::Retire { provider } = self else {
             return;
         };
-        out.u64(22);
+        out.u64(23);
         out.u32(*provider);
     }
 
@@ -3815,7 +3830,7 @@ impl<'a> CoreInput<'a> {
         let Self::Jobs { local } = self else {
             return;
         };
-        out.u64(23);
+        out.u64(24);
         out.bool(*local);
     }
 
@@ -3824,7 +3839,7 @@ impl<'a> CoreInput<'a> {
         let Self::Stage { call, url } = self else {
             return;
         };
-        out.u64(24);
+        out.u64(25);
         out.u32(*call);
         out.option(url.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -3836,7 +3851,7 @@ impl<'a> CoreInput<'a> {
         let Self::Write { call, op, input } = self else {
             return;
         };
-        out.u64(25);
+        out.u64(26);
         out.u32(*call);
         out.u32(*op);
         input.encode(out);
@@ -3847,7 +3862,7 @@ impl<'a> CoreInput<'a> {
         let Self::Open { call, storage_id } = self else {
             return;
         };
-        out.u64(26);
+        out.u64(27);
         out.u32(*call);
         out.str(storage_id);
     }
@@ -3857,7 +3872,7 @@ impl<'a> CoreInput<'a> {
         let Self::Release { op } = self else {
             return;
         };
-        out.u64(27);
+        out.u64(28);
         out.u32(*op);
     }
 
@@ -3866,7 +3881,7 @@ impl<'a> CoreInput<'a> {
         let Self::Connected { socket, failure } = self else {
             return;
         };
-        out.u64(28);
+        out.u64(29);
         out.u32(*socket);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -3878,7 +3893,7 @@ impl<'a> CoreInput<'a> {
         let Self::Frame { socket, text } = self else {
             return;
         };
-        out.u64(29);
+        out.u64(30);
         out.u32(*socket);
         out.str(text);
     }
@@ -3893,7 +3908,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(30);
+        out.u64(31);
         out.u32(*socket);
         out.str(reason);
         out.option(code.as_ref(), &mut |out, v0| {
@@ -3906,7 +3921,7 @@ impl<'a> CoreInput<'a> {
         let Self::Token { op, token, failure } = self else {
             return;
         };
-        out.u64(31);
+        out.u64(32);
         out.u32(*op);
         out.option(token.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -3921,7 +3936,7 @@ impl<'a> CoreInput<'a> {
         let Self::Uploaded { op, reply, failure } = self else {
             return;
         };
-        out.u64(32);
+        out.u64(33);
         out.u32(*op);
         out.option(reply.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -3941,7 +3956,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(33);
+        out.u64(34);
         out.u32(*op);
         out.option(status.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -3956,7 +3971,7 @@ impl<'a> CoreInput<'a> {
         let Self::Network { online } = self else {
             return;
         };
-        out.u64(34);
+        out.u64(35);
         out.bool(*online);
     }
 
@@ -3965,7 +3980,7 @@ impl<'a> CoreInput<'a> {
         let Self::Found { key, addresses } = self else {
             return;
         };
-        out.u64(35);
+        out.u64(36);
         out.bytes(key);
         out.bytes(addresses);
     }
@@ -3975,7 +3990,7 @@ impl<'a> CoreInput<'a> {
         let Self::Endpoint { open, relay } = self else {
             return;
         };
-        out.u64(37);
+        out.u64(38);
         out.bool(*open);
         out.option(relay.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -3987,7 +4002,7 @@ impl<'a> CoreInput<'a> {
         let Self::Session { call, open } = self else {
             return;
         };
-        out.u64(38);
+        out.u64(39);
         out.u32(*call);
         out.bool(*open);
     }
@@ -3997,7 +4012,7 @@ impl<'a> CoreInput<'a> {
         let Self::Dialed { key, link } = self else {
             return;
         };
-        out.u64(39);
+        out.u64(40);
         out.bytes(key);
         out.option(link.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4009,7 +4024,7 @@ impl<'a> CoreInput<'a> {
         let Self::Linked { link, key, dialed } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(41);
         out.u32(*link);
         out.bytes(key);
         out.bool(*dialed);
@@ -4025,7 +4040,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(41);
+        out.u64(42);
         out.u32(*link);
         out.u32(*channel);
         out.bytes(bytes);
@@ -4036,7 +4051,7 @@ impl<'a> CoreInput<'a> {
         let Self::Writable { link, channel } = self else {
             return;
         };
-        out.u64(42);
+        out.u64(43);
         out.u32(*link);
         out.u32(*channel);
     }
@@ -4051,7 +4066,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(43);
+        out.u64(44);
         out.u32(*link);
         out.option(channel.as_ref(), &mut |out, v0| {
             out.u32(*v0);
@@ -4064,7 +4079,7 @@ impl<'a> CoreInput<'a> {
         let Self::Unlinked { link, ended } = self else {
             return;
         };
-        out.u64(44);
+        out.u64(45);
         out.u32(*link);
         out.str(ended);
     }
@@ -4079,7 +4094,7 @@ impl<'a> CoreInput<'a> {
         else {
             return;
         };
-        out.u64(45);
+        out.u64(46);
         out.u32(*op);
         out.option(secret.as_ref(), &mut |out, v0| {
             out.bytes(v0);
@@ -4094,7 +4109,7 @@ impl<'a> CoreInput<'a> {
         let Self::Filled { op, failure } = self else {
             return;
         };
-        out.u64(46);
+        out.u64(47);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4106,7 +4121,7 @@ impl<'a> CoreInput<'a> {
         let Self::Emptied { op, failure } = self else {
             return;
         };
-        out.u64(47);
+        out.u64(48);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4118,7 +4133,7 @@ impl<'a> CoreInput<'a> {
         let Self::Marked { op, failure } = self else {
             return;
         };
-        out.u64(48);
+        out.u64(49);
         out.u32(*op);
         out.option(failure.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -4130,7 +4145,7 @@ impl<'a> CoreInput<'a> {
         let Self::Observe { peers, keys } = self else {
             return;
         };
-        out.u64(49);
+        out.u64(50);
         out.bool(*peers);
         out.bool(*keys);
     }
@@ -4140,7 +4155,7 @@ impl<'a> CoreInput<'a> {
         let Self::Relay { down } = self else {
             return;
         };
-        out.u64(50);
+        out.u64(51);
         out.option(down.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -4151,13 +4166,13 @@ impl<'a> CoreInput<'a> {
         let Self::Visibility { provider, visible } = self else {
             return;
         };
-        out.u64(51);
+        out.u64(52);
         out.u32(*provider);
         out.bool(*visible);
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(52)? {
+        Ok(match input.tag(53)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -4167,48 +4182,49 @@ impl<'a> CoreInput<'a> {
             6 => Self::decode_watch(input)?,
             7 => Self::decode_unwatch(input)?,
             8 => Self::decode_unheld(input)?,
-            9 => Self::decode_commit(input)?,
-            10 => Self::decode_call(input)?,
-            11 => Self::decode_abandon(input)?,
-            12 => Self::decode_install(input)?,
-            13 => Self::decode_fetched(input)?,
-            14 => Self::decode_arrive(input)?,
-            15 => Self::decode_attach(input)?,
-            16 => Self::decode_ack(input)?,
-            17 => Self::decode_keep(input)?,
-            18 => Self::decode_gone(input)?,
-            19 => Self::decode_ended(input)?,
-            20 => Self::decode_heard(input)?,
-            21 => Self::decode_auth(input)?,
-            22 => Self::decode_retire(input)?,
-            23 => Self::decode_jobs(input)?,
-            24 => Self::decode_stage(input)?,
-            25 => Self::decode_write(input)?,
-            26 => Self::decode_open(input)?,
-            27 => Self::decode_release(input)?,
-            28 => Self::decode_connected(input)?,
-            29 => Self::decode_frame(input)?,
-            30 => Self::decode_closed(input)?,
-            31 => Self::decode_token(input)?,
-            32 => Self::decode_uploaded(input)?,
-            33 => Self::decode_downloaded(input)?,
-            34 => Self::decode_network(input)?,
-            35 => Self::decode_found(input)?,
-            36 => Self::Browsed,
-            37 => Self::decode_endpoint(input)?,
-            38 => Self::decode_session(input)?,
-            39 => Self::decode_dialed(input)?,
-            40 => Self::decode_linked(input)?,
-            41 => Self::decode_received(input)?,
-            42 => Self::decode_writable(input)?,
-            43 => Self::decode_channeled(input)?,
-            44 => Self::decode_unlinked(input)?,
-            45 => Self::decode_slotted(input)?,
-            46 => Self::decode_filled(input)?,
-            47 => Self::decode_emptied(input)?,
-            48 => Self::decode_marked(input)?,
-            49 => Self::decode_observe(input)?,
-            50 => Self::decode_relay(input)?,
+            9 => Self::decode_shown(input)?,
+            10 => Self::decode_commit(input)?,
+            11 => Self::decode_call(input)?,
+            12 => Self::decode_abandon(input)?,
+            13 => Self::decode_install(input)?,
+            14 => Self::decode_fetched(input)?,
+            15 => Self::decode_arrive(input)?,
+            16 => Self::decode_attach(input)?,
+            17 => Self::decode_ack(input)?,
+            18 => Self::decode_keep(input)?,
+            19 => Self::decode_gone(input)?,
+            20 => Self::decode_ended(input)?,
+            21 => Self::decode_heard(input)?,
+            22 => Self::decode_auth(input)?,
+            23 => Self::decode_retire(input)?,
+            24 => Self::decode_jobs(input)?,
+            25 => Self::decode_stage(input)?,
+            26 => Self::decode_write(input)?,
+            27 => Self::decode_open(input)?,
+            28 => Self::decode_release(input)?,
+            29 => Self::decode_connected(input)?,
+            30 => Self::decode_frame(input)?,
+            31 => Self::decode_closed(input)?,
+            32 => Self::decode_token(input)?,
+            33 => Self::decode_uploaded(input)?,
+            34 => Self::decode_downloaded(input)?,
+            35 => Self::decode_network(input)?,
+            36 => Self::decode_found(input)?,
+            37 => Self::Browsed,
+            38 => Self::decode_endpoint(input)?,
+            39 => Self::decode_session(input)?,
+            40 => Self::decode_dialed(input)?,
+            41 => Self::decode_linked(input)?,
+            42 => Self::decode_received(input)?,
+            43 => Self::decode_writable(input)?,
+            44 => Self::decode_channeled(input)?,
+            45 => Self::decode_unlinked(input)?,
+            46 => Self::decode_slotted(input)?,
+            47 => Self::decode_filled(input)?,
+            48 => Self::decode_emptied(input)?,
+            49 => Self::decode_marked(input)?,
+            50 => Self::decode_observe(input)?,
+            51 => Self::decode_relay(input)?,
             _ => Self::decode_visibility(input)?,
         })
     }
@@ -4271,6 +4287,14 @@ impl<'a> CoreInput<'a> {
     fn decode_unheld(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Unheld {
             watch: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_shown(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(Self::Shown {
+            watch: input.u32()?,
+            owed: input.u32()?,
         })
     }
 
@@ -4651,6 +4675,7 @@ impl<'a> CoreInput<'a> {
             },
             Self::Unwatch { watch } => CoreInput::Unwatch { watch },
             Self::Unheld { watch } => CoreInput::Unheld { watch },
+            Self::Shown { watch, owed } => CoreInput::Shown { watch, owed },
             Self::Commit { call, change } => CoreInput::Commit { call, change },
             Self::Call { call, request } => CoreInput::Call { call, request },
             Self::Abandon { call } => CoreInput::Abandon { call },
@@ -5079,6 +5104,7 @@ pub enum CoreEffect {
         answer: Option<CoreAnswer>,
         edits: Option<Vec<WatchEdit>>,
         puts: Option<Vec<u8>>,
+        owed: Option<u32>,
     },
     Urls {
         held: Vec<String>,
@@ -5410,6 +5436,7 @@ impl CoreEffect {
             answer,
             edits,
             puts,
+            owed,
         } = self
         else {
             return;
@@ -5430,6 +5457,9 @@ impl CoreEffect {
         });
         out.option(puts.as_ref(), &mut |out, v0| {
             out.bytes(v0);
+        });
+        out.option(owed.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
         });
     }
 
@@ -5900,6 +5930,7 @@ impl CoreEffect {
             answer: input.option(&mut |input| CoreAnswer::decode(input))?,
             edits: input.option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
             puts: input.option(&mut |input| input.bytes())?,
+            owed: input.option(&mut |input| input.u32())?,
         })
     }
 
@@ -6193,6 +6224,9 @@ impl CoreEffect {
                 }
                 if input.bool()? {
                     input.slice()?;
+                }
+                if input.bool()? {
+                    input.u32()?;
                 }
                 Err(Unread::Passed)
             }

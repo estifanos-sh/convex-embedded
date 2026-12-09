@@ -211,7 +211,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
 /// `connected`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> connected(uint32_t socket, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(28);
+  out.u64(29);
   out.u32(socket);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
@@ -220,7 +220,7 @@ inline std::vector<uint8_t> connected(uint32_t socket, const std::optional<HostF
 /// `closed`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason, const std::optional<uint32_t> &code) {
   Writer out;
-  out.u64(30);
+  out.u64(31);
   out.u32(socket);
   out.str(reason);
   out.boolean(code.has_value()); if (code) { out.u32(*code); }
@@ -230,7 +230,7 @@ inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason, c
 /// `uploaded`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> uploaded(uint32_t op, const std::optional<UploadReply> &reply, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(32);
+  out.u64(33);
   out.u32(op);
   out.boolean(reply.has_value()); if (reply) { write(out, *reply); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -240,7 +240,7 @@ inline std::vector<uint8_t> uploaded(uint32_t op, const std::optional<UploadRepl
 /// `downloaded`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> downloaded(uint32_t op, const std::optional<uint32_t> &status, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(33);
+  out.u64(34);
   out.u32(op);
   out.boolean(status.has_value()); if (status) { out.u32(*status); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -250,7 +250,7 @@ inline std::vector<uint8_t> downloaded(uint32_t op, const std::optional<uint32_t
 /// `fetched`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> fetched(uint32_t op, const std::optional<FetchReply> &reply, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(13);
+  out.u64(14);
   out.u32(op);
   out.boolean(reply.has_value()); if (reply) { write(out, *reply); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -260,7 +260,7 @@ inline std::vector<uint8_t> fetched(uint32_t op, const std::optional<FetchReply>
 /// `slotted`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector<uint8_t>> &secret, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(45);
+  out.u64(46);
   out.u32(op);
   out.boolean(secret.has_value()); if (secret) { out.bytes(*secret); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -270,7 +270,7 @@ inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector
 /// `filled`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(46);
+  out.u64(47);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
@@ -279,7 +279,7 @@ inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure>
 /// `emptied`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> emptied(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(47);
+  out.u64(48);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
@@ -288,7 +288,7 @@ inline std::vector<uint8_t> emptied(uint32_t op, const std::optional<HostFailure
 /// `marked`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> marked(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(48);
+  out.u64(49);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();

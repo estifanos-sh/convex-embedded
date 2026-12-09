@@ -260,10 +260,11 @@ impl Listed {
 /// of subscribers and publications, at `n` and `10n` cases.
 fn urls() -> Result<Vec<String>, String> {
     let (n, m) = (100, 1_000);
-    let (differ, idle) = kernel::Fan::urls(n);
-    let (differ_m, idle_m) = kernel::Fan::urls(m);
+    let (differ, idle, revoked) = kernel::Fan::urls(n);
+    let (differ_m, idle_m, revoked_m) = kernel::Fan::urls(m);
     let held = differ == 0 && differ_m == 0;
     let quiet = idle == 0 && idle_m == 0;
+    let shown = revoked == 0 && revoked_m == 0;
     let lines = vec![
         gate(
             "S2",
@@ -283,8 +284,17 @@ fn urls() -> Result<Vec<String>, String> {
             "= 0",
             quiet,
         ),
+        gate(
+            "S2",
+            "fan URLs given up while shown",
+            "URLs given up while a subscriber whose edits did not land shows an answer naming them",
+            (u64::from(n), u64::from(m)),
+            (revoked, revoked_m),
+            "= 0",
+            shown,
+        ),
     ];
-    if held && quiet {
+    if held && quiet && shown {
         Ok(lines)
     } else {
         Err(lines.join("\n"))

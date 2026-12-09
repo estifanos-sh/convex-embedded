@@ -479,13 +479,13 @@ impl Outbox {
             };
             (answer, None, None, None, Named::Whole(named))
         };
-        let mut moved = self.fan.name(watch, named);
         let mut by: BTreeMap<Client, Vec<u32>> = BTreeMap::new();
         for subscriber in subscribers {
             by.entry(self.fan.client(subscriber))
                 .or_default()
                 .push(subscriber);
         }
+        let mut moved = self.fan.name(watch, named, &by);
         let mut effect = CoreEffect::Publish {
             watch,
             subscribers: Vec::new(),
@@ -493,12 +493,17 @@ impl Outbox {
             answer,
             edits,
             puts,
+            owed: None,
         };
         for (client, reached) in by {
             let leases = moved.remove(&client).unwrap_or_default();
             self.lease(client, leases.held, Vec::new());
-            if let CoreEffect::Publish { subscribers, .. } = &mut effect {
+            if let CoreEffect::Publish {
+                subscribers, owed, ..
+            } = &mut effect
+            {
                 *subscribers = reached;
+                *owed = leases.owed;
             }
             self.hand(&effect, Some(client), true);
             self.lease(client, Vec::new(), leases.released);
@@ -546,6 +551,7 @@ impl Outbox {
                 answer: Some(answer),
                 edits: None,
                 puts: None,
+                owed: self.fan.owe(subscriber),
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }
@@ -562,6 +568,7 @@ impl Outbox {
                 answer: None,
                 edits: None,
                 puts: None,
+                owed: self.fan.owe(subscriber),
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }

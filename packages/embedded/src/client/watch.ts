@@ -213,20 +213,24 @@ export class Watch {
   publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
     const publication = this.decoded(released, subscriber.last);
     subscriber.last = publication;
-    return this.hand(subscriber, publication);
+    return this.hand(subscriber, publication, released.owed);
   }
 
-  /** Hands `subscriber` `publication` behind every delivery still waiting on a decode. */
+  /**
+   * Hands `subscriber` `publication` behind every delivery still waiting on a decode, telling the
+   * core it shows it when `owed` ({@link Urls}).
+   */
   hand(
     subscriber: Subscriber,
     publication: Publication | Promise<Publication>,
+    owed?: number,
   ): Promise<void> | undefined {
     if (!(publication instanceof Promise) && this.queue === undefined) {
-      this.deliver(subscriber, publication);
+      this.deliver(subscriber, publication, owed);
       return undefined;
     }
     const queued = (this.queue ?? Promise.resolve()).then(async () => {
-      this.deliver(subscriber, await publication);
+      this.deliver(subscriber, await publication, owed);
     });
     this.queue = queued;
     void queued.then(() => {
@@ -317,7 +321,11 @@ export class Watch {
     return this.answers.swapped(decoded, false).then(shown, failed);
   }
 
-  private deliver(subscriber: Subscriber, publication: Publication): void {
+  private deliver(
+    subscriber: Subscriber,
+    publication: Publication,
+    owed: number | undefined,
+  ): void {
     if (subscriber.hold.kind === "closed") return publication.delivered(false);
     if (publication.shown.kind === "unlanded") {
       publication.delivered(false);
@@ -328,6 +336,7 @@ export class Watch {
     const whole = subscriber.hold.kind !== "value";
     const { shown, transition } = publication;
     subscriber.hold = shown.kind === "value" ? { kind: "value" } : { kind: "empty" };
+    if (owed !== undefined) this.core.store.watch.shown(subscriber.id, owed);
     const patch = whole ? undefined : publication.patch;
     publication.delivered(patch === undefined || !subscriber.patched);
     if (shown.kind === "error") {
