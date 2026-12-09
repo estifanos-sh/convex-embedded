@@ -35,8 +35,8 @@ Waiting:
     Paused); an identity answer other than an accept (another contract, a failure, a reset) drops
     it, never taking it up: a held answer goes, a later one is stale on the socket that carries it,
     no later connection sends the call again, and its records stay queued, no push going until a
-    read accepts, so no write fails and no halving (sync/push.yaml, Untyped) or reconnect is spent
-    on an answer no accept was sent under.
+    read accepts, through any pause or reconnect between, so no write fails and no halving
+    (sync/push.yaml, Untyped) or reconnect is spent on an answer no accept was sent under.
   from:
     [
       Mismatch,

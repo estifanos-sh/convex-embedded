@@ -164,7 +164,7 @@ const PAGINATION: &str = "paginationOpts";
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent facts of one page: answered, owed, its tail read rows, its part live"
+    reason = "independent facts of one page: owed, its tail read rows, its part live"
 )]
 pub(crate) struct HeldPage {
     /// The subscription the page runs the function of and files its result under, shared with
@@ -179,9 +179,6 @@ pub(crate) struct HeldPage {
     /// for the page the entry opened. A split's pieces extend the position of the page they split
     /// from, so they sort after it and before whatever followed it.
     pub position: Box<str>,
-    /// Whether the page holds a result of its own; the entry's result is every page's, in
-    /// position order.
-    answered: bool,
     end: Option<Box<End>>,
     /// docs/spec/sync/pages.yaml, Fingerprint: each row the store holds of the page, or will once
     /// the writes staged for it land, by fingerprint; and the digest of its part.
@@ -266,34 +263,92 @@ impl End {
     }
 }
 
+/// Whether a page holds a result of its own; the entry's result is every page's, in position
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Answer {
+    #[default]
+    Asked,
+    Answered,
+}
+
 /// docs/spec/sync/pages.yaml, Untaken
 #[derive(Debug, Clone, Default)]
 enum Staged {
     #[default]
+    Asked,
     Settled,
     Answered {
+        answer: Answer,
         before: Option<Box<HeldPage>>,
     },
     Queued {
+        answer: Answer,
         generation: u64,
         before: Option<Box<HeldPage>>,
     },
 }
 
 impl Staged {
+    const fn settled(answer: Answer) -> Self {
+        match answer {
+            Answer::Asked => Self::Asked,
+            Answer::Answered => Self::Settled,
+        }
+    }
+
+    const fn answer(&self) -> Answer {
+        match self {
+            Self::Asked => Answer::Asked,
+            Self::Settled => Answer::Answered,
+            Self::Answered { answer, .. } | Self::Queued { answer, .. } => *answer,
+        }
+    }
+
+    const fn answered(&self) -> bool {
+        matches!(self.answer(), Answer::Answered)
+    }
+
     const fn waits(&self) -> bool {
-        !matches!(self, Self::Settled)
+        !matches!(self, Self::Asked | Self::Settled)
     }
 
     fn before(&self) -> Option<&HeldPage> {
         match self {
-            Self::Settled => None,
-            Self::Answered { before } | Self::Queued { before, .. } => before.as_deref(),
+            Self::Asked | Self::Settled => None,
+            Self::Answered { before, .. } | Self::Queued { before, .. } => before.as_deref(),
         }
     }
 
+    /// The page holds a result of its own, whatever is staged for it.
+    fn hold(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Asked | Self::Settled => Self::Settled,
+            Self::Answered { before, .. } => Self::Answered {
+                answer: Answer::Answered,
+                before,
+            },
+            Self::Queued {
+                generation, before, ..
+            } => Self::Queued {
+                answer: Answer::Answered,
+                generation,
+                before,
+            },
+        };
+    }
+
+    /// The page's answer staged afresh, as `answer` leaves it.
+    fn stage(&mut self, answer: Answer) {
+        *self = Self::Answered {
+            answer,
+            before: None,
+        };
+    }
+
     fn end(&mut self, generation: u64) -> Option<Self> {
-        match std::mem::take(self) {
+        let settled = Self::settled(self.answer());
+        match std::mem::replace(self, settled) {
             ended @ Self::Queued {
                 generation: queued, ..
             } if queued == generation => Some(ended),
@@ -306,16 +361,20 @@ impl Staged {
 
     fn into_before(self) -> Option<Box<HeldPage>> {
         match self {
-            Self::Settled => None,
-            Self::Answered { before } | Self::Queued { before, .. } => before,
+            Self::Asked | Self::Settled => None,
+            Self::Answered { before, .. } | Self::Queued { before, .. } => before,
         }
     }
 
     fn queue(&mut self, generation: u64) {
         *self = match std::mem::take(self) {
-            Self::Settled => Self::Settled,
-            Self::Answered { before } | Self::Queued { before, .. } => {
-                Self::Queued { generation, before }
+            stage @ (Self::Asked | Self::Settled) => stage,
+            Self::Answered { answer, before } | Self::Queued { answer, before, .. } => {
+                Self::Queued {
+                    answer,
+                    generation,
+                    before,
+                }
             }
         };
     }
@@ -349,7 +408,6 @@ impl HeldPage {
             own_args: None,
             scope,
             position: page.position.into_boxed_str(),
-            answered: page.answered,
             end: page.cursor.map(|cursor| {
                 Box::new(End {
                     cursor,
@@ -360,7 +418,11 @@ impl HeldPage {
             part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
-            stage: Staged::Settled,
+            stage: if page.answered {
+                Staged::Settled
+            } else {
+                Staged::Asked
+            },
             retail: false,
             lived: false,
             followed: false,
@@ -408,13 +470,12 @@ impl HeldPage {
             own_args: self.own_args.clone(),
             scope: self.scope.clone(),
             position: self.position.clone(),
-            answered: false,
             end: None,
             prints: Arc::clone(&self.prints),
             part: self.part.clone(),
             owed: false,
             again: None,
-            stage: Staged::Settled,
+            stage: Staged::Asked,
             retail: false,
             lived: false,
             followed: false,
@@ -429,7 +490,7 @@ impl HeldPage {
     /// it says, as they are.
     fn standing(&self) -> Self {
         Self {
-            stage: Staged::Settled,
+            stage: Staged::settled(self.stage.answer()),
             retail: false,
             lived: false,
             ..self.clone()
@@ -437,16 +498,15 @@ impl HeldPage {
     }
 
     fn answer(&mut self, result: Option<&pull::PullResult>) {
-        self.staging();
-        self.answered = result.is_some();
+        self.stage.stage(if result.is_some() {
+            Answer::Answered
+        } else {
+            Answer::Asked
+        });
         self.end = result.and_then(End::of).map(Box::new);
         self.part = result
             .and_then(|result| result.hash.as_deref())
             .map(Box::from);
-    }
-
-    fn staging(&mut self) {
-        self.stage = Staged::Answered { before: None };
     }
 
     /// The page as the rows of `page` leave it, its part taken out of `page`: each row's
@@ -511,7 +571,7 @@ impl HeldPage {
         self.again = None;
         match page.result.take() {
             Some(pull::PullPart::Stands) => {
-                self.staging();
+                self.stage.stage(self.stage.answer());
                 Answered::Stands
             }
             Some(pull::PullPart::Whole(result)) => {
@@ -1049,7 +1109,7 @@ impl RowsLane {
         if woke {
             self.tails.relist(&page_id);
         }
-        if !page.answered && !dormant {
+        if !page.stage.answered() && !dormant {
             self.pendings
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
             self.pend(&page.scope, true);
@@ -1078,10 +1138,10 @@ impl RowsLane {
             let watch = self.watches.get(&page_id);
             let moved = watch.is_some_and(|watch| woke || !watch.names(&page));
             let filing = page.retail;
-            if !filing && (moved || (watch.is_some() && !page.answered)) {
+            if !filing && (moved || (watch.is_some() && !page.stage.answered())) {
                 self.unheld.insert(Arc::clone(&page_id));
             }
-            if !page.answered {
+            if !page.stage.answered() {
                 self.backlog.push_back(Arc::clone(&page_id));
             } else if !filing && (watch.is_none() || moved) {
                 self.unwatched.insert(Arc::clone(&page_id));
@@ -1094,7 +1154,10 @@ impl RowsLane {
             }
             None => (Box::new(page), None),
         };
-        if let Staged::Answered { before: replaced } = &mut held.stage {
+        if let Staged::Answered {
+            before: replaced, ..
+        } = &mut held.stage
+        {
             *replaced = before.map(Box::new);
         }
         self.pages.insert(page_id, held);
@@ -1388,7 +1451,7 @@ impl RowsLane {
                     .filter(|(_, page_id)| {
                         self.pages
                             .get(&**page_id)
-                            .is_some_and(|page| !page.answered)
+                            .is_some_and(|page| !page.stage.answered())
                     })
                     .fold(0, |pending, _| pending + 1),
                 back: (!subscription.paged()).then_some(Mark::Invalid),
@@ -1442,12 +1505,14 @@ impl RowsLane {
             .map(|(_, page_id)| Arc::clone(page_id))
             .collect::<Vec<_>>();
         for page_id in dormant {
-            let stage = self
-                .pages
-                .get_mut(&page_id)
-                .map(|page| std::mem::take(&mut page.stage));
+            let stage = self.pages.get_mut(&page_id).map(|page| {
+                let settled = Staged::settled(page.stage.answer());
+                std::mem::replace(&mut page.stage, settled)
+            });
             if let Some(mut page) = self.pages.get(&page_id).map(|page| HeldPage::clone(page)) {
-                page.stage = stage.unwrap_or_default();
+                if let Some(stage) = stage {
+                    page.stage = stage;
+                }
                 if self.unprinted.contains(&page_id) {
                     page.prints = Self::stored_prints(session, &page_id)?;
                     self.unprinted.remove(&page_id);
@@ -1478,7 +1543,7 @@ impl RowsLane {
         {
             self.entries.remove(&entry);
         }
-        if !held.answered {
+        if !held.stage.answered() {
             self.pendings
                 .remove(&(held.function().to_owned(), Arc::clone(page_id)));
             self.pend(&held.scope, false);
@@ -1883,7 +1948,7 @@ impl RowsLane {
         };
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
-        let answered = page.answered;
+        let answered = page.stage.answered();
         if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
             self.answered_at(page_id, at);
         }
@@ -2044,7 +2109,7 @@ impl RowsLane {
             if self.dormant.contains(page_id) {
                 continue;
             }
-            if page.answered {
+            if page.stage.answered() {
                 self.unwatched.insert(Arc::clone(page_id));
             } else {
                 self.backlog.push_back(Arc::clone(page_id));
@@ -2177,8 +2242,9 @@ impl RowsLane {
         self.drive(session, pulls, paused)
     }
 
-    /// Takes up the next batch the watches answered, one at a time: a page is re-run only once every
-    /// page write the lane staged has landed, so no answer is ever written over one still queued.
+    /// Takes up the next batch the watches answered, one at a time: a page is re-run only once
+    /// every page write the lane staged has landed, so no answer is ever written over one still
+    /// queued.
     pub(crate) fn advance(
         &mut self,
         session: &mut Session,
@@ -2371,8 +2437,8 @@ impl RowsLane {
             waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
             opening.late = Some(waiting.into());
         }
-        // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back would
-        // cost a round trip for each page of a chain.
+        // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back
+        // would cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut sent = false;
         while let Some(key) = late.pop_front() {
@@ -2447,13 +2513,12 @@ impl RowsLane {
             own_args: own_args.map(Box::new),
             scope: key.clone(),
             position: Box::default(),
-            answered: false,
             end: None,
             prints: Arc::from([]),
             part: None,
             owed: false,
             again: None,
-            stage: Staged::Settled,
+            stage: Staged::Asked,
             retail: false,
             lived: false,
             followed: false,
@@ -2848,7 +2913,7 @@ impl RowsLane {
                 if self
                     .pages
                     .get(&**page_id)
-                    .is_some_and(|page| !page.answered)
+                    .is_some_and(|page| !page.stage.answered())
                 {
                     self.backlog.push_front(Arc::clone(page_id));
                 } else {
@@ -3106,7 +3171,7 @@ impl RowsLane {
             .and_then(|boundary| boundary.get("rowId"))
             .and_then(Value::as_str);
         match (last.end(), sealed, row) {
-            (None, None, None) => last.answered,
+            (None, None, None) => last.stage.answered(),
             (Some((cursor, _)), Some(pinned), _) => cursor == pinned,
             (Some((_, Some(row))), None, Some(pinned)) => row == pinned,
             _ => false,
@@ -3202,7 +3267,12 @@ impl RowsLane {
             .map(|(page, held)| {
                 let watch = self.watches.get(page);
                 format!(
-                    "{page} fresh={} live={} part={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
+                    concat!(
+                        "{} fresh={} live={} part={} dormant={} subscribed={} watched={} ",
+                        "answered={} names={} hands={} handing={} lingering={} unwatched={} ",
+                        "unheld={} named={:?}"
+                    ),
+                    page,
                     held.stage.waits(),
                     held.lived,
                     held.part.as_deref().unwrap_or("-"),
@@ -4111,12 +4181,15 @@ impl RowsLane {
     /// docs/spec/sync/reset.md, Loading
     fn resetting(&mut self, page_id: &str, mut held: HeldPage) {
         let key = self.page_key(page_id);
-        let owing =
-            self.resetting.contains(&key) || self.pages.get(&key).is_none_or(|page| !page.answered);
+        let owing = self.resetting.contains(&key)
+            || self
+                .pages
+                .get(&key)
+                .is_none_or(|page| !page.stage.answered());
         let held = match self.pages.get(&key) {
             Some(page) if !owing => HeldPage::clone(page),
             _ => {
-                held.answered = true;
+                held.stage.hold();
                 held.owed = true;
                 held
             }
@@ -4569,7 +4642,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             position: String::from(&*held.position),
-            answered: held.answered,
+            answered: held.stage.answered(),
             cursor: held.end.as_ref().map(|end| end.cursor.clone()),
             last: held.end.as_ref().and_then(|end| end.last.clone()),
             result_key: held.result_key().to_owned(),

@@ -393,7 +393,8 @@ enum Identity {
     Paused {
         held: Vec<Parked>,
     },
-    /// Its last answer was no accept: no push goes, and none of their answers waits.
+    /// Its last answer was no accept: no push goes, and none of their answers waits, through
+    /// every pause until a read accepts.
     Unaccepted {
         held: Vec<Parked>,
     },
@@ -1303,6 +1304,8 @@ impl RemoteDriver {
             }
             Command::Close => {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
+                // docs/spec/storage/close.md, Settled
+                self.run = Run::Fenced { calls: vec![call] };
                 // docs/spec/sync/pages.yaml, Held: a release the host made before the close marks
                 // its pages closing first.
                 while let Some(scope) = self.scopes.pop_front() {
@@ -1310,8 +1313,9 @@ impl RemoteDriver {
                 }
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
+                #[cfg(feature = "counters")]
+                self.session.store.refused()?;
                 self.session.flush()?;
-                self.run = Run::Fenced { calls: vec![call] };
                 self.finish(Ok(()));
             }
         }
@@ -1572,6 +1576,7 @@ impl RemoteDriver {
                 held.retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
                 Identity::Unaccepted { held }
             }
+            Identity::Accepted if unaccepted => Identity::Unaccepted { held: Vec::new() },
             Identity::Paused { held } | Identity::Unaccepted { held } => Identity::Paused { held },
             Identity::Accepted => Identity::Accepted,
         };

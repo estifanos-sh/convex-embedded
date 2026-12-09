@@ -230,6 +230,7 @@ enum Auth {
     Stale {
         token: Option<AuthenticationToken>,
         rejections: u32,
+        confirmation: Confirmation,
     },
     /// docs/spec/sync/auth/switch.yaml, Refused: the provider is given up until the application
     /// authenticates again.
@@ -245,6 +246,32 @@ enum Confirmation {
     /// update did not cause is not the token's.
     Unconfirmed,
     Confirmed,
+}
+
+impl Auth {
+    /// docs/spec/sync/auth/switch.yaml, Stale
+    const fn unconfirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::Held {
+                confirmation: Confirmation::Unconfirmed,
+                ..
+            } | Self::Stale {
+                confirmation: Confirmation::Unconfirmed,
+                ..
+            }
+        )
+    }
+}
+
+impl Confirmation {
+    /// A user token sent awaits confirmation; none, or no user's, has none to await.
+    const fn sent(token: Option<&AuthenticationToken>) -> Self {
+        match token {
+            Some(AuthenticationToken::User(_)) => Self::Unconfirmed,
+            Some(AuthenticationToken::None) | None => Self::Confirmed,
+        }
+    }
 }
 
 /// What a frame carried for the driver.
@@ -535,14 +562,17 @@ impl Session {
                 confirmation,
                 ..
             } => {
-                *confirmation = if matches!(token, AuthenticationToken::User(_)) {
-                    Confirmation::Unconfirmed
-                } else {
-                    Confirmation::Confirmed
-                };
+                *confirmation = Confirmation::sent(Some(token));
                 Some(token.clone())
             }
-            Auth::Stale { token, .. } => token.clone(),
+            Auth::Stale {
+                token,
+                confirmation,
+                ..
+            } => {
+                *confirmation = Confirmation::sent(token.as_ref());
+                token.clone()
+            }
             Auth::Unset | Auth::Refused => None,
         };
         self.base.restart(token);
@@ -751,11 +781,15 @@ impl Session {
                             rejections,
                             confirmation,
                             ..
+                        }
+                        | Auth::Stale {
+                            rejections,
+                            confirmation,
+                            ..
                         } => {
                             *rejections = 0;
                             *confirmation = Confirmation::Confirmed;
                         }
-                        Auth::Stale { rejections, .. } => *rejections = 0,
                         Auth::Unset | Auth::Refused => {}
                     }
                 }
@@ -768,14 +802,7 @@ impl Session {
                 base_version,
                 auth_update_attempted,
                 ..
-            } if (*auth_update_attempted == Some(false)
-                && matches!(
-                    self.auth,
-                    Auth::Held {
-                        confirmation: Confirmation::Unconfirmed,
-                        ..
-                    }
-                ))
+            } if (*auth_update_attempted == Some(false) && self.auth.unconfirmed())
                 || base_version
                     .is_some_and(|base| base.saturating_add(1) < self.base.identity_version()) =>
             {
@@ -974,16 +1001,19 @@ impl Session {
                 self.base.authenticate(AuthenticationToken::None);
                 return self.identity_read(call);
             }
-            Auth::Stale { token: held, .. } => *held = Some(token.clone()),
+            Auth::Stale {
+                token: held,
+                confirmation,
+                ..
+            } => {
+                *confirmation = Confirmation::sent(Some(&token));
+                *held = Some(token.clone());
+            }
             Auth::Unset | Auth::Held { .. } => {
                 self.auth = Auth::Held {
                     token: token.clone(),
                     rejections,
-                    confirmation: if matches!(token, AuthenticationToken::User(_)) {
-                        Confirmation::Unconfirmed
-                    } else {
-                        Confirmation::Confirmed
-                    },
+                    confirmation: Confirmation::sent(Some(&token)),
                 };
             }
         }
@@ -1005,7 +1035,13 @@ impl Session {
         match token {
             None => self.auth = Auth::Refused,
             Some(_) if rejections > AUTH_CONFIRMATION_ATTEMPTS => self.refuse(),
-            Some(token) => self.auth = Auth::Stale { token, rejections },
+            Some(token) => {
+                self.auth = Auth::Stale {
+                    token,
+                    rejections,
+                    confirmation: Confirmation::Confirmed,
+                }
+            }
         }
     }
 

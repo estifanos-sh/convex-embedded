@@ -4325,6 +4325,55 @@ fn begun(dir: &Path) -> Result<bool, String> {
     Ok(holds)
 }
 
+/// docs/spec/storage/close.md, Settled: a close whose own step fails answers, and a second close
+/// answers as the first.
+fn closed(dir: &Path) -> Result<bool, String> {
+    let (store, entropy) = store(dir, "closed")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.refuse_write();
+    let mut effects = Vec::new();
+    for call in [2, 3] {
+        driver.input(
+            now,
+            Input::Call {
+                call,
+                command: Command::Close,
+            },
+        );
+        effects.extend(driver.effects());
+    }
+    let answer = |call: u64| {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Answer {
+                call: answered,
+                answer,
+            } if *answered == call => {
+                Some(answer.as_ref().map(|_| ()).map_err(remote::RemoteError::code))
+            }
+            _ => None,
+        })
+    };
+    let (first, second) = (answer(2), answer(3));
+    let ended = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Ended(Err(_))));
+    Ok(report(
+        "close: a close whose own step fails",
+        "closes unanswered",
+        1,
+        i64::from(first.is_none()),
+        i64::from(second.is_none()),
+        "none, both the one outcome",
+        ended && first.is_some() && first == second,
+    ))
+}
+
 /// docs/spec/sync/auth/partitions.yaml, Session: a session whose reconcile has begun authenticates
 /// in place (docs/spec/sync/auth/switch.yaml, Paused), its store then moved to another partition by
 /// something other than its own negotiation, and an entry the application waits on scoped after
@@ -4442,7 +4491,8 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 32] = [
+const GROUPS: [Group; 33] = [
+    ("closed", closed),
     ("token", super::late::token_gate),
     ("refollowed", super::reopened::paged::refollowed_gate),
     ("reset", super::late::reset_gate),

@@ -18,7 +18,8 @@ Paused:
     transition holds it, so as the identity that transition names; a push's, a field open's and an
     upload's answer is held; no upload or download walk begins; and mutations and actions asked
     meanwhile go after the new `Authenticate`, in order. What reads no such answer goes on: the scope
-    is written, its pages are subscribed and the push lane sends at once, beside the identity read, so
+    is written, its pages are subscribed and the push lane sends at once, beside the identity read,
+    unless the identity's last answer was other than an accept (sync/replication.yaml, Waiting), so
     a start sends its `Authenticate`, its watches and its first push for the partition its store
     holds in the flight of its `Connect`, and costs no round trip before them, as Convex's client
     sends its own (its push files nothing the identity does not own: mutations/admission.yaml,
@@ -95,14 +96,15 @@ Auth:
     What the session authenticates with: unset until its provider answers a token; held with the
     `AuthError`s since the deployment last confirmed one and whether it confirmed this one; stale
     after an `AuthError`, holding the token just refused, so that an identical next token or none
-    refuses the provider; refused until the application authenticates again. A new provider
+    refuses the provider, and whether the deployment confirmed a token sent since (Confirmation);
+    refused until the application authenticates again. A new provider
     unsets it.
   from: [InPlace, Stale, Refused]
   machine:
     states:
       Unset: {}
       Held: { holds: { token: opaque, rejections: u32, confirmation: Confirmation } }
-      Stale: { holds: { token: opaque?, rejections: u32 } }
+      Stale: { holds: { token: opaque?, rejections: u32, confirmation: Confirmation } }
       Refused: {}
     inputs: { Token: {}, Rejected: {}, Confirmed: {}, Switched: {} }
     transitions:
