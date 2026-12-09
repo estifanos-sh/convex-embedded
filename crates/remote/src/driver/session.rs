@@ -128,7 +128,7 @@ fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
     Ok(deployment.clone())
 }
 
-/// Why a session holds no socket, and the input that ends the wait.
+/// docs/spec/sync/driver.yaml, Down
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Down {
     /// Nothing has asked for the deployment yet: the first need connects.

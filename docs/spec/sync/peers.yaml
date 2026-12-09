@@ -2174,3 +2174,44 @@ Connection:
         }
       Departed: { Supersede: Refused, Shut: Orphan, Ended: Ended }
       Orphan: { Ended: Ended }
+
+Seat:
+  rule: >-
+    A room order the store holds is seated, or dropped by an event that failed or a transaction
+    that rolled back after an event lent it, down to what no event moves; the room's next event
+    seats it again from its records before it runs.
+  from: [Room, storage/durability.Savepoint]
+  machine:
+    states:
+      Seated: { holds: { room: opaque } }
+      Dropped: { holds: { room: opaque } }
+    inputs: { Undo: {}, Reseat: {} }
+    transitions:
+      Seated: { Undo: Dropped, Reseat: Seated }
+      Dropped: { Undo: Dropped, Reseat: Seated }
+
+Frame:
+  rule: >-
+    Where a held room frame stands: its signed header alone, its body awaited, or anchored past the
+    log this end holds; its body held but anchored past that log; placed, its body checked, holding
+    how many of its writes a landing's marks decided, all of them settling it; cut, its body held
+    past its author's cut, its writes let go; or kept, decided and let go to its header, a body
+    never taken again. A landing past its anchor places a body that waited and returns any other
+    frame to its header.
+  from: [Projected, Room, Forked]
+  machine:
+    states:
+      Header: {}
+      HeaderAhead: {}
+      BodyAhead: {}
+      Placed: { holds: { settled: u32 } }
+      Cut: {}
+      Kept: {}
+    inputs: { Ahead: {}, Body: {}, Landed: {}, Settled: {}, Cut: {}, Decided: {} }
+    transitions:
+      Header: { Ahead: HeaderAhead, Body: [Placed, Cut], Landed: Header, Cut: Cut, Decided: Kept }
+      HeaderAhead: { Body: [BodyAhead, Cut], Landed: Header, Cut: Cut }
+      BodyAhead: { Landed: Placed, Cut: Cut }
+      Placed: { Settled: Placed, Landed: Header, Cut: Cut, Decided: Kept }
+      Cut: { Landed: Header, Decided: Kept }
+      Kept: { Landed: Header }

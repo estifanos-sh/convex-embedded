@@ -947,6 +947,7 @@ private final class Shut: @unchecked Sendable {
 /// A call as its cancellation finds it, on the host's queue: not yet made, abandoned by a caller
 /// cancelled before it was, refused, or numbered by the core.
 private final class Handle: @unchecked Sendable {
+  // docs/spec/storage/lifecycle.yaml, Call
   enum State {
     case unnumbered
     case abandoned

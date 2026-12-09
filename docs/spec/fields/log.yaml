@@ -2602,3 +2602,20 @@ Walk:
     it (Refused); otherwise, a deferred record, a refused one or a kept view's
     (mutations/replay.yaml, Runs) before it on the field, it views as a record alone.
   from: [Tail, Delta, Faithful, Unplaced, mutations/replay.Runs, principles.Cost]
+
+Stage:
+  rule: >-
+    Where a held record stands: local, written on this device and not yet minted; minted into the
+    outbox, holding its answer; or sent, holding its answer, which only grows. A release returns a
+    record to local, and a reopen keeps a minted one minted.
+  from: [Removed, Prepared]
+  machine:
+    states:
+      Local: {}
+      Minted: { holds: { answer: opaque } }
+      Sent: { holds: { answer: opaque } }
+    inputs: { Mint: {}, Send: {}, Settle: {}, Release: {} }
+    transitions:
+      Local: { Mint: Minted, Send: Sent, Release: Local }
+      Minted: { Mint: Minted, Send: Sent, Settle: Minted, Release: Local }
+      Sent: { Mint: Minted, Send: Sent, Settle: Sent, Release: Local }

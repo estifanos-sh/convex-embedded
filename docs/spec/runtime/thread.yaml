@@ -23,3 +23,29 @@ Start:
     `node:http` only when one runs.
   from: [Worker, principles.Cost]
   checked: [cold]
+
+Served:
+  rule: >-
+    The worker thread is parked until the main thread's `init`; asked while it opens its store, the
+    first open or a reset's, holding the requests held until it serves; live, serving them through
+    its leader; failed when the open failed, refusing them with that failure until a reset opens
+    again; fenced by the main thread's close, holding what every close request awaits and the
+    requests it answers; then closed, holding the store close's outcome, which answers every later
+    close. Only an asked state's own open moves it on, and a close that fenced it first is final.
+  from: [Worker, Start, storage/lifecycle.Handle]
+  machine:
+    states:
+      Parked: {}
+      Asked: { holds: { init: opaque, runner: opaque, opened: opaque } }
+      Live: { holds: { init: opaque, runner: opaque, leader: opaque } }
+      Failed: { holds: { init: opaque, runner: opaque, error: opaque } }
+      Fenced: { holds: { done: opaque, requests: opaque } }
+      Closed: { holds: { error: opaque } }
+    inputs: { Init: {}, Opened: {}, Failure: {}, Reset: {}, Close: {}, Stepped: {} }
+    transitions:
+      Parked: { Init: Asked, Close: Fenced }
+      Asked: { Opened: Live, Failure: Failed, Close: Fenced }
+      Live: { Reset: Asked, Close: Fenced }
+      Failed: { Reset: Asked, Close: Fenced }
+      Fenced: { Close: Fenced, Opened: Fenced, Failure: Fenced, Stepped: Closed }
+      Closed: { Close: Closed }

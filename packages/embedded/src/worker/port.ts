@@ -113,7 +113,7 @@ export type RunnerState<L> =
   | { kind: "live"; link: L; forgone: boolean }
   | { kind: "failed"; error: Error; forgone: boolean }
   | { kind: "suspended"; forgone: boolean }
-  | { kind: "fenced"; link: L | undefined; forgone: boolean }
+  | { kind: "fenced"; link: L | undefined; forgone: boolean; done: Promise<void> }
   | { kind: "closed" };
 
 export type Frame = WorkerRequest extends infer R
@@ -401,7 +401,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const { state } = this;
     if (state.kind === "live" && state.link === link) this.state = { kind: "unopened" };
     else if (state.kind === "fenced" && state.link === link)
-      this.state = { kind: "fenced", link: undefined, forgone: state.forgone };
+      this.state = { ...state, link: undefined };
     else return;
     this.dispose(link, error, !this.forgone && this.carries(error, this.state), false);
   }
@@ -522,7 +522,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected fail(link: L, error: Error): void {
     const { state } = this;
     if (state.kind === "fenced" && state.link === link)
-      return this.terminate(error, { kind: "fenced", link: undefined, forgone: state.forgone });
+      return this.terminate(error, { ...state, link: undefined });
     if (state.kind !== "live" || state.link !== link) return;
     this.terminate(error, { kind: "failed", error, forgone: this.forgone });
     for (const watch of this.watches.values()) {

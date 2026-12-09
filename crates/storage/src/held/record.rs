@@ -119,7 +119,7 @@ impl Answer {
     }
 }
 
-/// docs/spec/fields/log.yaml, Removed, Prepared
+/// docs/spec/fields/log.yaml, Stage
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stage {
     #[default]

@@ -15,6 +15,7 @@ pub struct Writer<'a> {
     sink: Sink<'a>,
 }
 
+/// docs/spec/sync/contracts.yaml, Sink
 #[derive(Debug)]
 enum Sink<'a> {
     /// Held, with where among the bytes the pieces of its parts stand ([`Message`]).

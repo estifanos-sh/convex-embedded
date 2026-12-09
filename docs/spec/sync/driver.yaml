@@ -97,15 +97,17 @@ Modified:
 Reset:
   rule: >-
     Where the session's `reset` stands: clear while the identity read's last answer did not say
-    `resetting`, answered once it did, and refused once the deployment refused the `reset` sent,
-    holding whether the read had answered, until the read's next answer or the next connection
-    sends it again.
+    `resetting`, answered once it did; refused once the deployment refused the `reset` sent while
+    the read was clear, and contested once it refused one while the read had answered, each until
+    the read's next answer or the next connection sends it again, which leaves it clear or answered
+    as the read last said.
   from: [sync/reset.Begin, Ends]
   machine:
     states:
       Clear: {}
       Answered: {}
-      Refused: { holds: { answered: bool } }
+      Refused: {}
+      Contested: {}
     inputs: { Asked: {}, Unasked: {}, Accepted: {}, Refusal: {}, Reconnect: {} }
     transitions:
       Clear:
@@ -115,16 +117,24 @@ Reset:
           Asked: Answered,
           Unasked: Clear,
           Accepted: Answered,
-          Refusal: Refused,
+          Refusal: Contested,
           Reconnect: Answered,
         }
       Refused:
         {
           Asked: Answered,
           Unasked: Clear,
-          Accepted: [Answered, Clear],
+          Accepted: Clear,
           Refusal: Refused,
-          Reconnect: [Refused, Answered, Clear],
+          Reconnect: [Refused, Clear],
+        }
+      Contested:
+        {
+          Asked: Answered,
+          Unasked: Clear,
+          Accepted: Answered,
+          Refusal: Contested,
+          Reconnect: [Contested, Answered],
         }
 
 Seed:
@@ -156,7 +166,7 @@ Link:
   from: [Ends, Operations, principles.Explicit]
   machine:
     states:
-      Down: { holds: { why: opaque } }
+      Down: { holds: { why: Down } }
       Token: { holds: { op: id }, ends: [Token] }
       Dialed: { holds: { socket: id }, ends: [Connected, Closed] }
       Open: { holds: { socket: id, answered: u32? } }
@@ -181,3 +191,21 @@ Link:
       Dialed: { Connected: Open, Closed: Down, Network: Down, Close: Ended }
       Open: { Closed: Down, Network: Down, Close: Ended }
       Ended: { Close: Ended }
+
+Down:
+  rule: >-
+    Why the session's link is down: idle while nothing has asked for the deployment, its first need
+    connecting; failed after a connect, a socket or a token failed, until the reconnect clock or
+    the network coming up ends it; unreachable while the host reports the network down, until it
+    comes up. A failed link whose network goes down is unreachable.
+  from: [Link, Backoff, Network]
+  machine:
+    states:
+      Idle: {}
+      Failed: {}
+      Unreachable: {}
+    inputs: { Offline: {} }
+    transitions:
+      Idle: { Offline: Idle }
+      Failed: { Offline: Unreachable }
+      Unreachable: { Offline: Unreachable }

@@ -5,26 +5,37 @@ namespace Spec.storage.lifecycle.Client
 inductive State where
   | Unopened
   | Open
-  | Ended
+  | Fenced
+  | Closed
   deriving DecidableEq, Repr
 
 inductive Input where
   | Start
   | Close
+  | Stepped
+  | Failed
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
   | Unopened_Start_Open :
       Step .Unopened .Start .Open
-  | Unopened_Close_Ended :
-      Step .Unopened .Close .Ended
+  | Unopened_Close_Fenced :
+      Step .Unopened .Close .Fenced
   | Open_Start_Open :
       Step .Open .Start .Open
-  | Open_Close_Ended :
-      Step .Open .Close .Ended
-  | Ended_Start_Ended :
-      Step .Ended .Start .Ended
-  | Ended_Close_Ended :
-      Step .Ended .Close .Ended
+  | Open_Close_Fenced :
+      Step .Open .Close .Fenced
+  | Fenced_Start_Fenced :
+      Step .Fenced .Start .Fenced
+  | Fenced_Close_Fenced :
+      Step .Fenced .Close .Fenced
+  | Fenced_Stepped_Closed :
+      Step .Fenced .Stepped .Closed
+  | Fenced_Failed_Fenced :
+      Step .Fenced .Failed .Fenced
+  | Closed_Start_Closed :
+      Step .Closed .Start .Closed
+  | Closed_Close_Closed :
+      Step .Closed .Close .Closed
 
 end Spec.storage.lifecycle.Client

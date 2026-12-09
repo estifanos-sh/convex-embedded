@@ -75,8 +75,8 @@ Store:
       Laid: {}
       Fenced: {}
       Closed: {}
-      Ended: { holds: { cause: opaque } }
-      Freed: { holds: { cause: opaque } }
+      Ended: { holds: { cause: End } }
+      Freed: { holds: { cause: End } }
     inputs:
       {
         Begun: {},
@@ -132,16 +132,127 @@ Stop:
 Client:
   rule: >-
     A client is unopened until its first call starts it; open, holding the start every later call
-    awaits; and ended once it closes, holding the start when one began. A call on an ended client
-    is refused `EMBEDDED_CLOSED`.
+    awaits; fenced once its close begins, holding the start when one began, which a reset under the
+    close replaces, and what a second close awaits; and closed once that close's steps end. A failed
+    step leaves it fenced. A call on a fenced or closed client is refused `EMBEDDED_CLOSED`.
   from: [Handle, storage/close.Settled]
   machine:
     states:
       Unopened: {}
       Open: { holds: { started: opaque } }
-      Ended: { holds: { started: opaque? } }
-    inputs: { Start: {}, Close: {} }
+      Fenced: { holds: { started: opaque?, done: opaque } }
+      Closed: {}
+    inputs: { Start: {}, Close: {}, Stepped: {}, Failed: {} }
     transitions:
-      Unopened: { Start: Open, Close: Ended }
-      Open: { Start: Open, Close: Ended }
-      Ended: { Start: Ended, Close: Ended }
+      Unopened: { Start: Open, Close: Fenced }
+      Open: { Start: Open, Close: Fenced }
+      Fenced: { Start: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced }
+      Closed: { Start: Closed, Close: Closed }
+
+Runtime:
+  rule: >-
+    A worker's runtime over one store is open until its host gives the store instance up,
+    abandoned, whose close skips the store; a close fences either, holding what a second close
+    awaits, while it closes the remote and the store and lets go of the host's handles; then
+    closed. A failed step leaves it fenced.
+  from: [Handle, storage/end.Failed]
+  machine:
+    states:
+      Open: {}
+      Abandoned: {}
+      Fenced: { holds: { done: opaque } }
+      Closed: {}
+    inputs: { Abandon: {}, Close: {}, Stepped: {}, Failed: {} }
+    transitions:
+      Open: { Abandon: Abandoned, Close: Fenced }
+      Abandoned: { Abandon: Abandoned, Close: Fenced }
+      Fenced: { Abandon: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced }
+      Closed: { Close: Closed }
+
+Turns:
+  rule: >-
+    A host's loop over the core is open, holding whether a turn is queued; a close fences it,
+    holding the same and what a second close awaits, while the core's close runs its turns; then
+    closed, running none. A failed close step leaves it fenced.
+  from: [Handle, runtime/thread.Start]
+  machine:
+    states:
+      Open: { holds: { turn: opaque } }
+      Fenced: { holds: { turn: opaque, done: opaque } }
+      Closed: {}
+    inputs: { Queue: {}, Turn: {}, Close: {}, Stepped: {}, Failed: {} }
+    transitions:
+      Open: { Queue: Open, Turn: Open, Close: Fenced }
+      Fenced: { Queue: Fenced, Turn: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced }
+      Closed: { Close: Closed }
+
+End:
+  rule: >-
+    Why a store ended: a failure, or a corruption it found. A failed end that then finds corruption
+    ends corrupt; a corrupt end stays corrupt.
+  from: [Store, storage/end.Corrupt, storage/end.Failed]
+  machine:
+    states:
+      Failed: {}
+      Corrupt: {}
+    inputs: { Failed: {}, Corrupt: {} }
+    transitions:
+      Failed: { Failed: Failed, Corrupt: Corrupt }
+      Corrupt: { Failed: Corrupt, Corrupt: Corrupt }
+
+Maintained:
+  rule: >-
+    The storage engine's own stage, of which `Engine` is the view a caller reads: open; fenced at
+    the target its close captured while steps fold and merge toward it; closed once the step that
+    leaves nothing owed ran; or ended by a failed step or write, which every later commit reads as
+    `Ended` where a closed engine reads as fenced.
+  from: [Engine, storage/close.Terminal, storage/end.Failed]
+  machine:
+    states:
+      Open: {}
+      Fenced: { holds: { target: opaque } }
+      Closed: {}
+      Ended: {}
+    inputs: { Close: {}, Stepped: {}, Failed: {} }
+    transitions:
+      Open: { Close: Fenced, Failed: Ended }
+      Fenced: { Close: Fenced, Stepped: [Fenced, Closed], Failed: Ended }
+      Closed: { Close: Closed }
+      Ended: { Close: Ended, Failed: Ended }
+
+Asked:
+  rule: >-
+    Whether a maintenance step the engine asked for has not run yet, at most one outstanding, and
+    whether maintenance a commit paid failed, so no commit pays again until a step has run, which
+    surfaces the failure or gets past it: at rest, handed, failed, or handed and failed. A step
+    that runs leaves it at rest.
+  from: [storage/maintenance.Machine]
+  machine:
+    states:
+      Rest: {}
+      Handed: {}
+      Failed: {}
+      HandedFailed: {}
+    inputs: { Hand: {}, Fail: {}, Stepped: {} }
+    transitions:
+      Rest: { Hand: Handed, Fail: Failed }
+      Handed: { Hand: Handed, Fail: HandedFailed, Stepped: Rest }
+      Failed: { Hand: HandedFailed, Fail: Failed, Stepped: Rest }
+      HandedFailed: { Hand: HandedFailed, Fail: HandedFailed, Stepped: Rest }
+
+Call:
+  rule: >-
+    A native host's call as its cancellation finds it, on the host's queue: unnumbered until the
+    core numbers it, holding that number, or refuses it; a caller cancelled before it was made
+    abandons it, and the core never sees it.
+  from: [Host, principles.Explicit]
+  machine:
+    states:
+      Unnumbered: {}
+      Abandoned: {}
+      Refused: {}
+      Numbered: { holds: { number: u32 } }
+    inputs: { Cancel: {}, Refuse: {}, Number: {} }
+    transitions:
+      Unnumbered: { Cancel: Abandoned, Refuse: Refused, Number: Numbered }
+      Abandoned: { Cancel: Abandoned }

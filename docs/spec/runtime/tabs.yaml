@@ -214,8 +214,9 @@ Page:
   rule: >-
     The runner a page holds over its worker is unopened until it spawns one; live, holding the
     link, while it serves; failed, holding the error a call reads, until it opens again; suspended
-    while its page is; fenced, holding the link its close still ends, until that close ends; then
-    closed. Each state but unopened and closed holds whether the page forwent its calls.
+    while its page is; fenced, holding the link its close still ends and what a second close
+    awaits, until that close ends; then closed, or still fenced when a step of it failed. Each
+    state but unopened and closed holds whether the page forwent its calls.
   from: [Suspended, Failover, principles.Explicit]
   machine:
     states:
@@ -223,7 +224,7 @@ Page:
       Live: { holds: { link: opaque, forgone: bool } }
       Failed: { holds: { error: opaque, forgone: bool } }
       Suspended: { holds: { forgone: bool } }
-      Fenced: { holds: { link: opaque?, forgone: bool } }
+      Fenced: { holds: { link: opaque?, forgone: bool, done: opaque } }
       Closed: {}
     inputs:
       {

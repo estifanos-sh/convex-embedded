@@ -30,10 +30,7 @@ pub(crate) struct Orders {
     lent: Vec<u64>,
 }
 
-/// docs/spec/storage/durability.md, Savepoint: an order the store holds, seated, or dropped by an
-/// event that failed or a transaction that rolled back after an event lent it, down to what no
-/// event moves ([`Room::bare`]), which the room's next event seats again from its records before
-/// it runs ([`Event::reseat`]).
+/// docs/spec/sync/peers.yaml, Seat
 enum Seat {
     Seated(Room),
     Dropped(Room),

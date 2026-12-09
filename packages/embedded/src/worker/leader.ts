@@ -21,7 +21,6 @@ import type { StopOnUpdate } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
-import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Receipt, Runner, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
@@ -105,7 +104,7 @@ export class Leader {
   private tokenRequests = 0;
   /** The runner whose page's provider the replication session takes its tokens from. */
   private owner: string | undefined;
-  private readonly closing = new Once();
+  private life: { kind: "open" } | { kind: "fenced"; done: Promise<void> } = { kind: "open" };
   private deadError: Error | undefined;
 
   constructor(
@@ -503,7 +502,11 @@ export class Leader {
   }
 
   close(): Promise<void> {
-    return this.closing.run(() => this.shutdown());
+    if (this.life.kind === "fenced") return this.life.done;
+    const done = Promise.withResolvers<void>();
+    this.life = { kind: "fenced", done: done.promise };
+    this.shutdown().then(done.resolve, done.reject);
+    return done.promise;
   }
 
   [Symbol.asyncDispose](): Promise<void> {

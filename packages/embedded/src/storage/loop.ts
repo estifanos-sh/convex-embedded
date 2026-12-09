@@ -1,5 +1,4 @@
 import { EmbeddedClosedError } from "../lib/error";
-import { Once } from "../lib/once";
 import { Writer, type Room } from "../lib/writer";
 import { getTimerTime, getWallTime } from "../lib/time";
 import { writeInput, type CoreInput, type Transport } from "./call";
@@ -8,6 +7,7 @@ import { Peer } from "./peer";
 import { Performer } from "./performer";
 import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
+import type { Turns } from "../../../../docs/spec/storage/lifecycle.yaml";
 
 /**
  * A store artifact's core, reached synchronously on the one thread that opened it. `room`, when
@@ -66,7 +66,13 @@ class Channel implements Queue {
   }
 }
 
-type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
+/** {@link Turns} */
+type Phase =
+  | { kind: "open"; turn: Turn }
+  | { kind: "fenced"; turn: Turn; done: Promise<void> }
+  | { kind: "closed" };
+
+type Turn = "idle" | "queued";
 
 /**
  * A queued turn continues only after the open, an input, a store call, or a busy maintenance unit:
@@ -76,7 +82,7 @@ export class Loop implements Transport {
   readonly client: Performer;
   /** The turn's inputs, one writer and its buffer kept across turns. */
   private readonly inputs: Writer;
-  private phase: Phase = { kind: "idle" };
+  private phase: Phase = { kind: "open", turn: "idle" };
   /**
    * The inputs that carry a seed ({@link Slot}), written last in their turn so no later write moves
    * the buffer and leaves a copy behind, and wiped with the buffer once the core read them.
@@ -84,7 +90,6 @@ export class Loop implements Transport {
   private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
   private readonly peer: Peer;
-  private readonly closing = new Once();
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
 
   constructor(
@@ -115,7 +120,17 @@ export class Loop implements Transport {
    * the client already failed is freed without the ask, and closes here to its end.
    */
   close(): Promise<void> {
-    return this.closing.run(() => this.shutdown());
+    const { phase } = this;
+    if (phase.kind === "fenced") return phase.done;
+    if (phase.kind === "closed") return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    this.phase = { kind: "fenced", turn: phase.turn, done: done.promise };
+    this.shutdown()
+      .then(() => {
+        this.phase = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
   }
 
   give(input: CoreInput): void {
@@ -148,14 +163,17 @@ export class Loop implements Transport {
   }
 
   private schedule(): void {
-    if (this.phase.kind !== "idle" || this.client.state.kind === "closed") return;
-    this.phase = { kind: "queued" };
+    const { phase } = this;
+    if (phase.kind === "closed" || phase.turn !== "idle" || this.client.state.kind === "closed")
+      return;
+    this.phase = { ...phase, turn: "queued" };
     this.queue.post(() => this.turn());
   }
 
   private turn(): void {
-    if (this.phase.kind !== "queued") return;
-    this.phase = { kind: "idle" };
+    const { phase } = this;
+    if (phase.kind === "closed" || phase.turn !== "queued") return;
+    this.phase = { ...phase, turn: "idle" };
     if (this.client.state.kind === "closed") return;
     const sealed = this.sealed;
     this.sealed = [];
@@ -223,7 +241,6 @@ export class Loop implements Transport {
       }
     }
     this.client.close(new EmbeddedClosedError("the store was closed"));
-    this.phase = { kind: "closed" };
     if (this.sealed.length > 0) this.wipe(this.sealed);
     this.sealed = [];
     this.release();

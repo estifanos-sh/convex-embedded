@@ -34,7 +34,6 @@ import type {
 import { PortRunner, type Link as PortLink, type RunnerState } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
-import { Once } from "../lib/once";
 import { Carrier } from "./carrier";
 import { Inline } from "./inline";
 import { Stage, type Left, type Stamp } from "./stage";
@@ -137,7 +136,6 @@ export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
   private runtime: RuntimeIdentity | undefined;
   private networkOnline: boolean | undefined;
-  private readonly closing = new Once();
   /** Every runner id this page's workers took: a session's page is named by one of them. */
   private readonly mine = new Set<string>();
   /** The runner whose page's provider holds the session of the term this page last heard from. */
@@ -615,20 +613,32 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** Idempotent: every call answers what the one close did. */
   close(): Promise<void> {
-    return this.closing.run(() => {
-      const { state } = this;
-      const forgone = state.kind !== "unopened" && state.kind !== "closed" && state.forgone;
-      this.state = { kind: "fenced", link: this.link, forgone };
-      this.unhear();
-      for (const [type, listener] of this.listeners)
-        this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
-      return this.end().finally(() => {
-        this.state = { kind: "closed" };
+    const { state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const forgone = state.kind !== "unopened" && state.forgone;
+    const done = Promise.withResolvers<void>();
+    this.state = { kind: "fenced", link: this.link, forgone, done: done.promise };
+    this.unhear();
+    for (const [type, listener] of this.listeners)
+      this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
+    this.end()
+      .then(
+        () => {
+          this.state = { kind: "closed" };
+        },
+        (error: unknown) => {
+          this.state = { kind: "fenced", link: undefined, forgone: true, done: done.promise };
+          throw error;
+        },
+      )
+      .finally(() => {
         this.abandon(new EmbeddedClosedError());
         this.leaving.abort();
         this.left.resolve();
-      });
-    });
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
   }
 
   /**

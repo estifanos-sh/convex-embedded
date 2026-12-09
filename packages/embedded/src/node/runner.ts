@@ -3,7 +3,6 @@ import { Worker as Thread, type Transferable } from "node:worker_threads";
 import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import { asError, EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
-import { Once } from "../lib/once";
 import { randomId } from "../lib/random";
 import { PortRunner, type Link } from "../worker/port";
 import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
@@ -48,7 +47,6 @@ interface ThreadLink extends Link {
 export class ThreadRunner extends PortRunner<ThreadLink> {
   private runtime: { identity: RuntimeIdentity; application: Application } | undefined;
   private application: Promise<Application> | undefined;
-  private readonly closing = new Once();
   /** The exits of threads let go of while still running, each still closing its store. */
   private readonly leaving = new Set<Promise<void>>();
 
@@ -104,16 +102,23 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
 
   /** Idempotent: every call answers what the one close did. */
   close(): Promise<void> {
-    return this.closing.run(async () => {
-      const { state } = this;
-      const forgone = state.kind !== "unopened" && state.kind !== "closed" && state.forgone;
-      this.state = { kind: "fenced", link: this.link, forgone };
-      try {
-        await this.end();
-      } finally {
+    const { state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const forgone = state.kind !== "unopened" && state.forgone;
+    const done = Promise.withResolvers<void>();
+    this.state = { kind: "fenced", link: this.link, forgone, done: done.promise };
+    this.end().then(
+      () => {
         this.state = { kind: "closed" };
-      }
-    });
+        done.resolve();
+      },
+      (error: unknown) => {
+        this.state = { kind: "fenced", link: undefined, forgone: true, done: done.promise };
+        done.reject(error);
+      },
+    );
+    return done.promise;
   }
 
   private async load(): Promise<Application> {

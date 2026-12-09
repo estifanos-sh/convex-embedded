@@ -255,9 +255,7 @@ impl Frozen {
     }
 }
 
-/// docs/spec/storage/maintenance.md, Machine: whether a step the machine asked for has not run
-/// yet (at most one is outstanding), and whether maintenance a commit paid failed, so no commit
-/// pays again until a step has run, which surfaces the failure or gets past it.
+/// docs/spec/storage/lifecycle.yaml, Asked
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
     Rest,

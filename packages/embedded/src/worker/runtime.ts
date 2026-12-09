@@ -5,7 +5,6 @@ import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";
 import type { StoreSchema } from "../storage/types";
-import { Once } from "../lib/once";
 import type { Signal } from "../lib/signal";
 import type { PrimedDialer } from "./dialer";
 import type { WorkerFrame } from "./protocol";
@@ -13,6 +12,7 @@ import { WorkerRemote } from "./remote";
 import type { Turn } from "../../../../docs/spec/storage/end.md";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type { Runtime } from "../../../../docs/spec/storage/lifecycle.yaml";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
@@ -51,11 +51,10 @@ export type Primed = Performers & { readonly dialer: PrimedDialer };
  * its page, and its remote. Each host opens its store its own way and hands it here with
  * `release`, which lets go of what the host holds beside the store (OPFS handles). The leader
  * attaches its page after the store opens, so the trace reads `page` at each span rather than
- * holding one. `abandoned` is a store instance the host gave up on: closing skips the store.
+ * holding one.
  */
 export class Worker {
-  state: "open" | "abandoned" | "closed" = "open";
-  private readonly closing = new Once();
+  private state: Life = { kind: "open" };
   /** The leader term that fences every replication frame this runtime produces. */
   term?: { leader: string; incarnation: string };
   readonly remote: WorkerRemote;
@@ -115,16 +114,16 @@ export class Worker {
   }
 
   get closed(): boolean {
-    return this.state === "closed";
+    return this.state.kind === "fenced" || this.state.kind === "closed";
   }
 
   get abandoned(): boolean {
-    return this.state === "abandoned";
+    return this.state.kind === "abandoned";
   }
 
   /** Marks the store instance dead: nothing is awaited on it again, and `close` skips it. */
   abandon(): void {
-    if (this.state === "open") this.state = "abandoned";
+    if (this.state.kind === "open") this.state = { kind: "abandoned" };
   }
 
   /**
@@ -134,18 +133,26 @@ export class Worker {
    * store's close.
    */
   drop(): void {
-    if (this.state === "open") this.store.fence();
+    if (this.state.kind === "open") this.store.fence();
     this.abandon();
     this.release();
   }
 
   close(): Promise<void> {
-    return this.closing.run(() => this.shutdown());
+    const { state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    this.state = { kind: "fenced", done: done.promise };
+    this.shutdown(state.kind === "abandoned")
+      .then(() => {
+        this.state = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
   }
 
-  private async shutdown(): Promise<void> {
-    const abandoned = this.abandoned;
-    this.state = "closed";
+  private async shutdown(abandoned: boolean): Promise<void> {
     await this.remote.close(!abandoned);
     try {
       if (!abandoned) await this.store.close();
@@ -158,3 +165,10 @@ export class Worker {
     await this.close();
   }
 }
+
+/** {@link Runtime} */
+type Life =
+  | { kind: "open" }
+  | { kind: "abandoned" }
+  | { kind: "fenced"; done: Promise<void> }
+  | { kind: "closed" };

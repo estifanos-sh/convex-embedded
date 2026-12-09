@@ -24,7 +24,7 @@ import { Worker, type Performers, type Primed, type WorkerPage } from "../worker
 import type { Dialed } from "../storage/artifact";
 import type { ThreadBundle } from "./host";
 import { BundleIdentity } from "../worker/identity";
-import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Served, Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
 
 /** What a Node or Bun host gives the thread that runs its store. */
 export interface ThreadHost {
@@ -51,13 +51,7 @@ export interface ThreadPort {
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 type Install = Extract<WorkerRequest, { op: "install" }>;
 
-/**
- * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or
- * a reset), with requests held until it serves, until `opened` settles; serving them through its
- * leader; failed to open, refusing them with that failure; fenced by the main thread's close,
- * which every close request awaits until `done` settles; or closed. Only the work an `asked` state
- * holds moves it on, and only while it is still the state: a close that fenced it first is final.
- */
+/** {@link Served} */
 type ThreadState =
   | { kind: "parked" }
   | { kind: "asked"; init: InitRequest; runner: RunnerState; opened: Promise<void> }

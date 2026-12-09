@@ -5,7 +5,8 @@ namespace Spec.sync.driver.Reset
 inductive State where
   | Clear
   | Answered
-  | Refused (answered : Bool)
+  | Refused
+  | Contested
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -23,8 +24,8 @@ inductive Step : State → Input → State → Prop where
       Step .Clear .Unasked .Clear
   | Clear_Accepted_Clear :
       Step .Clear .Accepted .Clear
-  | Clear_Refusal_Refused {t_answered : Bool} :
-      Step .Clear .Refusal (.Refused t_answered)
+  | Clear_Refusal_Refused :
+      Step .Clear .Refusal .Refused
   | Clear_Reconnect_Clear :
       Step .Clear .Reconnect .Clear
   | Answered_Asked_Answered :
@@ -33,25 +34,33 @@ inductive Step : State → Input → State → Prop where
       Step .Answered .Unasked .Clear
   | Answered_Accepted_Answered :
       Step .Answered .Accepted .Answered
-  | Answered_Refusal_Refused {t_answered : Bool} :
-      Step .Answered .Refusal (.Refused t_answered)
+  | Answered_Refusal_Contested :
+      Step .Answered .Refusal .Contested
   | Answered_Reconnect_Answered :
       Step .Answered .Reconnect .Answered
-  | Refused_Asked_Answered {s_answered : Bool} :
-      Step (.Refused s_answered) .Asked .Answered
-  | Refused_Unasked_Clear {s_answered : Bool} :
-      Step (.Refused s_answered) .Unasked .Clear
-  | Refused_Accepted_Answered {s_answered : Bool} :
-      Step (.Refused s_answered) .Accepted .Answered
-  | Refused_Accepted_Clear {s_answered : Bool} :
-      Step (.Refused s_answered) .Accepted .Clear
-  | Refused_Refusal_Refused {s_answered : Bool} {t_answered : Bool} :
-      Step (.Refused s_answered) .Refusal (.Refused t_answered)
-  | Refused_Reconnect_Refused {s_answered : Bool} {t_answered : Bool} :
-      Step (.Refused s_answered) .Reconnect (.Refused t_answered)
-  | Refused_Reconnect_Answered {s_answered : Bool} :
-      Step (.Refused s_answered) .Reconnect .Answered
-  | Refused_Reconnect_Clear {s_answered : Bool} :
-      Step (.Refused s_answered) .Reconnect .Clear
+  | Refused_Asked_Answered :
+      Step .Refused .Asked .Answered
+  | Refused_Unasked_Clear :
+      Step .Refused .Unasked .Clear
+  | Refused_Accepted_Clear :
+      Step .Refused .Accepted .Clear
+  | Refused_Refusal_Refused :
+      Step .Refused .Refusal .Refused
+  | Refused_Reconnect_Refused :
+      Step .Refused .Reconnect .Refused
+  | Refused_Reconnect_Clear :
+      Step .Refused .Reconnect .Clear
+  | Contested_Asked_Answered :
+      Step .Contested .Asked .Answered
+  | Contested_Unasked_Clear :
+      Step .Contested .Unasked .Clear
+  | Contested_Accepted_Answered :
+      Step .Contested .Accepted .Answered
+  | Contested_Refusal_Contested :
+      Step .Contested .Refusal .Contested
+  | Contested_Reconnect_Contested :
+      Step .Contested .Reconnect .Contested
+  | Contested_Reconnect_Answered :
+      Step .Contested .Reconnect .Answered
 
 end Spec.sync.driver.Reset

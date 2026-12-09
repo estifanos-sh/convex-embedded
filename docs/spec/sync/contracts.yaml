@@ -57,3 +57,19 @@ Rebuilt:
     outbox and sealed data alone are read across versions (storage/outbox.md, Frozen;
     fields/sealed.yaml, Frozen).
   from: [principles.NoCompat]
+
+Sink:
+  rule: >-
+    Where a value's encoding goes, one place each and never two: held in a buffer with where its
+    parts' pieces stand; counted, with its parts' bytes and the pieces they leave; hashed, by
+    SHA-256, SipHash or an FNV-1a sum, for an identity that never builds the encoding; or written
+    into a buffer the caller sized, with how many bytes it was given past the end.
+  from: [Hasher, principles.Explicit]
+  machine:
+    states:
+      Buffer: { holds: { bytes: opaque, place: u32, pieces: opaque } }
+      Measure: { holds: { size: u32, parted: opaque } }
+      Hash: { holds: { digest: opaque } }
+      Sip: { holds: { feed: opaque } }
+      Sum: { holds: { sum: opaque } }
+      Fill: { holds: { out: opaque, at: u32, spilled: u32 } }

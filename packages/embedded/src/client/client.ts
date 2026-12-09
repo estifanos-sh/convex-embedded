@@ -63,7 +63,6 @@ import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { KEYS } from "../runtime/keys";
 import { Invites } from "./invites";
-import { Once } from "../lib/once";
 import { Subscription } from "../lib/subscription";
 import { UnsavedPrompt } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
@@ -188,7 +187,6 @@ export class EmbeddedClient implements QuerySource {
   // Mutations accepted while open and not yet settled locally or handed to the deployment;
   // `close` lets them commit before the store goes.
   private readonly inflight = new Set<Promise<void>>();
-  private readonly closing = new Once();
   private readonly watches = new Set<QueryWatch>();
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
@@ -516,11 +514,12 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private get ended(): boolean {
-    return this.life.kind === "ended";
+    return this.life.kind === "fenced" || this.life.kind === "closed";
   }
 
   private get launched(): Promise<ClientState> | undefined {
-    return this.life.kind === "unopened" ? undefined : this.life.started;
+    const { life } = this;
+    return life.kind === "open" || life.kind === "fenced" ? life.started : undefined;
   }
 
   private get opened(): boolean {
@@ -802,7 +801,27 @@ export class EmbeddedClient implements QuerySource {
    * this result.
    */
   close(): Promise<void> {
-    return this.closing.run(() => this.shutdown());
+    const { life } = this;
+    if (life.kind === "fenced") return life.done;
+    if (life.kind === "closed") return Promise.resolve();
+    const started = this.launched;
+    const done = Promise.withResolvers<void>();
+    this.life = { kind: "fenced", started, done: done.promise };
+    this.unsaved.close();
+    this.apply({
+      local: { status: "closed" },
+      replication: { status: "closed" },
+      session: IDLE_SESSION,
+      protocol: "current",
+      failure: null,
+    });
+    for (const watch of this.watches) watch.end();
+    this.drain(started)
+      .then(() => {
+        this.life = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
   }
 
   /**
@@ -822,21 +841,11 @@ export class EmbeddedClient implements QuerySource {
     await runner.flush();
   }
 
-  private async shutdown(): Promise<void> {
-    this.life = { kind: "ended", started: this.launched };
-    this.unsaved.close();
-    this.apply({
-      local: { status: "closed" },
-      replication: { status: "closed" },
-      session: IDLE_SESSION,
-      protocol: "current",
-      failure: null,
-    });
-    for (const watch of this.watches) watch.end();
+  private drain(started: Promise<ClientState> | undefined): Promise<void> {
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
     const { runner } = this.settings;
     return (
-      this.opened
+      started !== undefined
         ? // A reset in flight replaces `started`; the store to close is the one it leaves open.
           (this.resetting ?? Promise.resolve())
             .then(() => this.started)
@@ -1002,7 +1011,9 @@ export class EmbeddedClient implements QuerySource {
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
     const started = this.launch();
-    this.life = this.life.kind === "ended" ? { kind: "ended", started } : { kind: "open", started };
+    const { life } = this;
+    if (life.kind === "fenced") this.life = { ...life, started };
+    else if (life.kind !== "closed") this.life = { kind: "open", started };
     try {
       await started;
     } catch (error) {
@@ -1299,7 +1310,8 @@ export class EmbeddedClient implements QuerySource {
 type Life =
   | { kind: "unopened" }
   | { kind: "open"; started: Promise<ClientState> }
-  | { kind: "ended"; started: Promise<ClientState> | undefined };
+  | { kind: "fenced"; started: Promise<ClientState> | undefined; done: Promise<void> }
+  | { kind: "closed" };
 
 type Restart =
   | { kind: "idle" }

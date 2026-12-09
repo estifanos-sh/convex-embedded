@@ -1262,3 +1262,21 @@ Join:
       Unfiled: { Send: Sent, Refusal: Refused }
       Sent: { Answered: [Filed, Refused] }
       Filed: { Proposed: Filed }
+
+Keyed:
+  rule: >-
+    An account's `Linked` key as its log holds it: unkeyed until a `Linked` entry it can open
+    arrives; keyed, holding the entry coded at the generation newest at its place, or none once its
+    re-anchor voided it; or reset, once the account reset its keys, until a later `Linked` entry
+    keys it again.
+  from: [Linked, Anchored]
+  machine:
+    states:
+      Unkeyed: {}
+      Keyed: { holds: { coded: opaque? } }
+      Reset: {}
+    inputs: { Linked: {}, Voided: {}, Reset: {} }
+    transitions:
+      Unkeyed: { Linked: Keyed, Voided: Keyed, Reset: Reset }
+      Keyed: { Linked: Keyed, Voided: Keyed, Reset: Reset }
+      Reset: { Linked: Keyed, Voided: Keyed, Reset: Reset }

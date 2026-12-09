@@ -52,6 +52,7 @@ pub(crate) enum Life {
 }
 
 /// docs/spec/storage/end.md, Corrupt
+/// docs/spec/storage/lifecycle.yaml, End
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End {
     Failed,

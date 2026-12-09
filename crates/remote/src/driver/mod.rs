@@ -411,26 +411,29 @@ enum Reset {
     Answered,
     /// The deployment refused the `reset` this session sent, which nothing it wrote can answer: it
     /// is sent again on the read's next answer, whatever it says, or on the next connect, whichever
-    /// comes first. `answered` as `Answered` is.
-    Refused { answered: bool },
+    /// comes first. The read's last answer did not say `resetting`.
+    Refused,
+    /// `Refused`, where the read's last answer said `resetting`.
+    Contested,
 }
 
 impl Reset {
     const fn sent(self) -> Self {
         match self {
-            Self::Clear | Self::Refused { answered: false } => Self::Clear,
-            Self::Answered | Self::Refused { answered: true } => Self::Answered,
+            Self::Clear | Self::Refused => Self::Clear,
+            Self::Answered | Self::Contested => Self::Answered,
         }
     }
 
     const fn refused(self) -> Self {
-        Self::Refused {
-            answered: matches!(self, Self::Answered | Self::Refused { answered: true }),
+        match self {
+            Self::Clear | Self::Refused => Self::Refused,
+            Self::Answered | Self::Contested => Self::Contested,
         }
     }
 
     const fn owed(self) -> bool {
-        matches!(self, Self::Refused { .. })
+        matches!(self, Self::Refused | Self::Contested)
     }
 }
 
@@ -1882,7 +1885,7 @@ impl RemoteDriver {
     /// answer, a `stalled` one, or any while a refused `reset` is owed sends one.
     fn resetting(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
         let send = match self.reset {
-            Reset::Clear | Reset::Refused { .. } => true,
+            Reset::Clear | Reset::Refused | Reset::Contested => true,
             Reset::Answered => !parked,
         };
         self.reset = Reset::Answered;

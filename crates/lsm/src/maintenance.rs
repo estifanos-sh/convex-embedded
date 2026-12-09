@@ -15,7 +15,7 @@ pub enum Phase {
     Closed,
 }
 
-/// docs/spec/storage/close.md, Terminal; docs/spec/storage/end.md, Failed
+/// docs/spec/storage/lifecycle.yaml, Maintained
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
     Open,

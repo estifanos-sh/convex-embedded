@@ -359,9 +359,8 @@ const FLOORED: usize = 8;
 const VISITED: usize = 9;
 const REPORTED: usize = 10;
 
-/// docs/spec/sync/peers.yaml, Projected, Room, Forked: where a held frame stands. Only
-/// [`Room::stage`] enters or leaves an anchor-awaiting stage, so the `ahead` index holds exactly
-/// the frames in one.
+/// docs/spec/sync/peers.yaml, Frame: only [`Room::stage`] enters or leaves an anchor-awaiting
+/// stage, so the `ahead` index holds exactly the frames in one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// Its signed header alone, its body awaited.

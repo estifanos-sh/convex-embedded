@@ -606,3 +606,13 @@ Assigned:
       principles.Cost,
     ]
   checked: [hosted, spread]
+
+Split:
+  rule: >-
+    Whether a fold may split a chunk: never, or past its bound's bytes, holding the bound and the
+    counter the new chunk is numbered from.
+  from: [Born]
+  machine:
+    states:
+      Never: {}
+      Past: { holds: { bound: opaque, next: opaque } }

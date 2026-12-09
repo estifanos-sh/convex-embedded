@@ -384,7 +384,7 @@ impl Bound {
     pub const RUNS: usize = 256;
 }
 
-/// docs/spec/fields/merge.yaml, Born
+/// docs/spec/fields/merge.yaml, Split
 pub enum Split<'a> {
     Never,
     Past { bound: &'a Bound, next: &'a mut Inc },

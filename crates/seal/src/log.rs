@@ -318,7 +318,7 @@ pub struct Log {
     entered: BTreeMap<Digest, ([u8; 32], Digest)>,
 }
 
-/// docs/spec/sync/keys.yaml, Linked
+/// docs/spec/sync/keys.yaml, Keyed
 enum Keys {
     Unkeyed,
     Keyed(Option<Coded>),
