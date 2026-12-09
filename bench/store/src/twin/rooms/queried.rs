@@ -259,6 +259,7 @@ fn withhold(store: &EmbeddedStore, rows: &[(&str, &str)], gone: &str, clock: i64
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(held)?;
     store.rooms().landed(NOTES, gone, false).map_err(held)?;
@@ -316,6 +317,7 @@ fn page_of(store: &EmbeddedStore, table: &str, rows: &[(&str, &str)], clock: i64
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(held)?;
     Ok(())
@@ -3124,6 +3126,7 @@ fn held_store(dir: &Path, file: &str) -> Ran<(Arc<EmbeddedStore>, String)> {
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(held)?;
     store.rooms().landed(NOTES, &x, false).map_err(held)?;
@@ -3609,6 +3612,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(held)?;
     store.rooms().landed(NOTES, &x, false).map_err(held)?;

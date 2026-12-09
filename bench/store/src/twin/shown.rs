@@ -417,6 +417,7 @@ impl Note {
                 observed: None,
                 read_at: None,
                 tails: Vec::new(),
+                landed: Vec::new(),
             })
             .map_err(held)?;
         Ok(Self {
@@ -599,6 +600,7 @@ impl Note {
                 observed: None,
                 read_at: None,
                 tails: Vec::new(),
+                landed: Vec::new(),
             })
             .map_err(held)?;
         Ok(())
@@ -1095,6 +1097,7 @@ impl Note {
                 observed: None,
                 read_at: None,
                 tails,
+                landed: Vec::new(),
             })
             .map_err(held)?;
         Ok(())

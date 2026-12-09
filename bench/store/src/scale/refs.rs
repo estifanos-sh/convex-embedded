@@ -157,5 +157,6 @@ pub fn page(rows: Vec<AuthoritativeRow>) -> RemotePageWrite {
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     }
 }

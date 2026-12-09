@@ -164,6 +164,7 @@ fn landed(store: &EmbeddedStore, blocks: Vec<Value>) -> Result<(), StorageError>
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     Ok(())
 }

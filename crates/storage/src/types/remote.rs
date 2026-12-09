@@ -573,6 +573,8 @@ pub struct RemotePageWrite {
     pub read_at: Option<i64>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PageTail>,
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub landed: crate::room::LandedUnits,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail

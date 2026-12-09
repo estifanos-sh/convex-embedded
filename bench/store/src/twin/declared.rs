@@ -95,6 +95,7 @@ fn landed(store: &EmbeddedStore, id: &str) -> Out<()> {
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(held)?;
     Ok(())

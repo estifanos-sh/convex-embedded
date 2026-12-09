@@ -1,10 +1,11 @@
 //! A message's bytes: the tags, `Wired`'s encoding and decoding, the stored landing, and the room rows an answer carried.
 
-use super::types::{Deletion, Message, Named, epoch_decode, epoch_encode};
+use super::types::{Deletion, Message, Named};
 use super::{
     Author, Digest, Domain, Epoch, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
     StorageError, Tip, Writer, wire,
 };
+use storage::room::UnitLanded;
 
 /// The statement tag of a room verdict, apart from the session's `rejected` (1) and `noted` (2).
 pub(super) const ROOM_REJECTED: u8 = 3;
@@ -26,8 +27,6 @@ pub const KEYS: u64 = 9;
 pub(super) const UNDECIDED: u64 = 10;
 pub(super) const REJECTED: u64 = 11;
 pub(super) const CHAIN: u64 = 12;
-/// The tag of a unit's landing the store keeps, one the wire never carries.
-pub(super) const LANDED: u64 = 13;
 pub(super) const HOLDS: u64 = 14;
 
 /// A message as the wire carries it, its frames' writes named.
@@ -281,74 +280,6 @@ impl Wired {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: one fold unit's answer as the store keeps it, landed whole:
-/// its row, its name (empty for the row's plain fields), its marks, each cell's name with its
-/// source and the op index of the write that stands there, and the rows its sources inserted under
-/// their authors' minted ids (Released), and the row's epoch it landed in (Departed), so a reopen
-/// lands it again as it first landed.
-pub(super) struct Snapshot {
-    pub(super) table: String,
-    pub(super) row: String,
-    pub(super) unit: String,
-    pub(super) marks: Marks,
-    pub(super) cells: Vec<(String, Option<(Reference, u32)>)>,
-    pub(super) minted: Vec<String>,
-    pub(super) epoch: Option<Epoch>,
-}
-
-impl Snapshot {
-    /// Its stored form: its length, then [`LANDED`] and its fields.
-    pub(super) fn encode(&self) -> Vec<u8> {
-        let mut body = Writer::new();
-        body.u64(LANDED);
-        body.str(&self.table);
-        body.str(&self.row);
-        body.str(&self.unit);
-        self.marks.encode(&mut body);
-        body.count(self.cells.len());
-        for (name, source) in &self.cells {
-            body.str(name);
-            body.option(source.as_ref(), &mut |out, (reference, op)| {
-                reference.encode(out);
-                out.u32(*op);
-            });
-        }
-        body.list(&self.minted, &mut |out, minted| out.str(minted));
-        body.option(self.epoch.as_ref(), &mut |out, epoch| {
-            epoch_encode(out, epoch);
-        });
-        let body = body.finish();
-        let mut out = Writer::with_capacity(body.len() + 10);
-        out.count(body.len());
-        out.raw(&body);
-        out.finish()
-    }
-
-    /// A stored landing's body past its tag.
-    pub(super) fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let (table, row, unit) = (input.str()?, input.str()?, input.str()?);
-        let marks = Marks::read(input)?;
-        let cells = input.list(&mut |input| {
-            Ok((
-                input.str()?,
-                input.option(&mut |input| Ok((Reference::read(input)?, input.u32()?)))?,
-            ))
-        })?;
-        let minted = input.list(&mut |input| input.str())?;
-        let epoch = input.option(&mut epoch_decode)?;
-        input.finish()?;
-        Ok(Self {
-            table,
-            row,
-            unit,
-            marks,
-            cells,
-            minted,
-            epoch,
-        })
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
 /// (empty) or one collaborative field, its marks, each cell's name and source, and, for the plain
 /// unit, the row's epoch at the deployment (Departed).
@@ -405,4 +336,39 @@ pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> 
     }
     input.finish()?;
     Ok(rows)
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: [`units`] as the page commit lands them, read at `ts`.
+///
+/// # Errors
+/// Bytes that are not that encoding.
+pub fn landed(bytes: &[u8], ts: Option<i64>) -> Result<storage::room::LandedUnits, Refusal> {
+    Ok(units(bytes)?
+        .into_iter()
+        .map(|(table, row, units)| {
+            let plain = units
+                .iter()
+                .find(|(unit, ..)| unit.is_empty())
+                .and_then(|(.., epoch)| *epoch);
+            let units = units
+                .into_iter()
+                .map(|(unit, marks, cells, epoch)| {
+                    let epoch = plain.or(epoch);
+                    let cells = cells
+                        .into_iter()
+                        .map(|(name, source)| (name, source.map(|reference| (reference, 0))))
+                        .collect();
+                    let landing = UnitLanded {
+                        ts,
+                        marks,
+                        cells,
+                        minted: Vec::new(),
+                        epoch,
+                    };
+                    (unit, landing)
+                })
+                .collect();
+            (table, row, units)
+        })
+        .collect())
 }

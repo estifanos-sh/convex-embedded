@@ -222,6 +222,7 @@ pub fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     let seq = mutate(&store, "only", 1, true)?;
     let (usage, answered) = HEAP.measure(|| {
@@ -321,6 +322,7 @@ pub fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     let mut wrong = 0;
     for (at, row) in (1..).zip(&rows) {
@@ -395,6 +397,7 @@ pub fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     let seq = mutate(&store, "only", 1, true)?;
     let answered = rows
@@ -583,6 +586,7 @@ pub fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageErro
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
     });
     written?;

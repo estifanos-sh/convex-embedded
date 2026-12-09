@@ -587,6 +587,7 @@ fn torn_page(
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     };
     (record, write)
 }

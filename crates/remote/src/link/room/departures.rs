@@ -1,11 +1,11 @@
 //! Rows leaving and arriving, and the landing of a fold unit's answer.
 
-use storage::room::{CellKey, Order, UnitKey};
+use storage::room::{CellKey, Order, UnitKey, UnitLanded};
 
 use super::cells::{Projection, Record};
 use super::persist::Read;
 use super::types::{Motion, Named, Principal};
-use super::wired::{Snapshot, body, digest, header_bytes};
+use super::wired::{body, digest, header_bytes};
 use super::{
     Author, BTreeMap, BTreeSet, Digest, Effect, Epoch, Frame, Header, Image, Marks, Presence, Push,
     Reference, Stream, Value, Write,
@@ -227,6 +227,9 @@ impl Stream {
         });
     }
 
+    /// The page commit that carried the answer kept its landing on the row (stamped with the
+    /// snapshot it was read at), the newest of the row's answers: where the store keeps a stamped
+    /// one, it is what lands; one kept unstamped is replaced by this answer's.
     fn landing(
         &self,
         order: &mut Order<'_, '_>,
@@ -235,6 +238,19 @@ impl Stream {
         marks: Marks,
         epoch: Option<Epoch>,
     ) {
+        let kept = Read(&order.facts).landing(table, row, unit);
+        let (ts, marks, cells, epoch) = match &kept {
+            Some(kept) if kept.ts.is_some() => (
+                kept.ts,
+                kept.marks.clone(),
+                kept.cells
+                    .iter()
+                    .map(|(name, source)| (name.clone(), source.map(|(reference, _)| reference)))
+                    .collect::<Vec<_>>(),
+                kept.epoch,
+            ),
+            _ => (None, marks, cells.to_vec(), epoch),
+        };
         let own = !unit.is_empty();
         let cells: Vec<(String, Option<(Reference, u32)>)> = cells
             .iter()
@@ -259,22 +275,16 @@ impl Stream {
                 .filter(|minted| minted != row)
                 .collect()
         };
-        let landing = Snapshot {
-            table: table.to_owned(),
-            row: row.to_owned(),
-            unit: unit.to_owned(),
+        let landing = UnitLanded {
+            ts,
             marks,
             cells,
             minted: minted.into_iter().collect(),
             epoch,
         };
-        let entry = landing.encode();
-        if landing.minted.is_empty()
-            && order.facts.landing(table, row, unit).as_deref() == Some(entry.as_slice())
-        {
-            return;
+        if kept.as_ref() != Some(&landing) {
+            order.facts.land((table, row, unit), landing.encode());
         }
-        order.facts.land((table, row, unit), entry);
         // Each unit of a minted row the marks decide keeps them too: once its writes go, a frame
         // writing that row by its minted id reads them under its own name.
         for minted in &landing.minted {
@@ -300,10 +310,8 @@ impl Stream {
                     }
                     None => String::new(),
                 };
-                let decided = Snapshot {
-                    table: table.to_owned(),
-                    row: minted.clone(),
-                    unit: unit.clone(),
+                let decided = UnitLanded {
+                    ts: None,
                     marks: landing.marks.clone(),
                     cells: Vec::new(),
                     minted: Vec::new(),
@@ -312,22 +320,24 @@ impl Stream {
                 order.facts.land((table, minted, &unit), decided.encode());
             }
         }
-        Self::landed(order, &landing);
+        Self::landed(order, (table, row, unit), &landing);
     }
 
     /// `landing` landed in the room order: its marks decide the frames they name at its unit, in
     /// every epoch of its row, and at every unit of the rows it minted, and its sources set the
     /// floors of its cells in the epoch it states, the row's plain unit's for a collaborative
     /// field (docs/spec/sync/peers.yaml, Departed).
-    pub(super) fn landed(order: &mut Order<'_, '_>, landing: &Snapshot) {
-        let Snapshot {
-            table,
-            row,
-            unit,
+    pub(super) fn landed(
+        order: &mut Order<'_, '_>,
+        (table, row, unit): (&str, &str, &str),
+        landing: &UnitLanded,
+    ) {
+        let UnitLanded {
             marks,
             cells,
             minted,
             epoch,
+            ..
         } = landing;
         let own = !unit.is_empty();
         let epoch = if own {
@@ -335,10 +345,7 @@ impl Stream {
         } else {
             *epoch
         };
-        let Some(number) = order
-            .facts
-            .unit(table, row, own.then_some(unit.as_str()), true)
-        else {
+        let Some(number) = order.facts.unit(table, row, own.then_some(unit), true) else {
             return;
         };
         let landed: Vec<(CellKey, Option<(Reference, u32)>)> = cells

@@ -344,6 +344,13 @@ impl PullLane {
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
             tails: Vec::new(),
+            landed: page
+                .roomed
+                .as_deref()
+                .and_then(|units| {
+                    crate::link::room::landed(units, authoritative_at.map(i64::from)).ok()
+                })
+                .unwrap_or_default(),
         };
         (write, pull_changes)
     }

@@ -1474,6 +1474,7 @@ pub(super) fn queued_write(
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     queue(&store, "removed", (vault, row), wrote)?;
     Ok(store)

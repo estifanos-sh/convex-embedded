@@ -135,6 +135,7 @@ fn page(device: &Device, body: Option<Value>, grant: Option<(&str, i64)>) -> Res
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })
         .map_err(|error| error.to_string())?;
     Ok(())

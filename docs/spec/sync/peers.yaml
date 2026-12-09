@@ -560,9 +560,11 @@ Released:
     it held unkept: what the order holds in
     memory is its undecided frames and the cells a write stands placed at, each with its landed
     floor and source and its unit's marks, read from the store's landing in the event that opens
-    the cell and gone with the last write placed there; a landing is kept in the store in the
-    transaction that lands it (a row a landing's source inserted under its minted id keeps the
-    marks under that id too), and a frame that later writes there, a late relay among them, reads
+    the cell and gone with the last write placed there; a landing is kept on its row in the
+    commit of the page that carried it, whether or not a room is seated, the one read at the
+    latest snapshot kept where two land, and a room seated then lands it again in its own event
+    (a row a landing's source inserted under its minted id keeps the marks under that id too),
+    and a frame that later writes there, a late relay among them, reads
     it in the event that places it, one read a unit, whichever epoch of the row the landing was
     kept in, its marks deciding the unit in every epoch as a live landing's do (Departed), so a
     frame its marks decided never shows; a cell whose render an input moved since the last render

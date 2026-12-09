@@ -153,6 +153,10 @@
 //! - `spared`: an end takes a frame it relays and writes one of its own, then one of its events
 //!   fails and another event follows before its queue drains: the far end it relays to shows both
 //!   frames, as only the failed event's frames go unsent (Forked; review-wrooms5 #2).
+//! - `unseated`: a page lands row `x` with marks deciding account 2's first frame before any room
+//!   is seated; the room seated after takes that frame and shows `x` as landed, for the page's
+//!   commit kept the marks on the row (docs/spec/sync/peers.yaml, Ranked). Without the landing
+//!   (the control) the frame shows.
 
 #![expect(
     clippy::arc_with_non_send_sync,
@@ -3485,7 +3489,12 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
 
 /// The row `id` of `notes` landed as one page answers it, `fields` its value, and switched back
 /// to show its room's frames, as a device offline since renders it.
-fn paged(store: &EmbeddedStore, id: &str, fields: value::Object) -> Result<(), String> {
+fn paged(
+    store: &EmbeddedStore,
+    id: &str,
+    fields: value::Object,
+    landed: storage::room::LandedUnits,
+) -> Result<(), String> {
     let mut fields = fields;
     fields.insert("_creationTime", value::Value::Float64(1.0));
     store
@@ -3516,6 +3525,7 @@ fn paged(store: &EmbeddedStore, id: &str, fields: value::Object) -> Result<(), S
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed,
         })
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -3551,7 +3561,7 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
         ("team".to_owned(), value::Value::String(NAME.to_owned())),
         ("title".to_owned(), value::Value::String("orig".to_owned())),
     ]);
-    paged(&store, &x, landed.clone())?;
+    paged(&store, &x, landed.clone(), Vec::new())?;
     store
         .rooms()
         .landed("notes", &x, false)
@@ -3633,6 +3643,84 @@ fn evicted(dir: &Path) -> Result<String, String> {
     }
     let said = said.join("; ");
     if green { Ok(said) } else { Err(said) }
+}
+
+/// See the module's `unseated`: `kept` lands the marks with the page, else the page lands none
+/// (the control).
+fn unseated_at(dir: &Path, kept: bool) -> Result<(String, bool), String> {
+    let home = dir.join(format!("rooms-unseated-{kept}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(2), 0);
+    let landing = storage::room::UnitLanded {
+        ts: Some(1),
+        marks,
+        cells: Vec::new(),
+        minted: Vec::new(),
+        epoch: None,
+    };
+    let landed = if kept {
+        vec![(
+            "notes".to_owned(),
+            x.clone(),
+            vec![(String::new(), landing)],
+        )]
+    } else {
+        Vec::new()
+    };
+    paged(
+        &store,
+        &x,
+        value::Object::from([
+            ("team".to_owned(), value::Value::String(NAME.to_owned())),
+            ("title".to_owned(), value::Value::String("orig".to_owned())),
+        ]),
+        landed,
+    )?;
+    let mut device = opened(&store, members(2))?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    device
+        .show(&store, false)
+        .map_err(|error| error.to_string())?;
+    let shown = field(&store, &x, "title");
+    let expected = if kept { "orig" } else { "p" };
+    let said = format!(
+        "{}: account 2's write seated later shows {shown}",
+        if kept {
+            "landed unseated"
+        } else {
+            "no landing"
+        }
+    );
+    Ok((said, shown == format!("Some(String(\"{expected}\"))")))
+}
+
+fn unseated(dir: &Path) -> Result<String, String> {
+    let (landed, held) = unseated_at(dir, true)?;
+    let (control, controlled) = unseated_at(dir, false)?;
+    let said = format!("{landed}; {control}");
+    if held && controlled {
+        Ok(said)
+    } else {
+        Err(said)
+    }
 }
 
 /// The own frame the push `mutation` carries, as (turn, digest's first bytes).
@@ -3736,6 +3824,7 @@ fn injected(dir: &Path) -> Result<String, String> {
                     value::Value::String("b-secret".to_owned()),
                 ),
             ]),
+            Vec::new(),
         )?;
         store
             .rooms()
@@ -4296,7 +4385,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 44] = [
+const ROWS: [&str; 45] = [
     "exchange",
     "forged",
     "principal",
@@ -4341,6 +4430,7 @@ const ROWS: [&str; 44] = [
     "spared",
     "claim",
     "regreeted",
+    "unseated",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -4389,6 +4479,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "spared" => vec![("spared", spared(dir))],
         "claim" => vec![("claim", claim())],
         "regreeted" => vec![("regreeted", regreeted())],
+        "unseated" => vec![("unseated", unseated(dir))],
         _ => Vec::new(),
     }
 }

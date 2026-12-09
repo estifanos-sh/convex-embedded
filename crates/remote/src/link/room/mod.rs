@@ -58,7 +58,7 @@ pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
-pub use self::wired::{KEYS, Told, Unit, body, digest, units};
+pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
 
 /// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room's frames may write, each with
 /// the collaborative fields this device's schema declares on it: the audience's table and every

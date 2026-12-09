@@ -58,6 +58,7 @@ fn held(
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     };
     let receipt = RemotePageReceipt {
         page_id: page_id.to_owned(),

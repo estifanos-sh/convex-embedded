@@ -3232,8 +3232,8 @@ impl RowsLane {
     }
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
-        if let Some(units) = page.roomed.take() {
-            self.roomed.push(units);
+        if let Some(units) = &page.roomed {
+            self.roomed.push(units.clone());
         }
         let (tails, again) = self.tails.taken(std::mem::take(&mut page.tails));
         self.tailing.insert(page_id.to_owned(), tails);

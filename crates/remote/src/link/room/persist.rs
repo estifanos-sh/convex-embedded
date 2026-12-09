@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use storage::room::{CellKey, Event, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
+use storage::room::{
+    CellKey, Event, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey, UnitLanded,
+};
 
 use super::types::{Deletion, Message, Place};
-use super::wired::{LANDED, Snapshot, Wired, digest, undecoded};
+use super::wired::{Wired, digest, undecoded};
 use super::{
     Author, BTreeSet, Deleted, Epoch, Frame, Header, Marks, Pruned, Reader, Reference,
     StorageError, Stream, packed, unpacked,
@@ -34,22 +36,13 @@ pub(super) struct Read<'a, 'o, 't>(pub(super) &'a Facts<'o, 't>);
 impl Read<'_, '_, '_> {
     /// The last landing of the unit `unit` (empty for the plain fields) of the row
     /// `(table, row)`; none where none landed. One that does not decode fails the event.
-    pub(super) fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Snapshot> {
+    pub(super) fn landing(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
         let entry = self.0.landing(table, row, unit)?;
-        let decoded = unframed(&entry).and_then(|body| {
-            let mut tagged = Reader::new(body);
-            if !matches!(tagged.u64(), Ok(LANDED)) {
-                return Err(undecoded());
-            }
-            Snapshot::decode(&mut tagged).map_err(|_| undecoded())
-        });
-        match decoded {
-            Ok(landing) => Some(landing),
-            Err(error) => {
-                self.0.fail(error);
-                None
-            }
+        let landed = UnitLanded::decode(&entry).ok();
+        if landed.is_none() {
+            self.0.fail(undecoded());
         }
+        landed
     }
 
     /// docs/spec/sync/peers.yaml, Departed: the epoch the row's latest landing states, none where

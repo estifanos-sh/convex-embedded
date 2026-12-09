@@ -3173,6 +3173,7 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     let grants: Vec<_> = ids
         .iter()

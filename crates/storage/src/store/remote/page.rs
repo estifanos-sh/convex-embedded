@@ -142,6 +142,7 @@ impl Txn<'_> {
             self.commit_ts_observe(ts)?;
         }
         let mut projection = self.remote_doc_page_write(fresh, Delivered::Page)?;
+        self.origin_units_land(&pull.landed)?;
         if let Some(at) = pull.read_at {
             self.hosted_members_note(&pull.withheld, at)?;
         }

@@ -85,6 +85,7 @@ fn page(table: &str, subscription: &str, ids: &[String]) -> RemotePageWrite {
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     }
 }
 

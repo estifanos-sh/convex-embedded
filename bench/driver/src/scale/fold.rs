@@ -255,6 +255,7 @@ impl Device {
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })?;
         Ok(())
     }
@@ -633,6 +634,7 @@ pub fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Fa
         observed: None,
         read_at: None,
         tails: Vec::new(),
+        landed: Vec::new(),
     })?;
     device.store.fields().grant_all(&[(
         OUTLINES.to_owned(),

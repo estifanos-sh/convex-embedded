@@ -55,6 +55,7 @@ fn stocked(
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })?;
         store.keyrings().keep("bench", held)?;
         Ok(store)
@@ -364,6 +365,7 @@ fn dead(seed: Digest, (k, members): (usize, usize), dir: &Path) -> Result<Dead, 
             observed: None,
             read_at: None,
             tails: Vec::new(),
+            landed: Vec::new(),
         })?;
         store.keyrings().keep("bench", &held)?;
         Ok(store)

@@ -293,7 +293,6 @@ impl Txn<'_> {
         (table, row, unit): (&str, &str, &str),
         entry: Vec<u8>,
     ) -> Result<(), StorageError> {
-        let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
         let projection = self.origin_projection(table, row)?;
         let mut units = projection
             .as_ref()
@@ -307,6 +306,55 @@ impl Txn<'_> {
             }
             Err(at) => units.insert(at, (unit.to_owned(), entry)),
         }
+        self.origin_units_put((table, row), projection, &units, unheld)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: the page commit lands each unit of `landed` on its
+    /// row's projection, unless the store keeps that unit read later.
+    pub(in super::super) fn origin_units_land(
+        &self,
+        landed: &crate::room::LandedUnits,
+    ) -> Result<(), StorageError> {
+        for (table, row, landings) in landed {
+            let projection = self.origin_projection(table, row)?;
+            let mut units = projection
+                .as_ref()
+                .map_or_default(|projection| projection.units.clone());
+            let unheld = units.is_empty();
+            let mut moved = false;
+            for (unit, landing) in landings {
+                match units.binary_search_by(|(at, _)| at.as_str().cmp(unit)) {
+                    Ok(at) => {
+                        if let Some(held) = units.get_mut(at)
+                            && crate::room::UnitLanded::decode(&held.1)
+                                .ok()
+                                .is_none_or(|kept| kept.ts <= landing.ts)
+                        {
+                            held.1 = landing.encode();
+                            moved = true;
+                        }
+                    }
+                    Err(at) => {
+                        units.insert(at, (unit.clone(), landing.encode()));
+                        moved = true;
+                    }
+                }
+            }
+            if moved {
+                self.origin_units_put((table, row), projection, &units, unheld)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn origin_units_put(
+        &self,
+        (table, row): (&str, &str),
+        projection: Option<Projection>,
+        units: &Units,
+        unheld: bool,
+    ) -> Result<(), StorageError> {
+        let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
         let payload = match projection {
             Some(Projection {
                 head: Some(head),
@@ -315,10 +363,10 @@ impl Txn<'_> {
                 standing,
                 ..
             }) => {
-                Origin::projection_payload(&head, row.as_ref(), applied.as_ref(), standing, &units)
+                Origin::projection_payload(&head, row.as_ref(), applied.as_ref(), standing, units)
             }
-            Some(Projection { standing, .. }) => Origin::projection_unheaded(standing, &units),
-            None => Origin::projection_unheaded(Residue::default(), &units),
+            Some(Projection { standing, .. }) => Origin::projection_unheaded(standing, units),
+            None => Origin::projection_unheaded(Residue::default(), units),
         };
         self.origin_write(OriginKind::RemoteProjection, &key, &payload)?;
         if unheld {
