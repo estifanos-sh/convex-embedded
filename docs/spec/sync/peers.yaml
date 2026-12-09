@@ -2111,23 +2111,64 @@ Frozen:
 
 Connection:
   rule: >-
-    A peer connection at the endpoint is in its handshake, holding the key it dialed (none when it
-    accepted), its stream, whether that stream is blocked, whether early data was sent and its room
-    streams, until the handshake proves the far end: the endpoint opens it, holding the side, the
-    peer's key, its stream, whether it is blocked and its room streams; a dialer on the short offer
-    is withheld, holding its stream and whether it is blocked, until it closes (Gated); a rewound
-    handshake drops its stream. Any end, refusal or drop ends it.
-  from: [Gated, Dialed, Room, principles.Explicit]
+    A peer link is in its handshake, holding the key it dialed (none when it accepted), whether
+    early data was sent and what its holder keeps of it (the endpoint its stream, whether that
+    stream is blocked and its room streams; the core's session nothing), until the handshake proves
+    the far end: the endpoint opens it, holding its side and the peer's key; a dialer on the short
+    offer is withheld, holding the key it dialed, until its handshake is confirmed and it is refused
+    (Gated); a handshake that proves no key, or an acceptor's on the short offer, ends a dialer's
+    link and drops an acceptor's. The core's session admits an opened link (Members): a member's is
+    linked, a removed member's departed, any other refused; a linked link's far end `hello` greets
+    it (Chain), a fork, a removal or a fault departs it (Signed, Bounded), a second link to its
+    member refuses it, and the session's close orphans it. Each state past the handshake keeps the
+    side, the peer's key and what its holder keeps, and any end ends it.
+  from: [Gated, Dialed, Room, Members, Chain, Signed, Bounded, principles.Explicit]
   machine:
     states:
-      Handshake:
-        { holds: { dialed: opaque?, stream: opaque?, blocked: bool, early: bool, rooms: opaque } }
-      Withheld: { holds: { stream: opaque?, blocked: bool } }
-      Opened:
-        { holds: { side: opaque, peer: opaque, stream: opaque?, blocked: bool, rooms: opaque } }
+      Handshake: { holds: { dialed: opaque?, early: bool, kept: opaque } }
+      Withheld: { holds: { dialed: opaque, kept: opaque } }
+      Opened: { holds: { side: opaque, peer: opaque, kept: opaque } }
+      Refused: { holds: { side: opaque, peer: opaque, kept: opaque } }
+      Linked: { holds: { side: opaque, peer: opaque, kept: opaque } }
+      Greeted: { holds: { side: opaque, peer: opaque, kept: opaque } }
+      Departed: { holds: { side: opaque, peer: opaque, kept: opaque } }
+      Orphan: { holds: { side: opaque, peer: opaque, kept: opaque } }
       Ended: {}
-    inputs: { Open: {}, Withhold: {}, Rewind: {}, End: {} }
+      Dropped: {}
+    inputs:
+      {
+        Connected: {},
+        Confirmed: {},
+        Admit: {},
+        Hello: {},
+        Fault: {},
+        Removed: {},
+        Supersede: {},
+        Shut: {},
+        Ended: {},
+      }
     transitions:
-      Handshake: { Open: [Opened, Ended], Withhold: Withheld, Rewind: Handshake, End: Ended }
-      Withheld: { End: Ended }
-      Opened: { End: Ended }
+      Handshake: { Connected: [Opened, Withheld, Ended, Dropped], Ended: [Ended, Dropped] }
+      Withheld: { Confirmed: Ended, Ended: Ended }
+      Opened: { Admit: [Refused, Departed, Linked], Ended: Ended }
+      Refused: { Shut: Orphan, Ended: Ended }
+      Linked:
+        {
+          Hello: [Greeted, Departed],
+          Removed: Departed,
+          Fault: Departed,
+          Supersede: Refused,
+          Shut: Orphan,
+          Ended: Ended,
+        }
+      Greeted:
+        {
+          Hello: [Greeted, Departed],
+          Removed: Departed,
+          Fault: Departed,
+          Supersede: Refused,
+          Shut: Orphan,
+          Ended: Ended,
+        }
+      Departed: { Supersede: Refused, Shut: Orphan, Ended: Ended }
+      Orphan: { Ended: Ended }

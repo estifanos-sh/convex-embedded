@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CoreEffect, PeersFrames, PeersLink, PeersRoute};
-use endpoint::Ended;
 use endpoint::peer::{self, Admit, Event, Side, State};
+use endpoint::{Ended, Key};
 use remote::link::wire::{Records, Tip};
 use remote::link::{Effect, Links};
 use remote::{CarriedAnswer, Carry};
@@ -16,20 +16,12 @@ use storage::{EmbeddedStore, Member, StorageError, Turn};
 
 use crate::outbox::Outbox;
 
-/// A link the endpoint dialed or opened: its peer's key, whether this end dialed it, and where its
-/// life stands (`endpoint::peer`).
-struct Life {
-    peer: [u8; 32],
-    dialed: bool,
-    state: State,
-}
-
 pub(crate) struct Session {
     links: Links,
     key: [u8; 32],
     me: u32,
     /// Each link the endpoint dialed or opened, until it ends.
-    lives: BTreeMap<u32, Life>,
+    lives: BTreeMap<u32, State<()>>,
     /// The peers of the counted links, so a dial asks whether one is linked at its key's cost.
     peers: BTreeSet<[u8; 32]>,
     /// The keys a dial is in flight for.
@@ -114,17 +106,17 @@ impl Session {
 
     /// The member links whose handshake completed.
     pub(crate) fn links(&self) -> u32 {
-        let counted = self.lives.values().filter(|life| life.state.counted());
+        let counted = self.lives.values().filter(|state| state.counted());
         u32::try_from(counted.count()).unwrap_or(u32::MAX)
     }
 
     /// docs/spec/sync/peers.yaml, Observed: each link the endpoint dialed or opened, until it ends.
     pub(crate) fn lives(&self) -> impl Iterator<Item = PeersLink> + '_ {
-        self.lives.iter().map(|(link, life)| PeersLink {
+        self.lives.iter().map(|(link, state)| PeersLink {
             link: *link,
-            key: life.peer.to_vec(),
-            dialed: life.dialed,
-            state: stated(life.state).to_owned(),
+            key: state.peer().map_or_default(|key| key.0.to_vec()),
+            dialed: state.dialed(),
+            state: stated(state).to_owned(),
         })
     }
 
@@ -179,12 +171,10 @@ impl Session {
         event: Event,
         outbox: &mut Outbox,
     ) -> Option<([u8; 32], peer::Effects)> {
-        let life = self.lives.get_mut(&link)?;
-        let (state, effects) = life.state.step(event);
-        life.state = state;
-        let peer = life.peer;
-        if matches!(state, State::Ended | State::Dropped) {
-            self.lives.remove(&link);
+        let Key(peer) = self.lives.get(&link)?.peer()?;
+        let (state, effects) = self.lives.remove(&link)?.step(event);
+        if !matches!(state, State::Ended | State::Dropped) {
+            self.lives.insert(link, state);
         }
         for effect in effects.iter() {
             match effect {
@@ -350,10 +340,10 @@ impl Session {
             Some(link) => {
                 self.lives.insert(
                     link,
-                    Life {
-                        peer: *key,
-                        dialed: true,
-                        state: State::Handshake(Side::Dialed),
+                    State::Handshake {
+                        dialed: Some(Key(*key)),
+                        early: false,
+                        kept: (),
                     },
                 );
             }
@@ -388,15 +378,15 @@ impl Session {
         let twin = self
             .lives
             .iter()
-            .find(|(_, life)| life.peer == peer && life.state.counted())
-            .map(|(other, life)| (*other, greater(dialed) || !greater(life.dialed)));
+            .find(|(_, state)| state.peer() == Some(Key(peer)) && state.counted())
+            .map(|(other, state)| (*other, greater(dialed) || !greater(state.dialed())));
         let side = if dialed { Side::Dialed } else { Side::Accepted };
         self.lives.insert(
             link,
-            Life {
-                peer,
-                dialed,
-                state: State::Opened(side),
+            State::Opened {
+                side,
+                peer: Key(peer),
+                kept: (),
             },
         );
         let admit = match (twin, member, self.links.exiles(&peer)) {
@@ -701,16 +691,16 @@ const fn admitted(member: bool, exiled: bool) -> Admit {
 }
 
 /// A link's life as the `peers` report names it.
-const fn stated(state: State) -> &'static str {
+const fn stated(state: &State<()>) -> &'static str {
     match state {
-        State::Handshake(_) => "handshake",
-        State::Withheld => "withheld",
-        State::Opened(_) => "opened",
-        State::Refused => "refused",
-        State::Linked => "linked",
-        State::Greeted => "greeted",
-        State::Departed => "departed",
-        State::Orphan => "orphan",
+        State::Handshake { .. } => "handshake",
+        State::Withheld { .. } => "withheld",
+        State::Opened { .. } => "opened",
+        State::Refused { .. } => "refused",
+        State::Linked { .. } => "linked",
+        State::Greeted { .. } => "greeted",
+        State::Departed { .. } => "departed",
+        State::Orphan { .. } => "orphan",
         State::Ended => "ended",
         State::Dropped => "dropped",
     }

@@ -3,33 +3,94 @@
 namespace Spec.sync.peers.Connection
 
 inductive State where
-  | Handshake (blocked : Bool) (early : Bool)
-  | Withheld (blocked : Bool)
-  | Opened (blocked : Bool)
+  | Handshake (early : Bool)
+  | Withheld
+  | Opened
+  | Refused
+  | Linked
+  | Greeted
+  | Departed
+  | Orphan
   | Ended
+  | Dropped
   deriving DecidableEq, Repr
 
 inductive Input where
-  | Open
-  | Withhold
-  | Rewind
-  | End
+  | Connected
+  | Confirmed
+  | Admit
+  | Hello
+  | Fault
+  | Removed
+  | Supersede
+  | Shut
+  | Ended
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
-  | Handshake_Open_Opened {s_blocked : Bool} {s_early : Bool} {t_blocked : Bool} :
-      Step (.Handshake s_blocked s_early) .Open (.Opened t_blocked)
-  | Handshake_Open_Ended {s_blocked : Bool} {s_early : Bool} :
-      Step (.Handshake s_blocked s_early) .Open .Ended
-  | Handshake_Withhold_Withheld {s_blocked : Bool} {s_early : Bool} {t_blocked : Bool} :
-      Step (.Handshake s_blocked s_early) .Withhold (.Withheld t_blocked)
-  | Handshake_Rewind_Handshake {s_blocked : Bool} {s_early : Bool} {t_blocked : Bool} {t_early : Bool} :
-      Step (.Handshake s_blocked s_early) .Rewind (.Handshake t_blocked t_early)
-  | Handshake_End_Ended {s_blocked : Bool} {s_early : Bool} :
-      Step (.Handshake s_blocked s_early) .End .Ended
-  | Withheld_End_Ended {s_blocked : Bool} :
-      Step (.Withheld s_blocked) .End .Ended
-  | Opened_End_Ended {s_blocked : Bool} :
-      Step (.Opened s_blocked) .End .Ended
+  | Handshake_Connected_Opened {s_early : Bool} :
+      Step (.Handshake s_early) .Connected .Opened
+  | Handshake_Connected_Withheld {s_early : Bool} :
+      Step (.Handshake s_early) .Connected .Withheld
+  | Handshake_Connected_Ended {s_early : Bool} :
+      Step (.Handshake s_early) .Connected .Ended
+  | Handshake_Connected_Dropped {s_early : Bool} :
+      Step (.Handshake s_early) .Connected .Dropped
+  | Handshake_Ended_Ended {s_early : Bool} :
+      Step (.Handshake s_early) .Ended .Ended
+  | Handshake_Ended_Dropped {s_early : Bool} :
+      Step (.Handshake s_early) .Ended .Dropped
+  | Withheld_Confirmed_Ended :
+      Step .Withheld .Confirmed .Ended
+  | Withheld_Ended_Ended :
+      Step .Withheld .Ended .Ended
+  | Opened_Admit_Refused :
+      Step .Opened .Admit .Refused
+  | Opened_Admit_Departed :
+      Step .Opened .Admit .Departed
+  | Opened_Admit_Linked :
+      Step .Opened .Admit .Linked
+  | Opened_Ended_Ended :
+      Step .Opened .Ended .Ended
+  | Refused_Shut_Orphan :
+      Step .Refused .Shut .Orphan
+  | Refused_Ended_Ended :
+      Step .Refused .Ended .Ended
+  | Linked_Hello_Greeted :
+      Step .Linked .Hello .Greeted
+  | Linked_Hello_Departed :
+      Step .Linked .Hello .Departed
+  | Linked_Removed_Departed :
+      Step .Linked .Removed .Departed
+  | Linked_Fault_Departed :
+      Step .Linked .Fault .Departed
+  | Linked_Supersede_Refused :
+      Step .Linked .Supersede .Refused
+  | Linked_Shut_Orphan :
+      Step .Linked .Shut .Orphan
+  | Linked_Ended_Ended :
+      Step .Linked .Ended .Ended
+  | Greeted_Hello_Greeted :
+      Step .Greeted .Hello .Greeted
+  | Greeted_Hello_Departed :
+      Step .Greeted .Hello .Departed
+  | Greeted_Removed_Departed :
+      Step .Greeted .Removed .Departed
+  | Greeted_Fault_Departed :
+      Step .Greeted .Fault .Departed
+  | Greeted_Supersede_Refused :
+      Step .Greeted .Supersede .Refused
+  | Greeted_Shut_Orphan :
+      Step .Greeted .Shut .Orphan
+  | Greeted_Ended_Ended :
+      Step .Greeted .Ended .Ended
+  | Departed_Supersede_Refused :
+      Step .Departed .Supersede .Refused
+  | Departed_Shut_Orphan :
+      Step .Departed .Shut .Orphan
+  | Departed_Ended_Ended :
+      Step .Departed .Ended .Ended
+  | Orphan_Ended_Ended :
+      Step .Orphan .Ended .Ended
 
 end Spec.sync.peers.Connection

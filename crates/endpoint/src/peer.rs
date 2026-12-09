@@ -83,23 +83,28 @@ pub enum Event {
     Ended(Ended),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Handshake(Side),
+// docs/spec/sync/peers.yaml, Connection
+#[derive(Debug, PartialEq, Eq)]
+pub enum State<L> {
+    Handshake {
+        dialed: Option<Key>,
+        early: bool,
+        kept: L,
+    },
     /// A dialer on the short offer, refused once its handshake is confirmed.
-    Withheld,
+    Withheld { dialed: Key, kept: L },
     /// The endpoint opened it; the core's session has not taken it.
-    Opened(Side),
+    Opened { side: Side, peer: Key, kept: L },
     /// This end closed or refused it before the session counted it, or no longer counts it.
-    Refused,
+    Refused { side: Side, peer: Key, kept: L },
     /// A member's, counted, its `hello` sent.
-    Linked,
+    Linked { side: Side, peer: Key, kept: L },
     /// The far end's `hello` held.
-    Greeted,
+    Greeted { side: Side, peer: Key, kept: L },
     /// Counted, and this end refused or closed it.
-    Departed,
+    Departed { side: Side, peer: Key, kept: L },
     /// Its session closed.
-    Orphan,
+    Orphan { side: Side, peer: Key, kept: L },
     /// Its end given.
     Ended,
     /// An acceptor's link refused before it opened, which gives no end.
@@ -187,13 +192,15 @@ impl Fault {
     }
 }
 
-impl State {
+impl<L> State<L> {
     #[must_use]
     pub fn step(self, event: Event) -> (Self, Effects) {
         match (self, event) {
-            (Self::Handshake(side), Event::Connected(connected)) => handshake(side, connected),
-            (Self::Handshake(side), Event::Ended(ended)) => gone(side, ended),
-            (Self::Withheld, Event::Confirmed) => (
+            (Self::Handshake { dialed, kept, .. }, Event::Connected(connected)) => {
+                handshake(dialed, kept, connected)
+            }
+            (Self::Handshake { dialed, .. }, Event::Ended(ended)) => gone(dialed.is_some(), ended),
+            (Self::Withheld { .. }, Event::Confirmed) => (
                 Self::Ended,
                 Effects::of([
                     Effect::Refuse(Refusal::Schema),
@@ -202,53 +209,78 @@ impl State {
                     Effect::Undial,
                 ]),
             ),
-            (Self::Withheld, Event::Ended(ended)) => gone(Side::Dialed, ended),
-            (Self::Opened(_), Event::Admit(admit)) => admitted(admit),
-            (Self::Opened(_) | Self::Refused, Event::Ended(ended)) => {
+            (Self::Withheld { .. }, Event::Ended(ended)) => gone(true, ended),
+            (Self::Opened { side, peer, kept }, Event::Admit(admit)) => {
+                admitted(side, peer, kept, admit)
+            }
+            (Self::Opened { .. } | Self::Refused { .. }, Event::Ended(ended)) => {
                 (Self::Ended, Effects::ended(ended, []))
             }
-            (Self::Linked | Self::Greeted, Event::Hello(Hello::Held)) => {
-                (Self::Greeted, Effects::of([Effect::Replay]))
-            }
-            (Self::Linked | Self::Greeted, Event::Hello(Hello::Forked) | Event::Removed) => (
-                Self::Departed,
+            (
+                Self::Linked { side, peer, kept } | Self::Greeted { side, peer, kept },
+                Event::Hello(Hello::Held),
+            ) => (
+                Self::Greeted { side, peer, kept },
+                Effects::of([Effect::Replay]),
+            ),
+            (
+                Self::Linked { side, peer, kept } | Self::Greeted { side, peer, kept },
+                Event::Hello(Hello::Forked) | Event::Removed,
+            ) => (
+                Self::Departed { side, peer, kept },
                 Effects::of([Effect::Refuse(Refusal::Identity), Effect::Part]),
             ),
-            (Self::Linked | Self::Greeted, Event::Fault(fault)) => {
-                (Self::Departed, Effects::of([fault.effect(), Effect::Part]))
-            }
-            (Self::Linked | Self::Greeted, Event::Supersede) => (
-                Self::Refused,
+            (
+                Self::Linked { side, peer, kept } | Self::Greeted { side, peer, kept },
+                Event::Fault(fault),
+            ) => (
+                Self::Departed { side, peer, kept },
+                Effects::of([fault.effect(), Effect::Part]),
+            ),
+            (
+                Self::Linked { side, peer, kept } | Self::Greeted { side, peer, kept },
+                Event::Supersede,
+            ) => (
+                Self::Refused { side, peer, kept },
                 Effects::of([Effect::Uncount, Effect::Close, Effect::Part]),
             ),
-            (Self::Departed, Event::Supersede) => {
-                (Self::Refused, Effects::of([Effect::Uncount, Effect::Close]))
+            (Self::Departed { side, peer, kept }, Event::Supersede) => (
+                Self::Refused { side, peer, kept },
+                Effects::of([Effect::Uncount, Effect::Close]),
+            ),
+            (
+                Self::Linked { side, peer, kept }
+                | Self::Greeted { side, peer, kept }
+                | Self::Departed { side, peer, kept },
+                Event::Shut,
+            ) => (
+                Self::Orphan { side, peer, kept },
+                Effects::of([Effect::Close]),
+            ),
+            (Self::Refused { side, peer, kept }, Event::Shut) => {
+                (Self::Orphan { side, peer, kept }, Effects::default())
             }
-            (Self::Linked | Self::Greeted | Self::Departed, Event::Shut) => {
-                (Self::Orphan, Effects::of([Effect::Close]))
-            }
-            (Self::Refused, Event::Shut) => (Self::Orphan, Effects::default()),
-            (Self::Linked | Self::Greeted, Event::Ended(ended)) => (
+            (Self::Linked { .. } | Self::Greeted { .. }, Event::Ended(ended)) => (
                 Self::Ended,
                 Effects::ended(ended, [Effect::Uncount, Effect::Part]),
             ),
-            (Self::Departed, Event::Ended(ended)) => {
+            (Self::Departed { .. }, Event::Ended(ended)) => {
                 (Self::Ended, Effects::ended(ended, [Effect::Uncount]))
             }
-            (Self::Orphan, Event::Ended(ended)) => {
+            (Self::Orphan { .. }, Event::Ended(ended)) => {
                 (Self::Ended, Effects::of([Effect::Ended(ended)]))
             }
             (
-                Self::Handshake(_)
-                | Self::Withheld
-                | Self::Opened(_)
-                | Self::Refused
-                | Self::Linked
-                | Self::Greeted
-                | Self::Departed
-                | Self::Orphan
+                state @ (Self::Handshake { .. }
+                | Self::Withheld { .. }
+                | Self::Opened { .. }
+                | Self::Refused { .. }
+                | Self::Linked { .. }
+                | Self::Greeted { .. }
+                | Self::Departed { .. }
+                | Self::Orphan { .. }
                 | Self::Ended
-                | Self::Dropped,
+                | Self::Dropped),
                 Event::Connected(_)
                 | Event::Confirmed
                 | Event::Admit(_)
@@ -258,30 +290,84 @@ impl State {
                 | Event::Supersede
                 | Event::Shut
                 | Event::Ended(_),
-            ) => (self, Effects::default()),
+            ) => (state, Effects::default()),
         }
     }
 
     /// Whether the core's session counts the link among its member links.
     #[must_use]
-    pub const fn counted(self) -> bool {
-        matches!(self, Self::Linked | Self::Greeted | Self::Departed)
+    pub const fn counted(&self) -> bool {
+        matches!(
+            self,
+            Self::Linked { .. } | Self::Greeted { .. } | Self::Departed { .. }
+        )
+    }
+
+    #[must_use]
+    pub const fn peer(&self) -> Option<Key> {
+        match self {
+            Self::Handshake { dialed, .. } => *dialed,
+            Self::Withheld { dialed, .. } => Some(*dialed),
+            Self::Opened { peer, .. }
+            | Self::Refused { peer, .. }
+            | Self::Linked { peer, .. }
+            | Self::Greeted { peer, .. }
+            | Self::Departed { peer, .. }
+            | Self::Orphan { peer, .. } => Some(*peer),
+            Self::Ended | Self::Dropped => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn kept(&self) -> Option<&L> {
+        match self {
+            Self::Handshake { kept, .. }
+            | Self::Withheld { kept, .. }
+            | Self::Opened { kept, .. }
+            | Self::Refused { kept, .. }
+            | Self::Linked { kept, .. }
+            | Self::Greeted { kept, .. }
+            | Self::Departed { kept, .. }
+            | Self::Orphan { kept, .. } => Some(kept),
+            Self::Ended | Self::Dropped => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn dialed(&self) -> bool {
+        match self {
+            Self::Handshake { dialed, .. } => dialed.is_some(),
+            Self::Withheld { .. } => true,
+            Self::Opened { side, .. }
+            | Self::Refused { side, .. }
+            | Self::Linked { side, .. }
+            | Self::Greeted { side, .. }
+            | Self::Departed { side, .. }
+            | Self::Orphan { side, .. } => matches!(side, Side::Dialed),
+            Self::Ended | Self::Dropped => false,
+        }
     }
 }
 
 /// What a link's end gives: a dialer's end always, and with it the end of its dial, an acceptor's
 /// none before it opened (docs/spec/sync/peers.yaml, Gated, Dialed).
-fn gone(side: Side, ended: Ended) -> (State, Effects) {
-    match side {
-        Side::Dialed => (State::Ended, Effects::ended(ended, [Effect::Undial])),
-        Side::Accepted => (State::Dropped, Effects::default()),
+fn gone<L>(dialed: bool, ended: Ended) -> (State<L>, Effects) {
+    if dialed {
+        (State::Ended, Effects::ended(ended, [Effect::Undial]))
+    } else {
+        (State::Dropped, Effects::default())
     }
 }
 
 /// docs/spec/sync/peers.yaml, Gated, Dialed
-fn handshake(side: Side, connected: Connected) -> (State, Effects) {
-    match (side, connected) {
-        (Side::Dialed, Connected::Unproven) => (
+fn handshake<L>(dialed: Option<Key>, kept: L, connected: Connected) -> (State<L>, Effects) {
+    let side = if dialed.is_some() {
+        Side::Dialed
+    } else {
+        Side::Accepted
+    };
+    match (dialed, connected) {
+        (Some(_), Connected::Unproven) => (
             State::Ended,
             Effects::of([
                 Effect::Refuse(Refusal::Identity),
@@ -290,40 +376,49 @@ fn handshake(side: Side, connected: Connected) -> (State, Effects) {
                 Effect::Undial,
             ]),
         ),
-        (Side::Accepted, Connected::Unproven) => (
+        (None, Connected::Unproven) => (
             State::Dropped,
             Effects::of([Effect::Refuse(Refusal::Identity)]),
         ),
-        (Side::Dialed, Connected::Short) => (State::Withheld, Effects::default()),
-        (Side::Accepted, Connected::Short) => (
+        (Some(dialed), Connected::Short) => (State::Withheld { dialed, kept }, Effects::default()),
+        (None, Connected::Short) => (
             State::Dropped,
             Effects::of([Effect::Refuse(Refusal::Schema)]),
         ),
-        (Side::Dialed, Connected::Discarded) => (
+        (Some(_), Connected::Discarded) => (
             State::Ended,
             Effects::of([Effect::Lose, Effect::Ended(Ended::Lost), Effect::Undial]),
         ),
-        (Side::Accepted, Connected::Discarded) => (State::Dropped, Effects::of([Effect::Lose])),
-        (_, Connected::Rewound(key)) => (
-            State::Opened(side),
-            Effects::of([Effect::Rewind, Effect::Open(key)]),
+        (None, Connected::Discarded) => (State::Dropped, Effects::of([Effect::Lose])),
+        (_, Connected::Rewound(peer)) => (
+            State::Opened { side, peer, kept },
+            Effects::of([Effect::Rewind, Effect::Open(peer)]),
         ),
-        (_, Connected::Proven(key)) => (State::Opened(side), Effects::of([Effect::Open(key)])),
+        (_, Connected::Proven(peer)) => (
+            State::Opened { side, peer, kept },
+            Effects::of([Effect::Open(peer)]),
+        ),
     }
 }
 
 /// docs/spec/sync/peers.yaml, Members
-fn admitted(admit: Admit) -> (State, Effects) {
+fn admitted<L>(side: Side, peer: Key, kept: L, admit: Admit) -> (State<L>, Effects) {
     match admit {
-        Admit::Spare => (State::Refused, Effects::of([Effect::Close])),
+        Admit::Spare => (
+            State::Refused { side, peer, kept },
+            Effects::of([Effect::Close]),
+        ),
         Admit::Stranger => (
-            State::Refused,
+            State::Refused { side, peer, kept },
             Effects::of([Effect::Refuse(Refusal::Identity)]),
         ),
         Admit::Exiled => (
-            State::Departed,
+            State::Departed { side, peer, kept },
             Effects::of([Effect::Count, Effect::Refuse(Refusal::Identity)]),
         ),
-        Admit::Member => (State::Linked, Effects::of([Effect::Count, Effect::Hello])),
+        Admit::Member => (
+            State::Linked { side, peer, kept },
+            Effects::of([Effect::Count, Effect::Hello]),
+        ),
     }
 }

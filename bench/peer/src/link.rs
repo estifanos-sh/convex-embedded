@@ -1371,8 +1371,12 @@ fn noted(dir: &Path) -> Result<bool, StorageError> {
 
 /// docs/spec/sync/peers.yaml, Bounded: bytes that do not decode refuse their link `contract`.
 fn undecoded() -> bool {
-    let (_, effects) = endpoint::peer::State::Greeted
-        .step(endpoint::peer::Event::Fault(endpoint::peer::Fault::Garbled));
+    let greeted = endpoint::peer::State::Greeted {
+        side: endpoint::peer::Side::Dialed,
+        peer: endpoint::Key([0; 32]),
+        kept: (),
+    };
+    let (_, effects) = greeted.step(endpoint::peer::Event::Fault(endpoint::peer::Fault::Garbled));
     let effects: Vec<endpoint::peer::Effect> = effects.iter().collect();
     println!(
         "link hostile undecoded: bytes that do not decode give {effects:?} ([Refuse(Contract), Part] is the law)"
