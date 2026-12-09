@@ -208,7 +208,7 @@ impl Stream {
             Taken::Placed | Taken::Waits => self.keep(frame),
             Taken::Held | Taken::Headed => return taken,
             Taken::Convicted => {
-                self.kept.frames.insert((header.author, header.turn));
+                self.kept.insert((header.author, header.turn));
                 self.counts.refused += 1;
                 return taken;
             }
@@ -277,7 +277,7 @@ impl Stream {
         self.verdicted(order, header.author, header.turn);
         match taken {
             Taken::Headed | Taken::Convicted => {
-                self.kept.frames.insert((header.author, header.turn));
+                self.kept.insert((header.author, header.turn));
             }
             Taken::Placed | Taken::Held | Taken::Waits | Taken::Split => {}
         }

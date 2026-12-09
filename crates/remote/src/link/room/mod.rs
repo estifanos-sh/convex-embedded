@@ -64,14 +64,6 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// docs/spec/sync/peers.yaml, Projected
 pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> bool>;
 
-/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released
-#[derive(Default)]
-struct Kept {
-    frames: BTreeSet<(Author, u32)>,
-    deletes: BTreeSet<[u8; 32]>,
-    proofs: BTreeSet<Author>,
-}
-
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
 enum Deleted {
     /// It failed a check: never held.
@@ -206,7 +198,7 @@ pub struct Stream {
     shown: (Vec<(String, String)>, storage::Rendered),
     members: Members,
     /// docs/spec/storage/durability.md, Marker
-    kept: Kept,
+    kept: BTreeSet<(Author, u32)>,
     overlay: Overlay,
     witness: Witness,
     links: BTreeMap<u32, Far>,
@@ -278,7 +270,7 @@ impl Stream {
             again: BTreeSet::new(),
             shown: (Vec::new(), storage::Rendered::default()),
             members: Members::default(),
-            kept: Kept::default(),
+            kept: BTreeSet::new(),
             overlay: Overlay::new(ring, &[]),
             witness: Witness::new(secret, &[]),
             links: BTreeMap::new(),
@@ -419,7 +411,7 @@ impl Stream {
         });
         self.counts.landings = self.counts.landings.saturating_add(read);
         if done.is_err() {
-            self.kept = Kept::default();
+            self.kept.clear();
             self.again.clear();
         }
         done
@@ -688,9 +680,7 @@ impl Stream {
 impl Stream {
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn keep(&mut self, frame: &Frame) {
-        self.kept
-            .frames
-            .insert((frame.header.author, frame.header.turn));
+        self.kept.insert((frame.header.author, frame.header.turn));
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -704,7 +694,7 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn prune(&mut self, order: &mut Order<'_, '_>) {
         for (author, turn, left) in order.room.prune(&mut |_, _| {}) {
-            self.kept.frames.insert((author, turn));
+            self.kept.insert((author, turn));
             if left == Pruned::Gone {
                 self.retire(order, (author, turn));
             }
@@ -764,32 +754,13 @@ impl Stream {
         self.prune(order);
         let kept = std::mem::take(&mut self.kept);
         let frames = kept
-            .frames
             .iter()
             .map(|key| order.kept(*key, self.rejection(order, *key)))
             .collect();
-        let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
-        for statement in kept.deletes {
-            let entry = self.deletes.get(&statement).map(|(_, deletion)| {
-                let mut out = Writer::new();
-                Wired::Message(Message::Delete {
-                    deletion: deletion.clone(),
-                })
-                .body(&mut out);
-                out.finish()
-            });
-            facts.push(storage::room::Fact {
-                kind: storage::room::DELETED,
-                key: statement.to_vec(),
-                entry,
-            });
+        Keep {
+            frames,
+            facts: Vec::new(),
         }
-        facts.extend(
-            kept.proofs
-                .into_iter()
-                .map(|author| order.proof_kept(author)),
-        );
-        Keep { frames, facts }
     }
 
     /// docs/spec/sync/peers.yaml, Departed
@@ -811,13 +782,14 @@ impl Stream {
     pub(super) fn seated(&mut self, event: &Event<'_, '_>) -> Result<u64, StorageError> {
         let stored = event.stored(&self.name)?;
         let queued = event.pushes()?;
-        self.kept = Kept::default();
+        self.kept.clear();
         self.told.clear();
         let (handle, name) = (self.order, Arc::clone(&self.name));
         let seated = event.seated(handle);
         let work = |order: &mut Order<'_, '_>| {
             order.room.claims_mut().clear();
-            let restored = order.restore(&stored, &mut |entry| self.restored(entry));
+            let mut dropped = Vec::new();
+            let restored = order.restore(&stored, &mut |entry| self.restored(entry, &mut dropped));
             let (proofs, verdicts) = match restored {
                 Ok(restored) => restored,
                 Err(error) => {
@@ -825,7 +797,15 @@ impl Stream {
                     return;
                 }
             };
-            self.kept.proofs.extend(proofs);
+            for statement in dropped {
+                self.delete_kept(order, statement);
+            }
+            for author in proofs {
+                order.facts.keep(&Keep {
+                    frames: Vec::new(),
+                    facts: vec![order.proof_kept(author)],
+                });
+            }
             for (key, _) in &verdicts {
                 self.told.insert(*key, BTreeSet::new());
             }
@@ -848,18 +828,17 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    fn restored(&mut self, entry: &[u8]) -> Result<(), StorageError> {
+    fn restored(&mut self, entry: &[u8], dropped: &mut Vec<[u8; 32]>) -> Result<(), StorageError> {
         let Ok(Wired::Message(Message::Delete { deletion })) = Wired::decode(entry, &self.name)
         else {
             return Err(wired::undecoded());
         };
-        if let Deleted::Held | Deleted::Refused = self.held(&deletion) {
-            self.kept.deletes.insert(Deletion::statement(
-                &self.name,
-                &deletion.root,
-                deletion.at,
-                deletion.remover,
-            ));
+        let statement =
+            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
+        if let Deleted::Held | Deleted::Refused = self.held(&deletion)
+            && !self.deletes.contains_key(&statement)
+        {
+            dropped.push(statement);
         }
         Ok(())
     }

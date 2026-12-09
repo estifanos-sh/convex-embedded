@@ -29,7 +29,7 @@ impl Stream {
             } => self.heard(order, link, (author, turn), signature),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
             Message::Delete { deletion } => {
-                if !self.deleting(&deletion) {
+                if !self.deleting(order, &deletion) {
                     self.counts.refused += 1;
                 }
             }
@@ -219,7 +219,10 @@ impl Stream {
     pub(super) fn proving(&mut self, order: &mut Order<'_, '_>) {
         let proved = order.room.proved();
         for author in proved {
-            self.kept.proofs.insert(author);
+            order.facts.keep(&Keep {
+                frames: Vec::new(),
+                facts: vec![order.proof_kept(author)],
+            });
             let links: Vec<u32> = self.links.keys().copied().collect();
             for link in links {
                 let convicted = author != self.me
@@ -356,7 +359,7 @@ impl Stream {
             return;
         }
         self.told.remove(&key);
-        self.kept.frames.insert(key);
+        self.kept.insert(key);
     }
 
     /// docs/spec/sync/peers.yaml, Released: the verdicts this end holds, of frames it holds and of

@@ -1,7 +1,10 @@
 //! Membership deletes: held, signed, streamed and applied.
 
+use storage::room::{DELETED, Fact, Keep, Order};
+
 use super::types::{Deletion, Message};
-use super::{Deleted, Digest, Key, Out, Stream};
+use super::wired::Wired;
+use super::{Deleted, Digest, Key, Out, Stream, Writer};
 
 impl Stream {
     /// docs/spec/sync/keys.yaml, Added: this end's own run deleted the membership row of the
@@ -34,18 +37,18 @@ impl Stream {
     /// whether it was held: a delete that fails a check is never held, so no member makes an end
     /// withhold an account by its word alone. One event, which keeps the delete.
     pub fn delete(&mut self, deletion: &Deletion) -> bool {
-        self.lend(|stream, _| stream.deleting(deletion))
+        self.lend(|stream, order| stream.deleting(order, deletion))
             .unwrap_or_default()
     }
 
     /// [`Self::delete`] in the event under way.
-    pub(super) fn deleting(&mut self, deletion: &Deletion) -> bool {
+    pub(super) fn deleting(&mut self, order: &Order<'_, '_>, deletion: &Deletion) -> bool {
         let statement = match self.held(deletion) {
             Deleted::Refused => return false,
             Deleted::Held => return true,
             Deleted::New(statement) => statement,
         };
-        self.kept.deletes.insert(statement);
+        self.delete_kept(order, statement);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
             if self
@@ -100,6 +103,26 @@ impl Stream {
         }
     }
 
+    /// docs/spec/storage/durability.md, Marker
+    pub(super) fn delete_kept(&self, order: &Order<'_, '_>, statement: [u8; 32]) {
+        let entry = self.deletes.get(&statement).map(|(_, deletion)| {
+            let mut out = Writer::new();
+            Wired::Message(Message::Delete {
+                deletion: deletion.clone(),
+            })
+            .body(&mut out);
+            out.finish()
+        });
+        order.facts.keep(&Keep {
+            frames: Vec::new(),
+            facts: vec![Fact {
+                kind: DELETED,
+                key: statement.to_vec(),
+                entry,
+            }],
+        });
+    }
+
     /// docs/spec/sync/peers.yaml, Room: this end holds a membership delete of `account` whose
     /// digest no frame brought it: every frame is withheld from that account at once.
     pub fn withhold(&mut self, account: u32) {
@@ -120,7 +143,7 @@ impl Stream {
                 .collect();
             for digest in ordered {
                 stream.deletes.remove(&digest);
-                stream.kept.deletes.insert(digest);
+                stream.delete_kept(order, digest);
             }
         });
         self.withheld.insert(account);
