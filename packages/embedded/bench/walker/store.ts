@@ -3,9 +3,11 @@
  * ranges and documents a call reads; a call's commit timestamp is stamped on what it wrote as it
  * ends, and each call runs at a snapshot past the last.
  */
+import type { SystemTableNames, WithoutSystemFields } from "convex/server";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import schema from "../../src/component/schema";
+import type { Doc as Row, Id, TableNames } from "../../src/component/_generated/dataModel";
 
 type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
 type Bound = {
@@ -169,15 +171,23 @@ export class Store {
       return { ...held };
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
-    insert: async (table: string, value: Record<string, unknown>) => {
+    insert: async <T extends TableNames>(
+      table: T,
+      value: WithoutSystemFields<Row<T>>,
+    ): Promise<Id<T>> => {
       this.#created += 1;
       const _id = `${table}:${this.#created}`;
+      if (!Store.#names(table, _id)) throw new EmbeddedInvariantError(`store: ${_id}`);
       const doc: Doc = { ...value, _id, _creationTime: this.#created };
       this.table(table).set(_id, doc);
       this.#written.add(doc);
       return _id;
     },
-    patch: async (table: string, id: string, value: Record<string, unknown>) => {
+    patch: async <T extends TableNames>(
+      table: T,
+      id: Id<T>,
+      value: Partial<WithoutSystemFields<Row<T>>>,
+    ) => {
       const doc = this.table(table).get(id);
       if (doc === undefined) throw new EmbeddedInvariantError(`store: no ${id}`);
       for (const [key, held] of Object.entries(value))
@@ -185,7 +195,11 @@ export class Store {
         else doc[key] = held;
       this.#written.add(doc);
     },
-    replace: async (table: string, id: string, value: Record<string, unknown>) => {
+    replace: async <T extends TableNames>(
+      table: T,
+      id: Id<T>,
+      value: WithoutSystemFields<Row<T>>,
+    ) => {
       const doc = this.table(table).get(id);
       if (doc === undefined) throw new EmbeddedInvariantError(`store: no ${id}`);
       const next: Doc = { ...value, _id: doc._id, _creationTime: doc._creationTime };
@@ -197,6 +211,11 @@ export class Store {
     },
     vars: { commitTs: PENDING },
   };
+
+  /** Whether `id` is an id this store minted in `table`, as Convex's `normalizeId` answers. */
+  static #names<T extends TableNames | SystemTableNames>(table: T, id: string): id is Id<T> {
+    return id.startsWith(`${table}:`);
+  }
 
   table(name: string): Map<string, Doc> {
     const held = this.#tables.get(name) ?? new Map<string, Doc>();

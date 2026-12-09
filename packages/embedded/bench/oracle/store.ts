@@ -11,6 +11,8 @@ import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { TableNumber } from "../../src/lib/table";
+import { validateJson, type HostedIds } from "../../src/client/validate";
+import { encodeValidator } from "../../src/schema/meta";
 import schema from "../../src/component/schema";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -22,6 +24,11 @@ type Bound = {
 };
 
 const PENDING = Object.freeze({ commitTs: true });
+
+/** The component's tables by name, each with the validator its schema declares for a document. */
+const DECLARED = new Map(
+  Object.entries(schema.tables).map(([name, table]) => [name, encodeValidator(table.validator)]),
+);
 
 /** `db.vars.commitTs` resolved at commit wherever a document holds it, nested objects and arrays
  * included, as Convex resolves it (docs.convex.dev/database/advanced/commit-timestamp). */
@@ -519,7 +526,7 @@ export interface Ctx {
  * application's), `outside` answers a row of by its id at a version until a transaction writes it,
  * which every later version then holds. An insert naming its `_id` takes it, as a row a record
  * inserts takes the hosted id its device minted. */
-export class Versions {
+export class Versions implements HostedIds {
   readonly #versions: Tables[] = [new Map()];
   /** What each version's commit wrote, by the version's index. */
   readonly #writes: (readonly Write[])[] = [[]];
@@ -614,13 +621,26 @@ export class Versions {
     if (most > LIMITS.arrayItems) this.past.set(what, Math.max(most, this.past.get(what) ?? 0));
   }
 
-  /** {@link bounded}, and the document's bytes as Convex measures them, at the longest `_id`. */
+  /** {@link bounded}, and the document's bytes as Convex measures them, at the longest `_id`; a
+   * document of a component table its schema refuses throws, as Convex refuses the write. */
   stored(table: string, doc: Doc): void {
+    const declared = DECLARED.get(table);
+    if (declared !== undefined) {
+      const fields = Object.entries(doc).filter(([key]) => !key.startsWith("_"));
+      validateJson(resolved(Object.fromEntries(fields), 0n), declared, table, this);
+    }
     const what = `a ${table} document`;
     this.bounded(what, doc);
     const bytes = DocumentSize.measure(doc, LIMITS.longestId);
     if (bytes > LIMITS.documentBytes)
       this.past.set(`${what}'s bytes`, Math.max(bytes, this.past.get(`${what}'s bytes`) ?? 0));
+  }
+
+  /** Whether `id` names a row of `table`: an application table's by the number it spells, any
+   * other's by its prefix. */
+  holds(table: string, id: string): boolean {
+    const number = this.numbers.get(table);
+    return number === undefined ? id.startsWith(`${table}:`) : TableNumber.decode(id) === number;
   }
 
   /** The fields `index` of `table` orders by, as the component's schema declares them. */

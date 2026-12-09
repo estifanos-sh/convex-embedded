@@ -9,6 +9,8 @@ import { Limit } from "../../src/lib/limit";
 import { Reset } from "../../src/component/reset";
 import { CLEARED } from "../../src/component/stamp";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { SystemTableNames, WithoutSystemFields } from "convex/server";
+import type { Doc as Row, Id, TableNames } from "../../src/component/_generated/dataModel";
 import type { Slices } from "../../../../docs/spec/sync/reset.md";
 
 interface Doc {
@@ -46,7 +48,6 @@ class Model {
   read = 0;
   written = 0;
   walked = 0;
-  #scheduled = 0;
 
   index(table: string): Index {
     const held = this.tables.get(table) ?? new Index();
@@ -54,13 +55,30 @@ class Model {
     return held;
   }
 
-  insert(table: string, fields: Record<string, unknown>): string {
-    this.#clock += 1;
-    const doc: Doc = { ...fields, _id: `${table}:${this.#clock}`, _creationTime: this.#clock };
+  insert<T extends TableNames>(table: T, fields: WithoutSystemFields<Row<T>>): Id<T> {
+    const _id = this.#mint(table);
+    const doc: Doc = { ...fields, _id, _creationTime: this.#clock };
     const entry = { doc, gone: false };
     this.index(table).entries.push(entry);
     this.#where.set(doc._id, entry);
-    return doc._id;
+    return _id;
+  }
+
+  /** A scheduled job's id, as `scheduler.runAfter` answers it. */
+  job(): Id<"_scheduled_functions"> {
+    return this.#mint("_scheduled_functions");
+  }
+
+  #mint<T extends TableNames | SystemTableNames>(table: T): Id<T> {
+    this.#clock += 1;
+    const id = `${table}:${this.#clock}`;
+    if (!Model.#names(table, id)) throw new EmbeddedInvariantError(`sliced: ${id}`);
+    return id;
+  }
+
+  /** Whether `id` is an id this model minted in `table`, as Convex's `normalizeId` answers. */
+  static #names<T extends TableNames | SystemTableNames>(table: T, id: string): id is Id<T> {
+    return id.startsWith(`${table}:`);
   }
 
   first(table: string): Doc | null {
@@ -107,7 +125,7 @@ class Model {
     return {
       db: {
         query,
-        insert: async (table: string, fields: Record<string, unknown>) =>
+        insert: async <T extends TableNames>(table: T, fields: WithoutSystemFields<Row<T>>) =>
           this.insert(table, fields),
         replace: async (_: string, id: string, fields: Record<string, unknown>) =>
           replace(id, fields),
@@ -124,7 +142,7 @@ class Model {
         },
       },
       scheduler: {
-        runAfter: async () => `job:${++this.#scheduled}`,
+        runAfter: async () => this.job(),
       },
       meta: {
         getTransactionMetrics: async () =>
@@ -148,9 +166,13 @@ export class SliceCost {
   static async run(rows: number): Promise<{ slices: number; most: number; walked: number }> {
     const model = new Model();
     const stamp = model.insert("contracts", { wire: "old", status: { kind: "reset" } });
-    model.insert("slices", { stamp, job: "job:0", slice: 1, status: { kind: "begun" } });
+    model.insert("slices", { stamp, job: model.job(), slice: 1, status: { kind: "begun" } });
     const [first, second] = CLEARED;
-    for (let at = 0; at < rows; at += 1) model.insert(at % 4 === 0 ? first : second, {});
+    for (let at = 0; at < rows; at += 1)
+      if (at % 4 === 0)
+        model.insert(first, { field: "sliced", table: "notes", rowId: `${at}`, name: "body" });
+      else
+        model.insert(second, { table: "notes", rowId: `${at}`, term: 0, link: { kind: "idle" } });
     let slices = 0;
     let most = 0;
     let walked = 0;
@@ -160,7 +182,7 @@ export class SliceCost {
       model.read = 0;
       model.written = 0;
       model.walked = 0;
-      await new Reset(model.ctx as never).step(stamp as never, slice);
+      await new Reset(model.ctx as never).step(stamp, slice);
       slices += 1;
       most = Math.max(most, model.walked);
       walked += model.walked;
