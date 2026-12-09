@@ -14,7 +14,7 @@ import { Icon } from "./icon";
 import { router, session, titles } from "./lib/client";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
-import { Join } from "./join";
+import { Join, ScanJoin } from "./join";
 import { Home, PageView, TopBar } from "./page";
 import { SearchPalette } from "./search";
 import { Settings } from "./settings";
@@ -57,7 +57,8 @@ type Overlay =
   | { readonly kind: "none" }
   | { readonly kind: "search" }
   | { readonly kind: "share"; readonly space: Id<"spaces"> }
-  | { readonly kind: "create" };
+  | { readonly kind: "create" }
+  | { readonly kind: "scan" };
 
 const none: Overlay = { kind: "none" };
 
@@ -91,6 +92,7 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
       search: () => setOverlay({ kind: "search" }),
       share: (space) => setOverlay({ kind: "share", space }),
       newSpace: () => setOverlay({ kind: "create" }),
+      scanJoin: () => setOverlay({ kind: "scan" }),
       inspector,
       inspect: setInspector,
       report,
@@ -204,6 +206,7 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
           open={overlay.kind === "create"}
           onOpenChange={(open) => setOverlay(open ? { kind: "create" } : none)}
         />
+        <ScanJoin open={overlay.kind === "scan"} onClose={() => setOverlay(none)} />
         <div className="toasts" role="status" aria-live="polite">
           {toasts.map((each) => (
             <div key={each.id} className="toast" data-tone={each.tone}>

@@ -10,6 +10,8 @@ import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator } from "./client";
 import { said } from "./failure";
+import { decodeInvite } from "./links";
+import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, useWide, ios, type Palette } from "./theme";
 import { listed } from "./together";
@@ -214,3 +216,31 @@ function sheet(colors: Palette) {
 }
 
 const sheets = { light: sheet(palettes.light), dark: sheet(palettes.dark) };
+
+/**
+ * Scan to join: the camera reads an invite link's code, which then opens as the link itself does
+ * (docs/spec/sync/keys.yaml, Invited).
+ */
+export function ScanJoinScreen({ screen }: { screen: string }) {
+  const [wrong, setWrong] = useState(false);
+  return (
+    <Scanner
+      hint={
+        wrong
+          ? "That isn’t an invite code. Scan the one a member of the space shows you."
+          : "Scan the invite code a member of the space shows you."
+      }
+      onClose={() => navigator.dismissed(screen)}
+      onScanned={(read) => {
+        const text = decodeInvite(read.trim());
+        if (text === undefined || text === "") {
+          setWrong(true);
+          return;
+        }
+        joins.open(text);
+        navigator.reset([{ kind: "join", text }]);
+      }}
+      title="Scan to join"
+    />
+  );
+}

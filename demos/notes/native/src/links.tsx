@@ -26,7 +26,7 @@ function decodeSpace(spaces: readonly Space[], text: string | undefined) {
  * An invite link's text, from `<origin>/join#<text>` or `convex-embedded-demo://join#<text>`: what
  * `keys.invite` handed the share, the text in the fragment no server receives.
  */
-function decodeInvite(url: string): string | undefined {
+export function decodeInvite(url: string): string | undefined {
   return /^[a-z-]+:\/\/(?:[^/?#]+\/)?join\/?#(.*)$/.exec(url)?.[1];
 }
 

@@ -14,7 +14,8 @@ every write ([Peers](../../docs/content/features/peers.md)).
 
 A space joins by link. An owner's share sheet hands a link to the platform's share:
 `keys.invite` presents `<origin>/join#<text>` and answers the invite's token, under which the app
-writes its `invites` row. The person who opens it signs in and opens the invite: `keys.unlock` of
+writes its `invites` row, and that link, which Share then shows as a code to scan (Scan to join on
+the other device opens it). The person who opens it signs in and opens the invite: `keys.unlock` of
 the text files their join and answers the same token, by which the page reads the `invites` row,
 and Join runs `spaces.join`, which checks that row and inserts their `members` and `readers` rows.
 Each link adds one person; turning it off deletes its row.

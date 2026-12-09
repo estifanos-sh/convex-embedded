@@ -503,10 +503,12 @@ Invited:
     with no fragment of its own, and the fragment, which no
     server receives, the invite's text (Texts), so the page's host learns only that an invite was
     opened and the joiner's device reads the text from its own location. The call answers
-    `{ token }`, refused `EMBEDDED_UNHELD` offline and `EMBEDDED_INVALID_ARGUMENT` on a device its
-    verified logs do not make a member or for a `url` of another form, before anything is drawn or
-    appended; no text reaches the application, so a link goes out of band, never from the
-    application's server. The call answers its token once the log orders and this device verifies
+    `{ token, link }`, `link` the one its share carried, which the application may show on the
+    device's own screen as a code to scan, refused `EMBEDDED_UNHELD` offline and
+    `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member or for a `url`
+    of another form, before anything is drawn or appended; the link is a secret as a code is,
+    which the application never sends to its server, so a link goes out of band. The call answers
+    its token and link once the log orders and this device verifies
     the `Invite`; until then every append of it signs the one seed it drew, so an `Invite` another
     append outran is signed again on the new tip and the link already shared is the one the log
     orders, and an `Invite` the deployment refuses on a tip that did not move ends the call refused

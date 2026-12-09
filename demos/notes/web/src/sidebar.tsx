@@ -205,15 +205,26 @@ function Spaces(props: Routed): ReactElement {
     <section className="sidebarSection">
       <h3 className="sectionLabel sectionLabelRow">
         Spaces
-        <button
-          className="iconButton small"
-          type="button"
-          aria-label="New space"
-          title="New space"
-          onClick={shell.newSpace}
-        >
-          <Icon name="new" size={16} />
-        </button>
+        <span className="sectionActions">
+          <button
+            className="iconButton small"
+            type="button"
+            aria-label="New space"
+            title="New space"
+            onClick={shell.newSpace}
+          >
+            <Icon name="new" size={16} />
+          </button>
+          <button
+            className="iconButton small"
+            type="button"
+            aria-label="Scan to join"
+            title="Scan to join"
+            onClick={shell.scanJoin}
+          >
+            <Icon name="scanCode" size={16} />
+          </button>
+        </span>
       </h3>
       {status === "LoadingFirstPage" ? (
         <Loading />

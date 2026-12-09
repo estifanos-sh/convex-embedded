@@ -673,7 +673,7 @@ impl Bench {
 
     fn ended(moved: Moved) -> Result<bool, String> {
         match moved {
-            Moved::Done | Moved::Token(_) | Moved::Entered(_) => Ok(true),
+            Moved::Done | Moved::Linked(_) | Moved::Entered(_) => Ok(true),
             Moved::Waits => Ok(false),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
         }
@@ -687,7 +687,7 @@ impl Bench {
     pub fn invite(&mut self, audience: (&str, &str), url: &str) -> Result<Option<String>, String> {
         let name = Some((audience.0.to_owned(), audience.1.to_owned()));
         match self.keys.invite(&mut self.entropy, name, url, true) {
-            Moved::Token(token) => Ok(Some(token)),
+            Moved::Linked(linked) => Ok(Some(linked.token)),
             Moved::Done | Moved::Entered(_) | Moved::Waits => Ok(None),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
         }

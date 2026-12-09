@@ -342,12 +342,12 @@ export const remove = makeFunctionReference<"mutation", { device: string }, null
 
 /**
  * Mints an invite to the audience row \`audience\`: the platform's share carries the link
- * \`<url>#<text>\`, and the token links the application's row to it.
+ * \`<url>#<text>\`, answered beside the token that links the application's row to it.
  */
 export const invite = makeFunctionReference<
   "mutation",
   { audience: string; url: string },
-  { token: string }
+  { token: string; link: string }
 >("_embedded/keys:invite");
 `,
     );

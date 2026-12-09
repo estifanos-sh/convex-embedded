@@ -31,13 +31,15 @@ enum Sheet: Identifiable, Equatable {
   }
 }
 
-/// What a scan is for: a locked device's link or recovery code, another device's request, or a
-/// person's fingerprint. `keys.unlock` decides what any text does (docs/spec/sync/keys.yaml,
-/// Unlock); this only tells the scanner what to say.
+/// What a scan is for: a locked device's link or recovery code, another device's request, a
+/// person's fingerprint, or an invite link, which opens as an opened link does. `keys.unlock`
+/// decides what any other text does (docs/spec/sync/keys.yaml, Unlock); this only tells the
+/// scanner what to say.
 enum Purpose: String, Equatable {
   case unlock
   case add
   case verify
+  case join
 }
 
 /// A write the deployment refused, shown once as a banner: the device keeps it in the page's
@@ -235,11 +237,13 @@ final class Workspace {
   /// Mints an invite to `space` and writes the application's row of it, which whoever opens the
   /// link first joins by as `role` (docs/spec/sync/keys.yaml, Invited): the library's share sheet
   /// carries the link `<site>/join#<text>`, and the token `keys.invite` answers keys the row.
-  func invite(_ space: String, as role: Role, site: String) async throws {
+  /// Answers that link, which `keys.invite` answers beside the token, for a code to scan.
+  func invite(_ space: String, as role: Role, site: String) async throws -> String {
     let invite: Invite = try await client.mutation(
       "_embedded/keys:invite", with: ["audience": space, "url": "\(site)/join"])
     try await client.mutation(
       "invites:create", with: ["space": space, "token": invite.token, "role": role.rawValue])
+    return invite.link
   }
 
   /// Files the join an invite's text names (`keys.unlock`), answering the token its row is read

@@ -123,7 +123,7 @@ export function CodeEntry(props: {
 }
 
 /** The camera's view while it looks for a code; a browser with no reader is told to type it. */
-function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): ReactElement {
+export function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): ReactElement {
   const video = useRef<HTMLVideoElement | null>(null);
   const onRead = useRef(props.onRead);
   useEffect(() => {
@@ -228,7 +228,7 @@ export function Locked(): ReactElement {
 }
 
 /** The Devices section of Settings: every device under its mark, adding one, the recovery code. */
-export function Devices(): ReactElement {
+export function Devices(props: { name: string }): ReactElement {
   const keys = useQuery(state, {});
   const lock = decodeLock(keys);
   const listed = useQuery(devices, {});
@@ -289,7 +289,12 @@ export function Devices(): ReactElement {
       <p className="footnote groupFoot">
         A device can open your private spaces only after one of these adds it.
       </p>
-      <AddDevice open={adding} link={keys.link} onClose={() => setAdding(false)} />
+      <AddDevice
+        open={adding}
+        name={props.name}
+        link={keys.link}
+        onClose={() => setAdding(false)}
+      />
       {lock.recovery === null ? null : (
         <Recovery code={lock.recovery} open={recovering} onClose={() => setRecovering(false)} />
       )}
@@ -310,6 +315,7 @@ type Addition =
  */
 function AddDevice(props: {
   open: boolean;
+  name: string;
   link: string | null;
   onClose: () => void;
 }): ReactElement {
@@ -329,8 +335,8 @@ function AddDevice(props: {
             <>
               <SheetHead title="Show a code" onClose={close} />
               <p className="sheetLede">
-                On the new device, sign in with the same name, choose Scan a code instead, and point
-                it here.
+                On the new device, sign in as {props.name} and choose Scan a code instead. Then scan
+                this code with it, or copy the code and type it there under Use a recovery code.
               </p>
               <div className="sheetCode">
                 <QrCode text={props.link} size={224} label="Your account's link code" />
@@ -356,8 +362,10 @@ function AddDevice(props: {
             <>
               <SheetHead title="Add a device" onClose={close} />
               <p className="sheetLede">
-                On the new device, sign in with the same name. It shows a code: point this camera at
-                it.
+                On the new device, sign in as {props.name}. It shows a code: scan it here.
+                {props.link === null
+                  ? ""
+                  : " With no camera on this device, show a code for it to scan instead."}
               </p>
               <CodeEntry
                 hint="You'll see its mark next, to check it's the one in your hand."

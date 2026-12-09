@@ -1,11 +1,14 @@
+import { Dialog } from "@base-ui/react/dialog";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, type ReactElement } from "react";
+import { useState, type FormEvent, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { unlock } from "~convex/_embedded/keys";
 
+import { Viewfinder } from "./keys";
 import { router } from "./lib/client";
+import { decodeRoute } from "./lib/route";
 import { Person } from "./mark";
 import { Banner, decodeFailure, Empty, Loading, type Failure } from "./ui";
 
@@ -192,4 +195,90 @@ function among(names: readonly string[], whole: boolean): string {
   const said =
     listed.length === 1 ? (last ?? "") : `${listed.slice(0, -1).join(", ")} and ${last ?? ""}`;
   return ` ${said} ${listed.length === 1 && whole ? "is" : "are"} in it.`;
+}
+
+/** The text of an invite link `<site>/join#<text>`, from whichever site minted it. */
+function decodeInvite(link: string): string | undefined {
+  const url = URL.parse(link.trim());
+  if (url === null) return undefined;
+  const route = decodeRoute(url.pathname, url.hash);
+  return route.kind === "join" && route.text !== "" ? route.text : undefined;
+}
+
+/**
+ * Scan to join: the camera reads an invite link's code, or the link is pasted, and this browser
+ * opens it as it opens the link itself (docs/spec/sync/keys.yaml, Invited).
+ */
+export function ScanJoin(props: { open: boolean; onClose: () => void }): ReactElement {
+  const [mode, setMode] = useState<"scan" | "type">("scan");
+  const [draft, setDraft] = useState("");
+  const [wrong, setWrong] = useState(false);
+  const read = (link: string): void => {
+    const text = decodeInvite(link);
+    if (text === undefined) {
+      setWrong(true);
+      return;
+    }
+    setWrong(false);
+    setDraft("");
+    props.onClose();
+    location.assign(`${location.origin}/join#${text}`);
+  };
+  return (
+    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="backdrop" />
+        <Dialog.Popup className="sheet">
+          <header className="sheetHead">
+            <Dialog.Title className="sheetTitle">Scan to join</Dialog.Title>
+            <Dialog.Close className="plainButton">Cancel</Dialog.Close>
+          </header>
+          <p className="sheetLede">
+            {mode === "scan"
+              ? "Scan the invite code a member of the space shows you."
+              : "Paste the invite link a member of the space sent you."}
+          </p>
+          <div className="codeEntry">
+            {mode === "scan" ? (
+              <Viewfinder busy={false} onRead={read} />
+            ) : (
+              <form
+                className="codeForm"
+                onSubmit={(event: FormEvent) => {
+                  event.preventDefault();
+                  read(draft);
+                }}
+              >
+                <input
+                  className="input code"
+                  aria-label="Invite link"
+                  autoComplete="off"
+                  autoFocus
+                  spellCheck={false}
+                  placeholder="Invite link"
+                  value={draft}
+                  onChange={(event) => setDraft(event.currentTarget.value)}
+                />
+                <button className="button primary" type="submit" disabled={draft.trim() === ""}>
+                  Open
+                </button>
+              </form>
+            )}
+            {wrong ? (
+              <p className="footnote refused">
+                That isn't an invite link. Scan the code a member shows from Share.
+              </p>
+            ) : null}
+            <button
+              className="plainButton"
+              type="button"
+              onClick={() => setMode(mode === "scan" ? "type" : "scan")}
+            >
+              {mode === "scan" ? "Paste the link instead" : "Use the camera instead"}
+            </button>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }

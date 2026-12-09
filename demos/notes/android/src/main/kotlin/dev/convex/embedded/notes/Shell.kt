@@ -270,7 +270,7 @@ fun LockedScreen(workspace: Workspace) {
     if (typing) {
         CodeDialog(
             title = "Use a recovery code",
-            hint = "Type your recovery code, or the code another of your devices shows under Add a device.",
+            hint = "Type your recovery code, or the code another of your devices shows under Settings, Devices, Add a device, Show a code for it to scan instead.",
             action = "Add",
             close = { typing = false },
         ) { text -> scope.launch { if (workspace.unlock(text)) typing = false } }

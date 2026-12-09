@@ -74,6 +74,11 @@ export function HomeList() {
           title="No spaces yet"
         >
           <Button label="New space" onPress={createSpace} />
+          <Button
+            kind="plain"
+            label="Scan to join"
+            onPress={() => navigator.push({ kind: "scan" })}
+          />
         </Empty>
       ) : (
         <Group>
@@ -231,6 +236,7 @@ export function useCompose(wide: boolean): () => void {
         run: () => void createPage(each, null, wide),
       })),
       { label: "A new space", run: createSpace },
+      { label: "Scan to join", run: () => navigator.push({ kind: "scan" }) },
     ]);
 }
 

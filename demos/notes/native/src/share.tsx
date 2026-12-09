@@ -24,6 +24,9 @@ type Role = "owner" | "editor" | "viewer";
 
 type Linked = Doc<"invites">["role"];
 
+/** The invite section's last mint: none, one asked and not yet answered, or its code shown. */
+type Minted = { kind: "none" } | { kind: "asked" } | { kind: "shown"; link: string; role: Linked };
+
 const ROLES: readonly Role[] = ["owner", "editor", "viewer"];
 
 const LINKED: readonly Linked[] = ["editor", "viewer"];
@@ -182,9 +185,10 @@ function refusal(error: unknown): string {
 
 /**
  * The invite section: the role whoever opens the link joins as, one button that hands a fresh link
- * to the platform's share sheet (the package presents it), and the links nobody has joined by yet,
- * each of which turns off. The app's row of a link is keyed by the token the mint answers, which
- * the joiner's `keys.unlock` of the link answers too (docs/spec/sync/keys.yaml, Invited).
+ * to the platform's share sheet (the package presents it) and then shows the `link` the mint
+ * answers as a code to scan, and the links nobody has joined by yet, each of which turns off. The
+ * app's row of a link is keyed by the token the mint answers, which the joiner's `keys.unlock` of
+ * the link answers too (docs/spec/sync/keys.yaml, Invited).
  */
 function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: string) => void }) {
   const styles = sheets[useScheme()];
@@ -193,13 +197,18 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: s
   const create = useMutation(api.invites.create);
   const remove = useMutation(api.invites.remove);
   const [role, setRole] = useState<Linked>("editor");
-  const [sharing, setSharing] = useState(false);
+  const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const send = () => {
-    setSharing(true);
+    setMinted({ kind: "asked" });
     share({ audience: space, url: joinUrl })
-      .then(({ token }) => create({ space, token, role }))
-      .catch((error: unknown) => onFailed(refusal(error)))
-      .finally(() => setSharing(false));
+      .then(async ({ token, link }) => {
+        await create({ space, token, role });
+        setMinted({ kind: "shown", link, role });
+      })
+      .catch((error: unknown) => {
+        setMinted({ kind: "none" });
+        onFailed(refusal(error));
+      });
   };
   const now = Date.now();
   return (
@@ -223,13 +232,24 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: s
         />
       </Group>
       <View style={styles.share}>
-        <Button busy={sharing} glyph="share" label="Share link" onPress={send} />
+        <Button busy={minted.kind === "asked"} glyph="share" label="Share link" onPress={send} />
       </View>
       <Footnote>
         {ios
           ? "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it."
           : "Share link opens Nearby Share and your messaging apps. Each link adds one person. Turn a link off to stop anyone joining with it."}
       </Footnote>
+      {minted.kind === "shown" ? (
+        <>
+          <Section title="Scan to join" />
+          <View style={styles.mine}>
+            <Code size={208} value={minted.link} />
+          </View>
+          <Footnote>
+            {`Someone beside you can scan this with their camera to join as ${roleName(minted.role)}. It’s the link you just shared, so it adds one person too.`}
+          </Footnote>
+        </>
+      ) : null}
       {open.results.length === 0 ? null : (
         <>
           <Section title="Open links" />

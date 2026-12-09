@@ -182,9 +182,11 @@ struct KeysState: Decodable, Equatable {
   let request: String?
 }
 
-/// What `_embedded/keys:invite` answers: the token the application's invite row keeps.
+/// What `_embedded/keys:invite` answers: the token the application's invite row keeps, and the
+/// link the share carried, shown as a code to scan.
 struct Invite: Decodable, Equatable {
   let token: String
+  let link: String
 }
 
 /// What `_embedded/keys:unlock` answers for an invite's text: the audience row it joins and the

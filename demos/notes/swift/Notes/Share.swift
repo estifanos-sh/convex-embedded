@@ -78,17 +78,26 @@ struct ShareSheet: View {
   }
 }
 
+/// The invite section's last mint: none, one asked and not yet answered, its link shown as a code
+/// to scan, or the refusal it met.
+private enum Minted: Equatable {
+  case none
+  case asked
+  case shown(link: String, role: Role)
+  case failed(String)
+}
+
 /// The invite section: the role a link joins as, one button that hands a fresh link to the
-/// library's share sheet, and the links nobody has joined by yet, each of which turns off. The
-/// app's row of a link is keyed by the token `keys.invite` answers, which the joiner's
-/// `keys.unlock` of the link answers too, so the app draws no code of its own.
+/// library's share sheet and then shows it as a code to scan, and the links nobody has joined by
+/// yet, each of which turns off. The app's row of a link is keyed by the token `keys.invite`
+/// answers, which the joiner's `keys.unlock` of the link answers too, so the app draws no code of
+/// its own; the code shown is the link `keys.invite` answers beside it.
 private struct Links: View {
   let workspace: Workspace
   let space: SpaceModel
   let open: Pages<InviteRow>?
   @State private var role = Role.editor
-  @State private var sharing = false
-  @State private var failure: String?
+  @State private var minted = Minted.none
 
   var body: some View {
     Section {
@@ -98,8 +107,8 @@ private struct Links: View {
       }
       .pickerStyle(.menu)
       .foregroundStyle(Theme.contentPrimary)
-      if let failure {
-        FailureRow(message: failure) { self.failure = nil }
+      if case .failed(let failure) = minted {
+        FailureRow(message: failure) { minted = .none }
       }
     } header: {
       Header("Invite with a link")
@@ -107,14 +116,14 @@ private struct Links: View {
     .paper()
     Section {
       Button(action: share) {
-        if sharing {
+        if minted == .asked {
           ProgressView().tint(Theme.contentOnAccent)
         } else {
           Label("Share link", systemImage: "square.and.arrow.up")
         }
       }
       .buttonStyle(Ink())
-      .disabled(sharing || workspace.app?.site == nil)
+      .disabled(minted == .asked || workspace.app?.site == nil)
       .listRowInsets(EdgeInsets())
       .listRowBackground(Color.clear)
     } footer: {
@@ -122,6 +131,19 @@ private struct Links: View {
         workspace.app?.site == nil
           ? "This build of Notes names no web address for links, so it can't make one."
           : "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it.")
+    }
+    if case .shown(let link, let joins) = minted {
+      Section {
+        CodeView(text: link)
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, Theme.spaceMd)
+      } header: {
+        Header("Scan to join")
+      } footer: {
+        Footer(
+          "Someone beside you can scan this with their camera to join as \(joins.label). It's the link you just shared, so it adds one person too.")
+      }
+      .paper()
     }
     if let open, !open.results.isEmpty {
       Section {
@@ -148,15 +170,15 @@ private struct Links: View {
 
   private func share() {
     guard let site = workspace.app?.site else { return }
-    sharing = true
-    failure = nil
+    let joins = role
+    minted = .asked
     Task {
       do {
-        try await workspace.invite(space.id, as: role, site: site)
+        let link = try await workspace.invite(space.id, as: joins, site: site)
+        minted = .shown(link: link, role: joins)
       } catch {
-        failure = Self.refusal(error)
+        minted = .failed(Self.refusal(error))
       }
-      sharing = false
     }
   }
 

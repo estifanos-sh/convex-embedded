@@ -33,7 +33,7 @@ export function Settings(props: { name: string }): ReactElement {
         </p>
       </section>
       <Region>
-        <Devices />
+        <Devices name={props.name} />
       </Region>
     </div>
   );

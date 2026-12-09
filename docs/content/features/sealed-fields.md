@@ -226,10 +226,12 @@ const remove = useMutation(keys.remove);
 - **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
   slots. The device is then locked under a fresh key.
 - **`keys.invite({ audience, url })`** mints an invite to the audience row `audience` and answers
-  `{ token }` once the deployment orders it. The platform's share carries the link `<url>#<text>`
-  and opens as the call starts, within the tap that made it, before the deployment answers; `url`
-  is the application's absolute URL that takes a join, with no fragment of its own. A join of a
-  link opened before its invite is ordered waits for it.
+  `{ token, link }` once the deployment orders it. The platform's share carries the link
+  `<url>#<text>` and opens as the call starts, within the tap that made it, before the deployment
+  answers; `url` is the application's absolute URL that takes a join, with no fragment of its own.
+  `link` is that same link, for the application to show as a QR code on the device's own screen;
+  it is a secret, as a code is, so never send it to your server. A join of a link opened before its
+  invite is ordered waits for it.
 
 A code is 26 letters and digits in four groups (`H2K9QWX-...`). A fingerprint is 40 digits in eight
 groups of five. A QR code carries the same text. Neither a code nor a fingerprint ever reaches
@@ -243,9 +245,9 @@ root it pins under a pin that fits the audience: its own act (its own account, a
 into `keys.unlock`, or the `Invited` of an invite its account minted), or through a member of the
 audience that added the user. Any other user is a pending add, listed in `keys.state.unverified`,
 until such a pin appears; the application offers an invite for it. `keys.invite({ audience, url })`
-mints an invite to an audience row and answers `{ token }`, which the application keeps in a sealed
-field or a table naming no audience; the link `<url>#<text>` goes to the platform's share, its text
-in the fragment no server receives. The joiner's `keys.unlock` of that text pins the inviter for
+mints an invite to an audience row and answers `{ token, link }`; the application keeps the token
+in a sealed field or a table naming no audience. The link `<url>#<text>` goes to the platform's
+share and is answered for the screen's own QR code, its text in the fragment no server receives. The joiner's `keys.unlock` of that text pins the inviter for
 that audience alone and files the join; once the application's own join mutation inserts the
 joiner's membership row, the joiner's device completes the join itself.
 

@@ -183,7 +183,7 @@ private struct DeviceList: View {
       Section {
         Row(title: "Add a device") { workspace.sheet = .scan(.add) }
         if let link = keys.link {
-          NavigationLink("Show a code to scan") { LinkScreen(link: link) }
+          NavigationLink("Show a code to scan") { LinkScreen(name: workspace.name, link: link) }
         }
         if let recovery = keys.recovery {
           NavigationLink("Recovery code") { RecoveryScreen(workspace: workspace, code: recovery) }
@@ -224,26 +224,43 @@ private struct DeviceList: View {
 
 /// The account's link as a code a new device with a camera scans, its text under it.
 private struct LinkScreen: View {
+  let name: String
   let link: String
-  @State private var copied = false
 
   var body: some View {
     VStack(spacing: Theme.spaceXl) {
-      Text("On your new device, sign in with the same name, then scan this.")
+      Text("On the new device, sign in as \(name) and choose Use a recovery code. Then scan this code, or type it.")
         .font(.subheadline).foregroundStyle(Theme.contentSecondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-      CodeView(text: link.replacingOccurrences(of: "-", with: ""))
-      Button(copied ? "Copied" : "Copy the code as text") {
-        UIPasteboard.general.string = link
-        copied = true
-      }
-      .buttonStyle(Quiet())
+      LinkCode(link: link)
       Spacer()
     }
     .padding(.horizontal, Theme.spaceXl)
     .background(Theme.backgroundPrimary)
     .navigationTitle("Show a code")
     .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+/// The account's link code, its text under it for a device that types it.
+struct LinkCode: View {
+  let link: String
+  @State private var copied = false
+
+  var body: some View {
+    VStack(spacing: Theme.spaceMd) {
+      CodeView(text: link.replacingOccurrences(of: "-", with: ""))
+      Text(link)
+        .font(.body).monospacedDigit().foregroundStyle(Theme.contentPrimary)
+        .multilineTextAlignment(.center)
+        .textSelection(.enabled)
+      Button(copied ? "Copied" : "Copy the code") {
+        UIPasteboard.general.string = link
+        copied = true
+      }
+      .buttonStyle(Quiet())
+    }
+    .frame(maxWidth: .infinity)
   }
 }
 

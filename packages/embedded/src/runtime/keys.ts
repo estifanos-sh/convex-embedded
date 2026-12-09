@@ -74,7 +74,7 @@ export class Keys {
         visibility: "public",
         placement: "local",
         args: { audience: v.string(), url: v.string() },
-        returns: v.object({ token: v.string() }),
+        returns: v.object({ token: v.string(), link: v.string() }),
         handler: (_: unknown, { audience, url }: { audience: string; url: string }) =>
           port.sync(Op.keys, { step: "invite", audience, url }),
       },

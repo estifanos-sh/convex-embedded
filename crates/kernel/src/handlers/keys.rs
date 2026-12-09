@@ -66,9 +66,10 @@ impl Session<'_, '_> {
     fn moved(&mut self, moved: Moved) -> Result<Value, Fault> {
         match moved {
             Moved::Done => Ok(Value::Null),
-            Moved::Token(token) => {
+            Moved::Linked(linked) => {
                 let mut out = Object::new();
-                out.insert("token", Value::String(token));
+                out.insert("token", Value::String(linked.token));
+                out.insert("link", Value::String(linked.link));
                 Ok(Value::Object(out))
             }
             Moved::Entered(entered) => {

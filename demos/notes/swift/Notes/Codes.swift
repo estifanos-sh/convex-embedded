@@ -191,7 +191,9 @@ struct ScanSheet: View {
   private var reader: some View {
     VStack(alignment: .leading, spacing: Theme.spaceLg) {
       Text(prompt).font(.subheadline).foregroundStyle(Theme.contentSecondary)
-      if typing {
+      if let shown {
+        LinkCode(link: shown).padding(.top, Theme.spaceLg)
+      } else if typing {
         TextField(placeholder, text: $typed, axis: .vertical)
           .textInputAutocapitalization(.characters)
           .autocorrectionDisabled()
@@ -213,7 +215,7 @@ struct ScanSheet: View {
       }
       Spacer(minLength: 0)
       if Scanner.available {
-        Button(typing ? "Scan instead" : "Type the code instead") { typing.toggle() }.buttonStyle(Quiet())
+        Button(toggle) { typing.toggle() }.buttonStyle(Quiet())
       }
     }
     .padding(Theme.spaceXl)
@@ -224,28 +226,67 @@ struct ScanSheet: View {
     case .unlock: "Add this \(Device.model)"
     case .add: "Add a device"
     case .verify: "Verify"
+    case .join: "Scan to join"
     }
   }
 
+  /// What to do, for what the sheet shows: the camera, or the field, or for `.add` this account's
+  /// link code, since a new device draws its request only as a code (docs/spec/sync/keys.yaml, Texts).
   private var prompt: String {
-    switch scanning {
-    case .unlock: "Scan the code another of your devices shows, or type your recovery code."
-    case .add: "Point the camera at the code on the new device."
-    case .verify: "Scan the code on their phone. It shows you're sharing with them, not someone posing as them."
+    switch (scanning, typing) {
+    case (.unlock, false):
+      "On a device that already has your notes, open Devices and choose Show a code to scan. Scan that code here."
+    case (.unlock, true):
+      "On a device that already has your notes, open Devices and choose Show a code to scan. Type that code here, or your recovery code."
+    case (.add, false): "On the new device, sign in as \(workspace.name). It shows a code: scan it here."
+    case (.add, true) where shown == nil:
+      "On the new device, sign in as \(workspace.name). Type the code it shows here."
+    case (.add, true):
+      Scanner.available
+        ? "On the new device, sign in as \(workspace.name) and choose Use a recovery code. Then scan this code, or type it."
+        : "On the new device, sign in as \(workspace.name). This \(Device.model) has no camera to scan the code it shows, so instead choose Use a recovery code there, and scan this code or type it."
+    case (.verify, false): "Scan the code on their phone. It shows you're sharing with them, not someone posing as them."
+    case (.verify, true): "Type the 40 digits under the code on their phone. It shows you're sharing with them, not someone posing as them."
+    case (.join, false): "Scan the invite code a member of the space shows you."
+    case (.join, true): "Paste the invite link a member of the space sent you."
+    }
+  }
+
+  /// This account's link code, which a new device scans or types when this one cannot read its code.
+  private var shown: String? {
+    scanning == .add && typing ? workspace.keys.value?.link : nil
+  }
+
+  private var toggle: String {
+    switch (scanning, typing) {
+    case (.add, false): "Show a code for it to scan instead"
+    case (.add, true): "Scan its code instead"
+    case (_, false): "Type the code instead"
+    case (_, true): "Scan instead"
     }
   }
 
   private var placeholder: String {
     switch scanning {
     case .verify: "40 digits"
+    case .join: "Invite link"
     default: "Code"
     }
   }
 
-  /// A request goes to the approval first; any other text straight to `keys.unlock`.
+  /// A request goes to the approval first, an invite link to the app as an opened link; any other
+  /// text straight to `keys.unlock`.
   private func read(_ text: String) {
     guard state != .busy else { return }
-    if scanning == .add, MarkShape.decode(text) != nil {
+    if scanning == .join {
+      let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let url = URL(string: link), Invitation.decode(url) != nil, let app = workspace.app else {
+        state = .failed("That isn't an invite link. Scan the code a member shows from Share.")
+        return
+      }
+      dismiss()
+      app.opened(url)
+    } else if scanning == .add, MarkShape.decode(text) != nil {
       state = .idle
       request = text
     } else {

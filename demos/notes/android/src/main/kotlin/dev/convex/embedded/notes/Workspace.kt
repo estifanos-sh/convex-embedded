@@ -196,12 +196,13 @@ class Workspace(val app: AppModel, val name: String) {
     /**
      * Shares a link to [space] whose opener joins as [role] (docs/spec/sync/keys.yaml, Invited):
      * `keys.invite` presents the platform's share sheet carrying `<origin>/join#<text>` and answers
-     * the token, under which the app's `invites` row is written. A refusal is thrown, for the
-     * share sheet to say.
+     * the token, under which the app's `invites` row is written, and the link, answered here for a
+     * code to scan. A refusal is thrown, for the share sheet to say.
      */
-    suspend fun invite(space: String, role: String) {
-        val token = client.mutation<Invite>("_embedded/keys:invite", mapOf("audience" to space, "url" to "${BuildConfig.LINK_ORIGIN}/join")).token
-        client.mutation("invites:create", mapOf("space" to space, "token" to token, "role" to role))
+    suspend fun invite(space: String, role: String): String {
+        val invite = client.mutation<Invite>("_embedded/keys:invite", mapOf("audience" to space, "url" to "${BuildConfig.LINK_ORIGIN}/join"))
+        client.mutation("invites:create", mapOf("space" to space, "token" to invite.token, "role" to role))
+        return invite.link
     }
 
     /** The invite link whose text is [text], opened once however often its screen is shown. */

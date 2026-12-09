@@ -535,6 +535,11 @@
     margin-bottom: 18px;
   }
 
+  /* A group clips its rows, so as a flex item it would shrink below them; the sheet scrolls. */
+  .sheet.share > * {
+    flex: none;
+  }
+
   .sheetActions {
     display: flex;
     justify-content: center;
@@ -1012,6 +1017,11 @@
     color: var(--content-secondary);
     font-size: var(--scale-footnote-size);
     font-weight: var(--weight-semibold);
+  }
+
+  .sectionActions {
+    display: flex;
+    gap: 2px;
   }
 
   .sidebarRow {

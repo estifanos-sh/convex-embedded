@@ -107,9 +107,9 @@ data class KeysState(
         get() = kind == "locked"
 }
 
-/** What `_embedded/keys:invite` answers: the token the application's invite row keeps. */
+/** What `_embedded/keys:invite` answers: the token the application's invite row keeps, and the link the share carried, shown as a code to scan. */
 @Serializable
-data class Invite(val token: String)
+data class Invite(val token: String, val link: String)
 
 /** What `_embedded/keys:unlock` answers for an invite link's text: the space it names and the invite's token. */
 @Serializable

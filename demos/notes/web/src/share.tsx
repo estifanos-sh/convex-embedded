@@ -12,11 +12,18 @@ import { title } from "../../lib/workspace";
 import { Icon } from "./icon";
 import { Verify } from "./keys";
 import { Person } from "./mark";
+import { QrCode } from "./qr-code";
 import { Banner, decodeFailure, Loading, Region, when, type Failure } from "./ui";
 
 type Role = Doc<"members">["role"];
 
 type Linked = Doc<"invites">["role"];
+
+/** The last link this section minted: none yet, its code shown, or the refusal it met. */
+type Minted =
+  | { kind: "none" }
+  | { kind: "shown"; link: string; role: Linked }
+  | { kind: "failed"; failure: Failure };
 
 const ROLES: readonly { role: Role; label: string; body: string }[] = [
   { role: "owner", label: "Owner", body: "Writes pages and manages members" },
@@ -154,11 +161,12 @@ function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): 
 }
 
 /**
- * The invite section: a role, one button that hands a fresh link to the platform's share, and the
- * links nobody has joined by yet, each of which an owner turns off. The app's row of a link is
- * keyed by the token its mint answers once the keyring ordered its `Invite`, which the joiner's
- * `keys.unlock` of the link answers too, so the app draws no code of its own
- * (docs/spec/sync/keys.yaml, Invited).
+ * The invite section: a role, one button that hands a fresh link to the platform's share and then
+ * shows it as a code to scan, and the links nobody has joined by yet, each of which an owner turns
+ * off. The app's row of a link is keyed by the token its mint answers once the keyring ordered its
+ * `Invite`, which the joiner's `keys.unlock` of the link answers too, so the app draws no code of
+ * its own; the code shown is the `link` the mint answers beside it (docs/spec/sync/keys.yaml,
+ * Invited).
  */
 function Links(props: { space: Id<"spaces"> }): ReactElement {
   const open = usePaginatedQuery(api.invites.list, { space: props.space }, { initialNumItems: 16 });
@@ -166,12 +174,15 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
   const remove = useMutation(api.invites.remove);
   const share = useMutation(mint);
   const [role, setRole] = useState<Linked>("editor");
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const invite = (): void => {
-    setFailure(null);
+    setMinted({ kind: "none" });
     share({ audience: props.space, url: `${location.origin}/join` })
-      .then(({ token }) => create({ space: props.space, token, role }))
-      .catch((error: unknown) => setFailure(refusal(error)));
+      .then(async ({ token, link }) => {
+        await create({ space: props.space, token, role });
+        setMinted({ kind: "shown", link, role });
+      })
+      .catch((error: unknown) => setMinted({ kind: "failed", failure: refusal(error) }));
   };
   return (
     <>
@@ -184,7 +195,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
           <RoleMenu roles={LINKED} role={role} onChange={setRole} />
         </div>
       </div>
-      {failure === null ? null : <Banner failure={failure} />}
+      {minted.kind === "failed" ? <Banner failure={minted.failure} /> : null}
       <div className="linkActions">
         <button className="button primary block" type="button" onClick={invite}>
           <Icon name="link" size={18} />
@@ -195,6 +206,20 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
         Share opens your system's share sheet, or copies the link where there is none. Each link
         adds one person. Turn a link off to stop anyone joining with it.
       </p>
+      {minted.kind === "shown" ? (
+        <>
+          <header className="groupHeader">
+            <h2>Scan to join</h2>
+          </header>
+          <div className="sheetCode">
+            <QrCode text={minted.link} size={224} label="The link you just shared" />
+          </div>
+          <p className="footnote groupFoot">
+            Someone beside you can scan this with their camera to join as {label(minted.role)}. It's
+            the link you just shared, so it adds one person too.
+          </p>
+        </>
+      ) : null}
       {open.results.length === 0 ? null : (
         <>
           <header className="groupHeader">
@@ -212,7 +237,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
                   type="button"
                   onClick={() =>
                     remove({ id: each._id }).catch((error: unknown) =>
-                      setFailure(decodeFailure(error)),
+                      setMinted({ kind: "failed", failure: decodeFailure(error) }),
                     )
                   }
                 >

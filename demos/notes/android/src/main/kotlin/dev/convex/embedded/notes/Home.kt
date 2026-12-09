@@ -1,5 +1,7 @@
 package dev.convex.embedded.notes
 
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -230,6 +232,7 @@ fun Pen(modifier: Modifier, description: String, run: () -> Unit) {
 @Composable
 private fun NewPageSheet(workspace: Workspace, close: () -> Unit, space: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
         Text("New page in", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         for (entry in workspace.spaces.results.filter { it.member.role != "viewer" && !(it.space.private && workspace.locked) }) {
@@ -247,7 +250,28 @@ private fun NewPageSheet(workspace: Workspace, close: () -> Unit, space: () -> U
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             modifier = Modifier.clickable(onClick = space).padding(horizontal = 8.dp),
         )
+        ListItem(
+            content = { Text("Scan to join") },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.clickable {
+                close()
+                scan(context, { text -> scanned(workspace, text) }) { workspace.notice = Notice(it) }
+            }.padding(horizontal = 8.dp),
+        )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * A scanned invite link, `<origin>/join#<text>`, opened as the system opens one (`docs/spec/sync/keys.yaml`, Invited).
+ */
+private fun scanned(workspace: Workspace, text: String) {
+    val link = Uri.parse(text.trim())
+    val fragment = link.encodedFragment
+    if (link.path?.trimEnd('/') == "/join" && !fragment.isNullOrEmpty()) {
+        workspace.app.join(fragment)
+    } else {
+        workspace.notice = Notice("That isn’t an invite code. Scan the one a member of the space shows you.")
     }
 }
 

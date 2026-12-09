@@ -194,7 +194,8 @@ export function AddScreen({ screen }: { screen: string }) {
       <View style={styles.pad}>
         <Text style={[text.prose, styles.muted]}>
           On the new device, open Notes and sign in as {name}. It shows a code with its mark in the
-          middle.
+          middle: scan it with Scan its code. If this device has no camera, choose Show a code
+          instead and scan that with the new device.
         </Text>
       </View>
       {failure === null ? null : (
@@ -214,7 +215,9 @@ export function AddScreen({ screen }: { screen: string }) {
         ) : (
           <View style={styles.link}>
             <Code value={keys.link} size={232} />
-            <Prose center>On the new device, choose Scan a code instead and point it here.</Prose>
+            <Prose center>
+              On the new device, signed in as {name}, choose Scan a code instead and scan this.
+            </Prose>
             <Button
               glyph="copy"
               kind="plain"

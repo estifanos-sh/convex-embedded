@@ -92,12 +92,24 @@ private fun joinRefusal(error: Throwable): String =
         else -> explain(error)
     }
 
+/** The invite section's last mint: none, one asked and not yet answered, its link shown as a code to scan, or a refusal. */
+private sealed interface Minted {
+    data object None : Minted
+
+    data object Asked : Minted
+
+    data class Shown(val link: String, val role: String) : Minted
+
+    data class Failed(val message: String) : Minted
+}
+
 /**
  * Sharing a space, as Material's full-screen dialog for a task with a list: each member under
  * their mark with their role, which an owner changes or removes, then an owner's invite link. A
  * link goes out through the platform's share sheet, its text in the fragment no server receives,
- * and whoever opens it first joins in the role it names (docs/spec/sync/keys.yaml, Invited). In a
- * private space each member's code is also checked in person (Trusted).
+ * and whoever opens it first joins in the role it names (docs/spec/sync/keys.yaml, Invited), and
+ * is then shown as a code to scan, the link `keys.invite` answers. In a private space each
+ * member's code is also checked in person (Trusted).
  */
 @Composable
 fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
@@ -113,23 +125,20 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
     DisposableEffect(links) { onDispose { links?.close() } }
     var verifying by remember { mutableStateOf(false) }
     var role by remember { mutableStateOf("editor") }
-    var sharing by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    var minted by remember { mutableStateOf<Minted>(Minted.None) }
     val unverified = workspace.keys.value?.unverified?.toSet() ?: emptySet()
     val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
-    val report = { error: Throwable -> failure = explain(error) }
+    val report = { error: Throwable -> minted = Minted.Failed(explain(error)) }
     val share = {
-        sharing = true
-        failure = null
+        val joins = role
+        minted = Minted.Asked
         scope.launch {
-            try {
-                workspace.invite(space, role)
+            minted = try {
+                Minted.Shown(workspace.invite(space, joins), joins)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                failure = shareRefusal(error)
-            } finally {
-                sharing = false
+                Minted.Failed(shareRefusal(error))
             }
         }
         Unit
@@ -188,8 +197,8 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
                                 colors = colors,
                             )
                             Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp)) {
-                                Primary("Share link", share, Modifier.fillMaxWidth(), enabled = !sharing && LINK.isNotEmpty())
-                                failure?.let { ErrorText(it, Modifier.padding(top = 12.dp)) }
+                                Primary("Share link", share, Modifier.fillMaxWidth(), enabled = minted != Minted.Asked && LINK.isNotEmpty())
+                                (minted as? Minted.Failed)?.let { ErrorText(it.message, Modifier.padding(top = 12.dp)) }
                                 Text(
                                     if (LINK.isEmpty()) {
                                         "This build of Notes has no web address to put in a link. Build it with the deployment it syncs with."
@@ -199,6 +208,18 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 16.dp),
+                                )
+                            }
+                        }
+                        (minted as? Minted.Shown)?.let { shown ->
+                            item(key = "scan") {
+                                Subheader("Scan to join")
+                                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) { Qr(shown.link, size = 220.dp) }
+                                Text(
+                                    "Someone beside you can scan this with their camera to join as ${title(shown.role)}. It’s the link you just shared, so it adds one person too.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
                         }

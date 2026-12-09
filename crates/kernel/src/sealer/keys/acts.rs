@@ -111,11 +111,11 @@ pub(super) enum Act {
         left: Option<Result<(), String>>,
     },
     /// docs/spec/sync/keys.yaml, Invited: an invite of the audience row `name` minted, its link
-    /// `url` carries, answered by its token once the log orders it.
+    /// `url` carries, answered by its token and the link it shared once the log orders it.
     Invite {
         name: (String, String),
         url: String,
-        minted: Option<Minted>,
+        minted: Option<(Minted, String)>,
     },
     /// docs/spec/sync/keys.yaml, Invited: the join of the invite `token`, filed with the keyring;
     /// with `over`, a locked device's, which starts its user over and waits on its `Invited`.
@@ -132,11 +132,19 @@ pub(crate) struct Entered {
     pub(crate) token: String,
 }
 
+/// What an invite answers: the token that links the application's row to it and the link
+/// `<url>#<text>` its share carried (docs/spec/sync/keys.yaml, Invited).
+pub(crate) struct Linked {
+    pub(crate) token: String,
+    pub(crate) link: String,
+}
+
 /// How a run of `unlock` or `remove` ends.
 pub(crate) enum Moved {
     Done,
-    /// The invite act ended, answering its token (docs/spec/sync/keys.yaml, Invited).
-    Token(String),
+    /// The invite act ended, answering its token and link (docs/spec/sync/keys.yaml, Invited),
+    /// boxed as `Entered` is.
+    Linked(Box<Linked>),
     /// The join of an invite's text ended, answering its audience row and the invite's token
     /// (docs/spec/sync/keys.yaml, Unlock), boxed so the rare answer leaves every `Moved` as small
     /// as before.

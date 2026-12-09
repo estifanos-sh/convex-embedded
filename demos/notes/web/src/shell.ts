@@ -20,6 +20,7 @@ export type Shell = {
   readonly search: () => void;
   readonly share: (space: Id<"spaces">) => void;
   readonly newSpace: () => void;
+  readonly scanJoin: () => void;
   readonly inspector: Inspector;
   readonly inspect: (inspector: Inspector) => void;
   /** A failure no region owns, shown as a toast. */

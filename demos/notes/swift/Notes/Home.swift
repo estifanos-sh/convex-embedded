@@ -130,8 +130,13 @@ struct HomeScreen: View {
         Text("No spaces yet").font(.body).foregroundStyle(Theme.contentPrimary)
         Text("A space holds pages. Share it, or keep it to your own devices.")
           .font(.subheadline).foregroundStyle(Theme.contentSecondary)
-        Button("New space") { workspace.sheet = .newSpace }
-          .buttonStyle(Ink(compact: true)).padding(.top, Theme.spaceXs)
+        HStack(spacing: Theme.spaceSm) {
+          Button("New space") { workspace.sheet = .newSpace }
+            .buttonStyle(Ink(compact: true))
+          Button("Scan to join") { workspace.sheet = .scan(.join) }
+            .buttonStyle(Quiet())
+        }
+        .padding(.top, Theme.spaceXs)
       }
       .padding(.vertical, Theme.spaceXs)
       .paper()
@@ -233,6 +238,7 @@ struct ComposeMenu: View {
         }
         Divider()
         Button("New space") { workspace.sheet = .newSpace }
+        Button("Scan to join", systemImage: Icon.scanCode.symbol) { workspace.sheet = .scan(.join) }
       }
     }
   }

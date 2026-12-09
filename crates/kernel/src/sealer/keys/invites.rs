@@ -9,7 +9,7 @@ use seal::{Entropy, Fingerprint, Invitation};
 use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
-use super::acts::{Act, Entered, Moved};
+use super::acts::{Act, Entered, Linked, Moved};
 use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
 
 /// The `_embedded/keyrings` mutation a join is filed through, and the query its escrow is read by.
@@ -177,8 +177,8 @@ fn absolute(url: &str) -> bool {
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Invited: the invite act on the audience row `name`, started or
-    /// continued; the link goes to the host's share alone, in the run that drew its seed, and the
-    /// call answers the token once the log orders and this device verifies the `Invite`.
+    /// continued; the link goes to the host's share in the run that drew its seed, and the call
+    /// answers the token and that link once the log orders and this device verifies the `Invite`.
     pub(crate) fn invite(
         &mut self,
         entropy: &mut Entropy,
@@ -223,7 +223,7 @@ impl Keys {
         let (moved, shared) = match &mut act {
             Act::Invite { name, url, minted } => {
                 let moved = self.minting(entropy, name, url, minted, online);
-                let token = minted.as_ref().map(|held| held.token.clone());
+                let token = minted.as_ref().map(|(held, _)| held.token.clone());
                 if let Some(token) = &token
                     && !matches!(moved, Moved::Waits)
                 {
@@ -257,7 +257,7 @@ impl Keys {
         entropy: &mut Entropy,
         name: &(String, String),
         url: &str,
-        minted: &mut Option<Minted>,
+        minted: &mut Option<(Minted, String)>,
         online: bool,
     ) -> Moved {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
@@ -294,20 +294,26 @@ impl Keys {
                     (url.to_owned(), drawn)
                 }
             };
+            let link = format!("{url}#{}", drawn.invitation.text(&own));
             if !matches!(drawn.append, Append::Refused { .. }) {
-                let link = format!("{url}#{}", drawn.invitation.text(&own));
-                self.shares.push((link, drawn.token.clone()));
+                self.shares.push((link.clone(), drawn.token.clone()));
             }
-            *minted = Some(drawn);
+            *minted = Some((drawn, link));
         }
-        let Some(held) = minted.as_mut() else {
+        let Some((held, link)) = minted.as_mut() else {
             return Moved::Waits;
         };
-        self.registering(entropy, name, held)
+        match self.registering(entropy, name, held) {
+            Moved::Done => Moved::Linked(Box::new(Linked {
+                token: held.token.clone(),
+                link: link.clone(),
+            })),
+            moved => moved,
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Invited: the `Invite` of `held` on the audience `name`, appended on
-    /// its one seed until the log orders it, which answers its token; signed again on the tip
+    /// its one seed until the log orders it, which ends it (`Done`); signed again on the tip
     /// another append moved to; and refused as the deployment refused it on a tip that did not
     /// move, the refusal held until the call it answers ends.
     fn registering(
@@ -324,7 +330,7 @@ impl Keys {
             return Moved::Waits;
         };
         if log.invite(&held.key).is_some() {
-            return Moved::Token(held.token.clone());
+            return Moved::Done;
         }
         if held
             .append
@@ -415,8 +421,8 @@ impl Keys {
                 continue;
             };
             let before = self.appended;
-            if let Moved::Token(token) = self.registering(entropy, &name, &mut held) {
-                self.unkept.unminted.push(token);
+            if let Moved::Done = self.registering(entropy, &name, &mut held) {
+                self.unkept.unminted.push(held.token);
                 moved = true;
                 continue;
             }
@@ -431,7 +437,8 @@ impl Keys {
     pub(super) fn invite_refused(&mut self, id: u64, refusal: &remote::KeyringRefusal) {
         let acting = match self.act.as_mut() {
             Some(Act::Invite {
-                minted: Some(held), ..
+                minted: Some((held, _)),
+                ..
             }) => Some(held),
             _ => None,
         };
