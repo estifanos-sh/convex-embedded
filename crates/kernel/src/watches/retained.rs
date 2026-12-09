@@ -571,7 +571,7 @@ impl<'a> Retained<'a> {
             };
             let document = projected(document, &row.keys);
             let document = match entry.skeleton.pointer(&row.path) {
-                Some(Value::Object(_)) => Splice::Merged(document),
+                Some(Value::Object(_)) => Splice::merged(document),
                 _ => Splice::Value(document),
             };
             spliced.splices.insert(&row.path, document);
@@ -886,6 +886,14 @@ enum Splice {
     /// docs/spec/queries/watches.yaml, Overlay: an object's field the run does not return. An
     /// array's item stays the skeleton's.
     Absent,
+}
+
+impl Splice {
+    fn merged(row: Value) -> Self {
+        #[cfg(feature = "counters")]
+        crate::MERGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::Merged(row)
+    }
 }
 
 /// A retained result read back as its skeleton and what is written over it: each row at its

@@ -32,6 +32,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       idPaged: "query",
       idRange: "query",
       inserted: "query",
+      joined: "query",
       mixed: "query",
       move: "mutation",
       paged: "query",

@@ -258,6 +258,30 @@ export const mixed = replicated.query({
   },
 });
 
+/**
+ * The rows of `run`, each beside its place, the run's author row beside its role and the row's
+ * `_id` and `n` beside its place again: joins whose rows nest in rows (`bench/core/src/scale/joins.rs`).
+ */
+export const joined = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const author = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:author`))
+      .first();
+    return rows.map((row, at) => ({
+      ...row,
+      at,
+      author: author === null ? null : { ...author, role: "author" },
+      brief: { _id: row._id, n: row.n, at },
+    }));
+  },
+});
+
 /** The row `id`, or null while no row holds it. */
 export const get = replicated.query({
   args: { id: v.id("watch") },
