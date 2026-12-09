@@ -1,6 +1,6 @@
 //! Membership deletes: held, signed, streamed and applied.
 
-use storage::room::{DELETED, Fact, Keep, Order};
+use storage::room::{DELETED, Fact, Keep, Order, Room};
 
 use super::types::{Deletion, Message};
 use super::wired::Wired;
@@ -12,22 +12,23 @@ impl Stream {
     /// key's signature of a digest), withholds every frame from that account at once and rides
     /// every frame this end writes until the log orders the `Remove`.
     pub fn deleted(&mut self, root: &Key, at: u32, sign: &mut dyn FnMut(&Digest) -> [u8; 64]) {
-        let held = self.members.seated(root).is_some_and(|account| {
-            self.deletes
-                .values()
-                .any(|(removed, _)| *removed == account)
+        self.lend(|stream, order| {
+            let held = stream
+                .members
+                .seated(root)
+                .is_some_and(|account| order.room.deletes().any(|(_, held, _)| held == account));
+            if held {
+                return;
+            }
+            let statement = Deletion::statement(&stream.name, root, at, stream.me);
+            let deletion = Deletion {
+                root: *root,
+                at,
+                remover: stream.me,
+                signature: sign(&statement),
+            };
+            stream.deleting(order, &deletion);
         });
-        if held {
-            return;
-        }
-        let statement = Deletion::statement(&self.name, root, at, self.me);
-        let deletion = Deletion {
-            root: *root,
-            at,
-            remover: self.me,
-            signature: sign(&statement),
-        };
-        self.delete(&deletion);
     }
 
     /// docs/spec/sync/peers.yaml, Room: a membership delete in its signed form, this end's own or
@@ -42,22 +43,20 @@ impl Stream {
     }
 
     /// [`Self::delete`] in the event under way.
-    pub(super) fn deleting(&mut self, order: &Order<'_, '_>, deletion: &Deletion) -> bool {
-        let statement = match self.held(deletion) {
+    pub(super) fn deleting(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) -> bool {
+        let statement = match self.held(order.room, deletion) {
             Deleted::Refused => return false,
             Deleted::Held => return true,
             Deleted::New(statement) => statement,
         };
-        self.delete_kept(order, statement);
-        let links: Vec<u32> = self.links.keys().copied().collect();
+        Self::delete_kept(order, statement);
+        let links: Vec<u32> = self
+            .links
+            .iter()
+            .filter(|(_, far)| !self.withholds(order.room, far.author.account))
+            .map(|(link, _)| *link)
+            .collect();
         for link in links {
-            if self
-                .links
-                .get(&link)
-                .is_some_and(|far| self.withheld.contains(&far.author.account))
-            {
-                continue;
-            }
             self.out.push(Out::Send {
                 link,
                 message: Box::new(Message::Delete {
@@ -68,9 +67,9 @@ impl Stream {
         true
     }
 
-    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held,
-    /// withholding its account at once.
-    pub(super) fn held(&mut self, deletion: &Deletion) -> Deleted {
+    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held
+    /// in the room's order, withholding its account at once.
+    pub(super) fn held(&mut self, room: &mut Room, deletion: &Deletion) -> Deleted {
         let statement =
             Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
         let Some(account) = self.members.seated(&deletion.root) else {
@@ -84,11 +83,15 @@ impl Stream {
             self.counts.forged += 1;
             return Deleted::Refused;
         }
-        if self.deletes.values().any(|(held, _)| *held == account) {
+        if room.deletes().any(|(_, held, _)| held == account) {
             return Deleted::Held;
         }
-        self.deletes.insert(statement, (account, deletion.clone()));
-        self.withheld.insert(account);
+        let mut out = Writer::new();
+        Wired::Message(Message::Delete {
+            deletion: deletion.clone(),
+        })
+        .body(&mut out);
+        room.delete(statement, account, out.finish());
         self.silence(account);
         Deleted::New(statement)
     }
@@ -104,15 +107,12 @@ impl Stream {
     }
 
     /// docs/spec/storage/durability.md, Marker
-    pub(super) fn delete_kept(&self, order: &Order<'_, '_>, statement: [u8; 32]) {
-        let entry = self.deletes.get(&statement).map(|(_, deletion)| {
-            let mut out = Writer::new();
-            Wired::Message(Message::Delete {
-                deletion: deletion.clone(),
-            })
-            .body(&mut out);
-            out.finish()
-        });
+    pub(super) fn delete_kept(order: &Order<'_, '_>, statement: [u8; 32]) {
+        let entry = order
+            .room
+            .deletes()
+            .find(|(held, ..)| **held == statement)
+            .map(|(.., entry)| entry.to_vec());
         order.facts.keep(&Keep {
             frames: Vec::new(),
             facts: vec![Fact {
@@ -121,6 +121,21 @@ impl Stream {
                 entry,
             }],
         });
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn withholds(&self, room: &Room, account: u32) -> bool {
+        self.withheld.contains(&account) || room.withholds(account)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: each delete the room's order holds, in its signed form.
+    pub(super) fn deletions(&self, room: &Room) -> Vec<Deletion> {
+        room.deletes()
+            .filter_map(|(.., entry)| match Wired::decode(entry, &self.name) {
+                Ok(Wired::Message(Message::Delete { deletion })) => Some(deletion),
+                _ => None,
+            })
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Room: this end holds a membership delete of `account` whose
@@ -133,20 +148,12 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
     pub fn removed(&mut self, account: u32) {
-        self.lend(|stream, order| {
+        self.lend(|_, order| {
             order.room.remove(account);
-            let ordered: Vec<[u8; 32]> = stream
-                .deletes
-                .iter()
-                .filter(|(_, (removed, _))| *removed == account)
-                .map(|(digest, _)| *digest)
-                .collect();
-            for digest in ordered {
-                stream.deletes.remove(&digest);
-                stream.delete_kept(order, digest);
+            for statement in order.room.undelete(account) {
+                Self::delete_kept(order, statement);
             }
         });
-        self.withheld.insert(account);
         self.silence(account);
     }
 

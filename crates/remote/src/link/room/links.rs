@@ -1,8 +1,8 @@
 //! The stream's links: dialing, keyring tips, and the events that open and end a link.
 
-use storage::room::Order;
+use storage::room::{Order, Room};
 
-use super::types::{Deletion, Message};
+use super::types::Message;
 use super::wired::Told;
 use super::{
     Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Out, Records, Route, Stream, Tip,
@@ -79,7 +79,7 @@ impl Stream {
             },
         );
         self.ended(author.account);
-        if self.withheld.contains(&author.account) {
+        if self.withholds(order.room, author.account) {
             self.counts.withheld += 1;
             return;
         }
@@ -99,12 +99,7 @@ impl Stream {
                 first: order.room.first(),
             }),
         });
-        let deletions: Vec<Deletion> = self
-            .deletes
-            .values()
-            .map(|(_, deletion)| deletion.clone())
-            .collect();
-        for deletion in deletions {
+        for deletion in self.deletions(order.room) {
             self.out.push(Out::Send {
                 link,
                 message: Box::new(Message::Delete { deletion }),
@@ -124,7 +119,7 @@ impl Stream {
                 }),
             });
         }
-        self.tell(link, false);
+        self.tell_in(order.room, link, false);
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings: of `tips`, what this end holds of each keyring,
@@ -139,17 +134,24 @@ impl Stream {
             return;
         }
         self.tips = tips;
-        let links: Vec<u32> = self.links.keys().copied().collect();
-        for link in links {
-            self.tell(link, false);
-        }
+        self.lend(|stream, order| {
+            let links: Vec<u32> = stream.links.keys().copied().collect();
+            for link in links {
+                stream.tell_in(order.room, link, false);
+            }
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings: this end's tips to `link`, `reply` when they answer
     /// the far end's, which answers them with records alone. A link to an account a delete or
     /// `Remove` this end holds removed hears nothing of the keyring.
     pub fn tell(&mut self, link: u32, reply: bool) {
-        if (self.tips.is_empty() && !reply) || !self.reaches(link) {
+        self.lend(|stream, order| stream.tell_in(order.room, link, reply));
+    }
+
+    /// [`Self::tell`] in the event under way.
+    fn tell_in(&mut self, room: &Room, link: u32, reply: bool) {
+        if (self.tips.is_empty() && !reply) || !self.reaches(room, link) {
             return;
         }
         self.counts.tips += 1;
@@ -179,7 +181,11 @@ impl Stream {
                     || !records.ranges.is_empty()
             })
             .collect();
-        if records.is_empty() || !self.reaches(link) {
+        if records.is_empty()
+            || !self
+                .lend(|stream, order| stream.reaches(order.room, link))
+                .unwrap_or_default()
+        {
             return;
         }
         self.counts.keys += records.len() as u64;
@@ -268,10 +274,10 @@ impl Stream {
         );
     }
 
-    pub(super) fn reaches(&self, link: u32) -> bool {
+    pub(super) fn reaches(&self, room: &Room, link: u32) -> bool {
         self.links
             .get(&link)
-            .is_some_and(|far| !self.withheld.contains(&far.author.account))
+            .is_some_and(|far| !self.withholds(room, far.author.account))
     }
 
     /// The link ended: a witness step over it ends with it.
@@ -303,21 +309,20 @@ impl Stream {
     /// whose frames show they hold it.
     #[must_use]
     pub fn removals(&self) -> Vec<(u32, u32)> {
-        let carried: Vec<[u8; 32]> = self
-            .room(|room| {
-                room.vector()
-                    .into_iter()
-                    .filter_map(|(author, past)| room.header(author, past.saturating_sub(1)))
-                    .flat_map(|(header, _)| header.deletes.iter().copied())
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.deletes
-            .iter()
-            .map(|(digest, (account, _))| {
-                let holders = carried.iter().filter(|held| *held == digest).count();
-                (*account, u32::try_from(holders).unwrap_or(u32::MAX))
-            })
-            .collect()
+        self.room(|room| {
+            let carried: Vec<[u8; 32]> = room
+                .vector()
+                .into_iter()
+                .filter_map(|(author, past)| room.header(author, past.saturating_sub(1)))
+                .flat_map(|(header, _)| header.deletes.iter().copied())
+                .collect();
+            room.deletes()
+                .map(|(digest, account, _)| {
+                    let holders = carried.iter().filter(|held| *held == digest).count();
+                    (account, u32::try_from(holders).unwrap_or(u32::MAX))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 }

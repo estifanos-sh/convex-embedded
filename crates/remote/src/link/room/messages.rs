@@ -1,6 +1,6 @@
 //! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
 
-use storage::room::{Keep, Order};
+use storage::room::{Keep, Order, Room};
 
 use super::types::{Message, Principal, statement};
 use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Out, Stream, unpacked};
@@ -125,7 +125,7 @@ impl Stream {
         if let Some(far) = self.links.get_mut(&link) {
             far.greeted = Greeted::Held { log, first };
         }
-        if !self.reaches(link) {
+        if !self.reaches(order.room, link) {
             return;
         }
         let held: BTreeMap<Author, u32> = vector
@@ -188,7 +188,7 @@ impl Stream {
     /// unless a proof of that cut or a lower one went on it already, or its far end's account is
     /// one this end withholds from.
     pub(super) fn prove(&mut self, order: &Order<'_, '_>, link: u32, author: Author) {
-        if self.members.key(&author).is_none() || !self.reaches(link) {
+        if self.members.key(&author).is_none() || !self.reaches(order.room, link) {
             return;
         }
         let Some(proof) = order.room.proof(author) else {
@@ -285,7 +285,7 @@ impl Stream {
     /// The verdict of `author`'s frame at `turn` sent on `link`; its far end's device counts told
     /// only once it says it holds it ([`Message::Holds`]), for a send may never arrive.
     pub(super) fn verdict(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
-        if !self.told.contains_key(&(author, turn)) || !self.reaches(link) {
+        if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
         }
         let Some(signature) = order.facts.verdict(author, turn) else {
@@ -320,7 +320,7 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Released: a foreign frame placed here asked of every other link
     /// whose far end holds it, so a verdict that went round before this end held the frame comes
     /// now.
-    pub(super) fn ask(&mut self, from: Option<u32>, author: Author, turn: u32) {
+    pub(super) fn ask(&mut self, room: &Room, from: Option<u32>, author: Author, turn: u32) {
         if author == self.me {
             return;
         }
@@ -329,7 +329,7 @@ impl Stream {
             .iter()
             .filter(|(link, far)| {
                 Some(**link) != from
-                    && !self.withheld.contains(&far.author.account)
+                    && !self.withholds(room, far.author.account)
                     && far.vector.get(&author).is_some_and(|held| turn < *held)
             })
             .map(|(link, _)| *link)
@@ -470,7 +470,7 @@ impl Stream {
             .links
             .iter()
             .filter(|(link, far)| {
-                Some(**link) != from && !self.withheld.contains(&far.author.account)
+                Some(**link) != from && !self.withholds(order.room, far.author.account)
             })
             .map(|(link, _)| *link)
             .collect();

@@ -480,6 +480,8 @@ pub struct Room {
     /// first cell opens and gone with its last (docs/spec/sync/peers.yaml, Ranked).
     pub(super) units: BTreeMap<UnitKey, Marks>,
     pub(super) removed: BTreeSet<u32>,
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) deletes: BTreeMap<[u8; 32], (u32, Vec<u8>)>,
     /// docs/spec/sync/peers.yaml, Forked
     pub(super) cuts: BTreeMap<Author, Conviction>,
     pub(super) proved: BTreeSet<Author>,
@@ -527,6 +529,7 @@ impl Room {
             index: BTreeSet::new(),
             units: BTreeMap::new(),
             removed: BTreeSet::new(),
+            deletes: BTreeMap::new(),
             cuts: BTreeMap::new(),
             proved: BTreeSet::new(),
             tops: BTreeMap::new(),
@@ -1430,6 +1433,38 @@ impl Room {
             self.unplace(key);
             self.unsettled.insert(key);
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn delete(&mut self, statement: [u8; 32], account: u32, entry: Vec<u8>) {
+        self.deletes.insert(statement, (account, entry));
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn undelete(&mut self, account: u32) -> Vec<[u8; 32]> {
+        let dropped: Vec<[u8; 32]> = self
+            .deletes
+            .iter()
+            .filter(|(_, (held, _))| *held == account)
+            .map(|(statement, _)| *statement)
+            .collect();
+        for statement in &dropped {
+            self.deletes.remove(statement);
+        }
+        dropped
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn deletes(&self) -> impl Iterator<Item = (&[u8; 32], u32, &[u8])> + '_ {
+        self.deletes
+            .iter()
+            .map(|(statement, (account, entry))| (statement, *account, entry.as_slice()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    #[must_use]
+    pub fn withholds(&self, account: u32) -> bool {
+        self.removed.contains(&account) || self.deletes.values().any(|(held, _)| *held == account)
     }
 
     /// docs/spec/sync/keys.yaml, Slot: a restore is a new device, a new room author whose first

@@ -91,7 +91,7 @@ impl Stream {
             if order.room.convicts(stream.me) {
                 return None;
             }
-            let deletes: Vec<[u8; 32]> = stream.deletes.keys().copied().collect();
+            let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
             let mut writes = Some(writes);
             let frame = order.room.compose(
                 &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
@@ -135,13 +135,16 @@ impl Stream {
     /// whole, its header alone where this end holds no body of it (Projected); an own frame first
     /// behind the fence of its burst.
     pub(super) fn cross(&mut self, order: &mut Order<'_, '_>, link: u32, frame: &Frame) {
-        let Some(far) = self.links.get_mut(&link) else {
+        let Some(account) = self.links.get(&link).map(|far| far.author.account) else {
             return;
         };
-        if self.withheld.contains(&far.author.account) {
+        if self.withholds(order.room, account) {
             self.counts.withheld += 1;
             return;
         }
+        let Some(far) = self.links.get_mut(&link) else {
+            return;
+        };
         let header = &frame.header;
         let anchor = (header.era.successions, header.anchor);
         let log = match far.greeted {
@@ -202,7 +205,7 @@ impl Stream {
         }
         self.verdicted(order, header.author, header.turn);
         if taken == Taken::Placed && order.room.live(header.author, header.turn) {
-            self.ask(link, header.author, header.turn);
+            self.ask(order.room, link, header.author, header.turn);
         }
         match taken {
             Taken::Placed | Taken::Waits => self.keep(frame),
@@ -240,7 +243,7 @@ impl Stream {
             let Some(far) = self.links.get(&other) else {
                 continue;
             };
-            if self.withheld.contains(&far.author.account) {
+            if self.withholds(order.room, far.author.account) {
                 self.counts.withheld += 1;
                 continue;
             }
@@ -553,7 +556,7 @@ impl Stream {
         }
         let named = Self::stated(order, named);
         let body = body(&self.name, &named);
-        let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
+        let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
         let name = &self.name;
         let facts = &order.facts;
         let mut admitted = true;

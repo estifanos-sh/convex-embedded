@@ -204,10 +204,7 @@ pub struct Stream {
     links: BTreeMap<u32, Far>,
     routes: Routes,
     heads: Heads,
-    /// The membership deletes this end holds that no ordered `Remove` has yet replaced, by digest:
-    /// at most one an account, so never more than the log has members.
-    deletes: BTreeMap<[u8; 32], (u32, Deletion)>,
-    /// The accounts a delete this end holds or an ordered `Remove` removed.
+    /// docs/spec/sync/peers.yaml, Room
     withheld: BTreeSet<u32>,
     out: Vec<Out>,
     /// docs/spec/sync/peers.yaml, Forked: how many of `out`'s messages events of committed
@@ -276,7 +273,6 @@ impl Stream {
             links: BTreeMap::new(),
             routes: Routes::default(),
             heads: Heads::default(),
-            deletes: BTreeMap::new(),
             withheld: BTreeSet::new(),
             out: Vec::new(),
             queued: 0,
@@ -788,8 +784,9 @@ impl Stream {
         let seated = event.seated(handle);
         let work = |order: &mut Order<'_, '_>| {
             order.room.claims_mut().clear();
-            let mut dropped = Vec::new();
-            let restored = order.restore(&stored, &mut |entry| self.restored(entry, &mut dropped));
+            let mut deletions = Vec::new();
+            let restored =
+                order.restore(&stored, &mut |entry| self.restored(entry, &mut deletions));
             let (proofs, verdicts) = match restored {
                 Ok(restored) => restored,
                 Err(error) => {
@@ -797,8 +794,14 @@ impl Stream {
                     return;
                 }
             };
-            for statement in dropped {
-                self.delete_kept(order, statement);
+            for deletion in deletions {
+                let statement =
+                    Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
+                if let Deleted::Held | Deleted::Refused = self.held(order.room, &deletion)
+                    && !order.room.deletes().any(|(held, ..)| *held == statement)
+                {
+                    Self::delete_kept(order, statement);
+                }
             }
             for author in proofs {
                 order.facts.keep(&Keep {
@@ -828,18 +831,12 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    fn restored(&mut self, entry: &[u8], dropped: &mut Vec<[u8; 32]>) -> Result<(), StorageError> {
+    fn restored(&self, entry: &[u8], deletions: &mut Vec<Deletion>) -> Result<(), StorageError> {
         let Ok(Wired::Message(Message::Delete { deletion })) = Wired::decode(entry, &self.name)
         else {
             return Err(wired::undecoded());
         };
-        let statement =
-            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
-        if let Deleted::Held | Deleted::Refused = self.held(&deletion)
-            && !self.deletes.contains_key(&statement)
-        {
-            dropped.push(statement);
-        }
+        deletions.push(deletion);
         Ok(())
     }
 
