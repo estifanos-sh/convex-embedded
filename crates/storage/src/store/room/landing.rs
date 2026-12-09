@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{Marks, Reference};
+use sequence::room::{Author, Marks, Reference};
 use value::Value;
 
-use crate::room::{CellKey, Epoch, Motion, Order, UnitKey, UnitLanded};
+use crate::room::{CellKey, Epoch, Motion, Order, UnitKey};
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub type Unit = (
@@ -185,3 +185,74 @@ impl Order<'_, '_> {
             .collect()
     }
 }
+
+/// docs/spec/sync/peers.yaml, Ranked, Departed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitLanded {
+    pub ts: Option<i64>,
+    pub marks: Marks,
+    pub cells: Vec<(String, Option<(Reference, u32)>)>,
+    pub minted: Vec<String>,
+    pub epoch: Option<Epoch>,
+}
+
+impl UnitLanded {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        out.option(self.ts.as_ref(), &mut |out, ts| out.i64(*ts));
+        self.marks.encode(&mut out);
+        out.list(&self.cells, &mut |out, (name, source)| {
+            out.str(name);
+            out.option(source.as_ref(), &mut |out, (reference, op)| {
+                reference.encode(out);
+                out.u32(*op);
+            });
+        });
+        out.list(&self.minted, &mut |out, minted| out.str(minted));
+        out.option(self.epoch.as_ref(), &mut |out, epoch| {
+            out.u32(epoch.author.account);
+            out.u32(epoch.author.device);
+            out.u32(epoch.turn);
+            out.raw(&epoch.digest);
+        });
+        out.finish()
+    }
+
+    /// # Errors
+    /// Bytes that are not [`Self::encode`]'s.
+    pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
+        let mut input = value::Reader::new(bytes);
+        let ts = input.option(&mut value::Reader::i64)?;
+        let marks = Marks::read(&mut input)?;
+        let cells = input.list(&mut |input| {
+            Ok((
+                input.str()?,
+                input.option(&mut |input| Ok((Reference::read(input)?, input.u32()?)))?,
+            ))
+        })?;
+        let minted = input.list(&mut value::Reader::str)?;
+        let epoch = input.option(&mut |input| {
+            Ok(Epoch {
+                author: Author {
+                    account: input.u32()?,
+                    device: input.u32()?,
+                },
+                turn: input.u32()?,
+                digest: input.array()?,
+            })
+        })?;
+        input.finish()?;
+        Ok(Self {
+            ts,
+            marks,
+            cells,
+            minted,
+            epoch,
+        })
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: the room rows an answer carried, each by its table and
+/// hosted id, with its fold units' landings by name (empty for the plain fields).
+pub type LandedUnits = Vec<(String, String, Vec<(String, UnitLanded)>)>;

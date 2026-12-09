@@ -14,8 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
+use sequence::room::{Author, Era, Header, Marks, Rank, Reference};
 
+use super::check::Conviction;
+use super::render::{Change, note};
 use crate::store::order::Event;
 use crate::store::room::claims::Claims;
 use crate::store::room::moves::{Motion, Moved};
@@ -42,66 +44,6 @@ pub enum Pruned {
     Gone,
 }
 
-/// What a cell renders over its landed content: its standing reset, by its author, turn and op
-/// index, and the amounts of the sums that add over it, or over the landed content where none
-/// stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rendered {
-    pub standing: Option<(Author, u32, u32)>,
-    pub sum: i64,
-}
-
-/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row, which the row's
-/// render folds over the row's landed copy. A plain field's cell shows the value of the
-/// write standing there, whoever wrote it (`Value`, none for an unset), or none (`Landed`: the
-/// landed copy's value). The row's own cell (the field `""`) shows a standing insert (`Value`, the
-/// row's image: the row is present where the landed copy holds none), a standing delete
-/// (`Deleted`), a departure standing in the row's epoch (`Withheld`: fields/disclosure.yaml,
-/// Withheld), or none (`Landed`). A collaborative field's cell shows the field-log rows other
-/// accounts' records stand placed with there (`Logged`), each filed as its writer's pending row and
-/// folded with the field (Placed), with the rows a verdict took back since its last render; or, for
-/// a count, the sum the standing records add over the landed copy's value (`Summed`, 0 where none
-/// stands; Ranked). A held field's cell shows the room records other accounts' frames stand
-/// placed with there (`Held`), each filed in the field's held engine as a room record (Placed) and
-/// ranked by its frame's room rank, with the records a landing's marks decided or a switch held
-/// out since its last render (`taken`) and those a verdict, a `Remove`, a conviction or a cut took
-/// back (`dropped`).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Shown {
-    Landed,
-    Value(Option<value::Value>),
-    Deleted,
-    Withheld,
-    Logged {
-        rows: Vec<Vec<u8>>,
-        taken: Vec<Vec<u8>>,
-    },
-    Summed(i64),
-    Held {
-        principal: [u8; sequence::chunk::rank::PRINCIPAL],
-        placed: Vec<Placed>,
-        taken: Vec<(sequence::Writer, i64)>,
-        dropped: Vec<(sequence::Writer, i64)>,
-    },
-}
-
-/// docs/spec/sync/peers.yaml, Ranked: a room record of a held field as its frame carries it: its
-/// writer and counter, its frame's room rank, its rows as its frame spells them, and the index the
-/// field's dictionary gave its writer where its author's view held one (Indexed).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Placed {
-    pub writer: sequence::Writer,
-    pub counter: i64,
-    pub rank: Rank,
-    pub rows: Vec<u8>,
-    pub index: Option<u32>,
-}
-
-/// docs/spec/sync/peers.yaml, Ranked, Indexed: an own held record as a room frame carries it: the
-/// writer it pushes under, that writer's dictionary index where the field holds one, and its rows
-/// spelled for rooms.
-pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>);
-
 /// docs/spec/sync/peers.yaml, Departed: a row's epoch in a room, named by the arrival frame that
 /// opened it, `(room author, room turn, digest)`; a row that never arrived is in none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,77 +52,6 @@ pub struct Epoch {
     pub turn: u32,
     pub digest: [u8; 32],
 }
-
-/// docs/spec/sync/peers.yaml, Ranked, Departed
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnitLanded {
-    pub ts: Option<i64>,
-    pub marks: Marks,
-    pub cells: Vec<(String, Option<(Reference, u32)>)>,
-    pub minted: Vec<String>,
-    pub epoch: Option<Epoch>,
-}
-
-impl UnitLanded {
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = value::Writer::new();
-        out.option(self.ts.as_ref(), &mut |out, ts| out.i64(*ts));
-        self.marks.encode(&mut out);
-        out.list(&self.cells, &mut |out, (name, source)| {
-            out.str(name);
-            out.option(source.as_ref(), &mut |out, (reference, op)| {
-                reference.encode(out);
-                out.u32(*op);
-            });
-        });
-        out.list(&self.minted, &mut |out, minted| out.str(minted));
-        out.option(self.epoch.as_ref(), &mut |out, epoch| {
-            out.u32(epoch.author.account);
-            out.u32(epoch.author.device);
-            out.u32(epoch.turn);
-            out.raw(&epoch.digest);
-        });
-        out.finish()
-    }
-
-    /// # Errors
-    /// Bytes that are not [`Self::encode`]'s.
-    pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
-        let mut input = value::Reader::new(bytes);
-        let ts = input.option(&mut value::Reader::i64)?;
-        let marks = Marks::read(&mut input)?;
-        let cells = input.list(&mut |input| {
-            Ok((
-                input.str()?,
-                input.option(&mut |input| Ok((Reference::read(input)?, input.u32()?)))?,
-            ))
-        })?;
-        let minted = input.list(&mut value::Reader::str)?;
-        let epoch = input.option(&mut |input| {
-            Ok(Epoch {
-                author: Author {
-                    account: input.u32()?,
-                    device: input.u32()?,
-                },
-                turn: input.u32()?,
-                digest: input.array()?,
-            })
-        })?;
-        input.finish()?;
-        Ok(Self {
-            ts,
-            marks,
-            cells,
-            minted,
-            epoch,
-        })
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Ranked: the room rows an answer carried, each by its table and
-/// hosted id, with its fold units' landings by name (empty for the plain fields).
-pub type LandedUnits = Vec<(String, String, Vec<(String, UnitLanded)>)>;
 
 /// A row as the Documents keyspace packs its id: inline where it packs to at most [`ROW`] bytes,
 /// as a hosted or client-minted id does, else one shared copy, so a key is fixed-width and a
@@ -309,24 +180,6 @@ pub struct Frame {
     pub values: Vec<Option<value::Value>>,
 }
 
-/// What taking a frame did (docs/spec/sync/peers.yaml, Checked, Room).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// Placed at every cell it writes that no signed fact or landed mark decides.
-    Placed,
-    /// Already held.
-    Held,
-    /// Anchored past the audience log this end holds: it places as the log reaches its anchor.
-    Waits,
-    /// Its anchor's digest is not the log's there: refused, its author unconvicted.
-    Split,
-    /// A proof against its author's chain: the chain is cut from the proof's turn on.
-    Convicted,
-    /// Held as its signed header alone: checked as any header and kept for its body, it places
-    /// nothing, and nothing waits on it (docs/spec/sync/peers.yaml, Projected).
-    Headed,
-}
-
 /// The work every room's paths did, which the bench reads: frames taken, lookups of the
 /// conviction and digest indexes a take made, writes placed at their cells, placed writes a
 /// landing, a verdict, a removal or a cut took out, placed writes a render walked, fences a send
@@ -338,7 +191,7 @@ pub static WORK: [std::sync::atomic::AtomicU64; 11] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
 #[cfg(feature = "counters")]
-fn count(at: usize, by: usize) {
+pub(super) fn count(at: usize, by: usize) {
     if let Some(counter) = WORK.get(at) {
         counter.fetch_add(
             u64::try_from(by).unwrap_or(u64::MAX),
@@ -348,24 +201,24 @@ fn count(at: usize, by: usize) {
 }
 
 #[cfg(not(feature = "counters"))]
-const fn count(_: usize, _: usize) {}
+pub(super) const fn count(_: usize, _: usize) {}
 
-const TAKEN: usize = 0;
-const LOOKED: usize = 1;
-const PLACED: usize = 2;
-const UNPLACED: usize = 3;
-const WALKED: usize = 4;
-const FENCES: usize = 5;
-const CONVICTED: usize = 6;
-const SCANNED: usize = 7;
-const FLOORED: usize = 8;
-const VISITED: usize = 9;
-const REPORTED: usize = 10;
+pub(super) const TAKEN: usize = 0;
+pub(super) const LOOKED: usize = 1;
+pub(super) const PLACED: usize = 2;
+pub(super) const UNPLACED: usize = 3;
+pub(super) const WALKED: usize = 4;
+pub(super) const FENCES: usize = 5;
+pub(super) const CONVICTED: usize = 6;
+pub(super) const SCANNED: usize = 7;
+pub(super) const FLOORED: usize = 8;
+pub(super) const VISITED: usize = 9;
+pub(super) const REPORTED: usize = 10;
 
 /// docs/spec/sync/peers.yaml, Frame: only [`Room::stage`] enters or leaves an anchor-awaiting
 /// stage, so the `ahead` index holds exactly the frames in one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+pub(super) enum Stage {
     /// Its signed header alone, its body awaited.
     Header,
     /// Its header alone, anchored past the log this end holds.
@@ -399,24 +252,24 @@ impl Stage {
     }
 }
 
-struct Held {
-    header: Header,
-    signature: [u8; 64],
-    writes: Vec<Write>,
-    values: Vec<Option<value::Value>>,
-    stage: Stage,
-    depth: u64,
+pub(super) struct Held {
+    pub(super) header: Header,
+    pub(super) signature: [u8; 64],
+    pub(super) writes: Vec<Write>,
+    pub(super) values: Vec<Option<value::Value>>,
+    pub(super) stage: Stage,
+    pub(super) depth: u64,
     /// docs/spec/sync/peers.yaml, Released: its author's `rejected` names it.
-    rejected: bool,
+    pub(super) rejected: bool,
     /// docs/spec/sync/peers.yaml, Ranked (the record floor): how many of its placed resets rank
     /// below their cell's landed floor; a record with any is absorbed at every cell it resets.
-    under: u32,
+    pub(super) under: u32,
     /// docs/spec/sync/peers.yaml, Released: how many of its writes stand placed at their cells:
     /// one or more, and this end shows the record.
-    placed: u32,
+    pub(super) placed: u32,
     /// docs/spec/sync/peers.yaml, Released: this device's own record it frames is owed its
     /// answer, which a verdict may yet go round for: decided, it stays until [`Room::answered`].
-    owed: bool,
+    pub(super) owed: bool,
 }
 
 impl Held {
@@ -455,13 +308,13 @@ impl Held {
 /// no walk; and its sums in rank order with their total. A write is found by its rank, which its
 /// frame gives from its author, turn and op index, so the cell keeps no second index of them.
 #[derive(Default)]
-struct Cell {
-    floor: Option<Rank>,
-    source: Option<[u8; 32]>,
-    resets: BTreeSet<Rank>,
-    live: BTreeSet<Rank>,
-    sums: BTreeMap<Rank, i64>,
-    total: i128,
+pub(super) struct Cell {
+    pub(super) floor: Option<Rank>,
+    pub(super) source: Option<[u8; 32]>,
+    pub(super) resets: BTreeSet<Rank>,
+    pub(super) live: BTreeSet<Rank>,
+    pub(super) sums: BTreeMap<Rank, i64>,
+    pub(super) total: i128,
 }
 
 impl Cell {
@@ -470,7 +323,7 @@ impl Cell {
     }
 
     /// Every write placed here, by its author, turn and op index, in that order.
-    fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
+    pub(super) fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
         self.resets
             .iter()
             .chain(self.sums.keys())
@@ -483,49 +336,18 @@ impl Cell {
     }
 }
 
-fn saturate(sum: i128) -> i64 {
+pub(super) fn saturate(sum: i128) -> i64 {
     i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
-}
-
-/// docs/spec/sync/peers.yaml, Released: how a write moved at its cell since the last render:
-/// placed, or taken out, then with whether its frame still stood (a landing's marks decided it)
-/// or not (a verdict, a `Remove` or a cut took it back), and the collaborative value it set
-/// (a field-log row's bytes, a held record), which the render that takes it out reads whatever
-/// was pruned since.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Change {
-    Placed,
-    Left {
-        live: bool,
-        value: Option<value::Value>,
-    },
-}
-
-/// `key`'s write moved at `cell` since the last render ([`Room::took`]).
-fn note(
-    changes: &mut BTreeMap<CellKey, BTreeMap<(Author, u32, u32), Change>>,
-    cell: &CellKey,
-    key: (Author, u32, u32),
-    change: Change,
-) {
-    let changes = match changes.get_mut(cell) {
-        Some(changes) => changes,
-        None => changes.entry(cell.clone()).or_default(),
-    };
-    // A write is placed and taken out in turn, so an entry held is always the other motion.
-    if changes.remove(&key).is_none() {
-        changes.insert(key, change);
-    }
 }
 
 /// The two deepest references of one era by distinct authors, so the deepest not this end's own
 /// is one lookup (docs/spec/sync/peers.yaml, Ranked: `top`).
 #[derive(Default)]
-struct Tops {
-    first: Option<Reference>,
-    second: Option<Reference>,
+pub(super) struct Tops {
+    pub(super) first: Option<Reference>,
+    pub(super) second: Option<Reference>,
     /// docs/spec/sync/peers.yaml, Observed: which of the two an answer carried as a cell's source.
-    sourced: [bool; 2],
+    pub(super) sourced: [bool; 2],
 }
 
 impl Tops {
@@ -542,7 +364,7 @@ impl Tops {
     }
 
     /// Whether an answer carried `digest`, one of the two, as a cell's source.
-    fn sourced(&self, digest: &[u8; 32]) -> bool {
+    pub(super) fn sourced(&self, digest: &[u8; 32]) -> bool {
         [self.first, self.second]
             .iter()
             .zip(self.sourced)
@@ -572,7 +394,7 @@ impl Tops {
         });
     }
 
-    fn place(&mut self, reference: Reference) {
+    pub(super) fn place(&mut self, reference: Reference) {
         let deeper = |held: Option<Reference>| held.is_none_or(|held| held.depth < reference.depth);
         if self
             .first
@@ -589,7 +411,7 @@ impl Tops {
     }
 
     /// A conviction cut `author`'s chain from `cut`: those frames are no longer named.
-    fn cut(&mut self, author: Author, cut: u32) {
+    pub(super) fn cut(&mut self, author: Author, cut: u32) {
         let held = self.held();
         let kept =
             |held: Option<Reference>| held.filter(|held| held.author != author || held.turn < cut);
@@ -608,121 +430,6 @@ impl Tops {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Superseded: one room frame a queued push carries to the
-/// deployment (`y`): its room's id, the audience row's, which its signature covers, its header's
-/// bytes and the device key's signature of its digest; the claims its record makes in that
-/// room (`z`), kept with it until the push settles; and the rows the frame arrives, each by its
-/// table and the id the frame names it by, so the deployment states a moved row's epoch from an
-/// arrival alone (Departed).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pushed {
-    pub room: String,
-    pub header: Vec<u8>,
-    pub signature: [u8; 64],
-    pub claims: Vec<Claimed>,
-    pub arrivals: Vec<(String, String)>,
-}
-
-/// docs/spec/sync/peers.yaml, Superseded: a foreign record a push claims: the writer and counter
-/// its signed header states, that header's bytes and signature, and the cells it overwrote in
-/// plain, each `(table, row, field)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Claimed {
-    pub writer: [u8; 17],
-    pub counter: u64,
-    pub header: Vec<u8>,
-    pub signature: [u8; 64],
-    pub cells: Vec<(String, String, String)>,
-}
-
-/// docs/spec/storage/durability.md, Marker: one frame record a room keeps, by its author (packed
-/// account and device) and turn: the frame's wire form where it holds the frame, and its author's
-/// signature of the `rejected` verdict that names it where it holds one; neither drops the record.
-/// `owed`: the frame is this device's own, its record owed its answer (docs/spec/sync/peers.yaml,
-/// Released), which the settle of the record's push clears in its commit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Kept {
-    pub author: u64,
-    pub turn: u32,
-    pub frame: Option<Vec<u8>>,
-    pub verdict: Option<[u8; 64]>,
-    pub owed: bool,
-}
-
-/// docs/spec/storage/durability.md, Marker: one signed fact a room keeps, by its kind and key,
-/// with its entry, or none to drop it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Fact {
-    pub kind: u8,
-    pub key: Vec<u8>,
-    pub entry: Option<Vec<u8>>,
-}
-
-/// docs/spec/storage/durability.md, Marker: what a room changed since the store last took it, its
-/// frame records and facts, each kept in place in the commit of its event or render.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Keep {
-    pub frames: Vec<Kept>,
-    pub facts: Vec<Fact>,
-}
-
-impl Keep {
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.frames.is_empty() && self.facts.is_empty()
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id the store files
-/// it under, and what the room shows at each of its cells.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Render {
-    pub table: String,
-    pub id: String,
-    pub cells: Vec<(String, Shown)>,
-}
-
-/// What the store holds of a row a frame names: the id it files the row under, whether the row
-/// shows this device's own writes alone over its landed answer, and its value, none where it
-/// holds no row (docs/spec/sync/peers.yaml, Released).
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowState {
-    pub id: String,
-    pub switched: bool,
-    pub image: Option<value::Value>,
-}
-
-/// What the store keeps of a room: its frame records in author and turn order, its facts. entries
-/// by kind.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Stored {
-    pub frames: Vec<Kept>,
-    pub facts: Vec<(u8, Vec<u8>)>,
-}
-
-impl Stored {
-    /// How many records it holds.
-    #[must_use]
-    pub const fn records(&self) -> usize {
-        self.frames.len() + self.facts.len()
-    }
-
-    /// The bytes its frames, verdicts and facts hold.
-    #[must_use]
-    pub fn bytes(&self) -> usize {
-        let frames: usize = self
-            .frames
-            .iter()
-            .map(|kept| {
-                kept.frame.as_ref().map_or_default(Vec::len)
-                    + kept.verdict.map_or_default(|verdict| verdict.len())
-            })
-            .sum();
-        let facts: usize = self.facts.iter().map(|(_, entry)| entry.len()).sum();
-        frames + facts
-    }
-}
-
 /// What a room holds of one frame: its signed header, its signature, and its writes where it holds
 /// its body.
 pub type Hold<'a> = (&'a Header, &'a [u8; 64], Option<&'a [Write]>);
@@ -733,111 +440,71 @@ pub type Composed = (Vec<Write>, Vec<(u32, Motion)>, Vec<Option<value::Value>>);
 /// What signs this end's own header: its digest, and the device key's signature of it.
 pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 
-/// docs/spec/sync/peers.yaml, Forked: two signed headers of one room author that its chain cannot
-/// hold both of, each with its signature: two at one turn, or one and the next whose stated chain
-/// is not the chain through the first. It proves itself to any end that verifies the signatures.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Proof {
-    pub first: (Header, [u8; 64]),
-    pub second: (Header, [u8; 64]),
-}
-
-impl Proof {
-    /// The author it convicts and the turn its chain is cut from, none for two headers that prove
-    /// nothing.
-    #[must_use]
-    pub fn cut(&self) -> Option<(Author, u32)> {
-        let (first, second) = (&self.first.0, &self.second.0);
-        let forked = first.author == second.author
-            && if first.turn == second.turn {
-                first.digest != second.digest
-            } else {
-                first.turn.checked_add(1) == Some(second.turn) && second.chain != first.chained()
-            };
-        forked.then_some((first.author, first.turn))
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Forked
-#[derive(Clone, Debug)]
-enum Conviction {
-    Cut { from: u32 },
-    Proved { proof: Box<Proof>, from: u32 },
-}
-
-impl Conviction {
-    const fn from(&self) -> u32 {
-        match self {
-            Self::Cut { from } | Self::Proved { from, .. } => *from,
-        }
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Room: one room at this end.
 pub struct Room {
-    me: Author,
-    turn: u32,
-    prev: Option<Reference>,
+    pub(super) me: Author,
+    pub(super) turn: u32,
+    pub(super) prev: Option<Reference>,
     /// docs/spec/sync/peers.yaml, Forked: the chain through this end's own last frame, which its
     /// next frame states.
-    chain: [u8; 32],
+    pub(super) chain: [u8; 32],
     /// Each root's audience log as far as this end verified it, a succession starting the next
     /// (docs/spec/sync/keys.yaml, Succeeded): its chain digest and era at each length, from 0; the
     /// first held at the successions its first entry's era states ([`Room::first`]), the row's
     /// before it held by no log of this end's.
-    logs: Vec<Vec<([u8; 32], Era)>>,
-    frames: BTreeMap<(Author, u32), Held>,
-    digests: BTreeMap<[u8; 32], (Author, u32)>,
+    pub(super) logs: Vec<Vec<([u8; 32], Era)>>,
+    pub(super) frames: BTreeMap<(Author, u32), Held>,
+    pub(super) digests: BTreeMap<[u8; 32], (Author, u32)>,
     /// docs/spec/sync/peers.yaml, Carried: each held frame of this end's own account by the
     /// principal record its header states, `(writer, counter)`, the first held: a record crosses
     /// only to its author's principal, so a carried record's frame is one lookup and no other
     /// account's header can stand for it.
-    principals: BTreeMap<([u8; 17], u64), (Author, u32)>,
+    pub(super) principals: BTreeMap<([u8; 17], u64), (Author, u32)>,
     /// Who names each digest: a header that arrives later is checked against them.
-    naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
+    pub(super) naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
     /// The frames in an anchor-awaiting [`Stage`]: by root and anchor, then author and turn.
-    ahead: BTreeSet<(u32, u32, Author, u32)>,
+    pub(super) ahead: BTreeSet<(u32, u32, Author, u32)>,
     /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's log read through
     /// the length the deployment last answered, so a frame anchored past it is refused.
-    read: bool,
+    pub(super) read: bool,
     /// The frames refused for their anchor since [`Room::prune`] last answered them.
-    refused: Vec<(Author, u32)>,
+    pub(super) refused: Vec<(Author, u32)>,
     /// Each cell a write stands placed at, gone with its last write.
-    cells: BTreeMap<CellKey, Cell>,
+    pub(super) cells: BTreeMap<CellKey, Cell>,
     /// Each placed write by its fold unit, author and turn, then its op index, so a landing's
     /// marks visit exactly the writes they decide.
-    index: BTreeSet<(UnitKey, Author, u32, u32)>,
+    pub(super) index: BTreeSet<(UnitKey, Author, u32, u32)>,
     /// The landed marks of each fold unit a cell of which is held, read from the store as its
     /// first cell opens and gone with its last (docs/spec/sync/peers.yaml, Ranked).
-    units: BTreeMap<UnitKey, Marks>,
-    removed: BTreeSet<u32>,
+    pub(super) units: BTreeMap<UnitKey, Marks>,
+    pub(super) removed: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Forked
-    cuts: BTreeMap<Author, Conviction>,
-    proved: BTreeSet<Author>,
-    tops: BTreeMap<Era, Tops>,
+    pub(super) cuts: BTreeMap<Author, Conviction>,
+    pub(super) proved: BTreeSet<Author>,
+    pub(super) tops: BTreeMap<Era, Tops>,
     /// Each cell's landed source, by digest, and how many cells it is the source of.
-    sources: BTreeMap<[u8; 32], u32>,
+    pub(super) sources: BTreeMap<[u8; 32], u32>,
     /// The frames whose decision, place in their chain or namers moved since the last prune.
-    unsettled: BTreeSet<(Author, u32)>,
+    pub(super) unsettled: BTreeSet<(Author, u32)>,
     /// One past the last own turn a fence holds.
-    fenced: u32,
+    pub(super) fenced: u32,
     /// The cells whose render may have moved since [`Room::changed`] last took them.
-    moved: BTreeSet<CellKey>,
+    pub(super) moved: BTreeSet<CellKey>,
     /// docs/spec/sync/peers.yaml, Observed: each reference in the capped window a held frame
     /// carries whose digest no held frame has, by its depth and digest, the author it names, and
     /// its carrier's author and turn, kept as frames are held and let go, so the deepest is the
     /// last and a report reads no frame.
-    unheld: BTreeSet<(u64, [u8; 32], Author, Author, u32)>,
+    pub(super) unheld: BTreeSet<(u64, [u8; 32], Author, Author, u32)>,
     /// Each cell's writes placed there (`true`) or taken out (`false`) since the last render
     /// ([`Room::took`], [`Room::rendered`]), so a render costs what moved at the cell.
-    changes: BTreeMap<CellKey, BTreeMap<(Author, u32, u32), Change>>,
+    pub(super) changes: BTreeMap<CellKey, BTreeMap<(Author, u32, u32), Change>>,
     /// The cells whose next render offers every write standing there: a render that reached no
     /// store, or a switched row's, which took back what it offered.
-    unoffered: BTreeSet<CellKey>,
+    pub(super) unoffered: BTreeSet<CellKey>,
     /// docs/spec/sync/peers.yaml, Departed
-    moves: Moved,
+    pub(super) moves: Moved,
     /// docs/spec/sync/peers.yaml, Superseded
-    claims: Claims,
+    pub(super) claims: Claims,
 }
 
 impl Room {
@@ -888,84 +555,16 @@ impl Room {
         room
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the cells a placement, a landing, a verdict, a removal,
-    /// a cut or a floor's move touched since the last render, each once, so a render of the
-    /// device's rows costs what moved and never the room.
-    pub fn changed(&self) -> impl Iterator<Item = &CellKey> + '_ {
-        self.moved.iter()
-    }
-
-    /// The cells of the row `row` of the table `table` whose render moved since the last render.
-    pub fn row_changed<'a>(
-        &'a self,
-        table: u32,
-        row: &'a RowKey,
-    ) -> impl Iterator<Item = &'a CellKey> + 'a {
-        let low = CellKey {
-            unit: UnitKey {
-                table,
-                row: row.clone(),
-                field: None,
-            },
-            field: 0,
-            epoch: None,
-        };
-        self.moved
-            .range(low..)
-            .take_while(move |cell| cell.unit.table == table && cell.unit.row == *row)
-    }
-
     /// How many cells and fold units it holds.
     #[must_use]
     pub fn resident(&self) -> usize {
         self.cells.len() + self.units.len()
     }
 
-    /// Whether a cell's render moved since the last render, so a render is owed.
-    #[must_use]
-    pub fn owes(&self) -> bool {
-        !self.moved.is_empty()
-    }
-
     /// The turn this end's next own frame takes.
     #[must_use]
     pub const fn turn(&self) -> u32 {
         self.turn
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the writes placed at `cell` (`true`) or taken out of
-    /// it (`false`) since the last render, or, where its last render reached no store or took
-    /// back what it offered ([`Room::unoffer`]), none: its render then offers every write
-    /// standing there.
-    pub fn took(&mut self, cell: &CellKey) -> Option<BTreeMap<(Author, u32, u32), Change>> {
-        let changes = self.changes.remove(cell).unwrap_or_default();
-        if self.unoffered.remove(cell) {
-            return None;
-        }
-        count(VISITED, changes.len());
-        Some(changes)
-    }
-
-    /// `cell`'s next render offers every write standing there.
-    pub fn unoffer(&mut self, cell: &CellKey) {
-        if self.cells.contains_key(cell) {
-            self.unoffered.insert(cell.clone());
-        }
-    }
-
-    /// The renders of every cell that moved are made: what moves since is the next render's.
-    pub fn rendered(&mut self) {
-        self.changes.clear();
-        self.moved.clear();
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: this end's own write `key` stands at `cell`, which the
-    /// row's document holds already from its commit: the cell renders again only where another
-    /// write stands there.
-    pub fn own(&mut self, cell: &CellKey, key: (Author, u32, u32)) {
-        if self.render(cell).standing == Some(key) {
-            self.moved.remove(cell);
-        }
     }
 
     /// Every cell a write stands placed at.
@@ -1020,81 +619,6 @@ impl Room {
         count(VISITED, placed.len());
         placed.dedup();
         placed
-    }
-
-    /// docs/spec/sync/peers.yaml, Projected: the writes standing placed and undecided at `cell`,
-    /// each by its record and op index, every one whatever its rank: a collaborative field's rows
-    /// fold together (fields/conflicts.yaml, Siblings, Exact).
-    pub fn writes(&self, cell: &CellKey) -> impl Iterator<Item = (Author, u32, u32)> + '_ {
-        self.cells
-            .get(cell)
-            .map_or_default(Cell::placed)
-            .into_iter()
-    }
-
-    /// docs/spec/sync/peers.yaml, Ranked: what the sums of the authors `counted` answers add at
-    /// `cell`: those ranked above its standing reset, every placed one where none stands.
-    #[must_use]
-    pub fn summed(&self, cell: &CellKey, counted: &dyn Fn(Author) -> bool) -> i64 {
-        let Some(held) = self.cells.get(cell) else {
-            return 0;
-        };
-        let above = held.floor.map_or(Unbounded, Excluded);
-        let standing = room::stand(
-            &mut held.live.range((above, Unbounded)).rev().copied(),
-            &mut |_| false,
-        );
-        let from = standing.map_or(Unbounded, Excluded);
-        let sum = held
-            .sums
-            .range((from, Unbounded))
-            .filter(|(rank, _)| counted(rank.author))
-            .fold(0, |sum: i128, (_, amount)| sum + i128::from(*amount));
-        saturate(sum)
-    }
-
-    /// The newest root's audience log length this end verified.
-    #[must_use]
-    pub fn length(&self) -> u32 {
-        let held = self.logs.last().map_or_default(Vec::len);
-        u32::try_from(held.saturating_sub(1)).unwrap_or(u32::MAX)
-    }
-
-    /// The successions this end verified.
-    #[must_use]
-    pub fn successions(&self) -> u32 {
-        let held = u32::try_from(self.logs.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        self.first().saturating_add(held)
-    }
-
-    /// docs/spec/sync/keys.yaml, Succeeded: the first log this end holds is its root's at the
-    /// successions its `Succeeds` states, as a device that first met the row past a succession
-    /// holds it, before any entry of it lands.
-    pub fn root(&mut self, successions: u32) {
-        if self.logs.len() == 1 && self.logs.first().is_some_and(|log| log.len() == 1) {
-            self.logs = vec![vec![(
-                [0; 32],
-                Era {
-                    successions,
-                    removals: 0,
-                },
-            )]];
-        }
-    }
-
-    fn head(&self) -> ([u8; 32], Era) {
-        self.logs
-            .last()
-            .and_then(|log| log.last())
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// The log entry a header anchors at: the chain digest and era there, where this end holds it.
-    fn entry(&self, header: &Header) -> Option<([u8; 32], Era)> {
-        let root = usize::try_from(header.era.successions.checked_sub(self.first())?).ok()?;
-        let at = usize::try_from(header.anchor).ok()?;
-        self.logs.get(root)?.get(at).copied()
     }
 
     /// This end's own write, built in the commit of its write: its author's next turn, anchored
@@ -1163,29 +687,6 @@ impl Room {
         true
     }
 
-    /// A frame this end wrote or another end sent or relayed (docs/spec/sync/peers.yaml, Checked):
-    /// checked against every header it holds, then placed, held to wait for its anchor, or refused;
-    /// `landings` the store's landings of the units its writes open.
-    pub fn take(&mut self, frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
-        self.admit(frame, Some(landings))
-    }
-
-    /// docs/spec/sync/peers.yaml, Projected, Forked: a frame whose body its sender no longer held,
-    /// its signed header alone: checked and held as any header, kept for the body a later take
-    /// brings, placing nothing until then.
-    pub fn take_header(&mut self, header: &Header, signature: [u8; 64]) -> Taken {
-        self.admit(
-            &Frame {
-                header: header.clone(),
-                signature,
-                writes: Vec::new(),
-                motions: Vec::new(),
-                values: Vec::new(),
-            },
-            None,
-        )
-    }
-
     /// Whether this end holds `author`'s frame at `turn` with its body.
     #[must_use]
     pub fn bodied(&self, author: Author, turn: u32) -> bool {
@@ -1195,7 +696,7 @@ impl Room {
     }
 
     /// Moves `key`'s frame to `stage`, keeping the `ahead` index.
-    fn stage(&mut self, key: (Author, u32), stage: Stage) {
+    pub(super) fn stage(&mut self, key: (Author, u32), stage: Stage) {
         let Some(held) = self.frames.get_mut(&key) else {
             return;
         };
@@ -1208,204 +709,10 @@ impl Room {
         held.stage = stage;
     }
 
-    /// `landings` is none for a header alone, which places nothing.
-    fn admit(&mut self, frame: &Frame, landings: Option<&mut dyn Snapshots>) -> Taken {
-        let bodied = landings.is_some();
-        let header = &frame.header;
-        let key = (header.author, header.turn);
-        count(TAKEN, 1);
-        count(LOOKED, 1 + header.references.len());
-        if let Some(held) = self.frames.get(&key) {
-            if held.header.digest != header.digest {
-                let proof = Proof {
-                    first: (held.header.clone(), held.signature),
-                    second: (header.clone(), frame.signature),
-                };
-                self.prove(proof);
-                return Taken::Convicted;
-            }
-            let Some(landings) =
-                landings.filter(|_| matches!(held.stage, Stage::Header | Stage::HeaderAhead))
-            else {
-                return Taken::Held;
-            };
-            return self.body(key, frame, landings);
-        }
-        if header.author == self.me && header.turn >= self.turn {
-            // A frame of this end's own the store kept, taken again as the store reopens: its
-            // turns resume past it, and it went before (docs/spec/storage/durability.md, Marker).
-            self.turn = header.turn.saturating_add(1);
-            self.prev = Some(header.reference());
-            self.chain = header.chained();
-            self.fenced = self.turn;
-        }
-        let entry = self.entry(header);
-        if let Some((log, era)) = entry {
-            if log != header.log {
-                return Taken::Split;
-            }
-            if era != header.era {
-                self.hold(frame, bodied);
-                self.convict(header.author, header.turn);
-                return Taken::Convicted;
-            }
-        }
-        let proof = header.malformed()
-            || header.references.iter().any(|reference| {
-                self.digests
-                    .get(&reference.digest)
-                    .and_then(|named| self.frames.get(named))
-                    .is_some_and(|named| named.header.reference() != *reference)
-            });
-        let own = header.reference();
-        let refuted: Vec<(Author, u32)> = self
-            .naming
-            .get(&header.digest)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|namer| {
-                self.frames.get(namer).is_some_and(|namer| {
-                    namer
-                        .header
-                        .references
-                        .iter()
-                        .any(|reference| reference.digest == own.digest && *reference != own)
-                })
-            })
-            .collect();
-        let split = self.split(header, frame.signature);
-        self.hold(frame, bodied);
-        for (author, turn) in refuted {
-            self.convict(author, turn);
-        }
-        if let Some(split) = split {
-            self.prove(split);
-            return Taken::Convicted;
-        }
-        if proof {
-            self.convict(header.author, header.turn);
-            return Taken::Convicted;
-        }
-        if entry.is_none() {
-            let ahead = match self.frames.get(&key).map(|held| held.stage) {
-                Some(Stage::Placed { .. }) => Stage::BodyAhead,
-                Some(Stage::Header) => Stage::HeaderAhead,
-                Some(Stage::HeaderAhead | Stage::BodyAhead | Stage::Cut | Stage::Kept) | None => {
-                    return if bodied { Taken::Waits } else { Taken::Headed };
-                }
-            };
-            self.stage(key, ahead);
-            return if bodied { Taken::Waits } else { Taken::Headed };
-        }
-        if self.cut(header.author, header.turn) {
-            return Taken::Convicted;
-        }
-        let Some(landings) = landings else {
-            return Taken::Headed;
-        };
-        self.place(key, landings);
-        Taken::Placed
-    }
-
-    /// The body of a frame held as its header alone arrived: placed now, or as its anchor lands.
-    fn body(&mut self, key: (Author, u32), frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
-        self.unsettled.insert(key);
-        if self.cut(key.0, key.1) {
-            self.stage(key, Stage::Cut);
-            return Taken::Convicted;
-        }
-        let waits = self
-            .frames
-            .get(&key)
-            .is_some_and(|held| held.stage == Stage::HeaderAhead);
-        if let Some(held) = self.frames.get_mut(&key) {
-            held.writes.clone_from(&frame.writes);
-            held.values.clone_from(&frame.values);
-        }
-        self.moves
-            .note(key, frame.header.digest, key.0 == self.me, frame);
-        if waits {
-            self.stage(key, Stage::BodyAhead);
-            return Taken::Waits;
-        }
-        self.stage(key, Stage::Placed { settled: 0 });
-        self.place(key, landings);
-        Taken::Placed
-    }
-
-    fn hold(&mut self, frame: &Frame, bodied: bool) {
-        let header = &frame.header;
-        let key = (header.author, header.turn);
-        for reference in &header.references {
-            self.naming.entry(reference.digest).or_default().push(key);
-        }
-        self.unnamed(&header.digest, false);
-        self.digests.insert(header.digest, key);
-        for reference in &header.references {
-            if reference.depth >= room::BOUND >> 1 && !self.digests.contains_key(&reference.digest)
-            {
-                self.unheld.insert((
-                    reference.depth,
-                    reference.digest,
-                    reference.author,
-                    key.0,
-                    key.1,
-                ));
-            }
-        }
-        self.unsettled.insert(key);
-        if let Some((before, _)) = self.frames.range((header.author, 0)..key).next_back() {
-            self.unsettled.insert(*before);
-        }
-        if header.author.account == self.me.account {
-            self.principals
-                .entry((header.writer, header.counter))
-                .or_insert(key);
-        }
-        // docs/spec/sync/peers.yaml, Forked: a convicted chain's bodies past its cut are not kept.
-        let cut = self.cut(header.author, header.turn);
-        let (writes, values) = if cut {
-            (Vec::new(), Vec::new())
-        } else {
-            (frame.writes.clone(), frame.values.clone())
-        };
-        if bodied && !cut {
-            self.moves
-                .note(key, header.digest, header.author == self.me, frame);
-        }
-        let stage = match (bodied, cut) {
-            (false, _) => Stage::Header,
-            (true, true) => Stage::Cut,
-            (true, false) => Stage::Placed { settled: 0 },
-        };
-        self.frames.insert(
-            key,
-            Held {
-                header: header.clone(),
-                signature: frame.signature,
-                writes,
-                values,
-                stage,
-                depth: header.depth(),
-                rejected: false,
-                under: 0,
-                placed: 0,
-                owed: false,
-            },
-        );
-    }
-
-    fn cut(&self, author: Author, turn: u32) -> bool {
-        self.cuts
-            .get(&author)
-            .is_some_and(|conviction| conviction.from() <= turn)
-    }
-
     /// Places a checked frame's undecided writes; it is now one a later write of this end may
     /// name as `top`. A write the marks its unit landed decide is not placed and counts toward the
     /// frame's settling.
-    fn place(&mut self, key: (Author, u32), landings: &mut dyn Snapshots) {
+    pub(super) fn place(&mut self, key: (Author, u32), landings: &mut dyn Snapshots) {
         let Some(held) = self
             .frames
             .get(&key)
@@ -1508,7 +815,7 @@ impl Room {
 
     /// A cell's landed source moved from `before` to `source`: each source counted by the cells
     /// it stands at, a new one offered as its era's `top`.
-    fn sourced(&mut self, before: Option<[u8; 32]>, source: Option<&Reference>) {
+    pub(super) fn sourced(&mut self, before: Option<[u8; 32]>, source: Option<&Reference>) {
         if before == source.map(|reference| reference.digest) {
             return;
         }
@@ -1681,7 +988,7 @@ impl Room {
         }
     }
 
-    fn unplace(&mut self, key: (Author, u32)) {
+    pub(super) fn unplace(&mut self, key: (Author, u32)) {
         let Some(held) = self.frames.get(&key) else {
             return;
         };
@@ -1710,7 +1017,7 @@ impl Room {
             && !self.cut(author, turn)
     }
 
-    fn rejected(&self, key: (Author, u32)) -> bool {
+    pub(super) fn rejected(&self, key: (Author, u32)) -> bool {
         self.frames.get(&key).is_some_and(|held| held.rejected)
     }
 
@@ -1743,108 +1050,6 @@ impl Room {
                 .marks(unit)
                 .is_some_and(|marks| marks.decides(author, turn)),
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked: `proof`, its signatures verified, convicts its author and
-    /// cuts its chain from its turn on; it is kept where its cut is below the one this end holds,
-    /// and named to [`Room::proved`]. Whether it was kept.
-    pub fn prove(&mut self, proof: Proof) -> bool {
-        let Some((author, cut)) = proof.cut() else {
-            return false;
-        };
-        match self.cuts.get(&author) {
-            Some(Conviction::Proved { from, .. }) if *from <= cut => return false,
-            Some(Conviction::Cut { from }) if *from < cut => return false,
-            _ => {}
-        }
-        self.convict(author, cut);
-        self.cuts.insert(
-            author,
-            Conviction::Proved {
-                proof: Box::new(proof),
-                from: cut,
-            },
-        );
-        self.proved.insert(author);
-        true
-    }
-
-    /// The proof `header` and the frames this end holds of its author at its turn and the turns
-    /// beside it make, where they make one (docs/spec/sync/peers.yaml, Forked).
-    fn split(&self, header: &Header, signature: [u8; 64]) -> Option<Proof> {
-        let held = |turn: Option<u32>| {
-            turn.and_then(|turn| self.frames.get(&(header.author, turn)))
-                .map(|held| (held.header.clone(), held.signature))
-        };
-        let signed = (header.clone(), signature);
-        [
-            held(Some(header.turn)).map(|first| Proof {
-                first,
-                second: signed.clone(),
-            }),
-            held(header.turn.checked_sub(1)).map(|first| Proof {
-                first,
-                second: signed.clone(),
-            }),
-            held(header.turn.checked_add(1)).map(|second| Proof {
-                first: signed.clone(),
-                second,
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|proof| proof.cut().is_some())
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked: a signed header a link's chain exchange brought, checked
-    /// against the frames this end holds at its turn and beside it, and never held. Whether it
-    /// proved a fork this end did not hold.
-    pub fn check(&mut self, header: &Header, signature: [u8; 64]) -> bool {
-        self.split(header, signature)
-            .is_some_and(|proof| self.prove(proof))
-    }
-
-    /// The proof this end holds against `author`.
-    #[must_use]
-    pub fn proof(&self, author: Author) -> Option<&Proof> {
-        match self.cuts.get(&author)? {
-            Conviction::Proved { proof, .. } => Some(proof),
-            Conviction::Cut { .. } => None,
-        }
-    }
-
-    /// The authors whose proof this end took since this was last asked.
-    pub fn proved(&mut self) -> BTreeSet<Author> {
-        std::mem::take(&mut self.proved)
-    }
-
-    /// Whether a proof convicted `author` here.
-    #[must_use]
-    pub fn convicts(&self, author: Author) -> bool {
-        self.cuts.contains_key(&author)
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked: `author`'s chain before `turn`, as the frame this end
-    /// holds there states it, or as the chain through the frame it holds just before; none where it
-    /// holds neither.
-    #[must_use]
-    pub fn chained(&self, author: Author, turn: u32) -> Option<[u8; 32]> {
-        if let Some(held) = self.frames.get(&(author, turn)) {
-            return Some(held.header.chain);
-        }
-        let before = turn.checked_sub(1)?;
-        self.frames
-            .get(&(author, before))
-            .map(|held| held.header.chained())
-    }
-
-    /// `author`'s signed headers this end holds below `turn`, in turn order.
-    #[must_use]
-    pub fn headers(&self, author: Author, turn: u32) -> Vec<(Header, [u8; 64])> {
-        self.frames
-            .range((author, 0)..(author, turn))
-            .map(|(_, held)| (held.header.clone(), held.signature))
-            .collect()
     }
 
     /// The author, turn and cells, in op order, of the frame `reference` names, where this end
@@ -1891,101 +1096,11 @@ impl Room {
             .filter(|(header, _)| header.author.account == self.me.account)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: the author's chain is cut from the least proof's turn
-    /// on, its frames there leaving every cell once.
-    fn convict(&mut self, author: Author, turn: u32) {
-        if self.cut(author, turn) {
-            return;
-        }
-        let cut = match self.cuts.get(&author) {
-            Some(conviction) => conviction.from().min(turn),
-            None => turn,
-        };
-        self.cuts.insert(author, Conviction::Cut { from: cut });
-        let keys: Vec<(Author, u32)> = self
-            .frames
-            .range((author, cut)..=(author, u32::MAX))
-            .map(|(key, _)| *key)
-            .collect();
-        count(CONVICTED, keys.len());
-        for tops in self.tops.values_mut() {
-            tops.cut(author, cut);
-        }
-        for key in keys {
-            self.unplace(key);
-            self.unsettled.insert(key);
-            let Some(held) = self.frames.get_mut(&key) else {
-                continue;
-            };
-            held.values = Vec::new();
-            held.writes = Vec::new();
-            match held.stage {
-                Stage::BodyAhead | Stage::Placed { .. } => self.stage(key, Stage::Cut),
-                Stage::HeaderAhead => self.stage(key, Stage::Header),
-                Stage::Header | Stage::Cut | Stage::Kept => {}
-            }
-        }
-    }
-
-    /// The newest root's audience log grew by one entry, at `era` with chain digest `digest`
-    /// (docs/spec/sync/peers.yaml, Room): the frames anchored there place in this commit.
-    pub fn extend(&mut self, era: Era, digest: [u8; 32], landings: &mut dyn Snapshots) {
-        if let Some(log) = self.logs.last_mut() {
-            log.push((digest, era));
-        }
-        self.ready(landings);
-    }
-
-    /// docs/spec/sync/keys.yaml, Succeeded: the audience succeeded to a new root whose log starts
-    /// at `digest`; its era stands above every era before it, its removals counted from 0.
-    pub fn succeed(&mut self, digest: [u8; 32], landings: &mut dyn Snapshots) {
-        let era = Era {
-            successions: self.successions().saturating_add(1),
-            removals: 0,
-        };
-        self.logs.push(vec![(digest, era)]);
-        self.read = false;
-        self.ready(landings);
-    }
-
     /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's audience log
     /// read through the length the deployment last answered; while it does, a frame waiting past
     /// that log is refused at the next [`Room::prune`], as are those past a root it succeeded.
     pub const fn answer(&mut self, read: bool) {
         self.read = read;
-    }
-
-    /// docs/spec/sync/peers.yaml, Room: refuses every frame waiting past a log this end holds
-    /// whole, its author unconvicted: past a succeeded root's log, which grows no more, past the
-    /// newest root's while that log is read through the deployment's answer, and on a root before
-    /// the first this end holds, which it never reads. Each is forgotten, so it waits on nothing
-    /// and a far end's `hello` may bring it again.
-    fn refuse(&mut self) {
-        let newest = self.successions();
-        let mut refused: Vec<(u32, u32, Author, u32)> = self
-            .ahead
-            .range(..(self.first(), 0, Author::default(), 0))
-            .copied()
-            .collect();
-        for (root, log) in (self.first()..=newest).zip(&self.logs) {
-            if root == newest && !self.read {
-                continue;
-            }
-            let past = u32::try_from(log.len()).unwrap_or(u32::MAX);
-            let end = root
-                .checked_add(1)
-                .map_or(Unbounded, |next| Excluded((next, 0, Author::default(), 0)));
-            refused.extend(
-                self.ahead
-                    .range((Included((root, past, Author::default(), 0)), end))
-                    .copied(),
-            );
-        }
-        count(SCANNED, refused.len());
-        for (_, _, author, turn) in refused {
-            self.forget((author, turn));
-            self.refused.push((author, turn));
-        }
     }
 
     #[must_use]
@@ -2004,58 +1119,8 @@ impl Room {
         &mut self.claims
     }
 
-    fn ready(&mut self, landings: &mut dyn Snapshots) {
-        let root = self.successions();
-        let length = self.length();
-        let ready: Vec<(u32, u32, Author, u32)> = self
-            .ahead
-            .range(
-                (root, 0, Author::default(), 0)
-                    ..(root, length.saturating_add(1), Author::default(), 0),
-            )
-            .copied()
-            .collect();
-        count(SCANNED, ready.len());
-        for (_, _, author, turn) in ready {
-            let key = (author, turn);
-            let Some(held) = self.frames.get(&key) else {
-                continue;
-            };
-            let entry = self.entry(&held.header);
-            let (log, era, landed) = (
-                held.header.log,
-                held.header.era,
-                match held.stage {
-                    Stage::BodyAhead => Stage::Placed { settled: 0 },
-                    Stage::Header
-                    | Stage::HeaderAhead
-                    | Stage::Placed { .. }
-                    | Stage::Cut
-                    | Stage::Kept => Stage::Header,
-                },
-            );
-            match entry {
-                Some((held, _)) if held != log => {
-                    self.forget(key);
-                    self.refused.push(key);
-                }
-                Some((_, held)) if held != era => {
-                    self.stage(key, landed);
-                    self.convict(author, turn);
-                }
-                Some(_) => {
-                    self.stage(key, landed);
-                    if !self.cut(author, turn) {
-                        self.place(key, landings);
-                    }
-                }
-                None => {}
-            }
-        }
-    }
-
     /// Lets `key`'s frame go: its writes out of every cell, its indexes and every fact kept of it.
-    fn forget(&mut self, key: (Author, u32)) {
+    pub(super) fn forget(&mut self, key: (Author, u32)) {
         if self.frames.get(&key).is_some_and(|held| held.placed > 0) {
             self.unplace(key);
         }
@@ -2318,15 +1383,6 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the records with a write placed at a cell, in order:
-    /// those whose cells this end shows.
-    pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
-        self.frames
-            .iter()
-            .filter(|(_, held)| held.placed > 0)
-            .map(|(key, _)| *key)
-    }
-
     /// docs/spec/sync/peers.yaml, Room: the ordered `Remove` of `account`, which decides its
     /// devices' undecided frames.
     pub fn remove(&mut self, account: u32) {
@@ -2363,80 +1419,12 @@ impl Room {
         }
     }
 
-    /// What `cell` renders over its landed content (docs/spec/sync/peers.yaml, Ranked; the record
-    /// floor): its standing reset and the sums ranked above it, every placed sum where none
-    /// stands, which the cell's total holds with no walk. A record the floor absorbs keeps no reset
-    /// in a cell's live set, so the standing reset is the greatest live one above the floor.
-    #[must_use]
-    pub fn render(&self, cell: &CellKey) -> Rendered {
-        let Some(held) = self.cells.get(cell) else {
-            return Rendered::default();
-        };
-        let above = held.floor.map_or(Unbounded, Excluded);
-        let standing = room::stand(
-            &mut held.live.range((above, Unbounded)).rev().copied(),
-            &mut |_| false,
-        );
-        let mut walked = usize::from(standing.is_some());
-        let sum = standing.map_or(held.total, |rank| {
-            held.sums
-                .range((Excluded(rank), Unbounded))
-                .fold(0, |sum: i128, (_, amount)| {
-                    walked += 1;
-                    sum + i128::from(*amount)
-                })
-        });
-        let sum = saturate(sum);
-        count(WALKED, walked);
-        Rendered {
-            standing: standing.map(|rank| (rank.author, rank.turn, rank.op)),
-            sum,
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: the greatest undecided write `by` answers for at
-    /// `cell` above its landed floor, by its author, turn and op index: a switched row's render
-    /// takes this device's own alone.
-    #[must_use]
-    pub fn standing(
-        &self,
-        cell: &CellKey,
-        by: &dyn Fn(Author) -> bool,
-    ) -> Option<(Author, u32, u32)> {
-        let held = self.cells.get(cell)?;
-        let above = held.floor.map_or(Unbounded, Excluded);
-        let mut walked = 0;
-        let found = held
-            .live
-            .range((above, Unbounded))
-            .rev()
-            .find(|rank| {
-                walked += 1;
-                by(rank.author)
-            })
-            .map(|rank| (rank.author, rank.turn, rank.op));
-        count(WALKED, walked);
-        found
-    }
-
     /// The record floor: a placed record some cell's source outranks at a cell it resets, that
     /// cell's unit leaving it undecided, is absorbed at every cell it resets.
-    fn absorbed(&self, author: Author, turn: u32) -> bool {
+    pub(super) fn absorbed(&self, author: Author, turn: u32) -> bool {
         self.frames
             .get(&(author, turn))
             .is_some_and(|held| held.under > 0)
-    }
-
-    /// `cell`'s placed resets from the greatest rank down, each with whether the record floor
-    /// absorbs its record: what its standing reset is decided from.
-    #[must_use]
-    pub fn resets(&self, cell: &CellKey) -> Vec<(Rank, bool)> {
-        self.cells
-            .get(cell)
-            .into_iter()
-            .flat_map(|held| held.resets.iter().rev())
-            .map(|rank| (*rank, self.absorbed(rank.author, rank.turn)))
-            .collect()
     }
 
     /// Each author this end holds a frame of and the turn past the greatest it holds, a room
@@ -2489,15 +1477,6 @@ impl Room {
         lacked
     }
 
-    /// Whether this end may relay the frame `header` names, as `chain` states.
-    #[must_use]
-    pub fn relays(&self, header: &Header) -> bool {
-        !self.removed.contains(&header.author.account)
-            && !self.cut(header.author, header.turn)
-            && !self.rejected((header.author, header.turn))
-            && self.entry(header).is_some_and(|(log, _)| log == header.log)
-    }
-
     /// `author`'s frame at `turn`, where this end holds it and may relay it.
     #[must_use]
     pub fn frame(&self, author: Author, turn: u32) -> Option<Frame> {
@@ -2518,86 +1497,6 @@ impl Room {
             .filter(|(_, held)| self.relays(&held.header))
             .map(|(_, held)| held.frame(&self.moves))
             .collect()
-    }
-
-    /// Frames held that wait for the audience log to reach their anchor.
-    #[must_use]
-    pub fn waits(&self) -> usize {
-        self.ahead.len()
-    }
-
-    /// The room authors this end holds a proof against.
-    pub fn convicted(&self) -> impl Iterator<Item = Author> + '_ {
-        self.cuts.keys().copied()
-    }
-
-    /// docs/spec/sync/peers.yaml, Observed: the unheld reference of greatest depth a held frame
-    /// carries in the capped window, and whom it blames: its own author where an answer carried it
-    /// as a cell's source, else its carrier. One lookup, whatever the room holds.
-    #[must_use]
-    pub fn deepest(&self) -> Option<Author> {
-        count(REPORTED, 1);
-        self.unheld.last().map(|(_, digest, author, carrier, _)| {
-            if self.sources.contains_key(digest)
-                || self.tops.values().any(|tops| tops.sourced(digest))
-            {
-                *author
-            } else {
-                *carrier
-            }
-        })
-    }
-
-    /// The references in the capped window that held frames carry of `digest`, unheld now
-    /// (`unheld`) or held now: kept in or taken out of the `deepest` index.
-    fn unnamed(&mut self, digest: &[u8; 32], unheld: bool) {
-        let Some(namers) = self.naming.get(digest) else {
-            return;
-        };
-        for namer in namers {
-            let Some(held) = self.frames.get(namer) else {
-                continue;
-            };
-            for reference in &held.header.references {
-                if reference.digest != *digest || reference.depth < room::BOUND >> 1 {
-                    continue;
-                }
-                let entry = (
-                    reference.depth,
-                    reference.digest,
-                    reference.author,
-                    namer.0,
-                    namer.1,
-                );
-                if unheld {
-                    self.unheld.insert(entry);
-                } else {
-                    self.unheld.remove(&entry);
-                }
-            }
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Room: the successions of the first root this end holds a log of;
-    /// a frame anchored on a root before it is refused here.
-    #[must_use]
-    pub fn first(&self) -> u32 {
-        self.logs
-            .first()
-            .and_then(|log| log.first())
-            .map_or_default(|(_, era)| era.successions)
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: whether this end holds a frame of `author` past `turn`,
-    /// so a frame of that turn it does not hold is one it let go and takes no more.
-    #[must_use]
-    pub fn past(&self, author: Author, turn: u32) -> bool {
-        turn.checked_add(1).is_some_and(|next| {
-            self.frames
-                .range((author, next)..=(author, u32::MAX))
-                .next()
-                .is_some()
-        })
     }
 }
 
