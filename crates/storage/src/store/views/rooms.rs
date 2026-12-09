@@ -17,6 +17,12 @@ impl Rooms<'_> {
         self.store.rooms.lock().close(handle);
     }
 
+    /// docs/spec/storage/durability.md, Savepoint
+    #[must_use]
+    pub fn seated(&self, handle: u64) -> bool {
+        self.store.rooms.lock().seated(handle)
+    }
+
     /// How many room orders the store holds.
     #[must_use]
     pub fn orders(&self) -> usize {

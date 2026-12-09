@@ -407,7 +407,11 @@ impl Stream {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Forked
     pub fn effects(&mut self) -> std::vec::Drain<'_, Out> {
+        if !self.store.rooms().seated(self.order) {
+            self.unqueue();
+        }
         self.queued = 0;
         self.out.drain(..)
     }

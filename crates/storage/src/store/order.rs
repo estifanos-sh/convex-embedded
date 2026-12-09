@@ -37,6 +37,10 @@ enum Seat {
 }
 
 impl Orders {
+    pub(crate) fn seated(&self, handle: u64) -> bool {
+        matches!(self.held.get(&handle), Some(Seat::Seated(_)))
+    }
+
     pub(super) fn seat(&mut self, room: Room) -> u64 {
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
