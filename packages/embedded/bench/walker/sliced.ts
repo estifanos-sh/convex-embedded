@@ -147,8 +147,8 @@ class Model {
 export class SliceCost {
   static async run(rows: number): Promise<{ slices: number; most: number; walked: number }> {
     const model = new Model();
-    const stamp = model.insert("contracts", { wire: "old", resetting: true });
-    model.insert("slices", { stamp, job: "job:0", slice: 1 });
+    const stamp = model.insert("contracts", { wire: "old", status: { kind: "reset" } });
+    model.insert("slices", { stamp, job: "job:0", slice: 1, status: { kind: "begun" } });
     const [first, second] = CLEARED;
     for (let at = 0; at < rows; at += 1) model.insert(at % 4 === 0 ? first : second, {});
     let slices = 0;
@@ -164,9 +164,9 @@ export class SliceCost {
       slices += 1;
       most = Math.max(most, model.walked);
       walked += model.walked;
-      const resume = model.first("slices")?.resume;
+      const status = model.first("slices")?.status;
       // The clearing ends where the reset's remint begins, which the application's handle runs.
-      if (typeof resume === "object" && resume !== null && Reflect.get(resume, "remint") === true)
+      if (typeof status === "object" && status !== null && Reflect.get(status, "kind") === "remint")
         break;
       if (slices > rows) throw new EmbeddedInvariantError("sliced: the reset never ends");
     }

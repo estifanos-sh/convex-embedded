@@ -143,7 +143,7 @@ export class JoinCost {
     });
     const answered = typeof big.answer === "number";
     lines.push(
-      `gate ${JSON.stringify({ item: "J3", gate: "join of 10 MiB (TS)", unit: "answer bytes", result: big.result, answer: big.answer, bound: "answered", pass: answered })}`,
+      `gate ${JSON.stringify({ gate: "J3 join of 10 MiB answered (TS)", result: big.result, answer: big.answer, pass: answered })}`,
     );
     return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }

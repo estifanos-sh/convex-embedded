@@ -108,6 +108,7 @@ export class PostCost {
   static async measure(n: number): Promise<Counts> {
     const runtime: Worker = Object.create(Worker.prototype);
     Object.assign(runtime, {
+      state: { kind: "open" },
       pages: new Signal<WorkerPage | undefined>(undefined),
       abandon: () => undefined,
       runner: new Turns(),
