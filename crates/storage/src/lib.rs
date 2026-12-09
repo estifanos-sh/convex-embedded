@@ -27,7 +27,7 @@ mod objects;
 pub mod opfs;
 mod outbox;
 pub mod query;
-pub mod room;
+pub use store::room;
 mod store;
 mod types;
 pub use contract::{

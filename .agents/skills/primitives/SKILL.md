@@ -169,7 +169,7 @@ the type.
 
 ### Room order (rooms only, one implementation)
 
-- **Files:** `crates/storage/src/room.rs` (`Room`); `crates/sequence/src/room.rs` and
+- **Files:** `crates/storage/src/store/room/order.rs` (`Room`); `crates/sequence/src/room.rs` and
   `packages/embedded/src/sequence/room/` (Header, Rank, Marks, `stand`).
 - **For:** Ranked, Forked and Released over undecided room frames: standing write, record floor,
   convictions.

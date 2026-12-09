@@ -16,15 +16,9 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 
-pub use crate::store::order::{Event, Facts, Order};
-pub use crate::store::room::claims::Claims;
-pub use crate::store::room::landing::Unit;
-pub use crate::store::room::moves::{Motion, Moved, Moves};
-pub use crate::store::room::named::Named;
-pub use crate::store::room::own::Record;
-pub use crate::store::room::presence::Presence;
-#[cfg(feature = "counters")]
-pub use crate::store::room::presence::STOOD;
+use crate::store::order::Event;
+use crate::store::room::claims::Claims;
+use crate::store::room::moves::{Motion, Moved};
 
 /// docs/spec/sync/peers.yaml, Effects, Ranked: what frames a run's record in each room it wrote
 /// rows of, inside the transaction of its commit, given that transaction, the record's mutation
