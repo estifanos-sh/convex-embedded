@@ -62,12 +62,11 @@ impl Rooms<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.room_framed()))
     }
 
-    /// Every frame record, fact and unit landing kept of `room`.
+    /// Every frame record and fact kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.room_read(&identity, room, true))
+            txn.driver.keys(&mut |keys| keys.room_read(&identity, room))
         })
     }
 
@@ -75,8 +74,7 @@ impl Rooms<'_> {
     pub fn frames(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.room_read(&identity, room, false))
+            txn.driver.keys(&mut |keys| keys.room_read(&identity, room))
         })
     }
 

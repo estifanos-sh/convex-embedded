@@ -2,7 +2,7 @@ use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn
 use crate::keyspace::counts::Count;
 use crate::keyspace::record::Record;
 use crate::push::{Image, Push, Runtime, Unset};
-use crate::types::{Origin, OriginRecord, Residue};
+use crate::types::{Origin, OriginRecord, Residue, Units};
 use value::{Object, Value};
 
 /// A row's projection record: its head and landed copy where it keeps one, and what a room's
@@ -12,6 +12,7 @@ pub(super) struct Projection {
     pub(super) row: Option<Value>,
     pub(super) applied: Option<Value>,
     pub(super) standing: Residue,
+    pub(super) units: Units,
 }
 
 impl Txn<'_> {
@@ -124,7 +125,7 @@ impl Txn<'_> {
         head: &RowHead,
         row: Option<&value::Shared>,
     ) -> Result<(), StorageError> {
-        let standing = self.origin_standing(&head.table, &head.local_document_id)?;
+        let (standing, units) = self.origin_room(&head.table, &head.local_document_id)?;
         if self.row_has_pending_edit(&head.table, &head.local_document_id)? || standing.stands() {
             let id = value::Value::String(head.server_document_id.clone()).encode();
             let row = row
@@ -134,7 +135,7 @@ impl Txn<'_> {
             self.origin_write(
                 OriginKind::RemoteProjection,
                 &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-                &Origin::projection_payload_encoded(head, row.as_deref(), standing),
+                &Origin::projection_payload_encoded(head, row.as_deref(), standing, &units),
             )
         } else {
             self.origin_base_forget(&head.table, &head.local_document_id)
@@ -154,14 +155,14 @@ impl Txn<'_> {
         if self.row_has_pending_edit(table, local_id)? {
             return Ok(());
         }
-        let standing = if self.rooms_rowed()? {
+        let (standing, units) = if self.rooms_rowed()? {
             match self.origin_projection(table, local_id)? {
                 Some(Projection { head: Some(_), .. }) => return Ok(()),
-                Some(projection) => projection.standing,
-                None => Residue::default(),
+                Some(projection) => (projection.standing, projection.units),
+                None => (Residue::default(), Units::new()),
             }
         } else {
-            Residue::default()
+            (Residue::default(), Units::new())
         };
         let Some(head) = self
             .remote_doc_read(table, local_id)?
@@ -169,7 +170,7 @@ impl Txn<'_> {
         else {
             return Ok(());
         };
-        self.origin_landed_keep(table, local_id, &head, standing)
+        self.origin_landed_keep(table, local_id, &head, (standing, &units))
     }
 
     /// docs/spec/sync/peers.yaml, Released: keeps the row the documents hold for `head`'s row as
@@ -180,7 +181,7 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         head: &RowHead,
-        standing: Residue,
+        (standing, units): (Residue, &Units),
     ) -> Result<(), StorageError> {
         let table_runtime = self.store().runtime(table)?;
         let row = self
@@ -201,6 +202,7 @@ impl Txn<'_> {
                 head,
                 row.as_ref().map(|(row, _)| row.as_slice()),
                 standing,
+                units,
             ),
         )
     }
@@ -229,6 +231,7 @@ impl Txn<'_> {
             row,
             applied,
             standing,
+            units,
         } = Origin::decode(record.kind, &record.payload)?
         else {
             return Ok(None);
@@ -238,6 +241,7 @@ impl Txn<'_> {
             row,
             applied,
             standing,
+            units,
         }))
     }
 
@@ -248,12 +252,79 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Residue, StorageError> {
+        Ok(self.origin_room(table, local_id)?.0)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    pub(super) fn origin_room(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(Residue, Units), StorageError> {
         if !self.rooms_rowed()? {
-            return Ok(Residue::default());
+            return Ok((Residue::default(), Units::new()));
         }
         Ok(self
             .origin_projection(table, local_id)?
-            .map_or_else(Residue::default, |projection| projection.standing))
+            .map_or_else(Default::default, |projection| {
+                (projection.standing, projection.units)
+            }))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(super) fn origin_unit(
+        &self,
+        table: &str,
+        row: &str,
+        unit: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(self.origin_projection(table, row)?.and_then(|projection| {
+            projection
+                .units
+                .into_iter()
+                .find(|(at, _)| at == unit)
+                .map(|(_, entry)| entry)
+        }))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(super) fn origin_unit_write(
+        &self,
+        (table, row, unit): (&str, &str, &str),
+        entry: Vec<u8>,
+    ) -> Result<(), StorageError> {
+        let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
+        let projection = self.origin_projection(table, row)?;
+        let mut units = projection
+            .as_ref()
+            .map_or_default(|projection| projection.units.clone());
+        let unheld = units.is_empty();
+        match units.binary_search_by(|(at, _)| at.as_str().cmp(unit)) {
+            Ok(at) => {
+                if let Some(held) = units.get_mut(at) {
+                    held.1 = entry;
+                }
+            }
+            Err(at) => units.insert(at, (unit.to_owned(), entry)),
+        }
+        let payload = match projection {
+            Some(Projection {
+                head: Some(head),
+                row,
+                applied,
+                standing,
+                ..
+            }) => {
+                Origin::projection_payload(&head, row.as_ref(), applied.as_ref(), standing, &units)
+            }
+            Some(Projection { standing, .. }) => Origin::projection_unheaded(standing, &units),
+            None => Origin::projection_unheaded(Residue::default(), &units),
+        };
+        self.origin_write(OriginKind::RemoteProjection, &key, &payload)?;
+        if unheld {
+            self.origin_rowed_add(1)?;
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Released: `table`'s row `local_id` holds what a render left as
@@ -276,16 +347,23 @@ impl Txn<'_> {
                 head: Some(head),
                 row,
                 applied,
+                units,
                 ..
             }) => self.origin_write(
                 OriginKind::RemoteProjection,
                 &key,
-                &Origin::projection_payload(head, row.as_ref(), applied.as_ref(), standing),
+                &Origin::projection_payload(head, row.as_ref(), applied.as_ref(), standing, units),
             )?,
-            _ if standing.stands() => self.origin_write(
+            Some(Projection { units, .. }) if standing.stands() || !units.is_empty() => self
+                .origin_write(
+                    OriginKind::RemoteProjection,
+                    &key,
+                    &Origin::projection_unheaded(standing, units),
+                )?,
+            None if standing.stands() => self.origin_write(
                 OriginKind::RemoteProjection,
                 &key,
-                &Origin::projection_unheaded(standing),
+                &Origin::projection_unheaded(standing, &Units::new()),
             )?,
             Some(_) => self.origin_delete(OriginKind::RemoteProjection, &key)?,
             None => {}
@@ -305,6 +383,11 @@ impl Txn<'_> {
             (true, false) => -1,
             _ => return Ok(()),
         };
+        self.origin_rowed_add(delta)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    fn origin_rowed_add(&self, delta: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.count_add(&identity, Count::Stood, delta))?;
@@ -377,6 +460,7 @@ impl Txn<'_> {
             row,
             applied,
             standing,
+            units,
         } = Origin::decode(record.kind, &record.payload)?
         else {
             return Ok(());
@@ -425,6 +509,7 @@ impl Txn<'_> {
                 row.as_ref(),
                 Some(&Value::Object(accepted)),
                 standing,
+                &units,
             ),
         )
     }
@@ -444,11 +529,12 @@ impl Txn<'_> {
             Projection {
                 head: Some(_),
                 standing,
+                units,
                 ..
-            } if standing.stands() => self.origin_write(
+            } if standing.stands() || !units.is_empty() => self.origin_write(
                 OriginKind::RemoteProjection,
                 &key,
-                &Origin::projection_unheaded(standing),
+                &Origin::projection_unheaded(standing, &units),
             ),
             Projection { head: None, .. } => Ok(()),
             Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key),

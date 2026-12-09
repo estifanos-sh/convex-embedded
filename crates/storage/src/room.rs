@@ -549,19 +549,8 @@ pub struct Fact {
     pub entry: Option<Vec<u8>>,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a fold unit's last landing a room keeps, by its row's table
-/// and id and the unit's name (empty for the row's plain fields), with its stored form.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Landed {
-    pub table: String,
-    pub row: String,
-    pub unit: String,
-    pub entry: Vec<u8>,
-}
-
 /// docs/spec/storage/durability.md, Marker: what a room changed since the store last took it, its
-/// frame records and facts, each kept in place in the commit of its event or render. A unit's
-/// landing is kept in the transaction of the event that lands it.
+/// frame records and facts, each kept in place in the commit of its event or render.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keep {
     pub frames: Vec<Kept>,
@@ -594,23 +583,22 @@ pub struct RowState {
     pub image: Option<value::Value>,
 }
 
-/// What the store keeps of a room: its frame records in author and turn order, its facts' entries
-/// by kind, and its units' last landings by row.
+/// What the store keeps of a room: its frame records in author and turn order, its facts. entries
+/// by kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
     pub frames: Vec<Kept>,
     pub facts: Vec<(u8, Vec<u8>)>,
-    pub units: Vec<Vec<u8>>,
 }
 
 impl Stored {
     /// How many records it holds.
     #[must_use]
     pub const fn records(&self) -> usize {
-        self.frames.len() + self.facts.len() + self.units.len()
+        self.frames.len() + self.facts.len()
     }
 
-    /// The bytes its frames, verdicts, facts and unit landings hold.
+    /// The bytes its frames, verdicts and facts hold.
     #[must_use]
     pub fn bytes(&self) -> usize {
         let frames: usize = self
@@ -622,7 +610,7 @@ impl Stored {
             })
             .sum();
         let facts: usize = self.facts.iter().map(|(_, entry)| entry.len()).sum();
-        frames + facts + self.units.iter().map(Vec::len).sum::<usize>()
+        frames + facts
     }
 }
 

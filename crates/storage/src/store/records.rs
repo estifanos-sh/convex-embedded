@@ -324,6 +324,11 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                     rowed: full.then_some(crate::types::Rowed::Withheld),
                     switched: full,
                 },
+                units: if full {
+                    vec![(String::new(), vec![1, 2])]
+                } else {
+                    Vec::new()
+                },
             })
             .into_iter()
             .chain([Origin::RemoteProjection {
@@ -334,6 +339,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                     rowed: Some(crate::types::Rowed::Shown),
                     switched: false,
                 },
+                units: vec![("title".to_owned(), vec![3])],
             }])
             .collect(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
@@ -1271,16 +1277,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::RoomUnits => keys.room_unit_write(
-            IDENTITY,
-            ROW,
-            &crate::room::Landed {
-                table: TABLE.to_owned(),
-                row: ROW.to_owned(),
-                unit: String::new(),
-                entry: vec![1, 2, 3],
-            },
-        )?,
         Table::RoomFacts => keys.room_fact_write(
             IDENTITY,
             ROW,

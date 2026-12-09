@@ -565,6 +565,7 @@ impl Txn<'_> {
                 row: kept,
                 applied,
                 standing,
+                units,
             } => {
                 if let Some(head) = &mut head {
                     row.hosted.clone_into(&mut head.local_document_id);
@@ -574,6 +575,7 @@ impl Txn<'_> {
                     row: kept,
                     applied,
                     standing,
+                    units,
                 }
             }
             held => held,

@@ -87,6 +87,26 @@ impl Residue {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Ranked
+pub(crate) type Units = Vec<(String, Vec<u8>)>;
+
+fn units_write(record: Record, units: &Units) -> Record {
+    units
+        .iter()
+        .fold(record.count(units.len()), |record, (unit, entry)| {
+            record.text(unit).bytes(entry)
+        })
+}
+
+fn units_read(values: &mut Values<'_>) -> Result<Units, StorageError> {
+    let count = values.count()?;
+    let mut units = Vec::with_capacity(count);
+    for _ in 0..count {
+        units.push((values.text()?, values.bytes()?.to_vec()));
+    }
+    Ok(units)
+}
+
 /// One originated record's payload, by kind.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
@@ -108,6 +128,7 @@ pub(crate) enum Origin {
         row: Option<value::Value>,
         applied: Option<value::Value>,
         standing: Residue,
+        units: Units,
     },
     /// A row's queued base image.
     QueuedBase(value::Value),
@@ -149,12 +170,14 @@ impl Origin {
                 row,
                 applied,
                 standing,
-            } => Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing),
+                units,
+            } => Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing, units),
             Self::RemoteProjection {
                 head: None,
                 standing,
+                units,
                 ..
-            } => Self::projection_unheaded(*standing),
+            } => Self::projection_unheaded(*standing, units),
             columns => columns.columns(Record::default()).into_bytes(),
         }
     }
@@ -238,8 +261,15 @@ impl Origin {
         row: Option<&value::Value>,
         applied: Option<&value::Value>,
         standing: Residue,
+        units: &Units,
     ) -> Vec<u8> {
-        Self::projection_record(head, |record| record.opt_value(row), applied, standing)
+        Self::projection_record(
+            head,
+            |record| record.opt_value(row),
+            applied,
+            standing,
+            units,
+        )
     }
 
     /// [`Self::projection_payload`] of a row already encoded as the value encoding writes it.
@@ -248,6 +278,7 @@ impl Origin {
         head: &RowHead,
         row: Option<&[u8]>,
         standing: Residue,
+        units: &Units,
     ) -> Vec<u8> {
         Self::projection_record(
             head,
@@ -257,16 +288,14 @@ impl Origin {
             },
             None,
             standing,
+            units,
         )
     }
 
     /// The payload of a projection record that keeps no landed copy, only what a render left.
     #[must_use]
-    pub(crate) fn projection_unheaded(standing: Residue) -> Vec<u8> {
-        Record::default()
-            .int(standing.byte())
-            .flag(false)
-            .into_bytes()
+    pub(crate) fn projection_unheaded(standing: Residue, units: &Units) -> Vec<u8> {
+        units_write(Record::default().int(standing.byte()).flag(false), units).into_bytes()
     }
 
     fn projection_record(
@@ -274,9 +303,10 @@ impl Origin {
         row: impl Fn(Record) -> Record,
         applied: Option<&value::Value>,
         standing: Residue,
+        units: &Units,
     ) -> Vec<u8> {
         let write = |record: Record| {
-            row(record
+            let record = row(record
                 .int(standing.byte())
                 .flag(true)
                 .text(&head.table)
@@ -287,7 +317,8 @@ impl Origin {
                 .opt_packed(head.server_base.as_deref()))
             .int(head.logical_clock)
             .int(head.updated_time)
-            .opt_value(applied)
+            .opt_value(applied);
+            units_write(record, units)
         };
         write(Record::with_capacity(write(Record::measure()).size())).into_bytes()
     }
@@ -402,6 +433,7 @@ impl Origin {
                 row: None,
                 applied: None,
                 standing,
+                units: units_read(values)?,
             });
         }
         let table = values.text()?;
@@ -427,6 +459,7 @@ impl Origin {
             row,
             applied: values.opt_value()?,
             standing,
+            units: units_read(values)?,
         })
     }
 }

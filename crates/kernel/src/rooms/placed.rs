@@ -140,13 +140,7 @@ impl Rooms {
         event.framed(&push.mutation_id, pushed)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room units an answer carried, each row's kept by
-    /// its name, a later answer's unit replacing an earlier one's, and landed whole in every room
-    /// `ours` answers the row is as `image` gives it, so the frames its marks decide leave the
-    /// offline view in the turn the row stands. A row the store holds no image of yet, or no held
-    /// room names, keeps its units until the event that can place them: the row landing
-    /// ([`Self::place`]) or a room seated ([`Self::replace`]). Units that do not decode land
-    /// nothing and are traced, for the deployment wrote them and no answer of it is malformed.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn land(
         &mut self,
         bytes: &[u8],
@@ -164,70 +158,17 @@ impl Rooms {
                 return Ok(());
             }
         };
-        let mut landed = Vec::with_capacity(rows.len());
-        for (table, row, units) in rows {
-            let kept = self
-                .unlanded
-                .entry((table.clone(), row.clone()))
-                .or_default();
-            for unit in units {
-                kept.insert(unit.0.clone(), unit);
-            }
-            landed.push((table, row));
-        }
-        self.placed(&landed, image, ours)
-    }
-
-    /// The row `(table, row)` landed or moved in the store: the units kept for it land in every
-    /// room `ours` answers it is, and go once one took them.
-    pub(crate) fn place(
-        &mut self,
-        table: &str,
-        row: &str,
-        image: Image<'_>,
-        ours: Ours<'_>,
-    ) -> Result<(), StorageError> {
-        self.placed(&[(table.to_owned(), row.to_owned())], image, ours)
-    }
-
-    /// The units kept for each row of `rows` land in every room `ours` answers it is, in one event
-    /// a room (docs/spec/sync/peers.yaml, Ranked), and go once one took them.
-    fn placed(
-        &mut self,
-        rows: &[(String, String)],
-        image: Image<'_>,
-        ours: Ours<'_>,
-    ) -> Result<(), StorageError> {
-        self.reported = None;
         let mut images = Vec::with_capacity(rows.len());
-        for key in rows {
-            if self.unlanded.contains_key(key) {
-                images.push((key, image(&key.0, &key.1)?));
-            }
+        for (table, row, units) in &rows {
+            images.push((table, row, units, image(table, row)?));
         }
-        if images.is_empty() {
-            return Ok(());
-        }
-        let mut taken = BTreeSet::new();
         for (audience, room) in &mut self.held {
-            let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
-            let mut units: Vec<(&(String, String), Vec<remote::link::room::Unit>)> = Vec::new();
-            for (key, value) in &images {
-                if !ours(audience, &key.0, &key.1, value.as_ref()) {
-                    continue;
-                }
-                if let Some(kept) = self.unlanded.get(*key) {
-                    units.push((key, kept.values().cloned().collect()));
-                    taken.insert((*key).clone());
-                }
-            }
-            for ((table, row), kept) in &units {
-                lands.push((table, row, kept));
-            }
+            let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
+                .iter()
+                .filter(|(table, row, _, value)| ours(audience, table, row, value.as_ref()))
+                .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
+                .collect();
             room.stream.land(&lands);
-        }
-        for key in taken {
-            self.unlanded.remove(&key);
         }
         Ok(())
     }
@@ -327,12 +268,6 @@ impl Rooms {
     /// fields since this was last asked.
     pub(crate) fn left(&mut self) -> Vec<storage::LeftHeld> {
         std::mem::take(&mut self.left)
-    }
-
-    /// Rooms seated anew: every row's kept units are offered again.
-    pub(crate) fn replace(&mut self, image: Image<'_>, ours: Ours<'_>) -> Result<(), StorageError> {
-        let rows: Vec<(String, String)> = self.unlanded.keys().cloned().collect();
-        self.placed(&rows, image, ours)
     }
 
     /// At a turn's end: each room's failed event answered, the store synced where a stream fenced

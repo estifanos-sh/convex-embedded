@@ -15,7 +15,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
-use crate::room::{CellKey, Epoch, Keep, Landed, Render, Room, RowKey, RowState, UnitKey};
+use crate::room::{CellKey, Epoch, Keep, Render, Room, RowKey, RowState, UnitKey};
 
 /// The landings one event read, by row and unit, each the entry the store keeps or none: what one
 /// event reads of a row is read once.
@@ -230,40 +230,29 @@ impl Facts<'_, '_> {
         self.named(Kind::Field, cell.field)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the last landing the room keeps of the fold unit `unit`
-    /// (empty for the plain fields) of the row `(table, row)`, read once in the event.
+    /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
         let key = (table.to_owned(), row.to_owned(), unit.to_owned());
         if let Some(held) = self.landings.borrow().get(&key) {
             return held.clone();
         }
-        let identity = self.txn.identity_key.read();
-        let done = self.txn.driver.keys(&mut |keys| {
-            keys.room_units_read(
-                &identity,
-                self.room,
-                &mut std::iter::once((table, row, unit)),
-            )
-        });
-        let entry = self.held(done)?.into_iter().next().flatten();
+        let entry = self.held(self.txn.origin_unit(table, row, unit))?;
         self.reads.set(self.reads.get().saturating_add(1));
         self.landings.borrow_mut().insert(key, entry.clone());
         entry
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: a fold unit's landing kept in this transaction, in place
-    /// of its last.
-    pub fn land(&self, landed: Landed) {
-        let identity = self.txn.identity_key.read();
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub fn land(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
         let done = self
             .txn
-            .driver
-            .keys(&mut |keys| keys.room_unit_write(&identity, self.room, &landed));
+            .origin_unit_write((table, row, unit), entry.clone());
         self.held(done);
-        self.landings
-            .borrow_mut()
-            .insert((landed.table, landed.row, landed.unit), Some(landed.entry));
+        self.landings.borrow_mut().insert(
+            (table.to_owned(), row.to_owned(), unit.to_owned()),
+            Some(entry),
+        );
     }
 
     /// docs/spec/storage/durability.md, Marker: the frame records and facts the event changed,
@@ -397,7 +386,7 @@ impl<'e, 't> Event<'e, 't> {
         let identity = self.txn.identity_key.read();
         self.txn
             .driver
-            .keys(&mut |keys| keys.room_read(&identity, room, false))
+            .keys(&mut |keys| keys.room_read(&identity, room))
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: each queued push whose commit built a room frame,

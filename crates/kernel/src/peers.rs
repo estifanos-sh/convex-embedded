@@ -621,11 +621,7 @@ impl Peers {
             slot.marker(store),
         )?;
         self.seated = at;
-        let sealer = &outbox.sealer;
-        self.rooms.replace(
-            &|table, row| crate::rooms::stored(store, table, row),
-            &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
-        )
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each wanted member as

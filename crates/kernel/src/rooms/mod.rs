@@ -28,7 +28,7 @@ use binding::{
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
-    Author, Era, Member, Out, Principal, Room as Order, Stream, Unit, frames, units,
+    Author, Era, Member, Out, Principal, Room as Order, Stream, frames, units,
 };
 use storage::{EmbeddedStore, Member as Listed, StorageError};
 
@@ -178,9 +178,6 @@ pub(crate) struct Rooms {
     redial: bool,
     /// The rooms' members moved since the wanted keys were last browsed for.
     moved: bool,
-    /// docs/spec/sync/peers.yaml, Ranked: the units answers carried for rows no held room took
-    /// yet, by row and unit name, each the latest answer's.
-    unlanded: BTreeMap<(String, String), BTreeMap<String, Unit>>,
     /// docs/spec/sync/peers.yaml, Released: whether the lane was down at the last render. A row
     /// whose answer landed since shows this device's own writes alone over that answer until the
     /// device is offline again, which its projection record keeps (`storage::types::Standing`):
@@ -449,7 +446,6 @@ impl Rooms {
         self.parked.clear();
         self.parking.clear();
         self.held.clear();
-        self.unlanded.clear();
         self.landing.clear();
         self.ranked.clear();
         self.pending.clear();

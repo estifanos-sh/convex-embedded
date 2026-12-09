@@ -18,6 +18,8 @@ pub struct Bench {
     outbox: Outbox,
     /// The rows the harness's store holds, by table and hosted id.
     rows: BTreeMap<(String, String), Value>,
+    /// docs/spec/sync/peers.yaml, Ranked
+    units: Vec<Vec<u8>>,
 }
 
 #[cfg(feature = "counters")]
@@ -81,6 +83,7 @@ impl Bench {
             rooms,
             outbox,
             rows: BTreeMap::new(),
+            units: Vec::new(),
         })
     }
 
@@ -246,6 +249,17 @@ impl Bench {
     /// # Errors
     /// The store's.
     pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
+        let unheld = remote::link::room::units(units).is_ok_and(|rows| {
+            rows.iter()
+                .any(|(table, row, _)| !self.rows.contains_key(&(table.clone(), row.clone())))
+        });
+        if unheld {
+            self.units.push(units.to_vec());
+        }
+        self.landed(units)
+    }
+
+    fn landed(&mut self, units: &[u8]) -> Result<(), StorageError> {
         let (rows, sealer) = (&self.rows, &self.outbox.sealer);
         self.rooms.land(
             units,
@@ -262,15 +276,11 @@ impl Bench {
     /// The store's.
     pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
         self.rows.insert((table.to_owned(), row.to_owned()), value);
-        let (rows, sealer) = (&self.rows, &self.outbox.sealer);
-        self.rooms.place(
-            table,
-            row,
-            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
-            &|audience, table, row, value| {
-                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-            },
-        )
+        for units in std::mem::take(&mut self.units) {
+            self.landed(&units)?;
+            self.units.push(units);
+        }
+        Ok(())
     }
 
     /// Whether a room shows a placed write standing at the cell `(table, row, field)`.

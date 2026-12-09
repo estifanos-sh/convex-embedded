@@ -16,14 +16,7 @@
 //!   history.
 //! - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
 //!   and dropped as the fact goes: a membership delete by its statement's digest and an author's
-//!   proof of least cut by the author;
-//! - units: `[RoomUnits][identity][room][table][row][unit]` → a fold unit's last landing in the room (its
-//!   marks, its cells' sources, the rows it minted and the row's epoch it landed in), `table` the
-//!   table's name ordinal, `row` packed as a document id is and `unit` empty for the row's plain
-//!   fields or the collaborative field's name, overwritten in place as the unit lands again, so a
-//!   landing writes one record however many came before it (docs/spec/sync/peers.yaml, Ranked); the
-//!   plain unit's landing states the row's epoch, the decided moves' one trace
-//!   (docs/spec/sync/peers.yaml, Departed).
+//!   proof of least cut by the author.
 //!
 //! How a room's render left each row is the row's Origin `RemoteProjection` record
 //! (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
@@ -34,7 +27,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Keep, Kept, Landed, Stored};
+use crate::room::{Fact, Keep, Kept, Stored};
 
 /// The record holds a frame.
 const FRAMED: i64 = 1;
@@ -169,57 +162,9 @@ impl Keys<'_> {
         }
     }
 
-    /// Writes `landed`, a fold unit's last landing in `room`, in place.
-    pub(crate) fn room_unit_write(
-        &mut self,
-        identity: &str,
-        room: &str,
-        landed: &Landed,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .room_prefix(Table::RoomUnits, identity, room)?
-            .ordinal(self.ordinal(Kind::Table, &landed.table)?)
-            .packed(&landed.row)
-            .text(&landed.unit);
-        self.room_entry(key, Some(&landed.entry));
-        Ok(())
-    }
-
-    /// The last landing `room` keeps of each fold unit `units` names by its row's table and id
-    /// and its name: a point read each, none where it keeps none.
-    pub(crate) fn room_units_read(
-        &self,
-        identity: &str,
-        room: &str,
-        units: &mut dyn ExactSizeIterator<Item = (&str, &str, &str)>,
-    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
-        let rows = units;
-        let Some(prefix) = self.room_held(Table::RoomUnits, identity, room)? else {
-            return Ok(vec![None; rows.len()]);
-        };
-        let mut read = Vec::with_capacity(rows.len());
-        for (table, row, unit) in rows {
-            let Some(table) = self.name(Kind::Table, table)? else {
-                read.push(None);
-                continue;
-            };
-            let key = prefix.clone().ordinal(table).packed(row).text(unit);
-            read.push(match self.read(key)? {
-                Some(bytes) => Some(Values::new(&bytes).bytes()?.to_vec()),
-                None => None,
-            });
-        }
-        Ok(read)
-    }
-
-    /// Every frame record and fact kept of `room`, and, where `units`, every unit landing: its
-    /// frames by author and turn, its facts by kind, its landings by row.
-    pub(crate) fn room_read(
-        &self,
-        identity: &str,
-        room: &str,
-        units: bool,
-    ) -> Result<Stored, StorageError> {
+    /// Every frame record and fact kept of `room`: its frames by author and turn, its facts by
+    /// kind.
+    pub(crate) fn room_read(&self, identity: &str, room: &str) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
         let Some(frames) = self.room_held(Table::RoomFrames, identity, room)? else {
             return Ok(stored);
@@ -267,16 +212,6 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        if !units {
-            return Ok(stored);
-        }
-        let Some(units) = self.room_held(Table::RoomUnits, identity, room)? else {
-            return Ok(stored);
-        };
-        self.range(units, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
-            stored.units.push(Values::new(bytes).bytes()?.to_vec());
-            Ok(true)
-        })?;
         Ok(stored)
     }
 
@@ -344,7 +279,7 @@ impl Keys<'_> {
 
     /// Drops every record kept of `room` in `identity`'s partition.
     pub(crate) fn rooms_clear(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
-        for table in [Table::RoomFrames, Table::RoomFacts, Table::RoomUnits] {
+        for table in [Table::RoomFrames, Table::RoomFacts] {
             if let Some(prefix) = self.room_held(table, identity, room)? {
                 self.clear(&prefix);
             }

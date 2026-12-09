@@ -1,6 +1,6 @@
 //! Rows leaving and arriving, and the landing of a fold unit's answer.
 
-use storage::room::{CellKey, Landed, Order, UnitKey};
+use storage::room::{CellKey, Order, UnitKey};
 
 use super::cells::{Projection, Record};
 use super::persist::Read;
@@ -274,12 +274,7 @@ impl Stream {
         {
             return;
         }
-        order.facts.land(Landed {
-            table: table.to_owned(),
-            row: row.to_owned(),
-            unit: unit.to_owned(),
-            entry,
-        });
+        order.facts.land((table, row, unit), entry);
         // Each unit of a minted row the marks decide keeps them too: once its writes go, a frame
         // writing that row by its minted id reads them under its own name.
         for minted in &landing.minted {
@@ -314,12 +309,7 @@ impl Stream {
                     minted: Vec::new(),
                     epoch: if unit.is_empty() { epoch } else { None },
                 };
-                order.facts.land(Landed {
-                    table: table.to_owned(),
-                    row: minted.clone(),
-                    unit,
-                    entry: decided.encode(),
-                });
+                order.facts.land((table, minted, &unit), decided.encode());
             }
         }
         Self::landed(order, &landing);

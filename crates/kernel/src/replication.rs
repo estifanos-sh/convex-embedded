@@ -468,26 +468,13 @@ impl Core {
         }
     }
 
-    /// A row the deployment's answer landed: the keys see it, and the room units kept for it land
-    /// (docs/spec/sync/peers.yaml, Ranked). Only a whole row's landing switches it (Released): a
+    /// A row the deployment.s answer landed: the keys see it. Only a whole row's landing switches it (Released): a
     /// feed's collaborative fields leave its plain fields as the room's render wrote them.
     fn changed(&mut self, row: &remote::ChangedRow) {
         self.outbox.sealer.changed(&self.store, row);
-        let (store, sealer) = (&self.store, &self.outbox.sealer);
-        let placed = self.peers.rooms.place(
-            &row.table,
-            &row.id,
-            &|table, id| crate::rooms::stored(store, table, id),
-            &|audience, table, id, value| sealer.ours(store, audience, table, id, value),
-        );
-        let landed = placed.and_then(|()| {
-            if row.fields.is_empty() {
-                self.peers.rooms.landed(&self.store, &row.table, &row.id)
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = landed {
+        if row.fields.is_empty()
+            && let Err(error) = self.peers.rooms.landed(&self.store, &row.table, &row.id)
+        {
             self.failure.get_or_insert_with(|| error.into());
         }
     }

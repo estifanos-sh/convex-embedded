@@ -301,7 +301,9 @@ impl Txn<'_> {
             return Ok((if brought { None } else { document.cloned() }, false));
         };
         if layered && !self.row_has_pending_edit(table, id)? {
-            self.origin_landed_keep(table, id, &head, standing)?;
+            let none = crate::types::Units::new();
+            let units = projection.map_or(&none, |projection| &projection.units);
+            self.origin_landed_keep(table, id, &head, (standing, units))?;
             return Ok((document.cloned(), true));
         }
         Ok((document.cloned(), false))
@@ -392,6 +394,7 @@ impl Txn<'_> {
                 row,
                 applied,
                 standing,
+                units,
             } = Origin::decode(record.kind, &record.payload)?
             else {
                 continue;
@@ -407,6 +410,7 @@ impl Txn<'_> {
                 row,
                 applied,
                 standing,
+                units,
             };
             self.origin_standing_write(
                 (&table, &id),
