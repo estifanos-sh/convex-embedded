@@ -55,7 +55,10 @@ fn end(account: u8, members: &[Member]) -> Stream {
         author(account),
         &[account; 32],
         members,
-        tables(),
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
     )
 }
 

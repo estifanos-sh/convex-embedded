@@ -81,9 +81,6 @@ fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
         .map(|filing| filing.id().to_owned())
 }
 
-/// Whether a row, given its value where the record holds it, is the audience's.
-pub(crate) type Ours<'a> = &'a dyn Fn(&Audience, &str, &str, Option<&Value>) -> bool;
-
 struct Room {
     root: Digest,
     me: Author,
@@ -184,9 +181,6 @@ pub(crate) struct Rooms {
     /// the first render of a process finds the lane down since its last, so every row a crash
     /// left so shows its frames again once the device is offline.
     offline: bool,
-    /// The rows that render again over their landed copy at the next render: those a landing wrote
-    /// the deployment's copy of since the last (docs/spec/sync/peers.yaml, Released).
-    landing: BTreeSet<(String, String)>,
     /// The rows an own record's room rank moved since the last render, which the watches reading
     /// them run again over (docs/spec/sync/peers.yaml, Ranked).
     ranked: Vec<(String, String)>,
@@ -208,14 +202,9 @@ impl Rooms {
         self.seed.is_some() && !self.held.is_empty()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: whether an input after the turn's last render (a
-    /// landing, an ordered `Remove`) moved a cell, so the render is owed in the turn this one owes.
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn owes(&self) -> bool {
-        !self.ranked.is_empty()
-            || self
-                .held
-                .values()
-                .any(|room| room.stream.room(Order::owes).unwrap_or_default())
+        !self.ranked.is_empty() || self.held.values().any(|room| room.stream.owes())
     }
 
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
@@ -254,7 +243,7 @@ impl Rooms {
                     // what it took and sends what it queued, its own turns and verdicts among them,
                     // before its successor opens from the store.
                     if let Some(mut old) = replaced {
-                        old.stream.close()?;
+                        old.stream.fault()?;
                         Self::release(
                             store,
                             &mut old.stream,
@@ -285,8 +274,8 @@ impl Rooms {
             room.stream.order(|order, _| order.answer(seat.read));
             kept.insert(seat.audience, room);
         }
-        for (audience, mut room) in std::mem::replace(&mut self.held, kept) {
-            self.unseat(store, &audience, &mut room)?;
+        for mut room in std::mem::replace(&mut self.held, kept).into_values() {
+            self.unseat(store, &mut room)?;
         }
         self.ask(key);
         self.moved = true;
@@ -322,7 +311,10 @@ impl Rooms {
             seat.me,
             secret,
             &seat.members,
-            std::mem::take(&mut seat.tables),
+            (
+                std::mem::take(&mut seat.tables),
+                std::rc::Rc::clone(&seat.rule),
+            ),
         );
         Self::logged(&mut stream, &seat.before, &seat.log);
         stream.restore()?;
@@ -343,12 +335,7 @@ impl Rooms {
     /// writes (a switched row's render, the room's writes held by no row) and the store lets go of
     /// all it kept of the room but this device's own last header, so a later seat resumes its
     /// chain.
-    fn unseat(
-        &mut self,
-        store: &EmbeddedStore,
-        audience: &Audience,
-        room: &mut Room,
-    ) -> Result<(), StorageError> {
+    fn unseat(&mut self, store: &EmbeddedStore, room: &mut Room) -> Result<(), StorageError> {
         Self::release(
             store,
             &mut room.stream,
@@ -360,7 +347,9 @@ impl Rooms {
             return Ok(());
         }
         let again = room.stream.met();
-        let (rows, rendered) = Self::rendered(audience, room, &again, true, &|_, _, _, _| true)?;
+        store.rooms().event(|event| room.stream.unseat_in(event))?;
+        room.stream.fault()?;
+        let (rows, rendered) = room.stream.rendered();
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
         self.ranked.extend(rows);
@@ -389,7 +378,7 @@ impl Rooms {
         (effects, marker): (&mut Vec<CoreEffect>, &mut marker::Marker),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
-        stream.kept()?;
+        stream.fault()?;
         let mut dials = Vec::new();
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {
@@ -457,7 +446,6 @@ impl Rooms {
         self.parked.clear();
         self.parking.clear();
         self.held.clear();
-        self.landing.clear();
         self.ranked.clear();
         self.pending.clear();
         self.left.clear();

@@ -289,10 +289,7 @@ impl Stream {
         let taken = order.room.take_header(header, signature);
         self.verdicted(order, header.author, header.turn);
         match taken {
-            Taken::Headed => {
-                self.taken.insert((header.author, header.turn));
-            }
-            Taken::Convicted => {
+            Taken::Headed | Taken::Convicted => {
                 self.kept.frames.insert((header.author, header.turn));
             }
             Taken::Placed | Taken::Held | Taken::Waits | Taken::Split => {}

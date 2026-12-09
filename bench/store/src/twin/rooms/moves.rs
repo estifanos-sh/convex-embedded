@@ -104,8 +104,11 @@ impl World {
                     author(*account),
                     &[*account; 32],
                     &members,
-                    std::iter::once((TABLE.to_owned(), std::collections::BTreeSet::new()))
-                        .collect(),
+                    (
+                        std::iter::once((TABLE.to_owned(), std::collections::BTreeSet::new()))
+                            .collect(),
+                        std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+                    ),
                 );
                 for far in *accounts {
                     if far != account {

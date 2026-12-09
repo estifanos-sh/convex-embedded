@@ -502,9 +502,6 @@ impl Stream {
             let signature = sign(&statement(&header.digest));
             stream.deciding(order, None, (author, turn), signature);
             order.room.answered(&principal.writer, principal.counter);
-            // docs/spec/sync/peers.yaml, Released: only this device signs it, and its push is gone
-            // once settled, so the verdict is kept in this event's commit, not the next render's.
-            stream.taken.insert((author, turn));
         });
     }
 

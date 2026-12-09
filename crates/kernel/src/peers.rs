@@ -265,13 +265,7 @@ impl Peers {
             .session
             .as_mut()
             .map_or_default(|session| session.placed(outbox));
-        let sealer = &outbox.sealer;
-        placed.extend(
-            self.rooms
-                .show(store, online, &|audience, table, row, value| {
-                    sealer.ours(store, audience, table, row, value)
-                })?,
-        );
+        placed.extend(self.rooms.show(store, online)?);
         Ok(placed)
     }
 
@@ -342,12 +336,9 @@ impl Peers {
         watches: &mut Watches,
     ) -> Result<(), StorageError> {
         for units in client.rooms() {
-            let sealer = &outbox.sealer;
-            self.rooms.land(
-                &units,
-                &|table, row| crate::rooms::stored(store, table, row),
-                &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
-            )?;
+            self.rooms.land(&units, &|table, row| {
+                crate::rooms::stored(store, table, row)
+            })?;
         }
         let Some(session) = &mut self.session else {
             return Ok(());
@@ -615,7 +606,7 @@ impl Peers {
         };
         self.rooms.stand(
             store,
-            outbox.sealer.seated(&key),
+            outbox.sealer.seated(store, &key),
             &key,
             &secret,
             slot.marker(store),

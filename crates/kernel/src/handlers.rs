@@ -1514,7 +1514,7 @@ impl Handlers {
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
-        let (store, rooms, sealer) = (cx.store, &mut *cx.rooms, &*cx.sealer);
+        let (store, rooms) = (cx.store, &mut *cx.rooms);
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1522,13 +1522,7 @@ impl Handlers {
                 effects,
                 changes: true,
             },
-            &mut |event, mutation, written| {
-                rooms.committed(
-                    event,
-                    (mutation, written),
-                    &|audience, table, row, value| sealer.ours(store, audience, table, row, value),
-                )
-            },
+            &mut |event, mutation, written| rooms.committed(event, (mutation, written)),
         );
         let finished = match finished {
             Ok(finished) => finished,

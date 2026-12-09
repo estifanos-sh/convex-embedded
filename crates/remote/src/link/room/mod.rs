@@ -58,23 +58,16 @@ pub use storage::room::{Tables, projected};
 
 /// docs/spec/sync/peers.yaml, Released
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
-/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released: the decisions
-/// the room took since its last render, each record by its key: the frames decided or let go and
-/// the verdicts taken or retired, the membership deletes held or ordered, and the proofs taken;
-/// the render's commit writes each as the room holds it then, in place, with the rows those
-/// decisions moved, so no crash keeps a decision whose render it cut off. A frame taken or written
-/// is kept in its own event's transaction instead, for its reopen places it again.
+
+/// docs/spec/sync/peers.yaml, Projected
+pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> bool>;
+
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released
 #[derive(Default)]
 struct Kept {
     frames: BTreeSet<(Author, u32)>,
     deletes: BTreeSet<[u8; 32]>,
     proofs: BTreeSet<Author>,
-}
-
-impl Kept {
-    fn is_empty(&self) -> bool {
-        self.frames.is_empty() && self.deletes.is_empty() && self.proofs.is_empty()
-    }
 }
 
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
@@ -152,6 +145,11 @@ pub struct Counts {
     pub answered: u64,
     /// The placed writes collaborative cells' renders took in or let go.
     pub rendered: u64,
+    /// docs/spec/sync/peers.yaml, Released
+    pub rows: u64,
+    pub cells: u64,
+    pub offered: u64,
+    pub logged: u64,
 }
 
 /// docs/spec/sync/peers.yaml, Link, Room
@@ -199,13 +197,16 @@ pub struct Stream {
     secret: Key,
     /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets this room's frames write.
     tables: Tables,
+    /// docs/spec/sync/peers.yaml, Projected
+    rule: Rule,
+    /// docs/spec/sync/peers.yaml, Released
+    again: BTreeSet<(String, String)>,
+    shown: (Vec<(String, String)>, storage::Rendered),
     members: BTreeMap<Key, Author>,
     /// The device key the room's logs give each author.
     keys: BTreeMap<Author, Key>,
-    /// docs/spec/storage/durability.md, Marker: the decisions since the last render, and the
-    /// frames the event under way took or wrote.
+    /// docs/spec/storage/durability.md, Marker
     kept: Kept,
-    taken: BTreeSet<(Author, u32)>,
     roots: BTreeMap<Key, u32>,
     overlay: Overlay,
     witness: Witness,
@@ -265,7 +266,7 @@ impl Stream {
         me: Author,
         secret: &Key,
         members: &[Member],
-        tables: Tables,
+        (tables, rule): (Tables, Rule),
     ) -> Self {
         let order = store.rooms().seat(Room::new(me));
         let mut stream = Self {
@@ -281,10 +282,12 @@ impl Stream {
             key,
             secret: *secret,
             tables,
+            rule,
+            again: BTreeSet::new(),
+            shown: (Vec::new(), storage::Rendered::default()),
             members: BTreeMap::new(),
             keys: BTreeMap::new(),
             kept: Kept::default(),
-            taken: BTreeSet::new(),
             roots: BTreeMap::new(),
             overlay: Overlay::new(ring, &[]),
             witness: Witness::new(secret, &[]),
@@ -396,17 +399,24 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked; docs/spec/storage/durability.md, Marker,
-    /// Savepoint: `work` as one event of the room on its order lent in `event`'s transaction,
-    /// seated again from the room's records first where an earlier event dropped it: the frames it
-    /// decided let go of the order, their records kept by the next render's commit, and the
-    /// records of the frames it took or wrote kept in place in that transaction.
+    /// docs/spec/sync/peers.yaml, Room, Forked, Released; docs/spec/storage/durability.md, Marker,
+    /// Savepoint
     ///
     /// # Errors
     /// The event's: its savepoint rolled back and dropped the order with what it moved.
     pub fn lend_in<T>(
         &mut self,
         event: &Event<'_, '_>,
+        work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
+    ) -> Result<T, StorageError> {
+        self.lend_as(event, false, work)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn lend_as<T>(
+        &mut self,
+        event: &Event<'_, '_>,
+        closing: bool,
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
     ) -> Result<T, StorageError> {
         if !event.lends(self.order) {
@@ -423,49 +433,30 @@ impl Stream {
         let done = event.order((self.order, &name), |order| {
             let done = work(self, order);
             self.prune(order);
-            let keep = self.taken_in(order);
+            self.show_in(order, closing);
+            let keep = self.kept_in(order);
             order.facts.keep(&keep);
             read = order.facts.reads();
             done
         });
         self.counts.landings = self.counts.landings.saturating_add(read);
         if done.is_err() {
-            self.taken.clear();
+            self.kept = Kept::default();
+            self.again.clear();
         }
         done
-    }
-
-    /// docs/spec/storage/durability.md, Marker: the stream ends before its successor opens from
-    /// the store: the decisions since its last render kept, in one event.
-    ///
-    /// # Errors
-    /// The store's, or an earlier event's failure the turn has not reported.
-    pub fn close(&mut self) -> Result<(), StorageError> {
-        self.lend(|stream, order| {
-            let keep = stream.kept_in(order);
-            order.facts.keep(&keep);
-        });
-        self.fault()
-    }
-
-    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Marker
-    ///
-    /// # Errors
-    /// The store's, or an earlier event's failure the turn has not reported.
-    pub fn kept(&mut self) -> Result<(), StorageError> {
-        if !self.kept.is_empty() {
-            self.lend(|stream, order| {
-                let keep = stream.kept_in(order);
-                order.facts.keep(&keep);
-            });
-        }
-        self.fault()
     }
 
     /// The store whose residents hold the room's order.
     #[must_use]
     pub fn store(&self) -> Arc<EmbeddedStore> {
         Arc::clone(&self.store)
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected
+    #[must_use]
+    pub fn rule(&self) -> Rule {
+        std::rc::Rc::clone(&self.rule)
     }
 
     /// This device's room author.
@@ -549,33 +540,97 @@ impl Stream {
         .unwrap_or_default()
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Departed; docs/spec/storage/durability.md, Marker
-    ///
-    /// # Errors
-    /// The store's, or an earlier event's failure the turn has not reported.
-    pub fn render_rows(
-        &mut self,
-        again: &BTreeSet<(String, String)>,
-        switched: &dyn Fn(&str, &str, bool) -> bool,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-        seen: &mut dyn FnMut(&storage::room::Render),
-    ) -> Result<(Vec<(String, String)>, storage::Rendered), StorageError> {
-        let rendered = self.lend(|stream, order| {
-            let mut walked = 0;
-            let renders =
-                order.renders((&stream.tables, again), switched, ours, (seen, &mut walked));
-            stream.counts.rendered += walked;
-            let keep = stream.kept_in(order);
-            order.facts.keep(&keep);
-            order.facts.render(&renders).unwrap_or_default()
-        });
-        self.fault()?;
-        Ok(rendered.unwrap_or_default())
+    /// docs/spec/sync/peers.yaml, Released, Departed
+    fn show_in(&mut self, order: &mut Order<'_, '_>, closing: bool) {
+        let again = std::mem::take(&mut self.again);
+        if again.is_empty() && !order.room.owes() {
+            return;
+        }
+        let rule = std::rc::Rc::clone(&self.rule);
+        let (mut walked, mut rows, mut cells, mut offered, mut logged) = (0, 0, 0, 0, 0);
+        let renders = order.renders(
+            (&self.tables, &again),
+            &|_, _, switched| switched || closing,
+            &|table, id, value| closing || rule(table, id, value),
+            (
+                &mut |render| {
+                    rows += 1;
+                    cells += u64::try_from(render.cells.len()).unwrap_or(u64::MAX);
+                    for (_, cell) in &render.cells {
+                        match cell {
+                            storage::room::Shown::Held { placed, .. } => offered += placed.len(),
+                            storage::room::Shown::Logged { rows, .. } => logged += rows.len(),
+                            _ => {}
+                        }
+                    }
+                },
+                &mut walked,
+            ),
+        );
+        self.counts.rendered += walked;
+        self.counts.rows += rows;
+        self.counts.cells += cells;
+        self.counts.offered += u64::try_from(offered).unwrap_or(u64::MAX);
+        self.counts.logged += u64::try_from(logged).unwrap_or(u64::MAX);
+        if let Some((moved, rendered)) = order.facts.render(&renders) {
+            self.shown.0.extend(moved);
+            self.shown.1.moved |= rendered.moved;
+            self.shown.1.placed.extend(rendered.placed);
+            self.shown.1.left.extend(rendered.left);
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn rendered(&mut self) {
-        self.order(|room, _| room.rendered());
+    pub fn rendered(&mut self) -> (Vec<(String, String)>, storage::Rendered) {
+        std::mem::take(&mut self.shown)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn owes(&self) -> bool {
+        !self.shown.0.is_empty() || !self.shown.1.placed.is_empty() || !self.shown.1.left.is_empty()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    ///
+    /// # Errors
+    /// The event's.
+    pub fn again_in(
+        &mut self,
+        event: &Event<'_, '_>,
+        rows: &BTreeSet<(String, String)>,
+    ) -> Result<(), StorageError> {
+        self.lend_in(event, |stream, _| stream.again.extend(rows.iter().cloned()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn again(&mut self, rows: &BTreeSet<(String, String)>) {
+        self.lend(|stream, _| stream.again.extend(rows.iter().cloned()));
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    ///
+    /// # Errors
+    /// The event's.
+    pub fn holds_in(
+        &mut self,
+        event: &Event<'_, '_>,
+        table: &str,
+        row: &str,
+    ) -> Result<bool, StorageError> {
+        self.lend_in(event, |stream, order| {
+            order.holding(&stream.tables, table, row)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Released
+    ///
+    /// # Errors
+    /// The event's.
+    pub fn unseat_in(&mut self, event: &Event<'_, '_>) -> Result<(), StorageError> {
+        self.lend_as(event, true, |stream, order| {
+            stream.again.extend(order.met());
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released, Departed
@@ -665,23 +720,13 @@ impl Stream {
 impl Stream {
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn keep(&mut self, frame: &Frame) {
-        self.taken.insert((frame.header.author, frame.header.turn));
+        self.kept
+            .frames
+            .insert((frame.header.author, frame.header.turn));
     }
 
     fn rejection(&self, key: (Author, u32)) -> Option<[u8; 64]> {
         self.rejections.get(&key).map(|(signature, _)| *signature)
-    }
-
-    /// docs/spec/storage/durability.md, Marker
-    pub(super) fn taken_in(&mut self, order: &Order<'_, '_>) -> Keep {
-        let taken = std::mem::take(&mut self.taken);
-        Keep {
-            frames: taken
-                .iter()
-                .map(|key| order.kept(*key, self.rejection(*key)))
-                .collect(),
-            facts: Vec::new(),
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Forked
@@ -795,7 +840,6 @@ impl Stream {
         let stored = event.stored(&self.name)?;
         let queued = event.pushes()?;
         self.kept = Kept::default();
-        self.taken.clear();
         self.rejections.clear();
         let (handle, name) = (self.order, Arc::clone(&self.name));
         let seated = event.seated(handle);
@@ -819,7 +863,8 @@ impl Stream {
             }
             order.reclaimed(&queued);
             self.prune(order);
-            let keep = self.taken_in(order);
+            self.show_in(order, false);
+            let keep = self.kept_in(order);
             order.facts.keep(&keep);
         };
         if seated {

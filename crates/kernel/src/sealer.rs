@@ -42,6 +42,9 @@ impl Share for Shares {
 /// changes (docs/spec/sync/keys.yaml, Unlocked).
 pub(crate) const KEYS: &str = "_keys";
 
+/// docs/spec/sync/peers.yaml, Projected
+pub(crate) type Hosted = Box<dyn Fn(&str, &str) -> Option<String>>;
+
 /// A sealed field as the schema declares it.
 struct Field {
     name: String,
@@ -1472,10 +1475,11 @@ impl Sealer {
 
     /// docs/spec/sync/peers.yaml, Room: the rooms of this device `device`, from the logs its keys
     /// verified.
-    pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
+    pub(crate) fn seated(&self, store: &Arc<EmbeddedStore>, device: &[u8; 32]) -> Vec<Seated> {
         let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
         for seat in &mut seated {
             seat.tables = self.tables(&seat.audience.0);
+            seat.rule = self.ours(store, &seat.audience);
         }
         seated
     }
@@ -1499,45 +1503,57 @@ impl Sealer {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: whether the row `row` of `table`, as `value` holds
-    /// it, is the audience row `audience` or one whose audience field names it.
-    pub(crate) fn ours(
-        &self,
-        store: &EmbeddedStore,
-        audience: &(String, String),
-        table: &str,
-        row: &str,
-        value: Option<&Value>,
-    ) -> bool {
-        self.owns(audience, (table, row, value), &|table, id| {
-            hosted(store, table, id)
-        })
-    }
-
-    /// [`Self::ours`], `hosted` answering the hosted id of a table's row by any id naming it.
-    pub(crate) fn owns(
+    /// docs/spec/sync/peers.yaml, Projected
+    pub(crate) fn rule(
         &self,
         audience: &(String, String),
-        (table, row, value): (&str, &str, Option<&Value>),
-        hosted: &dyn Fn(&str, &str) -> Option<String>,
-    ) -> bool {
-        if table == audience.0 && hosted(table, row).as_deref() == Some(audience.1.as_str()) {
-            return true;
-        }
-        let Some(Value::Object(object)) = value else {
-            return false;
-        };
-        self.fields.get(table).into_iter().flatten().any(|field| {
-            field.table == audience.0
-                && object
-                    .get(&field.audience)
+        hosted: Hosted,
+    ) -> remote::link::room::Rule {
+        let named: BTreeMap<String, Vec<String>> = self
+            .fields
+            .iter()
+            .map(|(table, fields)| {
+                let named = fields
+                    .iter()
+                    .filter(|field| field.table == audience.0)
+                    .map(|field| field.audience.clone())
+                    .collect::<Vec<_>>();
+                (table.clone(), named)
+            })
+            .filter(|(_, named)| !named.is_empty())
+            .collect();
+        let audience = audience.clone();
+        std::rc::Rc::new(move |table: &str, row: &str, value: Option<&Value>| {
+            if table == audience.0 && hosted(table, row).as_deref() == Some(audience.1.as_str()) {
+                return true;
+            }
+            let Some(Value::Object(object)) = value else {
+                return false;
+            };
+            named.get(table).into_iter().flatten().any(|field| {
+                object
+                    .get(field)
                     .and_then(|named| match named {
-                        Value::String(id) => hosted(&field.table, id),
+                        Value::String(id) => hosted(&audience.0, id),
                         _ => None,
                     })
                     .as_deref()
                     == Some(audience.1.as_str())
+            })
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected
+    pub(crate) fn ours(
+        &self,
+        store: &Arc<EmbeddedStore>,
+        audience: &(String, String),
+    ) -> remote::link::room::Rule {
+        let store = Arc::clone(store);
+        self.rule(
+            audience,
+            Box::new(move |table: &str, id: &str| hosted(&store, table, id)),
+        )
     }
 
     /// The audience table and hosted row the id `id` names: a row of a table a membership table

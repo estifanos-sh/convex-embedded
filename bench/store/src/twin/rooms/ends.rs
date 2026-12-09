@@ -278,7 +278,17 @@ impl Product {
         let secret = seed.map_or([0; 32], |seed| *seed.bytes());
         let key = seed.map_or([0; 32], seal::Seed::key);
         let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
-        Stream::new((store, NAME), [0; 32], key, me, &secret, members, tables)
+        let rule: remote::link::room::Rule =
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false);
+        Stream::new(
+            (store, NAME),
+            [0; 32],
+            key,
+            me,
+            &secret,
+            members,
+            (tables, rule),
+        )
     }
 
     /// docs/spec/storage/durability.md, Marker: what the stream took or wrote this input, kept in
@@ -287,7 +297,7 @@ impl Product {
         if self.fault.is_some() {
             return;
         }
-        if let Err(error) = self.room.close() {
+        if let Err(error) = self.room.fault() {
             self.fault = Some(format!("the store refused: {error}"));
         }
     }

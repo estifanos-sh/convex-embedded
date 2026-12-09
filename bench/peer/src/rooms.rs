@@ -251,7 +251,10 @@ fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
         author(account),
         &[account; 32],
         &members(accounts),
-        tables(),
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
     )
 }
 
@@ -511,7 +514,10 @@ fn copy(accounts: u8) -> Stream {
         author(1),
         &[1; 32],
         &members(accounts),
-        tables(),
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
     )
 }
 
@@ -802,7 +808,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
                 )],
             )]);
             end.answered(applied);
-            end.close().map_err(|error| error.to_string())?;
+            end.fault().map_err(|error| error.to_string())?;
         }
     }
     let pruned = world.ends.get(1).is_some_and(|end| {
@@ -824,7 +830,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
         .map(|(by, turn, _)| (by.account, turn));
     let kept = match world.ends.get_mut(1) {
         Some(end) => {
-            end.close().map_err(|error| error.to_string())?;
+            end.fault().map_err(|error| error.to_string())?;
             end.rejections()
         }
         None => usize::MAX,
@@ -902,7 +908,7 @@ fn cut_at(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     {
         return Err("the fork convicted nothing".to_owned());
     }
-    end.close().map_err(|error| error.to_string())?;
+    end.fault().map_err(|error| error.to_string())?;
     let kept = store
         .rooms()
         .read(NAME)
@@ -1051,7 +1057,7 @@ fn restart(dir: &Path) -> Result<String, String> {
         let Some(b) = world.ends.get_mut(1) else {
             return Err("account 2".to_owned());
         };
-        b.close().map_err(|error| error.to_string())?;
+        b.fault().map_err(|error| error.to_string())?;
         b.room(storage::room::Room::vector).unwrap_or_default()
     };
     drop(world);
@@ -1584,7 +1590,7 @@ fn lagged(_: &Path) -> Result<String, String> {
         end.room(storage::room::Room::waits).unwrap_or_default()
     });
     if let Some(device) = world.ends.get_mut(0) {
-        device.close().map_err(|error| error.to_string())?;
+        device.fault().map_err(|error| error.to_string())?;
     }
     let after_turn = world.ends.first().map_or(0, |end| {
         end.room(storage::room::Room::waits).unwrap_or_default()
@@ -1675,9 +1681,9 @@ fn convicted(dir: &Path) -> Result<String, String> {
         }];
     }
     let end = world.ends.get_mut(2).ok_or("no account 3")?;
-    end.close().map_err(|error| error.to_string())?;
+    end.fault().map_err(|error| error.to_string())?;
     end.seat(author(3), &seated);
-    end.close().map_err(|error| error.to_string())?;
+    end.fault().map_err(|error| error.to_string())?;
     let memory = (
         end.room(|room| room.convicts(author(1)))
             .unwrap_or_default(),
@@ -1694,7 +1700,10 @@ fn convicted(dir: &Path) -> Result<String, String> {
         author(3),
         &[3; 32],
         &seated,
-        tables(),
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
     );
     let taken = reopened.restore().map_err(|error| error.to_string())?;
     let after = (
@@ -2501,7 +2510,7 @@ fn lost(_: &Path) -> Result<String, String> {
             )],
         )]);
         end.answered(applied);
-        end.close().map_err(|error| error.to_string())?;
+        end.fault().map_err(|error| error.to_string())?;
     }
     let kept = world.ends.first().map_or(usize::MAX, Stream::rejections);
     let pruned = world.ends.first().is_some_and(|end| {
@@ -2756,7 +2765,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
                 )]);
                 landed += work() - before;
             }
-            taker.close().map_err(|error| error.to_string())
+            taker.fault().map_err(|error| error.to_string())
         })?;
         *if at % 10 == 9 {
             &mut kept_landing
@@ -2872,7 +2881,10 @@ fn bodied(store: Arc<EmbeddedStore>, account: u8) -> Stream {
         author(account),
         &[account; 32],
         &members(2),
-        tables,
+        (
+            tables,
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
     )
 }
 
@@ -2898,7 +2910,7 @@ fn epoch(dir: &Path) -> Result<String, String> {
         "m",
         &[("body".to_owned(), unmarked.clone(), [].to_vec(), None)],
     )]);
-    taker.close().map_err(failed)?;
+    taker.fault().map_err(failed)?;
     let body = Named {
         own: true,
         value: Some(value::Value::Bytes(vec![1])),
@@ -2935,13 +2947,13 @@ fn epoch(dir: &Path) -> Result<String, String> {
         "m",
         &[("body".to_owned(), unmarked, [].to_vec(), Some(opened))],
     )]);
-    taker.close().map_err(failed)?;
+    taker.fault().map_err(failed)?;
     let edit = [named("m", "title"), body];
     writer
         .frame(&edit, Principal::default(), &mut sign(1))
         .ok_or("the writer framed no edit")?;
     carried(&mut writer, &mut taker);
-    taker.close().map_err(failed)?;
+    taker.fault().map_err(failed)?;
     let here = remote::link::room::Presence::Here(Some(opened));
     let before = (taker.presence("notes", "m"), world_shows(&mut taker, "m"));
     drop(taker);
@@ -3223,7 +3235,7 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                     )]);
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                taker.close()
+                taker.fault()
             });
             kept.map_err(|error| error.to_string())?;
             let grown = engine(&store).map_err(|error| error.to_string())? - held;
@@ -3393,7 +3405,7 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                     )]);
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
-                taker.close()
+                taker.fault()
             });
             kept.map_err(|error| error.to_string())?;
             let grown = engine(&store).map_err(|error| error.to_string())? - held;

@@ -1,8 +1,8 @@
 //! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Ours, Outbox,
-    Principal, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Outbox, Principal,
+    Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -32,13 +32,11 @@ impl Rooms {
     /// frames its projection, signed by the device key, and claims the foreign records placed
     /// undecided at the cells it overwrote; the frame's record, the records its own held writes
     /// rank by, and the frames and claims its push carries (`y`, `z`) until its settle, are all
-    /// written in that commit. `ours` answers whether a row, given its value where the record
-    /// holds it, is the room's. A room whose order failed in it fails the commit.
+    /// written in that commit. A room whose order failed in it fails the commit.
     pub(crate) fn committed(
         &mut self,
         event: &storage::room::Event<'_, '_>,
         (mutation, written): (&str, storage::Writes),
-        ours: Ours<'_>,
     ) -> Result<(), StorageError> {
         if !self.framing() {
             return Ok(());
@@ -47,7 +45,7 @@ impl Rooms {
             return Ok(());
         };
         let replica = event.writer(push.commit_seq)?;
-        self.projected(event, (&push, &written), replica, ours)
+        self.projected(event, (&push, &written), replica)
     }
 
     /// [`Self::committed`], given the record `push`, what its run wrote, `written`, and the
@@ -57,7 +55,6 @@ impl Rooms {
         event: &storage::room::Event<'_, '_>,
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
-        ours: Ours<'_>,
     ) -> Result<(), StorageError> {
         self.reported = None;
         let Some(seed) = &self.seed else {
@@ -71,10 +68,9 @@ impl Rooms {
             .values_mut()
             .map(|room| &mut room.stream)
             .collect();
+        let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
-            audiences
-                .get(at)
-                .is_some_and(|audience| ours(audience, table, row, value))
+            rules.get(at).is_some_and(|rule| rule(table, row, value))
         };
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
@@ -141,12 +137,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub(crate) fn land(
-        &mut self,
-        bytes: &[u8],
-        image: Image<'_>,
-        ours: Ours<'_>,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn land(&mut self, bytes: &[u8], image: Image<'_>) -> Result<(), StorageError> {
         self.reported = None;
         let rows = match units(bytes) {
             Ok(rows) => rows,
@@ -162,10 +153,11 @@ impl Rooms {
         for (table, row, units) in &rows {
             images.push((table, row, units, image(table, row)?));
         }
-        for (audience, room) in &mut self.held {
+        for room in self.held.values_mut() {
+            let rule = room.stream.rule();
             let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
                 .iter()
-                .filter(|(table, row, _, value)| ours(audience, table, row, value.as_ref()))
+                .filter(|(table, row, _, value)| rule(table, row, value.as_ref()))
                 .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
                 .collect();
             room.stream.land(&lands);
@@ -173,11 +165,7 @@ impl Rooms {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `(table, row)`
-    /// landed, so it shows the answer under this device's own writes alone until the device is
-    /// offline again, rendered again over that answer this turn. The answer names the row by the id
-    /// the store files it under, which a frame may not (its author's minted id, or the hosted id of
-    /// a row this device minted), so the row's render state and both names are what find it.
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn landed(
         &mut self,
         store: &EmbeddedStore,
@@ -191,71 +179,54 @@ impl Rooms {
         let Some(id) = filed(store, table, row) else {
             return Ok(());
         };
-        let mut holds = false;
-        for room in self.held.values_mut() {
-            holds |= room.stream.holds(table, row);
-        }
-        if store.rooms().landed(table, &id, holds)? {
-            self.landing.insert((table.to_owned(), row.to_owned()));
-            self.landing.insert((table.to_owned(), id));
-        }
-        Ok(())
+        let rows = BTreeSet::from([
+            (table.to_owned(), row.to_owned()),
+            (table.to_owned(), id.clone()),
+        ]);
+        let held = &mut self.held;
+        store.rooms().event(|event| {
+            let mut holds = false;
+            for room in held.values_mut() {
+                holds |= room.stream.holds_in(event, table, row)?;
+            }
+            if event.landed(table, &id, holds)? {
+                for room in held.values_mut() {
+                    room.stream.again_in(event, &rows)?;
+                }
+            }
+            Ok(())
+        })
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Ranked, Departed; docs/spec/storage/durability.md,
-    /// Marker: each room's batch taken since its last render, in one commit a room: the frame
-    /// records, facts and landings it changed, and every row whose render moved written into the
-    /// rows the device's reads see; answers the rows that moved, which the watches reading them
-    /// run again over. Online is whether the lane is up: going offline, every row an answer
-    /// switched shows its room's frames again. A row a landing wrote renders again over that
-    /// answer. The documents are a cache of the landed copies and the frames, kept in the commit
-    /// that keeps the frames, so no crash cuts a render off. What the store holds of the rows a
-    /// render reads is one read a room. A row renders only in a room `ours` answers it is
-    /// ([`projected`]), so no member's frame reaches a row of another room.
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn show(
         &mut self,
         store: &EmbeddedStore,
         online: bool,
-        ours: Ours<'_>,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        if self.held.is_empty() {
-            self.landing.clear();
-            return Ok(std::mem::take(&mut self.ranked));
-        }
-        let mut again: BTreeSet<(String, String)> = if !self.offline && !online {
-            store.rooms().unswitch()?.into_iter().collect()
-        } else {
-            BTreeSet::new()
-        };
-        again.append(&mut self.landing);
-        self.offline = !online;
         let mut moved = std::mem::take(&mut self.ranked);
-        for (audience, room) in &mut self.held {
-            let (rows, rendered) = Self::rendered(audience, room, &again, false, ours)?;
+        if self.held.is_empty() {
+            return Ok(moved);
+        }
+        if !self.offline && !online {
+            let held = &mut self.held;
+            store.rooms().event(|event| {
+                let again: BTreeSet<(String, String)> = event.unswitch()?.into_iter().collect();
+                for room in held.values_mut() {
+                    room.stream.again_in(event, &again)?;
+                }
+                Ok(())
+            })?;
+        }
+        self.offline = !online;
+        for room in self.held.values_mut() {
+            room.stream.fault()?;
+            let (rows, rendered) = room.stream.rendered();
             self.pending.extend(rendered.placed);
             self.left.extend(rendered.left);
             moved.extend(rows);
         }
         Ok(moved)
-    }
-
-    /// One room's batch taken since its last render, and each row of `again` it met, rendered in
-    /// one commit with the frame records, facts and landings it changed ([`Self::show`]);
-    /// `closing` renders every row as one whose answer landed, this device's own writes alone over
-    /// it. Answers the rows that moved and the room records their held fields took and let go.
-    pub(super) fn rendered(
-        audience: &Audience,
-        room: &mut super::Room,
-        again: &BTreeSet<(String, String)>,
-        closing: bool,
-        ours: Ours<'_>,
-    ) -> Result<(Vec<(String, String)>, storage::Rendered), StorageError> {
-        room.stream.render_rows(
-            again,
-            &|_, _, switched| switched || closing,
-            &|table, id, value| ours(audience, table, id, value),
-            &mut |_| {},
-        )
     }
 
     /// docs/spec/sync/peers.yaml, Released: the room records the renders placed in held fields

@@ -678,6 +678,8 @@ pub(crate) struct Seated {
     pub(crate) deleted: Vec<(Digest, u32)>,
     /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets the room's frames write.
     pub(crate) tables: room::Tables,
+    /// docs/spec/sync/peers.yaml, Projected
+    pub(crate) rule: room::Rule,
 }
 
 /// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's

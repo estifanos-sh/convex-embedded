@@ -76,28 +76,10 @@ impl Rooms<'_> {
         })
     }
 
-    /// Every frame record and fact kept of `room`, which its reopen takes again; no landing.
-    pub fn frames(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.room_read(&identity, room))
-        })
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
     /// `mutation_id` carries, none once it settled.
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
-    }
-
-    /// docs/spec/sync/peers.yaml, Released, Superseded: each queued push whose commit built a room
-    /// frame, by mutation id, with the frames and claims it carries.
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn pushes(&self) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
-        self.store.read(|txn| txn.queued_framed())
     }
 
     /// docs/spec/sync/peers.yaml, Released: the record whose push carried `author`'s frame at
@@ -117,16 +99,6 @@ impl Rooms<'_> {
                     .keys(&mut |keys| keys.room_answered(&identity, room, (author, turn)))
             })
         })
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: what a room shows at the cells of each row of `rows`,
-    /// written into the rows the device's reads see, in one commit. Answers the rows that moved,
-    /// and the room records their held fields took and let go.
-    pub fn render(
-        &self,
-        rows: &[crate::room::Render],
-    ) -> Result<(Vec<(String, String)>, crate::Rendered), StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.room_render(rows)))
     }
 
     /// What the store holds of each row of `rows`, by table and whichever id names it: the id it

@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
 /// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
 /// and streams ask, decoded. Which rows are the room's, and what its frames may write, is the
-/// device's own rule (`Sealer::owns`, `Sealer::tables`) over the harness's schema, every id the
+/// device's own rule (`Sealer::rule`, `Sealer::tables`) over the harness's schema, every id the
 /// harness names standing for its hosted id.
 #[cfg(feature = "counters")]
 pub struct Bench {
@@ -64,6 +64,9 @@ impl Bench {
         outbox.sealer = Sealer::new(Some(schema));
         let log = logs.pop().unwrap_or_default();
         let tables = outbox.sealer.tables(&audience.0);
+        let rule = outbox
+            .sealer
+            .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
         let seated = Seated {
             audience,
             root,
@@ -77,6 +80,7 @@ impl Bench {
             read,
             deleted: Vec::new(),
             tables,
+            rule,
         };
         rooms.stand(store, vec![seated], key, secret, None)?;
         Ok(Self {
@@ -120,6 +124,10 @@ impl Bench {
         (removed, log): (Vec<Digest>, Vec<(Digest, Era)>),
     ) -> Result<(), StorageError> {
         let tables = self.outbox.sealer.tables(&audience.0);
+        let rule = self
+            .outbox
+            .sealer
+            .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
         let seated = Seated {
             audience,
             root,
@@ -133,6 +141,7 @@ impl Bench {
             read: false,
             deleted: Vec::new(),
             tables,
+            rule,
         };
         self.rooms.stand(store, vec![seated], key, secret, None)
     }
@@ -175,17 +184,10 @@ impl Bench {
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
-        let (sealer, rooms) = (&self.outbox.sealer, &mut self.rooms);
-        store.rooms().event(|event| {
-            rooms.projected(
-                event,
-                (push, written),
-                replica,
-                &|audience, table, row, value| {
-                    sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-                },
-            )
-        })
+        let rooms = &mut self.rooms;
+        store
+            .rooms()
+            .event(|event| rooms.projected(event, (push, written), replica))
     }
 
     /// The commit of `push` rolled back after its rooms' events lent their orders to it, as a
@@ -196,16 +198,9 @@ impl Bench {
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
     ) {
-        let (sealer, rooms) = (&self.outbox.sealer, &mut self.rooms);
+        let rooms = &mut self.rooms;
         let rolled = store.rooms().event(|event| {
-            rooms.projected(
-                event,
-                (push, written),
-                replica,
-                &|audience, table, row, value| {
-                    sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-                },
-            )?;
+            rooms.projected(event, (push, written), replica)?;
             Err::<(), _>(rolled())
         });
         drop(rolled);
@@ -232,11 +227,7 @@ impl Bench {
         store: &EmbeddedStore,
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let sealer = &self.outbox.sealer;
-        self.rooms
-            .show(store, online, &|audience, table, row, value| {
-                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-            })
+        self.rooms.show(store, online)
     }
 
     /// Bytes of the room stream `channel` on `link`.
@@ -260,14 +251,10 @@ impl Bench {
     }
 
     fn landed(&mut self, units: &[u8]) -> Result<(), StorageError> {
-        let (rows, sealer) = (&self.rows, &self.outbox.sealer);
-        self.rooms.land(
-            units,
-            &|table, row| Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned()),
-            &|audience, table, row, value| {
-                sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
-            },
-        )
+        let rows = &self.rows;
+        self.rooms.land(units, &|table, row| {
+            Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned())
+        })
     }
 
     /// The row `(table, row)` lands in the store as `value`, as a page's answer writes it.

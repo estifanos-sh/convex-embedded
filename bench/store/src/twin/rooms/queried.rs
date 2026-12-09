@@ -375,6 +375,9 @@ struct Room {
     ends: Vec<Stream>,
     authors: Vec<Author>,
     left: Vec<BTreeSet<String>>,
+    /// docs/spec/sync/peers.yaml, Released
+    unswitched: BTreeSet<String>,
+    read: remote::link::room::Counts,
     counter: u64,
     /// The principal records framed so far: each frame projects one of its own, so an end finds
     /// its own frame of a record its deployment answered.
@@ -401,9 +404,9 @@ impl Room {
                 let store = if at == 0 {
                     Arc::clone(reader)
                 } else {
-                    super::memory()
+                    memory()
                 };
-                Self::stream(store, *author, &members)
+                Self::stream(store, *author, &members, at == 0)
             })
             .collect();
         for (at, end) in ends.iter_mut().enumerate() {
@@ -419,6 +422,8 @@ impl Room {
             ends,
             authors: authors.to_vec(),
             left: vec![BTreeSet::new(); count],
+            unswitched: BTreeSet::new(),
+            read: remote::link::room::Counts::default(),
             counter: 0,
             principals: 0,
             switched: BTreeSet::new(),
@@ -426,8 +431,17 @@ impl Room {
         }
     }
 
-    fn stream(store: Arc<EmbeddedStore>, author: Author, members: &[Member]) -> Stream {
+    fn stream(
+        store: Arc<EmbeddedStore>,
+        author: Author,
+        members: &[Member],
+        reads: bool,
+    ) -> Stream {
         let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
+        let rule: remote::link::room::Rule =
+            std::rc::Rc::new(move |table: &str, _: &str, _: Option<&Value>| {
+                reads && (table == NOTES || table == SPACES)
+            });
         Stream::new(
             (store, NAME),
             ROOM,
@@ -435,7 +449,7 @@ impl Room {
             author,
             &secret,
             members,
-            tables(),
+            (tables(), rule),
         )
     }
 
@@ -446,7 +460,8 @@ impl Room {
         let Some(reader) = self.authors.first().copied() else {
             return Ok(());
         };
-        let mut stream = Self::stream(Arc::clone(&self.reader), reader, &members);
+        let mut stream = Self::stream(Arc::clone(&self.reader), reader, &members, true);
+        self.read = remote::link::room::Counts::default();
         stream.restore().map_err(held)?;
         for (other, far) in self.authors.iter().enumerate().skip(1) {
             stream.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far));
@@ -488,7 +503,14 @@ impl Room {
         self.framing(end, (record, &Writes::default(), held))
     }
 
-    fn framing(
+    fn framing(&mut self, end: usize, record: (&Push, &Writes, &[storage::room::Framed])) -> usize {
+        let framed = self.framed_only(end, record);
+        self.pump();
+        framed
+    }
+
+    /// [`Self::framing`], nothing delivered.
+    fn framed_only(
         &mut self,
         end: usize,
         (record, written, held): (&Push, &Writes, &[storage::room::Framed]),
@@ -522,11 +544,16 @@ impl Room {
                 )
             });
         }
-        self.pump();
         framed
     }
 
     fn pump(&mut self) {
+        self.pump_counted();
+    }
+
+    /// [`Self::pump`]: the messages the reading end took and the store commits they made.
+    fn pump_counted(&mut self) -> (u64, u64) {
+        let (mut taken, mut commits) = (0, 0);
         loop {
             let mut sent = Vec::new();
             for (from, end) in self.ends.iter_mut().enumerate() {
@@ -538,13 +565,18 @@ impl Room {
                 }
             }
             if sent.is_empty() {
-                return;
+                return (taken, commits);
             }
             for (from, link, bytes) in sent {
                 let to = usize::try_from(link).unwrap_or(usize::MAX).wrapping_sub(1);
                 let at = u32::try_from(from + 1).unwrap_or(0);
+                let before = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed);
                 if let Some(end) = self.ends.get_mut(to) {
                     end.bytes(at, &bytes);
+                }
+                if to == 0 {
+                    taken += 1;
+                    commits += storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed) - before;
                 }
             }
         }
@@ -558,31 +590,26 @@ impl Room {
         again: &BTreeSet<(String, String)>,
         switched: &BTreeSet<String>,
     ) -> Ran<(usize, usize)> {
-        let left = self.left.first().cloned().unwrap_or_default();
+        let mut again = again.clone();
+        if self.unswitched.iter().any(|id| !switched.contains(id)) {
+            again.extend(self.reader.rooms().unswitch().map_err(held)?);
+        }
+        self.unswitched.clone_from(switched);
         let Some(end) = self.ends.first_mut() else {
             return Ok((0, 0));
         };
-        let (mut rows, mut cells, mut offered) = (0, 0, 0);
-        end.render_rows(
-            again,
-            &|_, id, _| switched.contains(id),
-            &|table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
-            &mut |render| {
-                rows += 1;
-                cells += render.cells.len();
-                offered += render
-                    .cells
-                    .iter()
-                    .map(|(_, cell)| match cell {
-                        storage::room::Shown::Held { placed, .. } => placed.len(),
-                        _ => 0,
-                    })
-                    .sum::<usize>();
-            },
-        )
-        .map_err(held)?;
-        self.offered += offered;
-        Ok((rows, cells))
+        if !again.is_empty() {
+            end.again(&again);
+        }
+        end.fault().map_err(held)?;
+        drop(end.rendered());
+        let (read, counts) = (self.read, end.counts);
+        self.read = counts;
+        self.offered += usize::try_from(counts.offered - read.offered).unwrap_or(usize::MAX);
+        Ok((
+            usize::try_from(counts.rows - read.rows).unwrap_or(usize::MAX),
+            usize::try_from(counts.cells - read.cells).unwrap_or(usize::MAX),
+        ))
     }
 
     fn author(&self, end: usize) -> Author {
@@ -637,21 +664,11 @@ impl Room {
     }
 }
 
-/// `rendered`, one room's renders, written into `store`'s rows in one commit, as the core writes
-/// a taken batch's.
-fn rendered_into(
-    store: &EmbeddedStore,
-    rendered: &[remote::link::room::Rendered],
-) -> Result<(), storage::StorageError> {
-    let renders: Vec<storage::room::Render> = rendered
-        .iter()
-        .map(|(table, id, cells)| storage::room::Render {
-            table: table.clone(),
-            id: id.clone(),
-            cells: cells.clone(),
-        })
-        .collect();
-    store.rooms().render(&renders).map(drop)
+/// An in-memory store under the room's schema.
+fn memory() -> Arc<EmbeddedStore> {
+    let store = super::memory();
+    drop(store.migration().prepare(&schema()));
+    store
 }
 
 /// The title the reading end's query reads of row `id`, none where it holds no row.
@@ -1559,7 +1576,7 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         Some("p0"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1767,7 +1784,7 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
     room.show(&none, &BTreeSet::new())?;
     room.write(1, vec![edit(&id, "c2")]);
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1833,7 +1850,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         Some("m2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1893,7 +1910,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         Some("a2"),
     );
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1937,7 +1954,7 @@ fn restarted(dir: &Path) -> Ran<Vec<String>> {
     room.pump();
     let held_before = room.ends.first().map_or(0, |end| end.removals().len());
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     room.reopen()?;
     room.write(0, vec![edit(&id, "w1")]);
@@ -2036,7 +2053,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
             None,
         )],
     )]);
-    end.close().map_err(held)?;
+    end.fault().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
@@ -2073,7 +2090,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     }
     room.reopen()?;
     if let Some(reader) = room.ends.first_mut() {
-        reader.close().map_err(held)?;
+        reader.fault().map_err(held)?;
     }
     let reopened = store.rooms().read(NAME).map_err(held)?.bytes();
     let standing = room
@@ -2180,13 +2197,19 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
     }
     room.show(&none, &BTreeSet::new())?;
     let shared = ids.first().cloned().unwrap_or_default();
-    room.write(1, vec![edit(&shared, "last")]);
-    let rendered = room
-        .ends
-        .first_mut()
-        .map_or_default(|end| end.shown(&none, &|_, _| false));
-    let cells = rendered.iter().map(|(_, _, shown)| shown.len()).sum();
-    let render = storage::operated(&mut || rendered_into(&store, &rendered)).map_err(held)?;
+    room.counter += 1;
+    let record = push(vec![edit(&shared, "last")], room.counter);
+    let written = Writes {
+        images: record.after_images.clone(),
+        unset: record.unset.clone(),
+    };
+    room.framed_only(1, (&record, &written, &[]));
+    let render = storage::operated(&mut || {
+        room.pump();
+        Ok(())
+    })
+    .map_err(held)?;
+    let (rows, cells) = room.show(&none, &BTreeSet::new())?;
     let read =
         storage::operated(&mut || store.doc().image(NOTES, &shared).map(drop)).map_err(held)?;
     if title(&store, &shared)?.as_deref() != Some("last") {
@@ -2200,7 +2223,7 @@ fn cost(dir: &Path, members: u8) -> Ran<Cost> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(Cost {
-        rows: rendered.len(),
+        rows,
         cells,
         render: total(&render),
         parts,
@@ -2213,10 +2236,10 @@ fn commits(dir: &Path) -> bool {
     let mut flat = true;
     for rows in [1, 10] {
         match committed(dir, rows) {
-            Ok((commits, moved)) => {
-                flat &= commits == 1;
+            Ok(((taken, commits), moved)) => {
+                flat &= commits == taken && taken <= 2;
                 println!(
-                    "queried commits a co-member frame of {rows} row(s): {commits} commit(s), {moved} row(s) moved"
+                    "queried commits a co-member frame of {rows} row(s): {taken} message(s) taken in {commits} commit(s), {moved} row(s) moved"
                 );
             }
             Err(error) => {
@@ -2226,7 +2249,9 @@ fn commits(dir: &Path) -> bool {
         }
     }
     if !flat {
-        println!("queried commits: red, want 1 commit a co-member frame at 1 and 10 rows");
+        println!(
+            "queried commits: red, want one commit a message taken, the render in it, at 1 and 10 rows"
+        );
     }
     flat
 }
@@ -2234,7 +2259,7 @@ fn commits(dir: &Path) -> bool {
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released: the commits the
 /// reading end's render of one co-member frame writing `rows` rows makes, as the core renders a
 /// taken batch (its records and every row that moved in one), and the rows that moved.
-fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
+fn committed(dir: &Path, rows: usize) -> Ran<((u64, u64), usize)> {
     let db = dir
         .join(format!("committed-{rows}.db"))
         .to_string_lossy()
@@ -2248,10 +2273,16 @@ fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
     let landed: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "base")).collect();
     land(&store, &landed, 1)?;
     let mut room = Room::new(&store, 2);
-    room.write(1, ids.iter().map(|id| edit(id, "w")).collect());
-    let before = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed);
+    room.counter += 1;
+    let record = push(ids.iter().map(|id| edit(id, "w")).collect(), room.counter);
+    let written = Writes {
+        images: record.after_images.clone(),
+        unset: record.unset.clone(),
+    };
+    room.framed_only(1, (&record, &written, &[]));
+    let reader = room.pump_counted();
     room.show(&BTreeSet::new(), &BTreeSet::new())?;
-    let commits = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let commits = reader;
     let mut moved = 0;
     for id in &ids {
         if title(&store, id)?.as_deref() == Some("w") {
@@ -2276,7 +2307,11 @@ fn committed(dir: &Path, rows: usize) -> Ran<(u64, usize)> {
 fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
     let mut notes = notes(dir, &format!("typed-{keystrokes}"), Shape::Rich)?;
     let mut text = "x".repeat(100);
-    let mut room = Room::new(&super::memory(), 3);
+    let reader = notes
+        .first()
+        .map(|note| Arc::clone(&note.store))
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    let mut room = Room::new(&reader, 3);
     let mut offered = 0;
     let mut session = [0; 3];
     for _ in 0..keystrokes {
@@ -2290,24 +2325,14 @@ fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
             .ok_or_else(|| "queried: an edit carried no row".to_owned())?;
         room.counter += 1;
         let record = fielded(note, &row, room.counter);
-        room.framed(1, &record);
-        let rendered = room
-            .ends
-            .first_mut()
-            .map_or_default(|end| end.shown(&BTreeSet::new(), &|_, _| false));
-        offered += rendered
-            .iter()
-            .flat_map(|(_, _, cells)| cells)
-            .map(|(_, shown)| match shown {
-                storage::room::Shown::Logged { rows, .. } => rows.len(),
-                _ => 0,
-            })
-            .sum::<usize>();
-        let reader = notes
-            .first()
-            .ok_or_else(|| "queried: no reading end".to_owned())?;
-        let counted =
-            storage::operated(&mut || rendered_into(&reader.store, &rendered)).map_err(held)?;
+        let before = room.ends.first().map_or(0, |end| end.counts.logged);
+        let counted = storage::operated(&mut || {
+            room.framed(1, &record);
+            Ok(())
+        })
+        .map_err(held)?;
+        let after = room.ends.first().map_or(0, |end| end.counts.logged);
+        offered += usize::try_from(after - before).unwrap_or(usize::MAX);
         for (slot, count) in session.iter_mut().zip(total(&counted)) {
             *slot += count;
         }
@@ -2358,8 +2383,12 @@ fn typed(dir: &Path) -> Ran<Vec<String>> {
 fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
     let mut notes = notes(dir, &format!("cost-{length}"), Shape::Rich)?;
     let mut text = "x".repeat(length);
-    let mut room = Room::new(&super::memory(), 3);
-    let mut rendered = Vec::new();
+    let reader = notes
+        .first()
+        .map(|note| Arc::clone(&note.store))
+        .ok_or_else(|| "queried: no reading end".to_owned())?;
+    let mut room = Room::new(&reader, 3);
+    let mut counted = std::collections::BTreeMap::new();
     for edit in 0..2 {
         if edit == 1 {
             text.push('y');
@@ -2373,23 +2402,18 @@ fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
             .ok_or_else(|| "queried: an edit carried no row".to_owned())?;
         room.counter += 1;
         let record = fielded(note, &row, room.counter);
-        room.framed(1, &record);
-        let reader = notes
-            .first()
-            .ok_or_else(|| "queried: no reading end".to_owned())?;
-        rendered = room
-            .ends
-            .first_mut()
-            .map_or_default(|end| end.shown(&BTreeSet::new(), &|_, _| false));
-        if edit == 0 {
-            rendered_into(&reader.store, &rendered).map_err(held)?;
+        let measured = storage::operated(&mut || {
+            room.framed(1, &record);
+            Ok(())
+        })
+        .map_err(held)?;
+        if edit == 1 {
+            counted = measured;
         }
     }
     let reader = notes
         .first()
         .ok_or_else(|| "queried: no reading end".to_owned())?;
-    let counted =
-        storage::operated(&mut || rendered_into(&reader.store, &rendered)).map_err(held)?;
     if texted(&reader.value()?) != text {
         return Err(format!(
             "queried cost: the {length}-character edit did not show"
@@ -2512,7 +2536,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
     for at in 0..10_usize {
         if at == 5 {
             if let Some(reader) = room.ends.first_mut() {
-                reader.close().map_err(held)?;
+                reader.fault().map_err(held)?;
             }
             room.reopen()?;
             if let Some(reader) = room.ends.first_mut() {
@@ -2589,7 +2613,7 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
     for keystrokes in [20_usize, 200] {
         let mut notes = notes(dir, &format!("claimed-rich-{keystrokes}"), Shape::Rich)?;
         let mut text = "x".repeat(100);
-        let mut room = Room::new(&super::memory(), 3);
+        let mut room = Room::new(&memory(), 3);
         for _ in 0..keystrokes {
             text.push('y');
             let note = notes.get_mut(1).ok_or("queried: no co-member")?;
@@ -2659,7 +2683,7 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
 fn claimed_commits() -> Vec<String> {
     let mut counted = Vec::new();
     for (k, m) in [(10_usize, 10_usize), (100, 100)] {
-        let mut room = Room::new(&super::memory(), 2);
+        let mut room = Room::new(&memory(), 2);
         let id = row(0);
         for at in 0..m {
             room.write(1, vec![edit(&id, &format!("b{at}"))]);
@@ -2775,7 +2799,7 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
         room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
     }
     let end = room.ends.first_mut().ok_or("no end")?;
-    end.close().map_err(held)?;
+    end.fault().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
@@ -3625,12 +3649,14 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         let at = pages.read()?;
         let (counter, rows) = pages.write(&moved(&at, v, under))?;
         let record = held_push(&x, "pages", counter);
-        room.carried(1, &record, &[(pages.writer, None, rows)]);
-        let rendered = room
-            .ends
-            .first_mut()
-            .map_or_default(|end| end.shown(&again, &|_, _| false));
-        let counts = storage::operated(&mut || rendered_into(&store, &rendered)).map_err(held)?;
+        let counts = storage::operated(&mut || {
+            room.carried(1, &record, &[(pages.writer, None, rows.clone())]);
+            if let Some(end) = room.ends.first_mut() {
+                end.again(&again);
+            }
+            Ok(())
+        })
+        .map_err(held)?;
         if step == 1 {
             measured = counts;
         }
@@ -3686,7 +3712,7 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
 fn firstclaim() -> Ran<Vec<String>> {
     let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
     let id = row(0);
-    let mut room = Room::new(&super::memory(), 2);
+    let mut room = Room::new(&memory(), 2);
     room.write(1, vec![edit(&id, "A")]);
     let (first, one) = claim_one(&mut room, 1, &id, &signer)?;
     let (_, two) = claim_one(&mut room, 2, &id, &signer)?;
