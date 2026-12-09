@@ -2,7 +2,7 @@
 # A list's items and the containers they nest, addressed by item id
 
 The executable model of a list or tree whose item nests a collaborative kind on the chunk core
-(`docs/spec/fields/kinds.yaml, Nesting`; `docs/spec/fields/merge.yaml, Holds`). A map field's
+(`docs/spec/fields/kinds.yaml, Composed`; `docs/spec/fields/merge.yaml, Holds`). A map field's
 nested container is addressed by its declared keys, fixed by its kind; an item's nested container
 is addressed by the item's id and the declared keys under it, so the set of addresses follows the
 items standing. An item carries a plain key (`plain`, a list item's `Set`) and two nested

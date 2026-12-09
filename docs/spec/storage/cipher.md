@@ -72,8 +72,7 @@ about N·T·2^-96. That is the bound of counted nonces alone, below random 96-bi
 
 ## Data
 
-A unit's additional data is its kind, the store's 16-byte id and where it lies: a frame's header (its
-length, sequence, the sync it records and the salt it carries, if any), a block's segment, offset and header, a partition's or a table's
+A unit's additional data is its kind, the store's 16-byte id and where it lies: a block's segment, offset and header, a partition's or a table's
 segment and offset, an arena record's arena and offset, a manifest slot's slot and length. No unit
 reads in another's place, at another offset, in another segment or in another store sealed under the
 same key.

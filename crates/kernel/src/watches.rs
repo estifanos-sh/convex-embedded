@@ -170,7 +170,7 @@ impl Watches {
             .map(|watched| watched.request.clone())
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn leave(&mut self, watch: Watch, outbox: &mut Outbox) {
         self.unwatch(watch, true, outbox);
     }

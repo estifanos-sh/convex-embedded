@@ -232,7 +232,7 @@ Patch:
     past an earlier record's correction in its run too, and never corrected to what the restore
     wrote (fields/log.yaml, Prepared). The row holds what the restore wrote until the push's hold
     folds the field in its own transaction, writing `render(S + ops)` there (fields/log.yaml,
-    Holding), or, where the hold leaves it to the log, until the field's settle; a field of a row
+    Hold), or, where the hold leaves it to the log, until the field's settle; a field of a row
     the call inserted holds it whole (fields/log.yaml, Born). A restore behind a record its call
     corrected runs in the next run, prepared on `S` as that correction left it, so what the
     correction wrote other than its device showed (fields/merge.yaml, Head) stays where the

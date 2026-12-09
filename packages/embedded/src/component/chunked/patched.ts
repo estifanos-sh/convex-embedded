@@ -4,7 +4,7 @@ import { DocumentSize } from "../../lib/size";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Version } from "./version";
-import type { Holding } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** How a held field's row stands before the push patches it: the row it shares with the hold's
@@ -19,7 +19,7 @@ export interface Framed {
 }
 
 /**
- * {@link Replay}, {@link Holding}: the push's one patch of each row a hold reaches, measured as
+ * {@link Replay}, {@link Hold}: the push's one patch of each row a hold reaches, measured as
  * Convex counts a patch's write, at the row's new size (convex-backend `database/src/writes.rs`
  * `Writes::update`): a field the hold shows takes its folded value where the fold answered one
  * and its version entry, one it does not show restored from a seat takes the seat's base, and

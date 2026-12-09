@@ -585,7 +585,7 @@ export class Run {
   /**
    * {@link Seated}: what the run's nested call `key` reads of a device's record: its clock and seed,
    * and of its files and the checkpoints no call has taken, a restore's revision among them
-   * (fields/log.yaml, Carrying), those the call and its own calls made ({@link Framed}).
+   * (fields/log.yaml, Arrays), those the call and its own calls made ({@link Framed}).
    */
   #snapshot(key: string | undefined): JoinReplay | undefined {
     const pushed = this.replayed?.replay.pushed;

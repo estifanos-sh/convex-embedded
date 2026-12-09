@@ -450,7 +450,7 @@ export default defineSchema({
     digest: v.string(),
     /** The first part of its containers' state (`chunked/state.ts`): the root's router, the
      * directory beside it and its head chunk, and each nested container's router and directory
-     * (docs/spec/fields/kinds.yaml, Nesting); the rest are `chunkBodies` parts at number 0
+     * (docs/spec/fields/kinds.yaml, Composed); the rest are `chunkBodies` parts at number 0
      * (docs/spec/fields/log.yaml, Parted). */
     state: v.bytes(),
     /** How many parts of `state` follow at number 0, absent for none. */

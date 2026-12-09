@@ -61,7 +61,7 @@ enum Attach {
     },
 }
 
-/// docs/spec/sync/replication.yaml, Failing
+/// docs/spec/sync/replication.yaml, Thrown
 #[derive(Default)]
 struct Hold {
     failing: Option<Failure>,
@@ -582,7 +582,7 @@ impl Core {
         }
     }
 
-    /// docs/spec/sync/replication.yaml, Failing
+    /// docs/spec/sync/replication.yaml, Thrown
     fn identified(&mut self, negotiation: Negotiation) {
         let Negotiation { provider, answer } = negotiation;
         let error = match answer {
@@ -649,7 +649,7 @@ impl Core {
         self.restart();
     }
 
-    /// docs/spec/sync/replication.yaml, Mismatch, Waiting
+    /// docs/spec/sync/replication.yaml, Mismatch, Unaccepted
     fn mismatch(&mut self, failure: Failure) {
         if self.replication.mismatched.as_ref() != Some(&failure) {
             self.replication.mismatched = Some(failure);

@@ -29,7 +29,7 @@ One:
     network refused or lost is a wait, as a failing download is, never a diagnostic holding
     replication in `error`, so no watch reads the deployment as out of reach for it
     (queries/watches.yaml, Connected) and a file it reads that is pending loads (files/reads.yaml,
-    Pending).
+    Uninstalled).
   from: [principles.Events, principles.Deterministic, sync/driver.Backoff]
   checked: [files, stored]
 

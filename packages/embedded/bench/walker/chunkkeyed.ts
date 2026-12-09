@@ -551,7 +551,7 @@ const refuses = (run: () => void): boolean => {
 /** What a hostile or long-lived container must still answer, the Rust harness's line: a count's
  * difference read at the bound of 2^53 - 1 and past it (the bytes `hostile` in Rust spells), a
  * nested container's key reached and unset as a declared map's head while an assign of it is
- * refused (docs/spec/fields/kinds.yaml, Nesting), and a count summed past 2^53 exact, as the
+ * refused (docs/spec/fields/kinds.yaml, Composed), and a count summed past 2^53 exact, as the
  * integer sum made a float once (docs/spec/fields/conflicts.yaml, Exact). */
 const hostile = (): Record<string, unknown> => {
   const bound = 2 ** 53 - 1;

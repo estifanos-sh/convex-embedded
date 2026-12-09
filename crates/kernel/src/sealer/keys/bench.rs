@@ -71,7 +71,7 @@ impl Bench {
     }
 
     /// Seals `plaintext` as a call while a session runs: what is still to be answered loads, so
-    /// the call waits (docs/spec/fields/sealed.yaml, Pending).
+    /// the call waits (docs/spec/fields/sealed.yaml, Unkeyed).
     ///
     /// # Errors
     /// `loading` while an answer it waits on is to come, else what this device does not hold.

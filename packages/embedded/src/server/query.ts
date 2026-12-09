@@ -299,9 +299,7 @@ export class QueryRun {
                 ),
               );
               if (nested.embeddedResult === "ineligible") {
-                throw ineligibleQuery(
-                  "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
-                );
+                throw ineligibleQuery("nested query is not local-capable.");
               }
               if (nested.embeddedResult === "answered")
                 throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
@@ -431,7 +429,7 @@ export async function invokeQueryCapture(
   }
   const result = transported(returned);
   if (result.embeddedResult === "ineligible") {
-    throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
+    throw ineligibleQuery(`${result.reason}.`);
   }
   if (result.embeddedResult === "refused") {
     return {

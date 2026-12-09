@@ -13,7 +13,7 @@ unreadable.
 
 ## Key
 
-Formats 8 and 9 are sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
+Formats 8, 9 and 10 are sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
 800-38D): each header copy carries a tag over its fields, and each frame, of a file of calls or a
 kept file, is one message whose tag is its one integrity check in place of its checksum. A header
 copy or frame whose tag does not hold reads as one whose checksum fails: a copy that does not hold
@@ -23,13 +23,13 @@ longer holds therefore holds no file: the store beside it is foreign under that 
 it grows. The key never returns, since the slot that lost it is filled before the open reads a
 byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does, the one
 loss of a write by design; keeping them sealed would hold bytes no key opens in the four files the
-new outbox writes. A file of format 6, 7 or 8 an open finds current is read as it lies until the
-store opened; it is then synced and written again as format 9 by a compaction: one of 6 or 7 under
+new outbox writes. A file of format 6, 7, 8 or 9 an open finds current is read as it lies until the
+store opened; it is then synced and written again as format 10 by a compaction: one of 6 or 7 under
 a newly drawn id, the compaction first moving every kept run, sealed, to the other kept file, and
-one of 8 keeping its id and its kept runs where they lie, since format 9 seals them alike. Its store
+one of 8 or 9 keeping its id and its kept runs where they lie, since format 10 seals them alike. Its store
 is of an earlier layout, emptied (Recovery), so every call it holds live replays (Twice). Once a
 sync makes that durable, the earlier file of calls, and for 6 or 7 the kept file it named, are
-emptied and synced, and an open that finds, beside a current file of format 9, a file of calls of
+emptied and synced, and an open that finds, beside a current file of format 10, a file of calls of
 an earlier format, one of a higher epoch whose region does not hold, or one that holds bytes but no
 header that holds, each read whole (Left), empties it so at its first fence, once the current file
 is ordered. No
@@ -99,7 +99,7 @@ build that reads 9 refuses 10 by its header, every byte left.
 ## Frame
 
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and its payload.
-In formats 8 and 9 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
+In formats 8, 9 and 10 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
 and its 16-byte tag; its additional data is the kind 6, the outbox's id, then 1, the file's epoch
 (`u64`) and the frame's offset (`u64`) in a file of calls, or 2, the kept file (one byte) and the
 frame's offset in a kept file, or 3, the kept file and the offset for a frame a move carried there
@@ -109,7 +109,7 @@ plus the count of the outbox's draws, its messages and its id, added into its la
 each frame whose checksum or tag holds and carries each whose does not, its payload sealed under 3 at its length, and
 the rest of a run whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a
 move never makes damage read and never joins it to the partition's next run. In a file of calls of
-format 6, 7 or 8 the payload is one UTF-8 JSON object of one kind, and in format 9 each record of
+format 6, 7 or 8 the payload is one UTF-8 JSON object of one kind, and in formats 9 and 10 each record of
 kind 1 to 5 holds one (Records):
 
 | Payload                                                                                                                           | Holds                                                                                                                                                                                 |
@@ -122,7 +122,7 @@ kind 1 to 5 holds one (Records):
 
 ## Records
 
-A payload of format 9 is one or more records, each its kind (one byte), its body's length (`u32`)
+A payload of format 9 or 10 is one or more records, each its kind (one byte), its body's length (`u32`)
 and its body, so a commit's frame holds everything its transaction wrote under one seal. A payload
 whose first byte is `{` is one record of the table above, as every frame of formats 6 to 8 is.
 
@@ -254,13 +254,13 @@ its `KEY`, `TABLE` and `ID` less each `UNSET` name and with each `SET` field.
 
 ## Base
 
-A base is the whole row an image sets and removes against. Format 9 writes it as a record of kind
+A base is the whole row an image sets and removes against. Formats 9 and 10 write it as a record of kind
 `0x08`: its partition, the row's table and its key, each a length and UTF-8 bytes or the codec's
 id, and its plain fields as a value, each id they name written as `ARGS` names one. It rides the
 frame of the first call whose commit queued the row since its partition's queue was last empty,
 before that call, and the store's queue keeps the same row as its own base, so a commit reads none
 of the outbox; a call the outbox already holds, queued again (Reconcile), lays the bases its commit
-keeps beside no call. A base of format 9 lives while a live call stands on it, or while it is its
+keeps beside no call. A base of format 9 or 10 lives while a live call stands on it, or while it is its
 row's newest and its partition holds a live call, since the store's next write of the row stands on
 it until its partition's queue empties, which holds a live call while it holds a push (Invariant):
 it outlives every call that stands on it. A compaction lays each base before the first live call

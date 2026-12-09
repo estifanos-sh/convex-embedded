@@ -59,7 +59,7 @@ deployment:
   committed writes stay queued, counted in `inflightMutations`. The socket stays open, so the deploy
   (or rollback) that brings the deployment back to the device's contract attaches it with no
   reload, as does a build of the deployment's contract opening the store
-  (`docs/spec/sync/replication.yaml`, Mismatch, Waiting). Deploy first, then ship clients: writes
+  (`docs/spec/sync/replication.yaml`, Mismatch, Unaccepted). Deploy first, then ship clients: writes
   made during a long mismatch replay as plain calls when the update empties the store (below).
 
 When a deployment first serves a new wire contract, its component clears the replication state the

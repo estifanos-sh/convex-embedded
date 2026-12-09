@@ -86,9 +86,9 @@ Attached:
     or field, and a plain argument naming a file this device holds sealed, are refused
     `EMBEDDED_INVALID_ARGUMENT` at that call, committing nothing; one whose audience's keys the
     device does not hold, or that names a file whose bytes it does not hold yet, waits while the
-    deployment is reachable and refuses `EMBEDDED_UNHELD` as Pending states, the bytes' landing
+    deployment is reachable and refuses `EMBEDDED_UNHELD` as Unkeyed states, the bytes' landing
     one of the events it runs again at.
-  from: [File, Call, Pending, files/upload.Order, principles.NoLoss, principles.Typed]
+  from: [File, Call, Unkeyed, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Served:
   rule: >-
@@ -96,7 +96,7 @@ Served:
     `application/octet-stream` under the envelope's sha256 and size, on the device as on the
     deployment, so a handler decides as the deployment's run does (Blind). `getUrl` answers the
     device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type
-    `last` holds once the file has landed, and until then loads (files/reads.yaml, Pending). The
+    `last` holds once the file has landed, and until then loads (files/reads.yaml, Uninstalled). The
     device opens it under the audience whose sender its header names: its own sender of that
     generation, or the audience a held row naming the file in a sealed field names, trying every
     such audience: one that opens it decides, and the read waits only when none does and one could
@@ -104,10 +104,10 @@ Served:
     chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file with
     a chunk that does not authenticate under the key that opened its `last`, or whose header names
     no generation of its keyring, is refused `EMBEDDED_SEALED` `forged`, and one whose key the
-    device does not hold, or that no held record of its handle opens, is Pending's. The deployment's copy of a query names its URL of the envelope, so a
+    device does not hold, or that no held record of its handle opens, is Unkeyed's. The deployment's copy of a query names its URL of the envelope, so a
     watch whose run read a sealed file's URL answers that run, its URL or its refusal, once the
     copy has landed, online as offline.
-  from: [File, Blind, Pending, files/reads.Local, files/reads.Pending, principles.Deterministic]
+  from: [File, Blind, Unkeyed, files/reads.Local, files/reads.Uninstalled, principles.Deterministic]
 
 Frozen:
   rule: >-
@@ -199,7 +199,7 @@ Call:
     nested call never seals: a plaintext there is a literal of code the deployment holds.
   from: [Envelope, Blind, runtime/tabs.Receipt, principles.NoLoss]
 
-Pending:
+Unkeyed:
   rule: >-
     A call whose sealed argument names an audience whose verified log, newest generation or own
     sender key the device does not hold commits nothing, and is never handed to the deployment,
@@ -207,7 +207,7 @@ Pending:
     (mutations/online.yaml, Unheld; fields/disclosure.yaml, Forwarded), one with a sealed argument
     waits or refuses as this rule states instead. While the deployment is reachable it waits in
     memory, its plaintext held there as a call's arguments are while a field lands
-    (fields/disclosure.yaml, Landing), and runs again at each event that moves what it waits on:
+    (fields/disclosure.yaml, Unlanded), and runs again at each event that moves what it waits on:
     an answer of the device's keyrings or of the directory, the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, the push answer that
     files its audience row, a held file's bytes landing, or reachability moving. It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
@@ -220,7 +220,7 @@ Pending:
     device's account, or none wraps its generation to it, online and offline alike: that answer
     is the event the wait ends on, and a wrap arriving later is the event that delivers it again.
     Until the device key's slot answered, a read loads too, and the slot's answer delivers it.
-  from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Landing, principles.Events]
+  from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Unlanded, principles.Events]
 
 Blind:
   rule: >-
@@ -243,7 +243,7 @@ Delivered:
     `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
     `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
     record's signer the held logs do not yet cover, or which no held record of its handle opens,
-    is Pending's, since a record that opens it could still arrive (sync/keys.yaml, Sender).
+    is Unkeyed's, since a record that opens it could still arrive (sync/keys.yaml, Sender).
   from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
 
 Redacted:

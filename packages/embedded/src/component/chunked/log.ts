@@ -1,6 +1,6 @@
 /**
  * The push's log of a call (build3.md §1, build5.md §3, §4.2, wfold.md 6a): one row document a
- * field its hold did not fold ({@link Holding}), insert-only, naming the wake its call scheduled,
+ * field its hold did not fold ({@link Hold}), insert-only, naming the wake its call scheduled,
  * and its writer's status entry while it is
  * the writer's first; the writer's forgotten markers deleted by id, each one the call's stale check
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
@@ -25,7 +25,7 @@ import type {
   Applied,
   Behind,
   Cursor,
-  Holding,
+  Hold,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -63,7 +63,7 @@ export interface Entry {
   /** The deployment's counter after the call's corrections. */
   readonly deployed?: number;
   /** The newest counter of the call's records whose rows its hold folded, which it never logs
-   * ({@link Holding}): its writer's `logged` counts them as it counts logged rows ({@link Behind}). */
+   * ({@link Hold}): its writer's `logged` counts them as it counts logged rows ({@link Behind}). */
   readonly held?: number;
   /** The newest counter the writer's admission row named on the stale snapshot the call's view
    * trusted, `null` for none, and the state's stamp there: the transaction reads both again here,
@@ -92,7 +92,7 @@ export class Log {
   }
 
   /** What the log writes whatever its hold folds, so the hold measures it as it writes it
-   * ({@link Holding}): the trusted view checked again, the rows' adoptions, the forgotten markers
+   * ({@link Hold}): the trusted view checked again, the rows' adoptions, the forgotten markers
    * and the writer's admission row, `held` the newest counter of every row the call logged or
    * held. */
   async mark(logging: Marks, stood = true): Promise<void> {

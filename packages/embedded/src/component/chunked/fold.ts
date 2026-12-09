@@ -34,7 +34,7 @@ import { type Cursor, FIRST, UNFOLDED, type Version, sameVersion } from "./versi
 import type {
   Adopted,
   Collected,
-  Holding,
+  Hold,
   Prepared,
   Isolated,
   Parted,
@@ -106,21 +106,21 @@ export interface Asked {
    * own; none for a fold that reads them. */
   readonly slice?: { readonly rows: readonly Doc<"chunkRows">[]; readonly more: boolean };
   /** The rows of the push this fold runs in, folded after the slice and never logged where they
-   * fold ({@link Holding}). */
+   * fold ({@link Hold}). */
   readonly own?: readonly Owned[];
   /** The value a push's check judged its own records on, which its fold takes as the row's in
    * place of `value`, what the push's runs left in the row since: an unstarted field starts from
    * it, the seed its rows digest, and nothing those runs wrote is adopted as an outside write
-   * ({@link Holding}). */
+   * ({@link Hold}). */
   readonly read?: Value;
-  /** {@link Holding}: the pushing writer's dictionary index as the push's check read it on a
+  /** {@link Hold}: the pushing writer's dictionary index as the push's check read it on a
    * control at `version`, which the fold takes unread while the control stands there: only a fold
    * that moves the version writes an entry, and only a collection, which deletes the control,
    * removes one. */
   readonly named?: { readonly writer: string; readonly index: number; readonly version: Version };
 }
 
-/** A row of the push a fold runs in, as its log would write it ({@link Holding}). */
+/** A row of the push a fold runs in, as its log would write it ({@link Hold}). */
 export interface Owned {
   readonly writer: string;
   readonly records: ArrayBuffer;
@@ -176,7 +176,7 @@ export class Folder {
   #wrote: { readonly control: Stored; readonly handed: string } | undefined;
   /** The field started in this fold: its dictionary holds no writer it did not give an index. */
   #born = false;
-  /** The push's own rows folded ({@link Holding}). */
+  /** The push's own rows folded ({@link Hold}). */
   #held = false;
   /** Each record this fold took in, applied or refused, in its order
    * (docs/spec/sync/peers.yaml, Ranked). */
@@ -210,7 +210,7 @@ export class Folder {
     );
   }
 
-  /** `folded` without its value, for a row that holds it already ({@link Holding}). */
+  /** `folded` without its value, for a row that holds it already ({@link Hold}). */
   static kept(
     this: void,
     { value: _, ...folded }: Extract<Answer, { kind: "folded" }>,
@@ -516,7 +516,7 @@ export class Folder {
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
 
-  /** {@link Holding}: a row of the push this fold runs in, applied after the slice, the cursor left
+  /** {@link Hold}: a row of the push this fold runs in, applied after the slice, the cursor left
    * at the slice's end. A record the fold would flip throws, so the push logs its call's rows for
    * the settle, which flips it with its marker. */
   async #own(

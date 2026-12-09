@@ -141,7 +141,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_follows(members))
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub fn disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosed(subscription))
     }

@@ -175,10 +175,10 @@ impl Core {
     /// own refusal. A field the device holds only as a manifest, met by the handler or by the
     /// commit of a blind write, is the deployment's too: its run reads the field's value
     /// (docs/spec/fields/disclosure.yaml, Forwarded), as is a write of a held field whose chunks
-    /// trail the row its run read (docs/spec/fields/base.yaml, Trailing) and a call naming a
+    /// trail the row its run read (docs/spec/fields/base.yaml, Trailed) and a call naming a
     /// hosted row the store does not hold (docs/spec/mutations/online.yaml, Unheld). A call with a
     /// sealed argument never is:
-    /// the request holds its plaintext (docs/spec/fields/sealed.yaml, Pending).
+    /// the request holds its plaintext (docs/spec/fields/sealed.yaml, Unkeyed).
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld

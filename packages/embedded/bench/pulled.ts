@@ -16,7 +16,7 @@ import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Pass } from "../../../docs/spec/queries/pagination.yaml";
 import type { Answers } from "../../../docs/spec/sync/replication.yaml";
-import type { Alone, Known, Standing } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Known, Subscribed } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("pulled:seed");
 const set = makeFunctionReference<"mutation">("pulled:set");
@@ -46,7 +46,7 @@ type Failure = { code: string | undefined; message: string };
 type Sample = { ms: number; execution: number; documents: number; runs: number };
 
 /**
- * The `pulled` product check: {@link Answers}, {@link Alone} and {@link Standing} on one device,
+ * The `pulled` product check: {@link Answers}, {@link Alone} and {@link Subscribed} on one device,
  * and the cost of a large pull ({@link Pass}) beside a true plain Convex query.
  *
  * 1. `open`: a device opens `pulled:gated`, whose run hits Convex's user timeout, beside a live

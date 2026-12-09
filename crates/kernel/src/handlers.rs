@@ -210,8 +210,8 @@ pub(crate) struct Ran {
     /// A mutation refused `EMBEDDED_UNHELD` on a field a held page disclosed that the
     /// device has not reached yet, or on a sealed argument whose keys are still to be answered: it
     /// committed and recorded nothing, and while the deployment is reachable it runs again once
-    /// the field lands or the answer moves (docs/spec/fields/disclosure.yaml, Landing;
-    /// docs/spec/fields/sealed.yaml, Pending).
+    /// the field lands or the answer moves (docs/spec/fields/disclosure.yaml, Unlanded;
+    /// docs/spec/fields/sealed.yaml, Unkeyed).
     pub(crate) loading: bool,
     /// A mutation whose arguments name a hosted row the store does not hold: it ran nothing, and
     /// online the deployment decides it (docs/spec/mutations/online.yaml, Unheld).
@@ -226,7 +226,7 @@ struct Refused {
     /// [`Ran::unheld`].
     unheld: bool,
     /// [`Ran::loading`]: a sealed argument waits for an answer (docs/spec/fields/sealed.yaml,
-    /// Pending).
+    /// Unkeyed).
     loading: bool,
 }
 
@@ -490,7 +490,7 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
 
 /// The application's pack whose manifest is `root`, where the build put it: a directory of the
 /// application's bundle, or one inside its Android package (`pack::INSIDE`), mapped there and
-/// never copied (docs/spec/runtime/pack/placing.yaml, Placed).
+/// never copied (docs/spec/runtime/pack/place.yaml, Placed).
 ///
 /// # Errors
 /// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine,
@@ -806,7 +806,7 @@ impl Handlers {
         self.registry.hosted(canonical(name)).is_some()
     }
 
-    /// docs/spec/sync/hosted.yaml, Missing
+    /// docs/spec/sync/hosted.yaml, Unnamed
     pub(crate) fn absent(&self, name: &str) -> bool {
         let name = canonical(name);
         self.registry.get(name).is_none() && self.registry.hosted(name).is_none()
@@ -821,7 +821,7 @@ impl Handlers {
     }
 
     /// Whether the call of `name` with `args` carries a sealed argument, whose plaintext only the
-    /// device's own run may see (docs/spec/fields/sealed.yaml, Pending): an optional sealed
+    /// device's own run may see (docs/spec/fields/sealed.yaml, Unkeyed): an optional sealed
     /// argument the call leaves out carries none. Arguments that do not decode as an object are
     /// taken as carrying one.
     pub(crate) fn seals(&self, name: &str, args: &[u8]) -> bool {

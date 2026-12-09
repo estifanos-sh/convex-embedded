@@ -567,7 +567,7 @@ impl Unsets {
     /// once that reads `idle`, removes it offline beside another client's write. Every offline
     /// removal commits on the device: `idle` is not reported while a held field's chunks are owed
     /// (docs/spec/sync/status.yaml, Idle), so the head no longer trails the row it shows
-    /// (docs/spec/fields/base.yaml, Trailing).
+    /// (docs/spec/fields/base.yaml, Trailed).
     fn window(
         &mut self,
         field: &str,

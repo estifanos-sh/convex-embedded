@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import Embedded.Staging
+import Embedded.Staged
 import Oracle.Draw
 
 /-!
@@ -7,7 +7,7 @@ import Oracle.Draw
 
 `gen <seed> <n>` prints a trace of `n` component calls on one audience (JSON: `domain`,
 `seed`, `n`, `members` the audience starts with, `calls`), and `check <trace>` replays
-one through `Embedded.Staging.call` under the current rule, printing one canonical line per call:
+one through `Embedded.Staged.call` under the current rule, printing one canonical line per call:
 `call`, whether it landed (`ok`), the entries it appended, and each staging it changed.
 The component's `Staged` (`packages/embedded/src/component/staged.ts`) is the port these lines
 hold once a replay prints them.
@@ -17,9 +17,9 @@ A call is `["page", gen, device, wraps, removes, fresh]` or
 generation or null.
 -/
 
-open Lean Embedded.Staging
+open Lean Embedded.Staged
 
-namespace Oracle.Staging
+namespace Oracle.Staged
 
 def entryJson : Op → Json
   | .add m => s!"+{m}"
@@ -129,7 +129,7 @@ def gen (seed n : Nat) : Json := Id.run do
     fresh := f'
     out := out.push (callJson c)
     w := (call .current w c).getD w
-  Json.mkObj [("calls", Json.arr out), ("domain", "staging"), ("members", nats (MEMBERS.take 4)),
+  Json.mkObj [("calls", Json.arr out), ("domain", "staged"), ("members", nats (MEMBERS.take 4)),
     ("n", n), ("seed", seed)]
 
 def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
@@ -141,4 +141,4 @@ def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
     emit (line i w r)
     w := r.getD w
 
-end Oracle.Staging
+end Oracle.Staged

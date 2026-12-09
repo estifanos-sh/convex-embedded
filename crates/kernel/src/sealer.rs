@@ -1,4 +1,4 @@
-//! Sealed fields on the device (docs/spec/fields/sealed.yaml, Call, Delivered and Pending): the
+//! Sealed fields on the device (docs/spec/fields/sealed.yaml, Call, Delivered and Unkeyed): the
 //! keyrings the signed-in user's partition holds, verified once and extended by each answer
 //! (docs/spec/sync/keys.yaml, Held); a call's sealed arguments sealed before its handler runs,
 //! and each answer's sealed fields opened before the host sees it. The deployment is reached only
@@ -73,7 +73,7 @@ impl Readers {
 }
 
 /// A call's sealed argument left unsealed: its refusal, and whether it waits for an answer the
-/// deployment is still to give while it is reachable (docs/spec/fields/sealed.yaml, Pending).
+/// deployment is still to give while it is reachable (docs/spec/fields/sealed.yaml, Unkeyed).
 pub(crate) struct Unsealed {
     pub(crate) failure: Box<Failure>,
     pub(crate) loading: bool,
@@ -186,7 +186,7 @@ pub(crate) struct Sealer {
     /// answers it took before them again (docs/spec/sync/keys.yaml, Held).
     reloaded: bool,
     waiting: Vec<Withheld>,
-    /// docs/spec/fields/sealed.yaml, Pending: each watch's newest publication refused for a key,
+    /// docs/spec/fields/sealed.yaml, Unkeyed: each watch's newest publication refused for a key,
     /// delivered again once a key moves.
     refused: BTreeMap<u32, Withheld>,
     /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
@@ -523,7 +523,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/fields/sealed.yaml, Call and Pending: seals each of `sealed`'s arguments in `args`
+    /// docs/spec/fields/sealed.yaml, Call and Unkeyed: seals each of `sealed`'s arguments in `args`
     /// in place, each `(argument, audience argument, table and field)`, refusing the call
     /// `EMBEDDED_UNHELD` when the audience's keyring, its newest generation or this device's
     /// sender key is not held, loading while a session runs and an answer is still to come.

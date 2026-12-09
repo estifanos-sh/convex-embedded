@@ -1862,7 +1862,7 @@ impl Txn<'_> {
         self.session_absorb(absorbed)
     }
 
-    /// docs/spec/fields/base.yaml, Trailing: whether the stored row `row` of `table` shows a value
+    /// docs/spec/fields/base.yaml, Trailed: whether the stored row `row` of `table` shows a value
     /// of the held field `name` that `held`'s head trails.
     fn held_trails(
         &self,

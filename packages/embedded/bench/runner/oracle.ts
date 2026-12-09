@@ -23,11 +23,11 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staging" | "held" | "outcome" | "pages";
+export type Domain = "register" | "staged" | "held" | "outcome" | "pages";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
   input === "register" ||
-  input === "staging" ||
+  input === "staged" ||
   input === "held" ||
   input === "outcome" ||
   input === "pages"

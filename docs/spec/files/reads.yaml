@@ -1,6 +1,6 @@
 # Reads: how a device answers `getUrl`, `get` and `getMetadata` from the bytes it holds.
 
-Pending:
+Uninstalled:
   rule: >-
     A file a held row names whose bytes the device has not installed is pending: online a read of
     it (`getUrl`, `get`, `getMetadata`, `db.system.get`) waits for the bytes, a watch whose run caught

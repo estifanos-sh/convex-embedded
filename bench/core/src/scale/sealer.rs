@@ -1898,7 +1898,7 @@ impl Filed {
 /// settled, no page holding the rows, and `find` answered the vault unrooted
 /// (docs/spec/sync/keys.yaml, Added, Trusted); and whether its online seal to that audience
 /// sealed at the end, each append answered `late` rounds after it was sent
-/// (docs/spec/fields/sealed.yaml, Pending; docs/spec/sync/keys.yaml, Anchored).
+/// (docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Anchored).
 fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -3247,7 +3247,7 @@ fn follows(lines: &mut Vec<String>) -> Result<bool, String> {
 }
 
 /// The waits a delivery loaded through that its event must end, each 0 or 1 when it loaded on
-/// (principles.Events; docs/spec/fields/sealed.yaml, Pending, Delivered): a device whose account
+/// (principles.Events; docs/spec/fields/sealed.yaml, Unkeyed, Delivered): a device whose account
 /// roots admit another device, a sender record the generation's records never name, and a keyring
 /// read the deployment refused.
 #[derive(Clone, Copy, Default)]

@@ -115,7 +115,7 @@ pub(crate) struct Negotiation {
     pub(crate) answer: Read,
 }
 
-/// docs/spec/sync/replication.yaml, Failing
+/// docs/spec/sync/replication.yaml, Thrown
 pub(crate) enum Read {
     Accepted(AcceptedIdentity),
     Failed(Failure),

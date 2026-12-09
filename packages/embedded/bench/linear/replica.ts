@@ -10,7 +10,7 @@ import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
 import { Threaded, type Crossed, type Instruments, type Denial } from "./threaded";
-import type { Closing, Held } from "../../../../docs/spec/sync/pages.yaml";
+import type { Closed, Held } from "../../../../docs/spec/sync/pages.yaml";
 import type { Terminal } from "../../../../docs/spec/sync/replication.yaml";
 import type { Carried } from "../../../../docs/spec/sync/reset.md";
 
@@ -253,7 +253,7 @@ export class Replica implements ReplicaPort {
 
   /**
    * As {@link until}, but the watch stays until the client closes, as an application showing the
-   * query keeps it: the device holds what the query reads, across a reopen too ({@link Closing}).
+   * query keeps it: the device holds what the query reads, across a reopen too ({@link Closed}).
    */
   hold<T>(
     reference: FunctionReference<"query">,

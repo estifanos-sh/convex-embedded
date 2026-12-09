@@ -351,7 +351,7 @@ store opened against another deployment after it meets another epoch.
 ## Accepted
 
 Only an identity answer naming a contract this build speaks names an epoch of the state it
-replicates: one of another contract is the mismatch it reports (sync/replication.yaml, Waiting), and the
+replicates: one of another contract is the mismatch it reports (sync/replication.yaml, Unaccepted), and the
 store keeps every row, write, revision and file it holds.
 
 ## Emptied

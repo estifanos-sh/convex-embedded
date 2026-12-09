@@ -6,7 +6,7 @@
 //! text, and a query that reads the first note by id, disclosing its plain text and its rich text
 //! only as a manifest; the app closes with both. The deployment deletes the page's `n` notes, and
 //! the device reopens without asking the query that read the first again:
-//! its result stays, still listing the note (docs/spec/sync/pages.yaml, Closing). The list's run on
+//! its result stays, still listing the note (docs/spec/sync/pages.yaml, Closed). The list's run on
 //! the device reads that note, whose rich text no page will ever load, and throws
 //! `EMBEDDED_UNHELD`, which online answers the deployment's copy all the same
 //! (docs/spec/queries/watches.yaml, Throws); and the held page, pinned at a note the deployment

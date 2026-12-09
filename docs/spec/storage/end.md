@@ -22,7 +22,7 @@ cutover moved the store, the refusal stands and no pack serves, for none may mig
 ## Corrupt
 
 A tag (storage/cipher.md, Tamper) or structure failure the engine raises at any time (a segment block a read or a merge
-meets, an arena record, a log frame at open) ends the instance as an unreadable store does at open:
+meets, an arena record, a replay the open refuses (Torn)) ends the instance as an unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
 nothing else (storage/outbox.md, Kept). The calls in flight and those
@@ -35,7 +35,7 @@ and would leave a device with one bad write unusable.
 
 ## Failed
 
-A read the platform fails (an I/O error reading a segment block, an arena record or a log frame,
+A read the platform fails (an I/O error reading a segment block or an arena record,
 a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_STORAGE`
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on, and the next call that needs those bytes reads them again, as the outbox leaves a range it

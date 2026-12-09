@@ -2,7 +2,7 @@
 //! `packages/embedded/bench/walker/chunkkinds.ts` is the TypeScript half, the same harness): a
 //! deployment holding one field of each kind as its containers (a root, and an object's nested
 //! text, rich text, list and tree each a container of its own, docs/spec/fields/kinds.yaml,
-//! Nesting), and writers that each round read the field's value, change it as an application
+//! Composed), and writers that each round read the field's value, change it as an application
 //! would and write it whole: `fold::diff` against the round's views, rows read back from their
 //! bytes, then every container folded in a shuffled commit order, the field rendered through each
 //! fold's view after every record (`Fold::view`), the last such render the one after its finish. A

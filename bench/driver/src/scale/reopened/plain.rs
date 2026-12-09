@@ -56,7 +56,7 @@ pub struct Planed {
     pub sent: usize,
 }
 
-/// docs/spec/sync/pages.yaml, Held, Closing; docs/spec/fields/log.yaml, Unlanded, Owed: a write of
+/// docs/spec/sync/pages.yaml, Held, Closed; docs/spec/fields/log.yaml, Unlanded, Owed: a write of
 /// a field of a row only a plain query returns, the query held through its push or dropped before
 /// its field's log lands or before the deployment shows its row, the store reopened or its
 /// identity accepted between.
@@ -209,7 +209,7 @@ pub fn moved_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// docs/spec/sync/pages.yaml, Closing: a left page's row written offline (drain-text).
+/// docs/spec/sync/pages.yaml, Closed: a left page's row written offline (drain-text).
 pub fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
     let setup = Setup {
         pushes: Pushes::Merged,

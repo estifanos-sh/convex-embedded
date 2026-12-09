@@ -1,14 +1,19 @@
 /-!
-# A write after a power cut is re-minted, never refused
+# A write whose counter a copy took is re-minted, never refused
 
 The executable model of `docs/spec/sync/reclaim.yaml, Taken` over one device and the deployment.
-A record is its seed, drawn fresh at its mint from the device's entropy, which no cut takes back
-(`docs/spec/mutations/admission.yaml, Asked`). The device holds its writer, the counter of its
-queue's first record (`base`) and the queue, each record at `base` plus its place; a fence keeps
-that state (`fenced`), and a power cut takes the device back to it
-(`docs/spec/storage/durability.md, Commit`), losing every record written and every answer settled
-since. The deployment admits a writer's records in counter order (`adm`: a writer's seeds by
-counter, `mutations/admission.yaml, Counter`) and runs each it admits once, in `log`.
+A record is its seed, drawn fresh at its mint from the device's entropy
+(`docs/spec/mutations/admission.yaml, Asked`). The device holds its writer, the counter of its queue's first record
+(`base`) and the queue, each record at `base` plus its place; a fence keeps that state (`fenced`),
+and a `cut` takes the device back to it, losing every record written and every answer settled
+since, while what it sent stays sent. A `cut` is a copy of the store taken at a fence and opened
+in its place (`docs/spec/sync/reclaim.yaml, Copies`): a store closed clean holds no marker, so
+its open takes no fresh writer. A power cut never reaches `taken`, for a store that may have sent
+records a cut took back writes under a fresh writer from its open
+(`docs/spec/sync/reclaim.yaml, Fresh`; `lean/Embedded/Cut.lean`, `fresh_untaken`); its queued records keep the writer and counter
+they were minted with, so one after an unfenced rotation is a `cut` here too. The deployment admits
+a writer's records in counter order (`adm`: a writer's seeds by counter,
+`mutations/admission.yaml, Counter`) and runs each it admits once, in `log`.
 
 A push sends the queue's first record. At the writer's next counter it runs; below it, the
 receipt there answers it: of its seed, from the receipt (`Resend`); of another seed, `taken`: the
@@ -16,15 +21,15 @@ counter holds another record, which the device adopts as any admitted write it l
 device rotates to a fresh writer, moving its whole queue there from counter 0. The rotation is
 fenced (`remint`), so no later cut takes it back.
 
-The scenario the owner ruled on (`lost`): the device writes `W`, pushes it, the deployment runs
-it, and a cut takes `W` back; the device writes `W′`, which takes `W`'s counter. Then `W′` is
-answered `taken`, re-minted, and runs, after `W` (`lost_runs_once`, `lost_order`). Whatever
-follows, of pushes, fences and cuts, nothing runs twice and `W` runs first (`lost_then_once`),
-whatever is written after (`lost_then_written`), and two pushes run every record still queued
-(`lost_then_drained`). A rotation a cut can take back (`unfenced`) runs `W′` twice
-(`unfenced_runs_twice`): its fresh writer is drawn from entropy, so the device that forgot it
-rotates again, to another. And a `taken` record never ran anywhere while each queued record that
-ran ran at its own place (`taken_unrun`), so moving it runs it once.
+The scenario (`lost`): the device writes `W`, pushes it, the deployment runs it, and the copy
+taken before `W` opens in the store's place; the device writes `W′`, which takes `W`'s counter.
+Then `W′` is answered `taken`, re-minted, and runs, after `W` (`lost_runs_once`, `lost_order`).
+Whatever follows, of pushes, fences and cuts, nothing runs twice and `W` runs first
+(`lost_then_once`), whatever is written after (`lost_then_written`), and two pushes run every
+record still queued (`lost_then_drained`). A rotation a cut can take back (`unfenced`) runs `W′`
+twice (`unfenced_runs_twice`): its fresh writer is drawn from entropy, so the device that forgot
+it rotates again, to another. And a `taken` record never ran anywhere while each queued record
+that ran ran at its own place (`taken_unrun`), so moving it runs it once.
 -/
 
 namespace Embedded.Remint
@@ -91,7 +96,8 @@ def start : System :=
   { adm := [], log := [], device := ⟨0, 0, []⟩, fenced := ⟨0, 0, []⟩, seeds := 0,
     writers := 1 }
 
-/-- `W` (seed 0) written, pushed and run, then taken back by a cut; `W′` (seed 1) written. -/
+/-- `W` (seed 0) written, pushed and run, then taken back by a copy opened in the store's place;
+`W′` (seed 1) written. -/
 def lost : List Event := [.write, .push, .cut, .write]
 
 def W : Nat := 0

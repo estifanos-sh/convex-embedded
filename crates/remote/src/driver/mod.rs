@@ -139,7 +139,7 @@ pub struct RemoteCursor {
 pub struct RemoteScope {
     pub hold: Vec<Arc<RemoteSubscription>>,
     pub release: Vec<Arc<RemoteSubscription>>,
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub leave: Vec<Arc<RemoteSubscription>>,
 }
 
@@ -221,7 +221,7 @@ pub enum Command {
 pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
-    /// docs/spec/sync/replication.yaml, Failing
+    /// docs/spec/sync/replication.yaml, Thrown
     Failed(RemoteMutationCause),
     Action(ActionEnd),
     Mutation(ActionEnd),
@@ -386,7 +386,7 @@ enum Run {
 /// An answer the identity read holds back until it accepts the session's identity.
 type Parked = (Waiter, FunctionResult, Option<Timestamp>);
 
-/// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/sync/replication.yaml, Waiting
+/// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/sync/replication.yaml, Unaccepted
 enum Identity {
     /// The identity read has not yet accepted the session's identity: push, seed and upload
     /// answers wait in `held` for it.
@@ -1594,7 +1594,7 @@ impl RemoteDriver {
         self.continued(waiter, answered.result, at, tick)
     }
 
-    /// docs/spec/sync/replication.yaml, Waiting
+    /// docs/spec/sync/replication.yaml, Unaccepted
     fn identified(&mut self, subscriber: crate::sync::SubscriberId) {
         let unaccepted = self
             .session
@@ -1690,7 +1690,7 @@ impl RemoteDriver {
             // docs/spec/sync/reset.md, Identity, Adopted: the read stays subscribed, so the next
             // reset's begin and end reach the store as its answers, whatever the device sends.
             let kept = identity && !self.session.ops.watching();
-            // docs/spec/sync/pages.yaml, Standing
+            // docs/spec/sync/pages.yaml, Subscribed
             if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                 let failed = results
                     .get(&subscriber)
@@ -1874,7 +1874,7 @@ impl RemoteDriver {
         tick.notice(session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause());
     }
 
-    /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
+    /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closed).
     fn fields_turn(&mut self) -> RemoteResult<bool> {
         let through = self.through().map(i64::from);
         let rows = &self.rows;

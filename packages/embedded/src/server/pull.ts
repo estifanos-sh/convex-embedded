@@ -39,13 +39,7 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
-import type {
-  Collected,
-  Holding,
-  Owed,
-  Spent,
-  Wedged,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Hold, Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Denied,
@@ -82,7 +76,7 @@ const pullRequestValidator = () =>
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
     }),
     /** {@link Owed}: `row`, a `held` record's row and the bound its settle passes
-     * ({@link Holding}). */
+     * ({@link Hold}). */
     v.object({
       kind: v.literal("owed"),
       rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
@@ -175,7 +169,7 @@ const pullReturnsValidator = () =>
     /** {@link Homes}: the asked keys' home relays, of the listed devices the audience seats. */
     v.object({ homes: v.array(homeValidator()) }),
     /** {@link Owed}: `row`, where a `held` record's row no longer waits: its settle passed the
-     * bound, the row is gone, or its control records a failure ({@link Holding}). */
+     * bound, the row is gone, or its control records a failure ({@link Hold}). */
     v.object({
       owed: v.array(v.number()),
       wedged: v.optional(v.string()),
@@ -398,7 +392,7 @@ export class Pull {
     };
   }
 
-  /** {@link Owed}, {@link Holding}: a row the application no longer holds is gone, its
+  /** {@link Owed}, {@link Hold}: a row the application no longer holds is gone, its
    * documents collected or about to be ({@link Collected}). */
   async #passed(
     ctx: GenericQueryCtx<GenericDataModel>,

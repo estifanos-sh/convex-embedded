@@ -93,7 +93,7 @@ impl Watches {
     /// hosted subscription answers only once the deployment's copy of what it reads has landed,
     /// loading until then, so no app renders or saves against an answer the store holds only
     /// part of; so does any watch whose run met a file whose bytes are pending, even one that
-    /// caught the refusal (docs/spec/files/reads.yaml, Pending), and any whose own run, with no
+    /// caught the refusal (docs/spec/files/reads.yaml, Uninstalled), and any whose own run, with no
     /// copy of the deployment's to show, caught the refusal of a field the device does not hold
     /// (docs/spec/fields/disclosure.yaml, Manifest) or met a withheld row
     /// (docs/spec/queries/watches.yaml, Named); offline it answers from the store.
@@ -236,7 +236,7 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        // A hosted file the run read has not landed (docs/spec/files/reads.yaml, Pending): online
+        // A hosted file the run read has not landed (docs/spec/files/reads.yaml, Uninstalled): online
         // the watch waits for its bytes, as for a page.
         if reads.waiting {
             return Ok(Served::run(false));

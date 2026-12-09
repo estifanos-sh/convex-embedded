@@ -53,7 +53,7 @@ function sentence(code: string): string {
   }
 }
 
-/** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Pending). */
+/** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Unkeyed). */
 export function unheld(failure: Failure): boolean {
   return failure.code === "EMBEDDED_UNHELD";
 }

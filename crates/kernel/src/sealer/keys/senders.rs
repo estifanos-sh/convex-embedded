@@ -398,7 +398,7 @@ impl Keys {
         // docs/spec/sync/keys.yaml, Sender: a handle no held record opens waits, its read held,
         // until a record arrives by the deployment or a link, since a record held under it says
         // nothing of another writer's not yet held; once the read answered without a new one it
-        // is Pending, not loading.
+        // is Unkeyed, not loading.
         Err(if exhausted {
             Unopened::Unheld("sender record")
         } else {

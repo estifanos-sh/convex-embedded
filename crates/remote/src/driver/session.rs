@@ -1293,7 +1293,7 @@ impl Session {
         }
     }
 
-    /// docs/spec/sync/replication.yaml, Failing
+    /// docs/spec/sync/replication.yaml, Thrown
     pub(crate) fn failing(result: Option<&FunctionResult>) -> Option<RemoteMutationCause> {
         let result = result?;
         if matches!(result, FunctionResult::Value(_)) {

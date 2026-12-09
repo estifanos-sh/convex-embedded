@@ -43,7 +43,7 @@
  * names it, held to the same records each pushed alone, drawn once a run;
  * `whole [seed]` the `whole` shape ({@link Replay.whole}), a
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
- * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Holding); `wait` the
+ * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Hold); `wait` the
  * `wait` shape ({@link Replay.wait}), a record held on its row's backlog and sent again, run once a
  * run; `raw` the `raw` shape ({@link Replay.raw}), an operator's plain write of a held list past
  * half a document, then a device's append, each settled, the device's settle carrying the list
@@ -265,7 +265,7 @@ const ITEMS = Array.from({ length: 300 }, (_, at) => ({ k: `t${at}`.repeat(8) })
 const TWELVE = "abcdefgh".repeat(1537);
 
 /** Held values past one chunk's bound, whose holds write a body and a map a chunk a re-key cuts,
- * which the hold measures as it writes them (docs/spec/fields/log.yaml, Holding), and the rows
+ * which the hold measures as it writes them (docs/spec/fields/log.yaml, Hold), and the rows
  * each is counted at. */
 const CHUNKED: readonly (readonly [string, Shape, readonly number[], number?])[] = [
   ["a text of three chunks' bounds", { kind: TEXT, items: TWELVE }, [1, 1000]],
@@ -295,7 +295,7 @@ const CHUNKED: readonly (readonly [string, Shape, readonly number[], number?])[]
 
 /** Rows of a 12 KB text, whose holds write 8 documents each (16,800 in all), past Convex's
  * 16,000: the hold rolls back and logs every field for the settle (docs/spec/fields/log.yaml,
- * Holding). */
+ * Hold). */
 const CROSSING = 2100;
 
 /** Rows of a 36 KB text one record rewrites within Convex's 16 MiB and 4,096 index ranges and the
@@ -647,7 +647,7 @@ const large = async (texts: readonly number[]): Promise<boolean> => {
  * cross Convex's bytes written where each alone fits, which a call must answer both applied, its
  * hold logging the fields for the settle rather than failing the call, every row then holding
  * plain Convex's run of them and no settle's transaction past Convex's bytes written
- * (docs/spec/fields/log.yaml, Holding); and one such record on 4 rows beside a record inserting a
+ * (docs/spec/fields/log.yaml, Hold); and one such record on 4 rows beside a record inserting a
  * row whose rich text of that length the device writes as its field's log, every record applied. */
 const holds = async (): Promise<boolean> => {
   let held = true;

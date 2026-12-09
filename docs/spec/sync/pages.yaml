@@ -375,7 +375,7 @@ Alone:
   from: [principles.Convex]
   checked: [withheld, pulled]
 
-Standing:
+Subscribed:
   rule: >-
     A read that fails stays subscribed: its query holds the error Convex's client would surface, and
     the deployment's next result for it, on a change to what the failed run read or on the reconnect
@@ -392,10 +392,10 @@ Held:
     scope write's own turn and let go of there, connected or not, and a store reopened before they
     left lets them go as it restores, unless a field they name is still unanswered or owed, when
     they linger as restored, watched, never held unwatched. A read's answer for an entry
-    dropped while it was on the wire lands nothing. A scope that lets a query leave (Closing) drops
+    dropped while it was on the wire lands nothing. A scope that lets a query leave (Closed) drops
     nothing. A dropped page holding a row with a device record of one of its fields unanswered, or
     a row the deployment may not show the device yet (fields/log.yaml, Owed), is a page left for
-    Closing: it lingers by the one rule a page left lingers by, keeping its rows, its watch and its
+    Closed: it lingers by the one rule a page left lingers by, keeping its rows, its watch and its
     part of the result, its record marked closing, and is let go rather than put to sleep once
     nothing is unanswered or owed; held again before that, it is the query's page as before and
     its record no longer closing, and a new identity leaves it lingering. So whether a write merges
@@ -403,7 +403,7 @@ Held:
   from: [Stateless, principles.Deterministic]
   checked: [paged, gone]
 
-Closing:
+Closed:
   rule: >-
     Closing the client, or its page leaving (closed, suspended, dead: runtime/tabs.yaml, Leave),
     drops no query (a drop whose page holds an unanswered or owed field record lingers as such a

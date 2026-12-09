@@ -26,7 +26,7 @@ Mismatch:
     ]
   checked: [mismatch]
 
-Waiting:
+Unaccepted:
   rule: >-
     Until accepted, hosted answers read the store as offline (queries/watches.yaml, Mismatch), and
     committed writes stay in the store and the outbox, counted in flight, until a push whose answer
@@ -65,7 +65,7 @@ Terminal:
     failure has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own
     codes) and `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in the outbox, counted in
     flight. Only the host's next `start` or the network coming back up meets the deployment again.
-  from: [Mismatch, Waiting, Ended, principles.Convex, principles.Events, principles.NoLoss]
+  from: [Mismatch, Unaccepted, Ended, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]
 
 Answers:
@@ -78,7 +78,7 @@ Answers:
   from: [Terminal, Mismatch, principles.Convex, principles.Typed]
   checked: [pulled]
 
-Failing:
+Thrown:
   rule: >-
     The identity read's query failing (its function threw) is neither the transport's failure nor
     an answer the device cannot take: as Convex's client holds a failed query until its next
@@ -90,9 +90,9 @@ Failing:
 Attach:
   rule: >-
     The core's replication is detached until a start asks the identity read; asked, holding the
-    read's failure and diagnostic (Failing), until a read accepts; then attached, holding them and the
+    read's failure and diagnostic (Thrown), until a read accepts; then attached, holding them and the
     landing count it attached at, until the session stops, which detaches it.
-  from: [Waiting, Failing, principles.Explicit]
+  from: [Unaccepted, Thrown, principles.Explicit]
   machine:
     states:
       Detached: {}

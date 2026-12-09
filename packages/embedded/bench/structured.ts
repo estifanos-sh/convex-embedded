@@ -10,7 +10,7 @@ import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Unlanded } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Conflicts } from "../../../docs/spec/fields/conflicts.yaml";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 import type { Runs } from "../../../docs/spec/mutations/replay.yaml";
@@ -40,7 +40,7 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * state of a field the page discloses of it did (a block another device just added, whose
  * snapshot install is a round trip after the page) holds that field disclosed but not loaded,
  * so a write on it offline is refused `EMBEDDED_UNHELD` with nothing committed
- * ({@link Landing}): the check counts such a refusal as the law's outcome, and the same
+ * ({@link Unlanded}): the check counts such a refusal as the law's outcome, and the same
  * refusal on an online device, which waits for the field instead, as red. No write leaves a
  * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
  * device's watch, is a value no write wrote that a later answer swaps (Principles 1 and 4: a

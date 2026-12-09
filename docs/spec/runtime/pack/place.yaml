@@ -1,4 +1,4 @@
-# Placing: how a build writes a pack and each host places it.
+# Placed: how a build writes a pack and each host places it.
 
 Placed:
   rule: >-
@@ -25,7 +25,7 @@ Stale:
     bundler refuses it, naming the rebuild.
   from: [runtime/pack/manifest.Engine, principles.Typed]
 
-Embedding:
+Embed:
   rule: >-
     An embedding command (`react-native bundle`, `expo export:embed`) naming no `--bundle-output`,
     `--platform` or, for iOS, `--assets-dest` is refused at the build; a plain `expo export` is not.

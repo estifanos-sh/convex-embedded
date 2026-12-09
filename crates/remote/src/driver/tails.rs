@@ -233,7 +233,7 @@ impl Tails {
         Some((reference, self.pages.get(reference)?))
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn relist(&mut self, page_id: &str) {
         for reference in self.named.get(page_id).into_iter().flatten() {
             if let Some(place) = self.places.get(reference) {

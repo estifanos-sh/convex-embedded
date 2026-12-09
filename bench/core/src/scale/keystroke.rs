@@ -73,7 +73,7 @@ fn args(run: &str, kind: &str, params: [u32; 4]) -> Value {
 }
 
 /// One seed's counts: the device's edits, those refused naming an `_id`, the first such refusal,
-/// those the deployment runs (docs/spec/fields/base.yaml, Trailing), each of which must return
+/// those the deployment runs (docs/spec/fields/base.yaml, Trailed), each of which must return
 /// once answered, the other client's edits, and any other failure of the device's.
 #[derive(Default)]
 struct Counted {

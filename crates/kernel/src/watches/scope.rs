@@ -82,7 +82,7 @@ pub(super) struct Scope {
     sending: BTreeMap<Arc<str>, usize>,
     /// The pull keys whose holding moved since the client was last told.
     dirty: BTreeSet<Digest>,
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     left: BTreeSet<Digest>,
     /// The watches answering into each retained result.
     results: BTreeMap<Arc<str>, Few<Watch>>,

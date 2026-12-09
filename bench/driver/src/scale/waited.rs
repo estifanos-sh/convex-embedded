@@ -1,4 +1,4 @@
-//! A record answered `held` (docs/spec/fields/log.yaml, Holding, Owed): `n` watched rows, each with
+//! A record answered `held` (docs/spec/fields/log.yaml, Hold, Owed): `n` watched rows, each with
 //! its held body written, its chunk read answered so its record keys, and every record pushed in
 //! one call, the call answered `held` at its first record, naming the first row, a bound `B` and a
 //! backlog `b`. The device then writes once more and is asked to sync: it sends nothing while the

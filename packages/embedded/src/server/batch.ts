@@ -40,7 +40,7 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Born,
-  Holding,
+  Hold,
   Lowered,
   Reads,
   Unlanded,
@@ -415,7 +415,7 @@ const batchValidator = () =>
     records: v.array(pushedValidator()),
     carried: v.optional(v.literal(true)),
     asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
-    /** {@link Holding}: the backlog the last `held` answer of the record of `counter` named,
+    /** {@link Hold}: the backlog the last `held` answer of the record of `counter` named,
      * which a resend's backlog must fall below. */
     waited: v.optional(v.object({ counter: v.number(), rows: v.number() })),
   });
@@ -611,7 +611,7 @@ export const unstartedValidator = () =>
   });
 
 /** A held field the call folded in its write, and its chunks at the call's commit
- * ({@link Holding}); one born in the call, bare, unstarted with its row's digest ({@link Born}). */
+ * ({@link Hold}); one born in the call, bare, unstarted with its row's digest ({@link Born}). */
 export const landedValidator = () =>
   v.object({ field: v.string(), chunks: v.union(unstartedValidator(), startedValidator()) });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
@@ -660,16 +660,16 @@ export const replayValidator = () =>
     judged: v.optional(v.literal(true)),
     /** The rows the call tried the hold of before, past those its trial of the record or run
      * holds: a run writing any column of one ends before the record, which is tried with it
-     * (docs/spec/fields/log.yaml, Holding). */
+     * (docs/spec/fields/log.yaml, Hold). */
     tried: v.optional(v.array(rowValidator())),
     /** The rows a record of the call before it wrote by a held field the call did not try, whose
      * fold the hold at the call's end makes beside the row's other columns: a run writing a plain
      * column of one ends before the record, which is tried with it (docs/spec/fields/log.yaml,
-     * Holding). */
+     * Hold). */
     deferred: v.optional(v.array(rowValidator())),
     /** `chunks.hold`'s trial of the rows a record replayed alone wrote of those its call tried,
      * which its replay makes once its run wrote them and before it ends, thrown out whole where it
-     * does not hold (docs/spec/fields/log.yaml, Holding). The component checks it. */
+     * does not hold (docs/spec/fields/log.yaml, Hold). The component checks it. */
     trial: v.optional(v.any()),
     stood: v.optional(v.array(stoodValidator())),
     /** {@link Reads}: for a record replayed alone, the tables holding a field a record before it
@@ -729,7 +729,7 @@ export const runValidator = () =>
     first: v.optional(v.literal(true)),
     /** `chunks.hold`'s trial of the rows the run's records render or its call tried, which the run
      * makes with the records it commits before it ends, thrown out whole where it does not hold
-     * (docs/spec/fields/log.yaml, Holding), a field's value crossing in the row `rows` hands where
+     * (docs/spec/fields/log.yaml, Hold), a field's value crossing in the row `rows` hands where
      * that row holds it (`Folds.crossing`). The component checks it. */
     trial: v.optional(v.any()),
     bytes: v.number(),

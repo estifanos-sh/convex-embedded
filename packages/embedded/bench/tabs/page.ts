@@ -7,7 +7,7 @@ import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import { Session, type SessionState } from "../../src/peer/session";
-import type { Closing } from "../../../../docs/spec/sync/pages.yaml";
+import type { Closed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Leader } from "../../../../docs/spec/runtime/tabs.yaml";
 
 declare global {
@@ -136,7 +136,7 @@ export class Tab implements Driver, Share {
     this.session = undefined;
   }
 
-  /** Closes the client as a page's unload does, its watches held ({@link Closing}). */
+  /** Closes the client as a page's unload does, its watches held ({@link Closed}). */
   async close(): Promise<void> {
     await this.session?.close();
     this.session = undefined;

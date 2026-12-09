@@ -125,7 +125,7 @@ impl Content {
 }
 
 /// Every container of a field of `kind`: its root, then each text, rich text, list and tree its
-/// declared maps hold, depth first in their declared order (docs/spec/fields/kinds.yaml, Nesting).
+/// declared maps hold, depth first in their declared order (docs/spec/fields/kinds.yaml, Composed).
 #[must_use]
 pub fn addresses(kind: &Kind) -> Vec<Vec<String>> {
     let mut out = vec![Vec::new()];
@@ -163,7 +163,7 @@ pub struct View<'a> {
 }
 
 /// What a render and a diff read a field's containers through, each by its address: the declared
-/// keys from the field's root to it, none for the root (docs/spec/fields/kinds.yaml, Nesting).
+/// keys from the field's root to it, none for the root (docs/spec/fields/kinds.yaml, Composed).
 pub trait Views {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error>;
 }

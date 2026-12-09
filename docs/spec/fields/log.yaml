@@ -117,7 +117,7 @@ Deferred:
     refuses the record whole, as Convex refuses a mutation, and no settle refuses a record whose
     push committed another effect (principles.NoLoss): a held field's hold of such a record is
     tried before the record commits, and one that would not finish keeps the record out of its
-    push whole (Holding). Convex conflicts such a push with every later write of the rows it renders, which plain Convex's mutation meets
+    push whole (Hold). Convex conflicts such a push with every later write of the rows it renders, which plain Convex's mutation meets
     alike. A record whose transaction holds its row renders there for a second reason: Convex
     conflicts a read with every later write of a document it read or whose index key lies in a
     range it read, and a patch of an unindexed field writes the row's key under every index, so the
@@ -126,7 +126,7 @@ Deferred:
     handed it (Fence), so it holds the row against the settle that renders it only by a range that
     passed over the row and did not hand it, and what a call of deferred records spends is flat in
     how many it carries. For a held field, rendering is folding: a record whose transaction holds
-    the row folds in that transaction (Holding).
+    the row folds in that transaction (Hold).
   from: [principles.Convex, principles.Cost, principles.NoLoss]
   source:
     - name: convex-backend writes_overlap_by_index
@@ -208,7 +208,7 @@ Shown:
     A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
-    on and writes the digest through `Writing.shown`, the one push path to the root, stamped
+    on and writes the digest through `Author.shown`, the one push path to the root, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
     leaves its row's value as it found it, and whose view passed a row of its writer the field did
@@ -221,7 +221,7 @@ Shown:
     Neither writes the root, which every fold writes, so a quiet fold meets them only by the
     `fieldRendered` the fold reads.
     The newest digest is the last flagged row's past the cursor that names one, else the root's.
-    A fold's digest goes through `Writing.shown` in `fields.hand`, the call that hands its
+    A fold's digest goes through `Author.shown` in `fields.hand`, the call that hands its
     successor, for a fold that moves the value folded a row and so hands one (Control), and stands,
     by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
@@ -383,7 +383,7 @@ Tail:
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
     read (Listed), as the push first read them, and the rows at or below the state a view moves back over, of a text only the earliest of each writer (Reads, Moved), for no fold rewrites
-    those and each record of a push behind them names the same ones (Carrying): a push never
+    those and each record of a push behind them names the same ones (Arrays): a push never
     writes these, so it reads them once, and a call reads a slot's seed once however many times
     it opens the field. The tail also carries the ids its views resolved. The tail is dropped when
     the push ends. A record that writes a field it does not name is handed no tail of it, and no index
@@ -395,9 +395,9 @@ Tail:
     the tail shows is what the field shows, the rows a quiet fold passed among them, and neither a head write nor a rendering record's floor read reads again a row a fold
     passed. It crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
-  from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Carrying, Moved, principles.Cost]
+  from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Arrays, Moved, principles.Cost]
 
-Carrying:
+Arrays:
   rule: >-
     A tail carries a slot's rows a Convex array at a time, each `arrayItems` of them an entry under
     a key of its own, for a slot holds more rows than one array, and every call of the push that
@@ -735,7 +735,7 @@ Started:
 Born:
   rule: >-
     A field a rendering record starts holds only rows of that record's call (a field whose row the
-    call writes is Holding), and no other transaction can read one before the call commits: nothing the call wrote is visible until it does, a
+    call writes is Hold's), and no other transaction can read one before the call commits: nothing the call wrote is visible until it does, a
     concurrent start, push or open that reads the field meets the control document's unique read and
     runs again past the commit, a feed answers only committed rows, and a row the call inserted has
     an id only the call holds. So a field of a row a record of the call inserts holds no document
@@ -813,7 +813,7 @@ Born:
       principles.Cost,
     ]
 
-Holding:
+Hold:
   rule: >-
     A push whose transaction writes a row (Deferred: a plain write, an insert or delete, a seat, a get
     the stale snapshot did not answer, a query that handed it) folds each collaborative field of that
@@ -1354,7 +1354,7 @@ Hosted:
     its writes land (Unlanded), where a row stored alone would leave no log rendering what the
     device holds and every write of it let go, which plain Convex, each mutation running on the row
     the last one left, never does. A held field (fields/merge.yaml, Holds) is started and folded in
-    the run's transaction as a push's hold folds its own records (Holding): its row is compiled on
+    the run's transaction as a push's hold folds its own records (Hold): its row is compiled on
     the field's first state, the seed of what the row held before the handler wrote
     (fields/merge.yaml, Born), carrying that value's digest as its seed as a device's record on it
     does (Unlanded), and the fold that starts the field from that value folds the log's rows, a
@@ -1513,7 +1513,7 @@ Owed:
     row shown stays shown (Unshown), so no later answer undoes one, and nothing grows with
     history: a key lives from a push answer to its tail or its first answer of shown; a row
     collected or reclaimed ends it by that answer, for the log no longer holds it. A `held`
-    record's key `(row, B)` (Holding), which `owed` takes beside the rows, whatever barrier holds,
+    record's key `(row, B)` (Hold), which `owed` takes beside the rows, whatever barrier holds,
     is answered `gone` where the application no longer holds the row (collected or about to be,
     Collected), `wedged` where the row's control records a failure, and `through` once the control
     records no narrowing and its `through` stands at or past `B` or the row's log holds no chunk
@@ -1523,17 +1523,7 @@ Owed:
     discloses no value. The device sends the record again on any of the three; a gone row's resend
     meets the row as Convex's run would.
   from:
-    [
-      Shown,
-      Unshown,
-      Deferred,
-      Flipped,
-      Collected,
-      Wedged,
-      Holding,
-      principles.Cost,
-      principles.Events,
-    ]
+    [Shown, Unshown, Deferred, Flipped, Collected, Wedged, Hold, principles.Cost, principles.Events]
 
 Reread:
   rule: >-
@@ -1703,7 +1693,7 @@ Exit:
     field holds a line past it (Unmoved), with `useStaleSnapshot`, and the jobs they name; a step the control names, and a narrowing it
     records (Slice), holds as an unfolded row does, and the decision is the row's, as below for a
     field's: a link whose narrowed slice's rows ran out runs its fold, which finds no row and ends
-    the narrowing, for a push folds none of its own records into a narrowed row (Holding). A row of a field its own fold
+    the narrowing, for a push folds none of its own records into a narrowed row (Hold). A row of a field its own fold
     passed, a born field's (Born), reads as unfolded here and is passed by the next fold's walk. The owner, the link the control names, trusts a snapshot at or past its
     bound; any other job one that holds its own scheduled function, so at or past the commit that
     scheduled it and logged its rows. On a snapshot it trusts, a job exits when no row is unfolded,
@@ -1833,7 +1823,7 @@ Prepared:
     a record naming it would, the head on the push's snapshot as the call's records before it left
     it, the first record included, under the same rule: the row is the settle's render and holds
     neither the writer's rows an earlier call logged and no fold folded yet nor the call's own held
-    writes, which it holds only once the call logs them (Holding), nor an unstarted list's item
+    writes, which it holds only once the call logs them (Hold), nor an unstarted list's item
     ids, which the head stamps. Its handler reads the field as the device's records before it left
     it, as Convex's queued mutations each read what the one before wrote, and a write it makes of
     that same value authors nothing. So does a held field a record of the call before it named, on
@@ -1883,13 +1873,13 @@ Applied:
     kept, when its version and seed are the control's: no fold moved the control since, and the
     newest row covers every row of the writer. Otherwise the check applies each row again, and the
     push's log keeps the state anew. No fold reads it, so it meets no fold's transaction; a push
-    that folds its own row in its transaction (Holding), that holds records it prepared and did
+    that folds its own row in its transaction (Hold), that holds records it prepared and did
     not run, that adopted an outside write, or whose documents pass half a document keeps none,
     nor does a row the state would take past a document's bytes, and a fold that takes the row
     takes the state with it.
     A check then reads what the call's ops and the writer's moved documents reach, never one
     document a row.
-  from: [Behind, Control, Holding, Collected, principles.Cost]
+  from: [Behind, Control, Hold, Collected, principles.Cost]
 
 Woken:
   rule: >-
@@ -1903,7 +1893,7 @@ Woken:
     schedules at most two functions besides a settle's link, and a row's name travels once a level
     of a tree as deep as the logarithm of the call's rows. A job of the tree is not the job its rows name, which has ended, so a later wake
     of the field does not exit for it and may fold the row first; the tree's job then finds it
-    folded. A field whose rows the push folded itself (Holding, Born) is not woken: a held one logs
+    folded. A field whose rows the push folded itself (Hold, Born) is not woken: a held one logs
     none, and one of the log a rendering record's own insert starts logs that record's one row,
     which its call folds before it commits (Born), a later record of the call writing it waking it
     as any write does. A
@@ -2347,7 +2337,7 @@ Followed:
     placement itself the event that starts the follow, so a member that only watches the row
     shows the frame once its feed lands the log, never waiting for a write of its own, for as long
     as it holds the row, reading nothing while the row's pages have left
-    (sync/pages.yaml, Closing); a list's read never folds. Pages never overwrite a
+    (sync/pages.yaml, Closed); a list's read never folds. Pages never overwrite a
     landed field or one with unlanded writes: the row's value is what its fold renders, or what
     those writes showed.
   from: [Feed, Rendered, Unlanded, principles.Deterministic, principles.NoLoss]
@@ -2541,7 +2531,7 @@ Unlisted:
     its pages' writes land in. A row stays held while a part of its query's result keeps it, until
     that result's next write; a page's subscription deleted keeps its part, so its let-go waits for
     that write, and the lingering page keeps the row's tail answered meanwhile (sync/pages.yaml,
-    Closing). A device that opens again weighs each row whose field waits unlanded the same way
+    Closed). A device that opens again weighs each row whose field waits unlanded the same way
     once its pages have answered. A row the device's own pending write holds stays held
     (sync/pages.yaml, Held); only the wait ends.
   from:
@@ -2549,7 +2539,7 @@ Unlisted:
       Unlanded,
       fields/feeds.Tail,
       sync/pages.Held,
-      sync/pages.Closing,
+      sync/pages.Closed,
       sync/pages.Applied,
       sync/pages.Quiet,
       principles.Events,

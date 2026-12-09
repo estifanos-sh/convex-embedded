@@ -196,7 +196,7 @@ Replay:
     row past a document's bytes, it refuses itself, rolled back with every write it made, and a
     log the call then writes past a limit refuses the call typed (`EMBEDDED_INADMISSIBLE`
     `limitExceeded`); either way the hold folds nothing and the
-    call logs every field it would have held for the settle (fields/log.yaml, Holding), so a hold
+    call logs every field it would have held for the settle (fields/log.yaml, Hold), so a hold
     neither refuses a record nor fails its call, and the call's records stand as plain Convex's
     runs of them do. The call holds back the hold's read of a row before its record runs and, once it ran,
     only where the run left no seat over it, the record's answer naming each seat it left; the
@@ -266,7 +266,7 @@ Replay:
     the call's check of it in the transaction (Viewed), a call of the settle module's `checking`
     and of the `chunks` module's view, which the device cannot tell its push's stale snapshot
     spares, so it holds the check always, and the call's trial of the row's hold (fields/log.yaml,
-    Holding), a call of `chunks/hold` whose reads the push still holds back for the hold, each
+    Hold), a call of `chunks/hold` whose reads the push still holds back for the hold, each
     call its module's context as the build counted it (Guarded), and, where the record names no other row's
     collaborative field and inserts no row, so the call tries it only once its run throws to ask,
     that run again: its own call's context and each its calls spent, Convex adding a context by

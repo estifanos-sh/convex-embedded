@@ -1,10 +1,10 @@
 import { ConvexError } from "convex/values";
 
 import { record } from "../lib/record";
-import type { Holding } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 /**
- * {@link Holding}: the throw that rolls a run back whole where the trial of its rows' hold, made
+ * {@link Hold}: the throw that rolls a run back whole where the trial of its rows' hold, made
  * with the records it commits, does not hold, for the hold at the call's end folds the rows with
  * those records. It names how many records the run committed; the call runs fewer again, the
  * last alone, tried before its run. Its data is the deployment's own, never a client's, as

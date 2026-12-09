@@ -67,7 +67,7 @@ import type {
   Collected,
   Deferred,
   Delta,
-  Holding,
+  Hold,
   Reads as Needed,
   Snapshot,
   Tail,
@@ -203,13 +203,13 @@ export class Call {
   /** {@link Deferred}: each record, by its counter, whose run rendered a held field's row the call
    * had not tried the hold of ({@link Unjudged}). */
   readonly #unjudged = new Set<number>();
-  /** {@link Holding}: the rows a trial held with the call's records of them, which every later
+  /** {@link Hold}: the rows a trial held with the call's records of them, which every later
    * record writing any column of one is tried with ({@link #judging}). */
   readonly #tried = new Map<string, { table: string; rowId: string }>();
-  /** {@link Holding}: each record, by its counter, whose run wrote a row the call tried and its
+  /** {@link Hold}: each record, by its counter, whose run wrote a row the call tried and its
    * trial did not hold ({@link Unjudged}), with those rows, which its trial holds since. */
   readonly #touched = new Map<number, { table: string; rowId: string }[]>();
-  /** {@link Holding}: the rows a record of the call wrote by a held field and no trial held, whose
+  /** {@link Hold}: the rows a record of the call wrote by a held field and no trial held, whose
    * fold the hold at the call's end makes beside every column the call's records left in the row,
    * which every later record writing a plain column of one is tried with ({@link #judging}). */
   readonly #deferred = new Map<string, Miss>();
@@ -1012,7 +1012,7 @@ export class Call {
     return out;
   }
 
-  /** {@link Deferred}, {@link Holding}: whether the call tries the hold of `pushed`'s rows with
+  /** {@link Deferred}, {@link Hold}: whether the call tries the hold of `pushed`'s rows with
    * the run that carries it: its run wrote any column of a row the call tried, or a plain column of
    * one an earlier record's held write deferred ({@link Unjudged}), whose hold at the call's end
    * folds that row with every column the call's records left in it (`call_holds`,
@@ -1036,7 +1036,7 @@ export class Call {
     );
   }
 
-  /** {@link Holding}: the trials `pushed`'s run alone makes: of the rows it tries that no run of
+  /** {@link Hold}: the trials `pushed`'s run alone makes: of the rows it tries that no run of
    * it wrote, before the run, and of those it wrote, in its replay. */
   #trials(pushed: Entry): number {
     const touched = new Set((this.#touched.get(pushed.counter) ?? []).map((row) => Call.#at(row)));
@@ -1044,7 +1044,7 @@ export class Call {
     return Number(trying.some((key) => !touched.has(key))) + Number(touched.size > 0);
   }
 
-  /** {@link Holding}: the rows a trial of `pushed` holds: its held fields' rows no record of the
+  /** {@link Hold}: the rows a trial of `pushed` holds: its held fields' rows no record of the
    * call inserts, and the rows the call tried that its run wrote. */
   #trying(pushed: Entry): Map<string, Miss> {
     const rows = new Map<string, Miss>();
@@ -1056,7 +1056,7 @@ export class Call {
     return rows;
   }
 
-  /** {@link Holding}: the rows the call tried that a run's trial of `trying` does not hold, which
+  /** {@link Hold}: the rows the call tried that a run's trial of `trying` does not hold, which
    * a record of the run writing any column of one ends it before that record, and those a record's
    * held write deferred, which one writing a plain column of ends it so. */
   #untried(trying: ReadonlyMap<string, Miss>): { tried?: Miss[]; deferred?: Miss[] } {
@@ -1070,7 +1070,7 @@ export class Call {
     };
   }
 
-  /** {@link Holding}: of `rows`, those a record's held write deferred, which the hold at the call's
+  /** {@link Hold}: of `rows`, those a record's held write deferred, which the hold at the call's
    * end folds as it folds a row the call wrote: the call ends before a record whose run met them
    * beside its deferred ops (its trial, or a run that refused it past its writes, read them
    * there), which its device sends first in its next call, its run then meeting them as Convex's
@@ -1082,7 +1082,7 @@ export class Call {
     }
   }
 
-  /** {@link Holding}: `pushed`'s held rows no record of the call inserts, which no trial of
+  /** {@link Hold}: `pushed`'s held rows no record of the call inserts, which no trial of
    * `trying` held, as deferred: the hold at the call's end folds them. */
   #defer(pushed: Entry, trying: ReadonlyMap<string, Miss>): void {
     for (const { table, rowId } of this.#unborn(pushed)) {
@@ -1091,7 +1091,7 @@ export class Call {
     }
   }
 
-  /** {@link Holding}: `pushed`, run alone, whose trial did not hold: the call ends before it, its
+  /** {@link Hold}: `pushed`, run alone, whose trial did not hold: the call ends before it, its
    * hold folding the rows the trial named that an earlier record's held write deferred, so its
    * device's next call meets them as Convex's run meets them; or, as the call's first, it waits
    * ({@link #wait}) or is refused as the fold refused its rows. */
@@ -1112,7 +1112,7 @@ export class Call {
     return 0;
   }
 
-  /** {@link Holding}: `pushed`, the call's first, whose rows' hold the trial did not hold and which
+  /** {@link Hold}: `pushed`, the call's first, whose rows' hold the trial did not hold and which
    * the fold refused none of its own rows: answered `held` unrun, its counter unspent, at the row
    * of the greatest backlog with the backlog of every row, and the call ends; refused
    * `EMBEDDED_INADMISSIBLE` `limitExceeded` where that backlog is not smaller than the one its last

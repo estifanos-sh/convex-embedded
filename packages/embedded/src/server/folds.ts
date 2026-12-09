@@ -1,7 +1,7 @@
 /**
  * A push's reads and hold of a row's fields held as chunks (hybrid H): its stale `check`, which
  * reads the row's value beside the component's `S` on one snapshot, the chunks its correction needs
- * past it, and its hold, which folds each field in the push's write ({@link Holding}); the settle
+ * past it, and its hold, which folds each field in the push's write ({@link Hold}); the settle
  * folds them with the row's other collaborative fields (`settle.ts`, {@link Slice}).
  */
 import {
@@ -46,7 +46,7 @@ import { entryOf, Settles, valueOf } from "./settles";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import { Transport } from "./transport";
 import { Paged, pagedValidator } from "./paged";
-import type { Born, Holding, Slice, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Slice, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Guarded,
   Replay,
@@ -100,7 +100,7 @@ interface HandedRow {
   readonly rowId: string;
   readonly row: GenericDocument | null;
 }
-/** {@link Holding}: a run's trial as it crosses from its call ({@link Folds.crossing}). */
+/** {@link Hold}: a run's trial as it crosses from its call ({@link Folds.crossing}). */
 type Handoff = Omit<HoldArgs, "fields"> & {
   fields: (Omit<Tried, "value"> & { value?: Value; handed?: true })[][];
 };
@@ -497,7 +497,7 @@ export class Folds {
 
   /** The row's field, where it {@link shows} and the hold answered it, and its version entry
    * over the row's `entries`, added to `patch`, the row's one patch. A value the hold left
-   * unanswered is the one the row holds ({@link Holding}). */
+   * unanswered is the one the row holds ({@link Hold}). */
   static #shown(
     patch: Record<string, Value>,
     place: Place,
@@ -556,13 +556,13 @@ export class Folds {
     );
   }
 
-  /** {@link Holding}: a push that writes the rows of `fields` folds each in that write, its call's
+  /** {@link Hold}: a push that writes the rows of `fields` folds each in that write, its call's
    * own row `own` after the slice, which it then never logs. A fold that throws rolls all of them
    * back, leaving every row to the log and the settle the call wakes. Answers the chunks of each
    * field it showed that `answer` asks, and the fields whose own rows it folded. A field of a row a
    * record of the call inserted never reaches it: it is bare ({@link Born}). Each folds on `read`,
    * the value the call's check judged its records on, never on what the call's own runs left in
-   * the row since ({@link Holding}). Each row is patched once, whatever fields of it the hold
+   * the row since ({@link Hold}). Each row is patched once, whatever fields of it the hold
    * shows, since Convex counts every patch's write at the row's whole size (convex-backend
    * `database/src/writes.rs` `Writes::update`), a seat's restore too, though it writes back what
    * the row held before the run: a hold that rolled back measures its restores and the log of
@@ -644,7 +644,7 @@ export class Folds {
     return out;
   }
 
-  /** {@link Holding}: of `fields`, those whose row stands, each with what the hold reads of its
+  /** {@link Hold}: of `fields`, those whose row stands, each with what the hold reads of its
    * row, the rows it read, and `keep` with the log of each field whose row is gone. */
   static async #read(
     ctx: Mutation,
@@ -754,7 +754,7 @@ export class Folds {
     };
   }
 
-  /** {@link Holding}: the trial of a hold of `fields`: `chunks.hold` thrown out whole with what it
+  /** {@link Hold}: the trial of a hold of `fields`: `chunks.hold` thrown out whole with what it
    * found, before a record whose run renders their rows commits anything (fields/log.yaml,
    * Deferred); none where no field's row stands. A run's trial keeps of each field's own records
    * those of the records it commits (`cuts`, the hold's `through`). */
@@ -778,7 +778,7 @@ export class Folds {
     };
   }
 
-  /** {@link Holding}: the trial `args` made, and what it found ({@link Folds.tried}). */
+  /** {@link Hold}: the trial `args` made, and what it found ({@link Folds.tried}). */
   static async try(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
@@ -792,7 +792,7 @@ export class Folds {
     );
   }
 
-  /** {@link Holding}: the trial `args` made by a record's replay once its run wrote every column
+  /** {@link Hold}: the trial `args` made by a record's replay once its run wrote every column
    * it writes, thrown out of the replay as the hold threw it where it does not hold, so the replay
    * rolls back whole and its call reads what the trial found ({@link Trial.decode}). */
   static async ensure(
@@ -809,7 +809,7 @@ export class Folds {
     if (!held) throw thrown;
   }
 
-  /** {@link Holding}: what a trial found, from what `chunks.hold` threw: every field held, or not,
+  /** {@link Hold}: what a trial found, from what `chunks.hold` threw: every field held, or not,
    * and what it would refuse of the call's own records. */
   static tried(this: void, thrown: unknown): { held: boolean; refused?: Refused } {
     if (Folds.unread(thrown)) throw thrown;
@@ -821,7 +821,7 @@ export class Folds {
     return tried;
   }
 
-  /** {@link Holding}: `trial` as a call hands it to the run of `rows`: a field whose value the row
+  /** {@link Hold}: `trial` as a call hands it to the run of `rows`: a field whose value the row
    * the run is handed holds already is named `handed`, its value crossing once, in that row. */
   static crossing(this: void, trial: HoldArgs, rows: readonly HandedRow[]): Handoff {
     const handed = Folds.#handed(rows);
@@ -840,7 +840,7 @@ export class Folds {
     };
   }
 
-  /** {@link Holding}: the trial a run was handed beside `rows`, each `handed` field's value read
+  /** {@link Hold}: the trial a run was handed beside `rows`, each `handed` field's value read
    * from its row there ({@link Folds.crossing}). */
   static crossed(this: void, trial: Handoff, rows: readonly HandedRow[]): HoldArgs {
     const handed = Folds.#handed(rows);
@@ -858,7 +858,7 @@ export class Folds {
     };
   }
 
-  /** {@link Holding}: `trial` over its rows as the run left them, every column a record of the
+  /** {@link Hold}: `trial` over its rows as the run left them, every column a record of the
    * run wrote counted: each row's bytes beside its held fields ({@link Folds.#frames}) read again,
    * and each of its fields' `rest` and frame moved by what they grew, so a later record's plain
    * write that leaves a held field's row past a document's bytes fails the trial as it would the

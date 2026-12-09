@@ -10,9 +10,12 @@ Born). A record is its writer, its counter
 and its seed, drawn fresh at its mint. A fence keeps the device's state and a cut takes the device
 back to it, while what it sent, pushes the deployment ran and frames a member holds, stays sent.
 
-Four designs are weighed over the same histories:
+Four designs are weighed over the same histories; the product is `sealed` over `fresh`
+(`docs/spec/sync/reclaim.yaml`, Fresh, Sealed; `docs/spec/storage/durability.md`, Marker), and
+`taken` stays only for a copy of a store (`docs/spec/sync/reclaim.yaml`, Copies;
+`lean/Embedded/Remint.lean`):
 
-- `taken`, as the product stands: a record whose counter the deployment holds under another seed
+- `taken`, the design the product retired: a record whose counter the deployment holds under another seed
   is answered `taken`, the store rotates and moves its queue to a fresh writer, fenced, and the
   held state takes the fresh writer over, waiting while it holds an answered row of the retired
   writer it has not landed. A landing in that wait reads the retired writer's rows as the

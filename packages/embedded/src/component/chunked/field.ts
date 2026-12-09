@@ -9,7 +9,7 @@
  * in an outside write's window holds the same keys and the field's next fold writes them
  * (build5.md §2.2).
  *
- * A field holds one value of its kind ({@link Plain}), in the containers {@link Nesting} gives it.
+ * A field holds one value of its kind ({@link Plain}), in the containers {@link Composed} gives it.
  * A reader of any kind reads only the documents its ops reach (a record stopped at one it has not
  * read is put back, the document read, and folded again) and splices the rest of its value from
  * the row's ({@link Part.spliced}). An outside write's adoption reads every document.
@@ -58,7 +58,7 @@ import { writerTie } from "./records";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest } from "./version";
-import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Composed, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {

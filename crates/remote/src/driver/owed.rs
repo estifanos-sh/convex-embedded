@@ -21,7 +21,7 @@ pub(crate) struct Owed {
     watch: Option<Watch>,
     /// The rows the store held unshown at its count of changes, read while a barrier holds.
     read: Option<(u64, Vec<Unshown>)>,
-    /// docs/spec/fields/log.yaml, Holding: the watch of a `held` record's row key.
+    /// docs/spec/fields/log.yaml, Hold: the watch of a `held` record's row key.
     row: Option<(SubscriberId, Wait)>,
 }
 
@@ -101,7 +101,7 @@ impl Owed {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Owed, Holding: whether the row key `wait` names is answered,
+    /// docs/spec/fields/log.yaml, Owed, Hold: whether the row key `wait` names is answered,
     /// its row's settle past the bound, the row gone or wedged; the watch follows the key the
     /// push lane waits on, and ends with it.
     pub(crate) fn passed(

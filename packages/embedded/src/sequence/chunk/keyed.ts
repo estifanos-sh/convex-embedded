@@ -19,7 +19,7 @@
  * ({@link Exact}). Every op reaches the declared maps above its key, and an add, a remove or a
  * reach the set or map it names; an unset takes its name and every name under it.
  *
- * A text, rich text, list or tree a declared map holds is a container of its own ({@link Nesting}):
+ * A text, rich text, list or tree a declared map holds is a container of its own ({@link Composed}):
  * its key's entry holds a null while a write reached it, as a declared map's does, and its content
  * folds and diffs in its own container.
  *
@@ -44,7 +44,7 @@ import type { Edit } from "./edits";
 import type { Op } from "./op";
 import { type Slot, Slots } from "./slots";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Diff, Nesting, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Diff, Composed, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 const unkeyed = (what: string): never => {
   throw new EmbeddedInvariantError(`sequence: a keyed container's ${what}`);
@@ -116,7 +116,7 @@ interface Held {
 }
 
 /** The kinds a map holds as containers of their own, its entry only their key's presence
- * ({@link Nesting}). */
+ * ({@link Composed}). */
 const contained = new Set(["text", "rich", "list", "tree"]);
 
 /** A keyed container of `kind`: its ops' plans, its render and its diff. */

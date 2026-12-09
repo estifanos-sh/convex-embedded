@@ -1,5 +1,5 @@
 /**
- * A record's ops by the container each lands in ({@link Nesting}):
+ * A record's ops by the container each lands in ({@link Composed}):
  *
  * ```text
  * addressed = uv(n) (uv(keys) str(key)* lp(row))*
@@ -13,7 +13,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import { Row } from "../../sequence/chunk/op";
 import type { Tie } from "../../sequence/chunk/tie";
-import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export class Addressed {
   /** `edits` as their writer of tie `own` spells them. */

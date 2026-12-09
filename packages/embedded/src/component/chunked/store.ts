@@ -13,7 +13,7 @@ import { Controls } from "../sequenced/controls";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Holding, Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -97,7 +97,7 @@ export interface Store extends Reads, Writes {
   /** The first dictionary index a writer may take: past the one the latest reset minted the rows'
    * items again under (docs/spec/sync/reset.md, Ids), 0 before any. */
   floor(): Promise<number>;
-  /** {@link Holding}: whether the settle of `table`'s row `rowId` narrows a failed fold or failed
+  /** {@link Hold}: whether the settle of `table`'s row `rowId` narrows a failed fold or failed
    * whole, so no hold folds its own rows past the row's log until a fold of the row passes. */
   narrowed(table: string, rowId: string): Promise<boolean>;
 }
@@ -116,7 +116,7 @@ export class ConvexStore extends ConvexReads implements Store {
   /** A mutation reads a field's control alone: its row's range would put every control of the row
    * in the transaction's read set, and a fold of a sibling field, which patches only its own
    * control and may leave the row unwritten, would then conflict with it (docs/spec/fields/log.yaml,
-   * Holding). */
+   * Hold). */
   override head(field: string): Promise<Doc<"chunkHeads"> | null> {
     return this.writer.db
       .query("chunkHeads")

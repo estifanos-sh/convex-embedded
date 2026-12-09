@@ -340,8 +340,7 @@ fn inline(text: &str) -> Option<[u8; 4]> {
     Some(tail)
 }
 
-/// Whether a record may hold `chars` chars: past `PAST` a write is refused whole, before it
-/// places or hides a cell (docs/spec/runtime/limits/documents.yaml, Document).
+/// docs/spec/runtime/limits/documents.yaml, Document
 pub(super) fn fits(chars: usize) -> Result<(), StorageError> {
     if u32::try_from(chars).is_ok_and(|chars| chars < PAST) {
         Ok(())
@@ -350,9 +349,7 @@ pub(super) fn fits(chars: usize) -> Result<(), StorageError> {
     }
 }
 
-/// The bound on a keyed piece's offset past its origin's either way, packed in the 29 bits above
-/// its state and its keyed bit: a run's cells the view keys at once are bounded far below it by
-/// the value a write carries (docs/spec/runtime/limits/documents.yaml, Document).
+/// docs/spec/runtime/limits/documents.yaml, Document
 const PAST: u32 = 1 << 28;
 
 /// docs/spec/fields/kinds.yaml, Commands

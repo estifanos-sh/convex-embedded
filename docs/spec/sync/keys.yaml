@@ -134,7 +134,8 @@ Sender:
     its keyring (`forged_final`). A record whose signer the held logs do not yet cover is a wait on
     the log whose later entry could still admit it, never a forgery, since a member's device can
     sign and deliver a value by a link before a reader holds the entry adding it: online it loads
-    until that account log is read as far as the deployment answered, and is then Pending, as it is
+    until that account log is read as far as the deployment answered, and is then Unkeyed
+    (fields/sealed.yaml, Unkeyed), as it is
     offline, its handle's read held all the while, and the landing of that log, by the deployment or
     a link, ends the wait as one answer, the value opening in every order of it, its record and the
     log (`lean/Embedded/Sender.lean`, `orders`, `uncovered_waits`). A signer a held account log
@@ -148,7 +149,7 @@ Sender:
     before its writer's record reaches the deployment (sync/peers.yaml, Sealed): online it loads
     until a read of the records its handle prefixes, asked after the value was met and paged in id
     order from the prefix, answers, whatever records it brought that open nothing, and is then
-    Pending (fields/sealed.yaml, Delivered); offline it is Pending at once. That read is bounded to
+    Unkeyed (fields/sealed.yaml, Delivered, Unkeyed); offline it is Unkeyed at once. That read is bounded to
     the records the handle prefixes, an index range from the handle's lowest id to its highest, so
     no other handle's records fill its page, and pages from the prefix, past each whole page of
     them, however many a member files under the handle: the records under it times a logarithm. It
@@ -194,7 +195,7 @@ Anchored:
     length; an account's entries carry none, and an entry breaking either is refused. A verifier
     reads the entry only once it holds that account's log to the anchor's length, the audience's log
     waiting for the account's to be read as any read waits (a seal to it waiting online and refused
-    `EMBEDDED_UNHELD` offline, fields/sealed.yaml, Pending), a wait that ends once a read answers
+    `EMBEDDED_UNHELD` offline, fields/sealed.yaml, Unkeyed), a wait that ends once a read answers
     that log's length: an anchor no log it then holds names, or a recipient no generation of it
     names, is refused, never waited on further. It then admits it only when the
     anchor's digest is that log's at that length and the signer is a device of the account there,
@@ -360,7 +361,7 @@ Succeeded:
     era (sync/peers.yaml, Ranked) and seal under one ordinal. Values sealed under the old log keep
     opening from its generations, whose ordinals the successor's follow, and new ones seal under
     the successor's newest; until one is adopted, a seal to the row waits online
-    and refuses `EMBEDDED_UNHELD` offline (fields/sealed.yaml, Pending).
+    and refuses `EMBEDDED_UNHELD` offline (fields/sealed.yaml, Unkeyed).
   from: [Split, Trusted, Rooted, Appended]
 
 Reappended:
@@ -582,7 +583,7 @@ Invited:
     (Linked). A join voided after it was filed ends the joiner's waits refused
     `EMBEDDED_INVALID_ARGUMENT` on the event that orders the void, never stranded. Until its
     `Invited` is ordered the joiner's sealed reads load and then refuse `EMBEDDED_UNHELD`
-    (fields/sealed.yaml, Pending), its own append delivering them again; in a keyless audience the
+    (fields/sealed.yaml, Unkeyed), its own append delivering them again; in a keyless audience the
     join completes as the `Invited` is ordered. A joiner's first join needs the deployment, as every
     append does (Ordered).
   from:
@@ -593,7 +594,7 @@ Invited:
       Trusted,
       Added,
       Ordered,
-      fields/sealed.Pending,
+      fields/sealed.Unkeyed,
       principles.Authorization,
       principles.Events,
     ]
@@ -975,7 +976,7 @@ Staged:
     filed whether a read of the log answers before the append's answer or after, so their order
     never changes what verifies. A `Key` whose recipients a device has not read whole waits for the
     read's last page, never refused for what is unread (Split), and seals nothing under the
-    generation before it (fields/sealed.yaml, Pending); a deployment that serves recipients other
+    generation before it (fields/sealed.yaml, Unkeyed); a deployment that serves recipients other
     than those filed makes an honest `Key` split evidence, as it can withhold one.
   from: [Paged, Keyring, Generation, principles.Events, principles.Cost]
   checked: [keyrings]
@@ -1039,7 +1040,7 @@ Added:
     it names is no member, opening nothing new and sealing nothing to the audience, until a member's
     device inserts a membership row of it. A call whose device run inserts into a membership table
     is never decided online, where it differs from Convex (principles.Convex), as a call with a
-    sealed argument does (fields/sealed.yaml, Pending): where the run would let the deployment
+    sealed argument does (fields/sealed.yaml, Unkeyed): where the run would let the deployment
     decide it (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded) it refuses
     `EMBEDDED_UNHELD` instead, committing nothing, until the device holds what the run reads; and a
     call a device forwarded, whose run on the deployment inserts into or deletes from one (its
@@ -1101,7 +1102,7 @@ Added:
     it agrees. While its account's newest generation is one the audience's newest `Key` does not
     name for it (Recipient) or a re-key of its own account is unanswered, sealing to that audience
     waits for that answer while the deployment is reachable and refuses `EMBEDDED_UNHELD` while it
-    is not (fields/sealed.yaml, Pending). A removal this device owes is no such wait: until the
+    is not (fields/sealed.yaml, Unkeyed). A removal this device owes is no such wait: until the
     deployment orders it the device seals under the newest ordered generation, the residual above,
     and once the log holds the `Remove` past its newest `Key` it seals nothing to the audience until
     the re-key, which it signs (Generation). A removal takes effect for another member's device
@@ -1205,7 +1206,7 @@ Held:
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's
     anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every
     audience a wrap reached it for opens and seals as online; only an audience it was never wrapped
-    is Pending (fields/sealed.yaml, Pending). Online, each keyring read the keys want is held as a
+    is Unkeyed (fields/sealed.yaml, Unkeyed). Online, each keyring read the keys want is held as a
     subscription and its every answer handed to them; keys loaded afresh while the session holds
     their reads (an install, the partition stood in again, a device that left) are handed every
     held read's current answer again, so no wait of theirs rests on an answer only keys before

@@ -56,7 +56,7 @@ Device:
       principles.Cost,
     ]
 
-Trailing:
+Trailed:
   rule: >-
     A write of a held field whose row shows a value its head trails (no record of the device's
     pending, a head a started answer laid, and the row holding a value not alike that head's
@@ -102,7 +102,7 @@ Restart:
     that landing's change again (a count's increment). The store keeps with the field the token of
     its last landing past the device's own calls, and a token before the one it held when the
     field was read in names a state the device no longer holds: a declared write from it is
-    refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing head's is (Trailing), so
+    refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing head's is (Trailed), so
     online the deployment runs the call and offline its client writes again from a fresh read;
     diffed at the sequence the field reopened at, a set's, map's or list's write would take out what
     the landings past that token added, a lost update. A version is
@@ -114,7 +114,7 @@ Restart:
     it would diff the write at the head and take out what the filed transition added
     (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`,
     `resolve_exact`, `resolve_older`, `reopened_drops`).
-  from: [Landed, Trailing, principles.Deterministic, principles.NoLoss]
+  from: [Landed, Trailed, principles.Deterministic, principles.NoLoss]
 
 Shown:
   rule: >-

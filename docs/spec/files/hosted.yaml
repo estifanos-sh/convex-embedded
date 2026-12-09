@@ -19,7 +19,7 @@ Union:
 Install:
   rule: >-
     The device checks the bytes' size and sha256 and installs blob and metadata in one commit under
-    the row reference's mapped id; until then the file is pending (files/reads.yaml, Pending). Online
+    the row reference's mapped id; until then the file is pending (files/reads.yaml, Uninstalled). Online
     a watch shows the deployment's copy only once every file its run met has landed; offline it
     answers from the store.
   from: [Rows, principles.NoLoss]
@@ -37,16 +37,16 @@ Missing:
   rule: >-
     A file whose URL answers 404 ends nothing by itself: a proxy, a stale host or a captive portal
     answers it as readily as a deleted file's host does. Its download stays pending
-    (files/reads.yaml, Pending), read again at the next connection event, until a page answers the
+    (files/reads.yaml, Uninstalled), read again at the next connection event, until a page answers the
     file `null`, which is what deletes it, as Convex's `getUrl` answers `null` for a deleted file.
-  from: [Downloads, files/reads.Pending, principles.Convex, principles.Events]
+  from: [Downloads, files/reads.Uninstalled, principles.Convex, principles.Events]
   checked: [stored]
 
 Refused:
   rule: >-
     A whole body that is not the file's size and sha256 is transit, not a bug in the deployment: a
     captive portal answers 200 with its own page. The body is discarded and the download stays
-    pending (files/reads.yaml, Pending), read again at the next connection event, a reconnect or the
+    pending (files/reads.yaml, Uninstalled), read again at the next connection event, a reconnect or the
     network's return, never on a timer or a count; a mutation that read the file is forwarded as
     pending, not settled rejected.
   from: [Install, Downloads, principles.NoLoss, principles.Events]

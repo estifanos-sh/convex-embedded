@@ -2,7 +2,7 @@
  * The TypeScript half of the kinds' parity through a field's render and diff
  * (`bench/merge/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
  * holding one field of each kind as its containers (a root, and an object's nested text, rich text,
- * list and tree each a container of its own, docs/spec/fields/kinds.yaml, Nesting), and writers
+ * list and tree each a container of its own, docs/spec/fields/kinds.yaml, Composed), and writers
  * that each round read the field's value, change it as an application would and write it whole:
  * `Fold.diff` against the round's views, rows read back from their bytes, then every container
  * folded in a shuffled commit order, the field rendered through each fold's view after every record

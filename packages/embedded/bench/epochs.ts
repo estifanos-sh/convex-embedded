@@ -14,7 +14,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Venue } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
-import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
+import type { Unaccepted } from "../../../docs/spec/sync/replication.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 import type {
   Carried,
@@ -52,7 +52,7 @@ type Kinds = { run: string; text: string };
  *    `rotated`; the identity read answers again only once the deployment's answer moves, which the
  *    tamper does not, so the store opens again, {@link Identity}): replication reads
  *    `error` `EMBEDDED_PROTOCOL_MISMATCH`, each watch answers the store, never that error
- *    ({@link Waiting}), and the store keeps both rows; disarmed, the device goes online and idle
+ *    ({@link Unaccepted}), and the store keeps both rows; disarmed, the device goes online and idle
  *    with them.
  * 2. `carried`: the deployment's state is reset while the device is offline, and the device comes
  *    online while a device-only action it runs sleeps, so its reopen waits for it: every replicated

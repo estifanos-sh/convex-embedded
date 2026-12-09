@@ -26,7 +26,7 @@ Seated:
     row does not hold that head and the run did not write the field, the first seat writes the head
     to the row, which the record's verdict counts as what the row then holds, and the run reads the
     row from then on, the push's hold folding the field on the value its check read, never on what
-    a seat wrote (fields/log.yaml, Holding); a head or stand of a field a nested call answers it wrote is forgotten alike. At its
+    a seat wrote (fields/log.yaml, Hold); a head or stand of a field a nested call answers it wrote is forgotten alike. At its
     first such call a record seats alike each held field it does not name whose stand answers it
     other than its row holds it, the call's records before it having written it (fields/log.yaml,
     Prepared), so a nested call reads what its caller would, and reads the row from then on. No
@@ -53,13 +53,13 @@ Seated:
     the row holds and still holds a value, is not stored back: the record's answer names it, with
     the row as the run left it, the digest of its value and its size, and the call's hold stores over it the
     field's fold, starting from the value the row held before it, its version entry alone where the
-    fold's value is the one the seat left (fields/log.yaml, Holding), or that value where the hold writes none, patching the row
+    fold's value is the one the seat left (fields/log.yaml, Hold), or that value where the hold writes none, patching the row
     without reading it again while no later run of the call wrote it; a seat no hold stores over is
     stored back by the call where its row still holds it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its
     counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
     restore's revision among them, those the call and its own calls made (Framed), which cross each
-    call down to the one that made them as a tail's slot does (fields/log.yaml, Carrying): the
+    call down to the one that made them as a tail's slot does (fields/log.yaml, Arrays): the
     deployment never holds a write it denied, so the argument is its one place. A call's answer names the rows it and its own calls wrote, plainly, by insert,
     by delete or by seat, each collaborative field they wrote, what each held before the first of
     them seated it, their schedules, upload URLs and named revisions and the checkpoints they took,

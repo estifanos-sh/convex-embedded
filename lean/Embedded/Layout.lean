@@ -5,7 +5,7 @@ Lane wlayoutdesign (`arch/layout-1128.md`). Two models.
 
 ## (a) A held field's head not rewritten by a holding push
 
-`docs/spec/fields/log.yaml, Holding`: a push whose transaction holds the row folds the field's
+`docs/spec/fields/log.yaml, Hold`: a push whose transaction holds the row folds the field's
 rows and its call's own records into the head and writes the head, the row's render, in one
 commit. The candidate: the push writes the render and logs its records, and leaves the head to
 the settle, which folds a prefix of the log.

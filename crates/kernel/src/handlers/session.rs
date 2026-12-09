@@ -226,7 +226,7 @@ pub(crate) fn invalid(message: &str) -> Fault {
 }
 
 /// A file a held row names whose bytes the device has not installed (docs/spec/files/reads.yaml,
-/// Pending): online the run's watch loads until they land, never answering the deployment's copy.
+/// Uninstalled): online the run's watch loads until they land, never answering the deployment's copy.
 #[cold]
 #[optimize(size)]
 #[inline(never)]

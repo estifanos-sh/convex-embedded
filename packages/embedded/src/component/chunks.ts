@@ -53,7 +53,7 @@ import { nextValidator, statusAnswerValidator, statusValidator } from "./status"
 import type {
   Adopted,
   Behind,
-  Holding,
+  Hold,
   Hosted as HostedLaw,
   Isolated,
   Owed,
@@ -108,7 +108,7 @@ const rowValidator = () =>
     adoption: v.optional(adoptionValidator()),
   });
 
-/** A row of the push a hold runs in, folded there and never logged ({@link Holding}). */
+/** A row of the push a hold runs in, folded there and never logged ({@link Hold}). */
 const ownedValidator = () =>
   v.object({
     writer: v.string(),
@@ -362,7 +362,7 @@ const foldedValidator = () =>
   );
 
 /** A held field's fold as its push's hold answers it: a folded value its row already holds, what
- * the call's runs left there or the value the hold was handed, goes unanswered ({@link Holding}). */
+ * the call's runs left there or the value the hold was handed, goes unanswered ({@link Hold}). */
 const heldValidator = () =>
   v.union(
     v.object({ kind: v.literal("idle") }),
@@ -468,7 +468,7 @@ const holdArgs = () => ({
 });
 type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
 
-/** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
+/** {@link Hold}: every field a push holds in its write, folded in one transaction, in order,
  * the fields of a row read together, each with the push's own rows of it, which its log writes
  * only where the fold did not apply them, and the adoption its view derived past the window's
  * log, logged first ({@link Adopted}). It answers no chunks: a device lands its own write by its
@@ -610,7 +610,7 @@ const held = async (
   return Paged.encode(answers);
 };
 
-/** {@link Holding}: a row's held backlog on the caller's snapshot: the key of the last chunk row
+/** {@link Hold}: a row's held backlog on the caller's snapshot: the key of the last chunk row
  * its log holds, or its control's `through` where it holds none, and how many rows past `through`
  * it holds, counted to one past a slice ({@link Slice}). */
 export const backlog = query({
@@ -638,7 +638,7 @@ export const backlog = query({
 });
 
 /** {@link Owed}, {@link Wedged}: whether a row's settle passed `(ts, seq)` and narrows no slice,
- * which a push's hold would not fold into ({@link Holding}): its control's `through` at or past
+ * which a push's hold would not fold into ({@link Hold}): its control's `through` at or past
  * it or its log holding no row at or below it (a flip of a narrowed slice's record deletes its
  * rows and leaves `through`); or the row's control records a failure; none while it has not. */
 export const passed = query({
@@ -664,7 +664,7 @@ export const passed = query({
 
 /** A hosted (c) run's write of one field: `S` read stale inside (build3.md §6); `unchanged` when
  * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
- * starts a field not started, as a push's hold folds its own ({@link Holding}), and answers the
+ * starts a field not started, as a push's hold folds its own ({@link Hold}), and answers the
  * folded value for the run to render; where that fold does not take it the row is logged for the
  * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `resetting` while a
  * reset runs, for the run to store what it wrote in its row ({@link HostedReset}), and once the

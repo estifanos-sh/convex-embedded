@@ -16,7 +16,7 @@ removes then unnamed; a live staging wraps no member a `Remove` appended since; 
 that left `live` is live again.
 -/
 
-namespace Embedded.Staging
+namespace Embedded.Staged
 
 /-- A staging's state, as `stagingStateValidator` lists them. -/
 inductive State where
@@ -31,7 +31,7 @@ inductive Op where
 deriving DecidableEq, Repr
 
 /-- One generation's staging: the members it wrapped, and its run of `Remove`s from `base`. -/
-structure Staging where
+structure Stage where
   gen : Nat
   state : State
   wraps : List Nat
@@ -41,7 +41,7 @@ deriving DecidableEq, Repr
 
 structure Ring where
   log : List Op
-  stagings : List Staging
+  stages : List Stage
 deriving Repr
 
 /-- Whether `m` is named from `s` on after the entries `l`: the newest entry about it decides. -/
@@ -129,13 +129,13 @@ theorem named_removes (l : List Op) (rs : List Nat) (m : Nat) (h : m ∈ rs) :
         exact ih (fun y hy => hnot y (List.mem_cons_of_mem _ hy))
 
 /-- The log a staging's `Key` lands on: its run, while the run chains from the head. -/
-def taken (r : Ring) (s : Staging) : List Op :=
+def taken (r : Ring) (s : Stage) : List Op :=
   if s.base = r.log.length then r.log ++ s.removes.map .remove else r.log
 
-def find (r : Ring) (g : Nat) : Option Staging := r.stagings.find? (·.gen = g)
+def find (r : Ring) (g : Nat) : Option Stage := r.stages.find? (·.gen = g)
 
-def replace (r : Ring) (s : Staging) : List Staging :=
-  r.stagings.map fun t => if t.gen = s.gen then s else t
+def replace (r : Ring) (s : Stage) : List Stage :=
+  r.stages.map fun t => if t.gen = s.gen then s else t
 
 /-- Whether a staging wraps exactly the members `l` names, as `staged === members` and
 `#file`'s check that each wrap names a member hold it. -/
@@ -147,7 +147,7 @@ def stageWraps (r : Ring) (g : Nat) (ms : List Nat) : Option Ring :=
   match find r g with
   | some s =>
     if s.state = .live ∧ ms.all (named (taken r s)) then
-      some { r with stagings := replace r { s with wraps := s.wraps ++ ms } }
+      some { r with stages := replace r { s with wraps := s.wraps ++ ms } }
     else none
   | none => none
 
@@ -156,12 +156,12 @@ chains from it; each `Remove` names a member named past the run and wrapped by n
 def stageRun (r : Ring) (g : Nat) (ms : List Nat) (fresh : Bool) : Option Ring :=
   match find r g with
   | some s =>
-    let s' : Staging :=
+    let s' : Stage :=
       if fresh then { s with base := r.log.length, removes := [] } else s
     if s.state = .live ∧ s'.base = r.log.length ∧ ms.Nodup ∧
         ms.all (fun m => named (taken r s') m && !s.wraps.contains m) ∧
         (∀ m ∈ ms, m ∉ s'.removes) then
-      some { r with stagings := replace r { s' with removes := s'.removes ++ ms } }
+      some { r with stages := replace r { s' with removes := s'.removes ++ ms } }
     else none
   | none => none
 
@@ -170,7 +170,7 @@ member. -/
 def append (r : Ring) (ops : List Op) : Ring :=
   let removed := ops.filterMap fun | .remove m => some m | _ => none
   { log := r.log ++ ops
-    stagings := r.stagings.map fun s =>
+    stages := r.stages.map fun s =>
       if s.state = .live ∧ removed.any s.wraps.contains then { s with state := .tainted } else s }
 
 /-- The `Key` of `g` on the log its run leaves: admitted only while its staging is live and wraps
@@ -182,7 +182,7 @@ def key (r : Ring) (g : Nat) : Option Ring :=
     if s.state = .live ∧ exact (taken r s) s.wraps then
       some
         { log := taken r s ++ [.key g]
-          stagings := r.stagings.map fun t =>
+          stages := r.stages.map fun t =>
             if t.gen = g then { t with state := .keyed }
             else if t.state = .live then { t with state := .reaped }
             else if t.state = .keyed then { t with state := .superseded }
@@ -190,10 +190,10 @@ def key (r : Ring) (g : Nat) : Option Ring :=
     else none
   | none => none
 
-theorem find_gen {r : Ring} {g : Nat} {s : Staging} (h : find r g = some s) : s.gen = g := by
+theorem find_gen {r : Ring} {g : Nat} {s : Stage} (h : find r g = some s) : s.gen = g := by
   simpa using List.find?_some h
 
-theorem find_mem {r : Ring} {g : Nat} {s : Staging} (h : find r g = some s) : s ∈ r.stagings :=
+theorem find_mem {r : Ring} {g : Nat} {s : Stage} (h : find r g = some s) : s ∈ r.stages :=
   List.mem_of_find?_eq_some h
 
 /-- A `Key` wraps every member the log names after it, and only those. -/
@@ -243,7 +243,7 @@ theorem key_run {r r' : Ring} {g : Nat} (h : key r g = some r') :
 
 /-- After a call, no live staging wraps a member one of its `Remove`s removed. -/
 theorem append_taints (r : Ring) (ops : List Op) (m : Nat) (hm : Op.remove m ∈ ops) :
-    ∀ s ∈ (append r ops).stagings, s.state = .live → m ∉ s.wraps := by
+    ∀ s ∈ (append r ops).stages, s.state = .live → m ∉ s.wraps := by
   intro s hs hl hw
   simp only [append, List.mem_map] at hs
   obtain ⟨t, _, ht⟩ := hs
@@ -262,8 +262,8 @@ theorem append_taints (r : Ring) (ops : List Op) (m : Nat) (hm : Op.remove m ∈
     exact ⟨m, hr, hw⟩
 
 /-- A staging that left `live` stays out of it: through a call, a page or a `Key`. -/
-theorem append_ended (r : Ring) (ops : List Op) (s : Staging) (hs : s ∈ (append r ops).stagings)
-    (hl : s.state = .live) : ∃ t ∈ r.stagings, t.gen = s.gen ∧ t.state = .live := by
+theorem append_ended (r : Ring) (ops : List Op) (s : Stage) (hs : s ∈ (append r ops).stages)
+    (hl : s.state = .live) : ∃ t ∈ r.stages, t.gen = s.gen ∧ t.state = .live := by
   simp only [append, List.mem_map] at hs
   obtain ⟨t, ht, e⟩ := hs
   by_cases c : t.state = .live ∧
@@ -275,8 +275,8 @@ theorem append_ended (r : Ring) (ops : List Op) (s : Staging) (hs : s ∈ (appen
     subst e
     exact ⟨_, ht, rfl, hl⟩
 
-theorem key_ended {r r' : Ring} {g : Nat} (h : key r g = some r') (s : Staging)
-    (hs : s ∈ r'.stagings) : s.state ≠ .live := by
+theorem key_ended {r r' : Ring} {g : Nat} (h : key r g = some r') (s : Stage)
+    (hs : s ∈ r'.stages) : s.state ≠ .live := by
   unfold key at h
   split at h
   · split at h
@@ -297,7 +297,7 @@ theorem key_ended {r r' : Ring} {g : Nat} (h : key r g = some r') (s : Staging)
 
 /-- A `Key` leaves no staging live: the keyed one keyed, every other reaped or as it was. -/
 theorem key_live {r r' : Ring} {g : Nat} (h : key r g = some r') :
-    ∀ s ∈ r'.stagings, s.state ≠ .live :=
+    ∀ s ∈ r'.stages, s.state ≠ .live :=
   key_ended h
 
 /-- A page leaves every other staging as it was and its own live. -/
@@ -314,12 +314,12 @@ theorem stageWraps_live {r r' : Ring} {g : Nat} {ms : List Nat} (h : stageWraps 
 
 /-- A `Key` refused leaves the ring as it was: `none`, nothing written. -/
 example :
-    (key { log := [.add 1, .add 2], stagings := [⟨7, .live, [1], 0, []⟩] } 7).isNone = true := by
+    (key { log := [.add 1, .add 2], stages := [⟨7, .live, [1], 0, []⟩] } 7).isNone = true := by
   decide
 
 /-- A run that removes the unwrapped member lets the `Key` land, the `Remove` right before it. -/
 example :
-    ((stageRun { log := [.add 1, .add 2], stagings := [⟨7, .live, [1], 0, []⟩] } 7 [2] true).bind
+    ((stageRun { log := [.add 1, .add 2], stages := [⟨7, .live, [1], 0, []⟩] } 7 [2] true).bind
       (key · 7)).map Ring.log = some [Op.add 1, Op.add 2, Op.remove 2, Op.key 7] := by
   decide
 
@@ -327,11 +327,11 @@ example :
 ## The component's calls
 
 The mutations `packages/embedded/src/component/keyrings.ts` `append` runs on an audience, as
-transitions over the log and the stagings: a staging page (`Staged.stage`: wraps, and a run of
+transitions over the log and the stages: a staging page (`Staged.stage`: wraps, and a run of
 `Remove`s fresh on the head or chained from its tip) and an append (`Keyrings.append`: entries in
 order, the call taking its staging's run when it chains from the run's tip, a re-add's `Remove`
 deferred to the call's end, each `Key` through `Staged.key`). A call refused is `none`: Convex's
-transaction writes nothing. `Staged` keeps one read of the live stagings a call, `cache`, which
+transaction writes nothing. `Staged` keeps one read of the live stages a call, `cache`, which
 its later steps trust; `Rule` names the two component fixes of rkeypaged2 (korvsyss), so the old
 component is the same transitions with both off.
 -/
@@ -535,7 +535,7 @@ example : stateOfW (calls .old (.empty [1, 2])
 example : stateOfW (calls .current (.empty [1, 2])
     [.append 9 [.key 5, .remove 2] [1, 2] none]) 5 = some .keyed := by decide +kernel
 
-/-- 2. A device restarting stagings: the old rule leaves every one live. -/
+/-- 2. A device restarting stages: the old rule leaves every one live. -/
 example : lives (calls .old (.empty [1, 2])
     [.page 5 9 [1] [] false, .page 6 9 [1] [] false, .page 7 9 [1] [] false]).heads
     = [5, 6, 7] := by decide +kernel
@@ -574,4 +574,4 @@ example : stateOfW (calls .current (.empty [1, 2])
     [.page 5 9 [1, 2] [] false, .append 9 [.remove 2, .add 2, .key 5] [] none]) 5
     = some .keyed := by decide +kernel
 
-end Embedded.Staging
+end Embedded.Staged

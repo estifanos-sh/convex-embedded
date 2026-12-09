@@ -1,7 +1,7 @@
 /**
  * The component gate's fields, one a kind lane 6's gate drives: a text, a rich text, a list of
  * objects, a tree, and a keyed map that nests a text beside its set (docs/spec/fields/kinds.yaml,
- * Nesting).
+ * Composed).
  */
 import type { Kind } from "../../src/sequence/schema";
 

@@ -216,7 +216,7 @@ export const LIMITS_DECLARATION = {
    * `component/chunked/reads.ts` names, not measured. `heldFieldDocumentsWritten` is what
    * one held field's hold writes past the documents of its containers, which neither meter holds
    * back: `chunks/hold` counts them as it writes them, and refuses itself rolled back where they
-   * would leave the call less than its log (docs/spec/fields/log.yaml, Holding). Its control, the
+   * would leave the call less than its log (docs/spec/fields/log.yaml, Hold). Its control, the
    * dictionary entries of the row value's adoption and of its writer, and the patch of the value
    * into its row, each once, a field the meter knows started writing the second and the last of
    * none (`Meter.START`) (`bench/oracle` `carry rows`, 2026-11-30, every write counted as Convex

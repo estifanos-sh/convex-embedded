@@ -49,7 +49,7 @@ Leave:
     coordinator's end, a follower's in its page as a worker's in the worker: it closes its client; it suspends (beforeunload, freeze, which the browser fires at the document with no
     bubbling so a window hears it only capturing, and pagehide: its worker departs while the page
     lives, again on its next interaction if the unload was cancelled); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
-    watches leave without a drop (sync/pages.yaml, Closing). Only the application's own unwatch
+    watches leave without a drop (sync/pages.yaml, Closed). Only the application's own unwatch
     drops a query. A worker's end reaches the leader behind every frame it sent, for a lock's
     release can reach the leader before frames posted ahead of it: an ending follower posts `ended`
     last on its pair, or on the door while its attach is unanswered, for the leader hears a pair
@@ -112,7 +112,8 @@ Stranded:
     and a page that holds the ended client's lock carries them (Carried); what the browser had
     not yet written to disk when the device lost power or its process was killed outright is
     gone, as the store's unsynced commits are (storage/durability.md). The page still warns of a
-    mutation from its call to its answer as Convex's `unsavedChangesWarning` does. Who runs a
+    mutation from its call until the deployment settles it, a write the device committed included,
+    as Convex's `unsavedChangesWarning` warns while a mutation it sent is incomplete. Who runs a
     function is its build's to say, so a page holds it, and a write awaits nothing before it
     posts: it reaches the page's worker in its call's own task, behind what the page queued
     before it (its open, reset and token source), or, while no worker can take it, is held for

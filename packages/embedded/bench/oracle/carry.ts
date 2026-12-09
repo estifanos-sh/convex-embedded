@@ -225,7 +225,7 @@ export interface Wide {
   readonly bytes: number;
   /** The documents the meters hold back for the record's held fields (`Meter.chunks`): the once
    * term and each field's, a started one's writing no start; never its containers', which the hold
-   * measures as it writes them (docs/spec/fields/log.yaml, Holding); none of rows the record
+   * measures as it writes them (docs/spec/fields/log.yaml, Hold); none of rows the record
    * inserts, whose writes are its handler's. */
   readonly predicted: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
@@ -234,7 +234,7 @@ export interface Wide {
    * of `deferred` rows, every one not logged, none where the log wrote each. */
   readonly unfolded: number;
   /** The fields the call left logged for the settle: every one where its hold rolled back past
-   * Convex's limits (docs/spec/fields/log.yaml, Holding), none where it folded each. */
+   * Convex's limits (docs/spec/fields/log.yaml, Hold), none where it folded each. */
   readonly logged: number;
   /** Of `replaced` rows, the fields the push answered otherwise than unstarted on the digest of
    * what the handler wrote. Of `kept` rows, the fields whose start renders a value other than the row's, re-minting an

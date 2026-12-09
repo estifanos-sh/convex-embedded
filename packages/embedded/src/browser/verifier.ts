@@ -1,7 +1,7 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { reply } from "../storage/call";
 import type { WasmInstance } from "./instance";
-import type { Placed } from "../../../../docs/spec/runtime/pack/placing.yaml";
+import type { Placed } from "../../../../docs/spec/runtime/pack/place.yaml";
 
 /**
  * The core's verification of one pack file the worker is placing ({@link Placed}):

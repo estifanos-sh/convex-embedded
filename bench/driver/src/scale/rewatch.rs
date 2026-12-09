@@ -38,7 +38,7 @@
 //!
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
-//! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
+//! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closed);
 //! a leave costs what it leaves, whatever later pages wait orphaned, and commits once: the parts
 //! it stops and the partition's last valid transition (docs/spec/queries/pagination.yaml, Complete).
 //!

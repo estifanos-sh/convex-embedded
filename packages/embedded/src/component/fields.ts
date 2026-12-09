@@ -93,7 +93,7 @@ import type {
   Exit,
   Faithful,
   Fence,
-  Holding,
+  Hold,
   Hosted,
   Idle,
   Owed,
@@ -2057,7 +2057,7 @@ const settled = async (
   return await answer(folds, true, term, folded);
 };
 
-/** {@link Control}, {@link Shown}, {@link Holding}: the link a fold handed, the slice it narrows to
+/** {@link Control}, {@link Shown}, {@link Hold}: the link a fold handed, the slice it narrows to
  * where it narrows a failed fold, and each field's shown digest; the row's control by the id the
  * fold or the settle's read of it answered, read by its row only where none did. */
 export const hand = mutation({

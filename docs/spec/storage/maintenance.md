@@ -76,7 +76,8 @@ A store's log is its outbox (storage/outbox.md, Batch), so the engine keeps no f
 frozen log is a span of the outbox's batches, its fold's publish leaves them dead there, and the
 outbox's compaction reclaims them (storage/outbox.md, Recycled). A freeze opens no file, so the file
 bound leaves room beside the segments for the manifest, a fold's segment and the files the owner
-reserves, the outbox's among them.
+reserves, the arenas (storage/segments.md, Pool); the outbox's four files lie beside the pool
+(storage/outbox.md, Files).
 
 ## Growth
 

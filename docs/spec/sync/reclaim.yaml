@@ -174,7 +174,7 @@ Wait:
     admitted and whose answer has not landed: the answer holds that record's row beside the
     record, and lands once its answer did; such a record goes as it stands meanwhile. A chunk read
     is asked as its writer, so a rotation asks it again.
-  from: [Settled, Owners, sync/push.Waiting, fields/log.Unlanded, mutations/admission.Resend]
+  from: [Settled, Owners, sync/push.Awaited, fields/log.Unlanded, mutations/admission.Resend]
 
 Taken:
   rule: >-

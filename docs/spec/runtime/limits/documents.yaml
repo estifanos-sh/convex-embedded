@@ -9,7 +9,10 @@ Document:
     hosted replicated mutation past a bound, a key over 1,024 characters among them, is
     `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's text, named `Error`, and writes nothing; a
     key of another form (a leading `$` or `_`, a control or non-ASCII character) is
-    `EMBEDDED_INVALID_ARGUMENT`.
+    `EMBEDDED_INVALID_ARGUMENT`. A record of a collaborative field holds at most 268,435,455
+    characters (2^28 − 1), the offset a held field's index packs; a write whose record holds more is
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, refused whole before it places or hides a character,
+    and writes nothing.
   from: [principles.Convex, errors/codes.Inadmissible, errors/names.Convex]
   source:
     - name: Convex limits

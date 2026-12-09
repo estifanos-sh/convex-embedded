@@ -13,7 +13,7 @@ import type { Speaks } from "./linear/tamper";
 import type { Venue } from "./search";
 import { Verdict } from "./verdict";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
-import type { Mismatch, Waiting } from "../../../docs/spec/sync/replication.yaml";
+import type { Mismatch, Unaccepted } from "../../../docs/spec/sync/replication.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
@@ -56,7 +56,7 @@ interface Observed {
 
 /**
  * The `mismatch` product check: {@link Identities} (a device against a deployment of another
- * wire contract), {@link Mismatch} and {@link Waiting}, in each direction: the device built
+ * wire contract), {@link Mismatch} and {@link Unaccepted}, in each direction: the device built
  * against another contract (`device`: every contract id it sends names a foreign one, which the
  * deployment refuses), the deployment built against another (`deployment`: the identity answer
  * the device receives is the refusal such a deployment answers it with), and one release apart

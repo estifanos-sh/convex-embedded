@@ -36,7 +36,7 @@ pub enum Answer {
     /// Its counter holds another record, of another seed (docs/spec/sync/reclaim.yaml, Taken).
     Taken,
     /// Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
-    /// it, until the row's settle passes the answer's bound (docs/spec/fields/log.yaml, Holding).
+    /// it, until the row's settle passes the answer's bound (docs/spec/fields/log.yaml, Hold).
     Held,
 }
 
@@ -96,7 +96,7 @@ pub enum Event {
     Ran(Ran),
     /// The deployment's trial of its rows' hold did not hold them, refused none of its own, and
     /// their backlog is smaller than its last `held` answer's: answered unrun, its counter
-    /// unspent (docs/spec/fields/log.yaml, Holding).
+    /// unspent (docs/spec/fields/log.yaml, Hold).
     Hold,
     /// Its row's owed key is answered (docs/spec/fields/log.yaml, Owed).
     Pass,

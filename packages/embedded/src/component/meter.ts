@@ -24,7 +24,7 @@ import type {
   Born,
   Collected,
   Fence,
-  Holding,
+  Hold,
   Owed,
   Settled,
   Snapshot,
@@ -321,7 +321,7 @@ export class Meter {
    * reads, and of a map's,
    * its entries' slots once more (`component/chunked/reads.ts`, `by_field`). The writer's
    * dictionary entry its check read beside the control the hold takes unread while the control
-   * stands at that version ({@link Holding}), and its row's adoption log it reads only where the
+   * stands at that version ({@link Hold}), and its row's adoption log it reads only where the
    * control counts one, which a view logging one raises in its transaction ({@link Adopted}). A
    * device, which cannot know the deployment has not collected a start since, holds them for every
    * field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
@@ -347,7 +347,7 @@ export class Meter {
    * oracle measured of a field's kind, none. */
   static readonly STARTS = 3;
 
-  /** {@link Replay}, {@link Holding}: what a hold folding its row's own records reads past its
+  /** {@link Replay}, {@link Hold}: what a hold folding its row's own records reads past its
    * field's, the row's control, whether the row's settle narrows or failed
    * (`component/chunked/store.ts`, `narrowed`), a range a row however many of its fields the hold
    * folds, for the call's store reads it once a row. The device's meter holds the same on its row's

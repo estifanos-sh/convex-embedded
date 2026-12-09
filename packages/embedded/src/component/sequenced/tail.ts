@@ -13,7 +13,7 @@ import type { Marks } from "./marks";
 import type {
   Absorbed as AbsorbedLaw,
   Adopted,
-  Carrying,
+  Arrays,
   Delta,
   Highest,
   Shown,
@@ -131,7 +131,7 @@ export class Tail {
     }
   }
 
-  /** {@link Carrying} */
+  /** {@link Arrays} */
   carried(key: string): readonly Listed[] | undefined {
     const rows: Listed[] = [];
     for (let part = 0; ; part += 1) {

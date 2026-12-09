@@ -2338,7 +2338,7 @@ impl Held {
     /// docs/spec/sync/status.yaml, Idle: whether a page answer moved the field's row past the
     /// chunk answer it holds, in a transition after that answer landed, so its chunks are owed
     /// and its head trails the row it shows until they land (docs/spec/fields/base.yaml,
-    /// Trailing), short of a field whose chunk read the deployment refused, which no answer
+    /// Trailed), short of a field whose chunk read the deployment refused, which no answer
     /// reaches. An answer newer than the page owes the page, not the chunks. `paged` and `chunked`
     /// count arrivals, the transition or answer each landed in, not the deployment's versions: a
     /// push's answer can land its commit's chunks before a transition read ahead of that commit
@@ -2398,7 +2398,7 @@ impl Held {
     }
 
     /// docs/spec/sync/hosted.yaml, Resolved: whether a field counted lagging trails the row its
-    /// page showed, its chunks owed (docs/spec/fields/base.yaml, Trailing).
+    /// page showed, its chunks owed (docs/spec/fields/base.yaml, Trailed).
     #[must_use]
     pub fn trailing(&self) -> bool {
         self.lagged.iter().any(|name| self.trails(name))

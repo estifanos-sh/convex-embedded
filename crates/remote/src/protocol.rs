@@ -92,7 +92,7 @@ pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
-/// docs/spec/fields/log.yaml, Owed, Holding: a `held` record's row key alone.
+/// docs/spec/fields/log.yaml, Owed, Hold: a `held` record's row key alone.
 pub(crate) fn owed_row_args(wait: &crate::push::Wait) -> ConvexArgs {
     let row = crate::codec::Object::default()
         .text("table", &wait.table)

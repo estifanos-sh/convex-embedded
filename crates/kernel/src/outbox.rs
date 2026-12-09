@@ -509,7 +509,7 @@ impl Outbox {
         self.fan.published(watch, at, answer.or(edited), shape);
     }
 
-    /// docs/spec/fields/sealed.yaml, Pending: a keyring answer moved, so each delivery a key held
+    /// docs/spec/fields/sealed.yaml, Unkeyed: a keyring answer moved, so each delivery a key held
     /// back is delivered again.
     pub(crate) fn unsealed(&mut self) {
         for waiting in self.sealer.unheld() {

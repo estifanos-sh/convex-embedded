@@ -19,7 +19,7 @@
 //! names; an unset takes its name and every name under it.
 //!
 //! A text, rich text, list or tree a declared map holds is a container of its own
-//! (docs/spec/fields/kinds.yaml, Nesting): its key's entry holds a null while a write reached it,
+//! (docs/spec/fields/kinds.yaml, Composed): its key's entry holds a null while a write reached it,
 //! as a declared map's does, and its content folds and diffs in its own container.
 //!
 //! The diff is the object law a list item's set shares (`list.rs`): a plain key assigned when its

@@ -39,7 +39,7 @@ struct Attacked {
     dropped: u64,
     named: u64,
     roots: u64,
-    /// docs/spec/fields/sealed.yaml, Pending: online seals made before the answer they need, that
+    /// docs/spec/fields/sealed.yaml, Unkeyed: online seals made before the answer they need, that
     /// waited, that answered anything else, and online seals the deployment's answers refused.
     waited: u64,
     unwaited: u64,

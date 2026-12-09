@@ -340,7 +340,7 @@ struct Hold {
     /// read again always, for the device cannot know whether the deployment's run leaves a seat
     /// over the row, which the hold reads only by its patches (`Folds.reads`). What the hold writes
     /// is held back by no one: a hold that would leave its call too little written logs its fields
-    /// for the settle instead (docs/spec/fields/log.yaml, Holding).
+    /// for the settle instead (docs/spec/fields/log.yaml, Hold).
     row: usize,
 }
 
@@ -366,7 +366,7 @@ const RESUMED_KEYED: usize = 1;
 /// failed, held on the row's first field (`Meter.NARROWED`, `component/meter.ts`).
 const NARROWED: usize = 1;
 
-/// docs/spec/fields/log.yaml, Holding: what the trial of a held row's hold reads past the context
+/// docs/spec/fields/log.yaml, Hold: what the trial of a held row's hold reads past the context
 /// of the component's `chunks` module its call spends, a call of `chunks/hold` that throws what it
 /// found: the field's heads by field and by id, its rows past the cursor and the row's control
 /// (`bench/oracle` `roomless`, 2026-12-07, 3 and 4 reads at one held text); a trial of more rows
@@ -576,7 +576,7 @@ struct Replay {
     holds: Vec<Hold>,
     /// How many of `holds` are of a row the record's run did not insert, whose hold the call tries.
     tried: usize,
-    /// docs/spec/fields/log.yaml, Holding: the index ranges the replay spends running the record
+    /// docs/spec/fields/log.yaml, Hold: the index ranges the replay spends running the record
     /// again, its own call's context and each call's its run made, which Convex adds by count
     /// at each call while every read its handler made again merges with the first run's.
     rerun: usize,
@@ -1188,7 +1188,7 @@ impl Meter {
         self.judge()
     }
 
-    /// docs/spec/fields/log.yaml, Holding: the check, the trial and the run again the call makes
+    /// docs/spec/fields/log.yaml, Hold: the check, the trial and the run again the call makes
     /// of the record, as its first. A record writing a held field of a row its run did not insert
     /// is checked in the transaction where the push's stale snapshot leaves the field behind, a
     /// call of the settle module's `checking` and of the `chunks` module's view, reading

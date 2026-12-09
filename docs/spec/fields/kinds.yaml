@@ -68,7 +68,7 @@ Opaque:
     commit, carried by the next read.
   from: [fields/ids.Expected, principles.Typed]
 
-Nesting:
+Composed:
   rule: >-
     Every kind stands alone as a field, and nests as a key of an `e.object`, a list item or a tree
     node, which declare their nested kinds in their validators, every other value plain; an `e.*`
@@ -88,7 +88,7 @@ Unwritten:
     an older frontier holds to this too: the deployment keeps each writer's first row to reach a
     key, so a replay whose frontier knows none of them reads the key omitted, however the row
     renders it now.
-  from: [Nesting, Diff, fields/merge.Filter]
+  from: [Composed, Diff, fields/merge.Filter]
 
 Omitted:
   rule: >-

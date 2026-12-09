@@ -547,13 +547,13 @@ export class Replay {
   readonly #unfolded = new Map<string, Set<string>>();
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
-  /** docs/spec/fields/log.yaml, Holding: the backlog each record's last `held` answer named, by
+  /** docs/spec/fields/log.yaml, Hold: the backlog each record's last `held` answer named, by
    * replica and counter, which its resend states. */
   readonly #waited = new Map<string, number>();
   /** What `embedded:pull` `owed` answered each `held` record's row key, in order. */
   readonly #passes: string[] = [];
   readonly #flipped = new Set<number>();
-  /** docs/spec/fields/log.yaml, Holding: run once as the next `held` record's wait begins, and
+  /** docs/spec/fields/log.yaml, Hold: run once as the next `held` record's wait begins, and
    * once its row's key is answered, before it goes again ({@link wait}). */
   #onHeld: (() => Promise<void>) | undefined;
   #onPassed: (() => Promise<void>) | undefined;
@@ -808,7 +808,7 @@ export class Replay {
    * push of its own, the views read again settled before each: each push's answers, the calls by
    * function and what the pushes' transactions wrote, which a call's hold of its records' rows
    * writes beside their runs, then settled, every row held to plain Convex's run of the records
-   * answered applied (docs/spec/fields/log.yaml, Holding;
+   * answered applied (docs/spec/fields/log.yaml, Hold;
    * docs/spec/runtime/limits/transactions.yaml, Replay). `born` records, sent in the last push
    * after the held ones, each insert a row holding a rich text of `text` characters, which the
    * device writes as the field's log (`w`) and the call's birth folds after its hold
@@ -3552,13 +3552,13 @@ export class Replay {
    * two calls of one to three records over its views, the second over the first's records pending;
    * a call's record now and then writes the text unnamed (its device's run named no held write of
    * it): the first, before one naming it, or a later one, after one naming it, its run writing the
-   * text through the hosted path on the call's earlier records (docs/spec/fields/log.yaml, Holding,
+   * text through the hosted path on the call's earlier records (docs/spec/fields/log.yaml, Hold,
    * Hosted). Between the calls'
    * pushes another client types into the row as often as not, the row settled first, as plain
    * Convex runs it between them. Every push, hosted write and settle job commits one at a time and
    * the row is read after each: the deployment's row as every query answers it, and the device's
    * row as it lands both fields: the text's chunks as the deployment holds them (a push answers
-   * them at its commit, docs/spec/fields/log.yaml, Holding; a feed read at its snapshot) beside the
+   * them at its commit, docs/spec/fields/log.yaml, Hold; a feed read at its snapshot) beside the
    * rich text the deployment renders there, at every push and after a drawn half of the other
    * commits. The TypeScript oracle holds no device fold of the field log, so the rich text a
    * device lands is taken at its best, the deployment's at that commit, and a torn device read is
@@ -5009,7 +5009,7 @@ export class Replay {
   }
 
   /**
-   * The `apart` probe (docs/spec/fields/log.yaml, Holding, Behind, Deferred): three devices each
+   * The `apart` probe (docs/spec/fields/log.yaml, Hold, Behind, Deferred): three devices each
    * write a held field of their own of one row (a list, an object, a text) by `name`: `write`,
    * whose plain write of the row folds it in the push, `edit`, which reads the row and defers, or
    * `put`, which patches it by its id unread and defers. Every device's record is viewed on the
@@ -5529,7 +5529,7 @@ export class Replay {
   }
 
   /**
-   * The `wait` shape (docs/spec/fields/log.yaml, Holding, Owed; docs/spec/principles.yaml, NoLoss,
+   * The `wait` shape (docs/spec/fields/log.yaml, Hold, Owed; docs/spec/principles.yaml, NoLoss,
    * Convex): a `tag` record inserts a `parents` row and appends to a row's held `body`, settled at
    * {@link GROWN} characters, while another device's {@link POISON} characters of `body` are logged
    * unfolded, a backlog no push folds (its fold would pass a document's bytes, which only the
@@ -5674,7 +5674,7 @@ export class Replay {
   }
 
   /**
-   * The `whole` shape (docs/spec/fields/log.yaml, Deferred, Holding; docs/spec/principles.yaml,
+   * The `whole` shape (docs/spec/fields/log.yaml, Deferred, Hold; docs/spec/principles.yaml,
    * NoLoss): a `tag` record inserts a `parents` row and appends {@link LAGGED} characters to a
    * row's held `body`, by its id unread, over `body` grown and settled to {@link GROWN} characters
    * and another device's {@link SPANNED} characters of `body` its push logged and no settle folded:
@@ -5795,7 +5795,7 @@ export class Replay {
   }
 
   /**
-   * The `labeled` shape (docs/spec/fields/log.yaml, Holding; docs/spec/principles.yaml, NoLoss,
+   * The `labeled` shape (docs/spec/fields/log.yaml, Hold; docs/spec/principles.yaml, NoLoss,
    * Convex): one call of two records over a row whose held `body` was grown and settled to
    * {@link GROWN} characters. The first sets `body` to {@link FILLED} characters by the row's id
    * unread, which fit a document beside the row's other fields: a `tag`, which inserts a `parents`
@@ -5919,7 +5919,7 @@ export class Replay {
   }
 
   /**
-   * docs/spec/fields/log.yaml, Holding: one call of a `jot` setting a row's held `body`, which
+   * docs/spec/fields/log.yaml, Hold: one call of a `jot` setting a row's held `body`, which
    * defers its fold, then `n` `label`s of the same row, each a plain write that fits beside it, as
    * plain Convex applies them all. `applies` counts the records the chunk fields apply and
    * `crossed` every function call the pushes made, by name.
@@ -6751,7 +6751,7 @@ export class Replay {
     };
   }
 
-  /** docs/spec/fields/log.yaml, Holding, Owed: a record answered `held` waits, as its device does,
+  /** docs/spec/fields/log.yaml, Hold, Owed: a record answered `held` waits, as its device does,
    * until `embedded:pull` `owed` answers its row's key, the settle's jobs running one at a time
    * meanwhile; its resend, and every record after it, states the backlog it was held at. */
   async #wait(record: Sent, answer: Value, replica: string): Promise<void> {

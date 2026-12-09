@@ -778,7 +778,7 @@ pub struct Followed {
     pub cursor: Option<Cursor>,
     /// docs/spec/fields/log.yaml, Reread
     pub owed: bool,
-    /// docs/spec/sync/pages.yaml, Closing: a device record of the field is unanswered or the
+    /// docs/spec/sync/pages.yaml, Closed: a device record of the field is unanswered or the
     /// deployment may not show a row of it (docs/spec/fields/log.yaml, Owed).
     pub pending: bool,
     /// docs/spec/fields/log.yaml, Unlanded, Unrendered: the bound its unlanded writes wait

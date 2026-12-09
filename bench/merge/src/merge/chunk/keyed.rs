@@ -846,7 +846,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
 /// What a hostile or long-lived container must still answer, one line the ports print alike: a
 /// count's difference read at the bound of 2^53 - 1 and past it, a nested container's key reached
 /// and unset as a declared map's head while an assign of it is refused
-/// (docs/spec/fields/kinds.yaml, Nesting), and a count summed past 2^53 exact, as the integer sum
+/// (docs/spec/fields/kinds.yaml, Composed), and a count summed past 2^53 exact, as the integer sum
 /// made a float once (docs/spec/fields/conflicts.yaml, Exact).
 pub(super) fn hostile() -> Out<serde_json::Value> {
     let spelled = |difference: i64| {

@@ -2,7 +2,7 @@ import Oracle.Held
 import Oracle.Outcome
 import Oracle.Pages
 import Oracle.Register
-import Oracle.Staging
+import Oracle.Staged
 import Oracle.Tokens
 
 /-!
@@ -10,8 +10,8 @@ import Oracle.Tokens
 
 `oracle <domain> gen <seed> <n>` prints a trace the seed names, `oracle <domain> check <trace>`
 the canonical JSON lines (keys sorted) the domain's model gives for one; a port prints the same
-lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `staging`
-(`Oracle/Staging.lean`), `held` (`Oracle/Held.lean`), `outcome` (`Oracle/Outcome.lean`) and `pages`
+lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `staged`
+(`Oracle/Staged.lean`), `held` (`Oracle/Held.lean`), `outcome` (`Oracle/Outcome.lean`) and `pages`
 (`Oracle/Pages.lean`). `oracle tokens serve` is the token model
 (`Oracle/Tokens.lean`), a whole-system oracle's reads streamed to it one command a line.
 -/
@@ -19,11 +19,11 @@ lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `
 open Lean
 
 def usage : String :=
-  "usage: oracle <register|staging|held|outcome|pages> gen <seed> <n> | oracle <register|staging|held|outcome|pages> check <trace.json>"
+  "usage: oracle <register|staged|held|outcome|pages> gen <seed> <n> | oracle <register|staged|held|outcome|pages> check <trace.json>"
 
 def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) → Json → ExceptT String IO Unit))
   | "register" => some (Oracle.Register.gen, Oracle.Register.check)
-  | "staging" => some (Oracle.Staging.gen, Oracle.Staging.check)
+  | "staged" => some (Oracle.Staged.gen, Oracle.Staged.check)
   | "held" => some (Oracle.Held.gen, Oracle.Held.check)
   | "outcome" => some (Oracle.Outcome.gen, Oracle.Outcome.check)
   | "pages" => some (Oracle.Pages.gen, Oracle.Pages.check)

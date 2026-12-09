@@ -147,7 +147,7 @@ impl Keys {
                 Unopened::Unheld("keyring a member this device trusts admitted it to")
             });
         }
-        // docs/spec/fields/sealed.yaml, Pending: a `Key` held whose recipients are not yet read
+        // docs/spec/fields/sealed.yaml, Unkeyed: a `Key` held whose recipients are not yet read
         // whole seals nothing under the generation before it.
         if !held.ring.reading.is_empty() {
             return Err(wait(

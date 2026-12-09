@@ -64,8 +64,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staging|held|outcome|pages
-                            with --race trace: the domain (staging has no port yet)
+  --domain register|staged|held|outcome|pages
+                            with --race trace: the domain (staged has no port yet)
   --side deployment|device  with --race oracle: one side alone (default both)
   --n N                     with --race trace: the trace's size (default 1000 for held,
                             100 for the others); with --race oracle the histories
@@ -1164,7 +1164,7 @@ const costGates = (
  * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
  * port of the domain prints its lines for both; the diff and one gate line per port and size
  * follow, the parity's (no line parts) and the `plain` control's (some line parts), the held
- * domain's costs per landed record at n against 10n ({@link costGates}). The staging
+ * domain's costs per landed record at n against 10n ({@link costGates}). The staged
  * domain has no port yet: its oracle's lines print alone, gated on one line a call.
  */
 const traceRace = async (
@@ -1177,16 +1177,16 @@ const traceRace = async (
   const sizes = [n, 10 * n] as const;
   const gates: Json[] = [];
   const red: string[] = [];
-  if (domain === "staging") {
+  if (domain === "staged") {
     const lines = sizes.map((size) => {
-      const path = at(prefix, `staging-${seed}-${size}.json`);
+      const path = at(prefix, `staged-${seed}-${size}.json`);
       oracle.draw(seed, size, path);
       return oracle.lines(path);
     });
     for (const line of lines[1]) console.log(line);
     const [small, large] = lines.map((each) => each.length);
     gates.push({
-      item: "trace staging",
+      item: "trace staged",
       gate: "oracle",
       unit: "lines",
       n,
@@ -1582,7 +1582,7 @@ const main = async (): Promise<void> => {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
       throw new Error(
-        `--race trace --domain is register, staging, held, outcome or pages, not ${values.domain}`,
+        `--race trace --domain is register, staged, held, outcome or pages, not ${values.domain}`,
       );
     const [seed] = numbers(values.seed ?? "1") ?? [];
     const [n] = numbers(values.n ?? (domain === "held" ? "1000" : "100")) ?? [];

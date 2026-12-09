@@ -84,10 +84,7 @@ pub enum StorageError {
     #[error("{0}")]
     Exceeded(String),
 
-    /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
-    ///
-    /// The invariant holds at the page-commit boundary, so this names the exact row that broke it
-    /// rather than surfacing three layers later as a missing document under a server id.
+    /// docs/spec/errors/codes.yaml, Desync
     #[error(
         "the deployment's disclosed members cannot be resolved by this replica: {table} {row_id} has no {lacks}"
     )]
@@ -182,8 +179,7 @@ impl StorageError {
         }
     }
 
-    /// docs/spec/runtime/limits/documents.yaml, Document: a record holds more chars than a held
-    /// field's index reaches.
+    /// docs/spec/runtime/limits/documents.yaml, Document
     #[cold]
     #[optimize(size)]
     #[inline(never)]

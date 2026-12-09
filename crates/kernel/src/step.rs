@@ -228,7 +228,7 @@ impl Core {
 
     /// The sealed keys of the partition the store stands in, loaded once the device key's slot
     /// answered, and the deliveries held back for them delivered (docs/spec/fields/sealed.yaml,
-    /// Pending).
+    /// Unkeyed).
     /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought, taken as
     /// the deployment's answers are, and the tips its links told answered; a key that moved
     /// delivers again every call and answer that waited on one.

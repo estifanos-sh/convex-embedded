@@ -487,7 +487,7 @@ struct Audience {
     /// deployment refused, which its next re-key signs again.
     staging: Option<Box<Draft>>,
     /// The handles a value named that a read of the records they prefix, asked after the value
-    /// was met, answered without a new one, so the value is Pending; and the handles a value
+    /// was met, answered without a new one, so the value is Unkeyed; and the handles a value
     /// waits on, whose read is held until a record opens it.
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,

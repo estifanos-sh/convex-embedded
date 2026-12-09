@@ -137,7 +137,7 @@ Cut:
     left, never adopting it as an outside write nor starting the field a second time; a chunk row
     keys at its record's place in the push (fields/log.yaml, Cursor). No record of the call before
     that write folds above it: the call's hold folds its records only at its end (fields/log.yaml,
-    Holding), so a write over a field an earlier record of the call logged would stand on `S`
+    Hold), so a write over a field an earlier record of the call logged would stand on `S`
     without them and fold below them; the record's run rolls back instead, the records of its run
     before it run again, and the call answers those and ends before it, and its device pushes it
     again on what they left, as Convex runs a mutation on what the last one committed
@@ -145,7 +145,7 @@ Cut:
     (2026-12-04): the oracle's `torn` shape holds it, its `pair` shape a record flipping in one held
     field of a row, and the device twin's `pending` case the own record on top, and its `row` case
     a row rendered at one bound; a row's one bound, its settle and its hold landed with it
-    (fields/log.yaml, Slice, Holding).
+    (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
   checked: [torn, pending, row]
 
@@ -454,7 +454,7 @@ Versioned:
     erased entry), and the control keeps that entry as its row version. A fold that leaves the
     row's value as it stands writes nothing to the row, so no push that read the row conflicts with
     it and no page answers it again. A holding push writes the row with the fold (fields/log.yaml,
-    Holding), and its settle finds nothing to patch. A call is refused as a restored pair against
+    Hold), and its settle finds nothing to patch. A call is refused as a restored pair against
     the row version the control keeps, never against the control's own. So after every commit the
     row's entry is the control's row version and the row's value is what the control's state
     renders; a reader judges an outside write by the value against the control's digest
@@ -499,7 +499,7 @@ Holds:
     the maps the fold reads; a keyed container's docs are the ones it replaced. The device's own
     later records then fold over it, so a record keyed against an incarnation a landing after that
     version made finds it. A held field's chunks land only by its chunks read, at the session
-    transition that answers it, never by a push's answer (fields/log.yaml, Holding), and every held
+    transition that answers it, never by a push's answer (fields/log.yaml, Hold), and every held
     field of a row takes up its answer of one transition together, so the row's held fields stand
     at one state. While the row waits at a bound below that transition (fields/log.yaml,
     Unrendered), its held fields' answers stay untaken, the Convex client keeping each read's

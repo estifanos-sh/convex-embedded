@@ -3,10 +3,10 @@ import { ConvexError } from "convex/values";
 import { record } from "../../lib/record";
 import type { Refused } from "../sequenced/answers";
 import { Folder } from "./fold";
-import type { Holding } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
 /**
- * {@link Holding}: what a push's trial of a hold found, thrown out of the hold so every write it
+ * {@link Hold}: what a push's trial of a hold found, thrown out of the hold so every write it
  * made rolls back: every field held, or not, with the refusal of the call's own records where one
  * of them is what the fold refused. A field whose fold stopped short of the log's end, a row held
  * in one field and left in another, and a flip of a row past the call's own (another writer's, in

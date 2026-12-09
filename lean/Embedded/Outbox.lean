@@ -17,9 +17,10 @@ life steps it:
 - a sync, a reopen and a return of space make every frame held durable;
 - a power cut keeps the durable frames and the first `k` appended after them, and cuts the rest,
   a frame it tore among them (`Cut`, `Tail`);
-- rot of a frame mid-file passes it by its length, every other frame kept (`Rot`), its store
-  refused corrupt and emptied, so every live call the image still proves replays (`Recovery`,
-  `Kept`, `Restored`);
+- rot of a frame mid-file passes it by its length, every other frame kept (`Rot`); its store
+  reads on unless the rot may hold a batch its replay needs, when it is refused corrupt and
+  emptied (`docs/spec/storage/end.md, Torn`), so every live call the image still proves survives,
+  pushed from the whole store or replayed into the emptied one (`Recovery`, `Kept`, `Restored`);
 - a compaction lays the live calls as the region of the other file and the append that ran it
   after them (`Compact`): rot strikes only past the region, so rot of the last frame but one
   finds no such frame when the last append compacted, and changes nothing.

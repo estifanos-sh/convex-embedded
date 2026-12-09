@@ -53,7 +53,7 @@ impl Keys {
     /// What sealing to the audience row `audience` as `place`'s field binds and seals under: its
     /// Bound, its newest generation and this device's sender key of it; what it waits on loads
     /// while `asking` and the deployment has not answered it (docs/spec/fields/sealed.yaml,
-    /// Pending).
+    /// Unkeyed).
     pub(crate) fn sealing(
         &mut self,
         entropy: &mut Entropy,

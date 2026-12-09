@@ -57,7 +57,7 @@ import type {
 import type { Born, Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Diff,
-  Nesting,
+  Composed,
   Omitted,
   Opaque,
   Unwritten,
@@ -69,7 +69,7 @@ import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml"
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
 
-/** The kinds a declared map holds as containers of their own ({@link Nesting}). */
+/** The kinds a declared map holds as containers of their own ({@link Composed}). */
 const CONTAINED = new Set<Kind["kind"]>(["text", "rich", "list", "tree"]);
 
 const unbuilt = (content: Content): never => {
@@ -77,7 +77,7 @@ const unbuilt = (content: Content): never => {
 };
 
 /** A container's place in its field: the declared keys from the field's root to it, none for the
- * root ({@link Nesting}). */
+ * root ({@link Composed}). */
 export type Address = readonly string[];
 
 /** A container as it stands: its router, its chunks in router order (a text's may be a run of
@@ -1586,7 +1586,7 @@ export class Fold {
   }
 
   /** Every container of a field of `kind`: its root, then each text, rich text, list and tree its
-   * declared maps hold, depth first in their declared order ({@link Nesting}). */
+   * declared maps hold, depth first in their declared order ({@link Composed}). */
   static addresses(this: void, kind: Kind): Address[] {
     const out: Address[] = [[]];
     Fold.#nested(kind, [], out);

@@ -29,7 +29,7 @@ Esbuild:
       what: the plugin limit the rule works around
       url: https://github.com/evanw/esbuild/issues/2823
 
-Serving:
+Served:
   rule: >-
     Precached files come from the cache; a navigation goes to the network, then the precached page
     or the HTML entry; everything else, Convex included, only to the network.

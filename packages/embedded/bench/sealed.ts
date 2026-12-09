@@ -19,7 +19,7 @@ import type {
   Call,
   Delivered,
   File,
-  Pending,
+  Unkeyed,
   Recorded as Traced,
   Served,
 } from "../../../docs/spec/fields/sealed.yaml";
@@ -131,7 +131,7 @@ class Member {
  *    a scratch file there, in that file alone (the store seals its outbox and rows under its key,
  *    so no plain write is a control);
  * 6. `unsealed`: a vault's first sealed write before its keyring is rooted waits online for
- *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Pending});
+ *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Unkeyed});
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
  *    would decide, refuses `EMBEDDED_UNHELD` and writes no row ({@link Added});
  * 8. `forged`: the deployment's own insert of a membership row through the replicated builders

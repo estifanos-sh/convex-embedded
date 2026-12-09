@@ -549,7 +549,7 @@ pub(crate) fn parented(args: &[String]) -> ExitCode {
 /// reads (`packages/embedded/bench/ceiling.ts`) in process: `ceilings:saves` at one call and at
 /// `SHAPED`, with and without checkpoints, and `ceilings:ends` at no reads and at `ENDS`, each a
 /// record whose run renders a held text of one row it names, which the deployment's replay runs,
-/// throws once unjudged, tries and runs again (docs/spec/fields/log.yaml, Holding). Each run the
+/// throws once unjudged, tries and runs again (docs/spec/fields/log.yaml, Hold). Each run the
 /// device ran must hold the replay's spend and a call's load, and no more than `OVER` times it
 /// (docs/spec/runtime/limits/transactions.yaml, Undercounted).
 pub(crate) fn undercount(args: &[String]) -> ExitCode {

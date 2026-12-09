@@ -48,7 +48,7 @@ import type {
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Deferred, Fence, Holding, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Fence, Hold, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -135,7 +135,7 @@ export class Runs {
       ...(common.tried ?? []).map((row) => Runs.#key(row)),
       ...(trying?.fields.flatMap((page) => page.map((field) => Runs.#key(field))) ?? []),
     ]);
-    /** {@link Holding}: the rows a record of the call wrote by a held field and no trial holds,
+    /** {@link Hold}: the rows a record of the call wrote by a held field and no trial holds,
      * the call's before the run and each of the run's records' as it returns. */
     const deferred = new Set((common.deferred ?? []).map((row) => Runs.#key(row)));
     const logs = new Set(common.holds);

@@ -600,7 +600,7 @@ impl Field {
         Ok((view != *row && alike(&view, row)).then_some(view))
     }
 
-    /// docs/spec/fields/base.yaml, Trailing: whether the row's value, which `row` reads only
+    /// docs/spec/fields/base.yaml, Trailed: whether the row's value, which `row` reads only
     /// where no pending record shows the view, stands where its head trails it: a head a started
     /// answer laid, and a value not alike its render at `at` ([`Self::shows`] answering none).
     pub fn trails(

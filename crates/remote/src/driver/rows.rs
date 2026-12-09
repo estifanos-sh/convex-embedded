@@ -728,7 +728,7 @@ type Opened = (HeldPage, ::value::Object, Pin);
 /// Where an entry pins its page end: the digest of its `end`, `None` for no end.
 type Pin = Option<Box<value::Digest>>;
 
-/// docs/spec/sync/pages.yaml, Standing
+/// docs/spec/sync/pages.yaml, Subscribed
 struct Lapse {
     subscriber: SubscriberId,
     stamp: u64,
@@ -820,10 +820,10 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/status.yaml, Scope: held pages holding other rows than their watch names,
     /// that watch on the wire unanswered, until its answer is taken up.
     stale: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered or owed,
+    /// docs/spec/sync/pages.yaml, Closed: each lingering page's fields still unanswered or owed,
     /// by reference.
     lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
-    /// docs/spec/sync/pages.yaml, Closing: the lingering pages to read whole: new, or naming other
+    /// docs/spec/sync/pages.yaml, Closed: the lingering pages to read whole: new, or naming other
     /// fields.
     unsettled: BTreeSet<Arc<str>>,
     tailing: BTreeMap<String, Vec<storage::PageTail>>,
@@ -868,7 +868,7 @@ pub(crate) struct RowsLane {
     refusals: BTreeMap<Key, Option<Refused>>,
     /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
     said: BTreeMap<Key, Refused>,
-    /// docs/spec/sync/pages.yaml, Standing
+    /// docs/spec/sync/pages.yaml, Subscribed
     failing: BTreeMap<Key, Lapse>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
     /// anew learns its retained result is the deployment's copy again, changed or not.
@@ -1250,7 +1250,7 @@ impl RowsLane {
         Some(*held)
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     fn lull(&mut self, session: &Session, key: &Key) -> RemoteResult<()> {
         if !self.subscribed.remove(key) {
             return Ok(());
@@ -2759,7 +2759,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/replication.yaml, Answers; docs/spec/sync/pages.yaml, Standing
+    /// docs/spec/sync/replication.yaml, Answers; docs/spec/sync/pages.yaml, Subscribed
     pub(crate) fn read_failed(
         &mut self,
         session: &mut Session,
@@ -2829,7 +2829,7 @@ impl RowsLane {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Standing
+    /// docs/spec/sync/pages.yaml, Subscribed
     fn recover(
         &mut self,
         session: &mut Session,
@@ -3323,7 +3323,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closing: whether the page keeps its subscription, a device record
+    /// docs/spec/sync/pages.yaml, Closed: whether the page keeps its subscription, a device record
     /// of a field of its rows unanswered or the deployment owing the device one.
     fn answering(&self, session: &Session, page_id: &str) -> RemoteResult<bool> {
         match self.pages.get(page_id) {
@@ -3351,7 +3351,7 @@ impl RowsLane {
         })
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/sync/pages.yaml, Closed
     pub(crate) fn followed(&mut self, session: &mut Session, keys: &[String]) -> RemoteResult<()> {
         let mut any = false;
         for key in keys {
@@ -3380,7 +3380,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closing: reads each unsettled page whole, the pages left with
+    /// docs/spec/sync/pages.yaml, Closed: reads each unsettled page whole, the pages left with
     /// nothing unanswered or owed ready to be let go.
     fn unkept(&mut self, session: &Session, ready: &mut BTreeSet<Arc<str>>) -> RemoteResult<()> {
         for page_id in std::mem::take(&mut self.unsettled) {
@@ -3402,7 +3402,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn unlinger(
         &mut self,
         session: &mut Session,

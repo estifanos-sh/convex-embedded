@@ -20,7 +20,7 @@ import type {
 import type { Forgotten } from "../../../../docs/spec/sync/reset.md";
 import type { Reconcile } from "../../../../docs/spec/storage/outbox.md";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
-import type { Holding, Owed } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Owed } from "../../../../docs/spec/fields/log.yaml";
 
 /** How an applied record's run wrote its collaborative fields. */
 export type Verdict = "merge" | "head" | "none";
@@ -78,7 +78,7 @@ export type Ran =
   | { readonly kind: "threw" | "oversized" | "limit" };
 
 /** `hold`: the trial of a record's rows' hold did not hold them, refused none of its own, and their
- * backlog is smaller than its last `held` answer's ({@link Holding}); `pass`: its row's owed key is
+ * backlog is smaller than its last `held` answer's ({@link Hold}); `pass`: its row's owed key is
  * answered ({@link Owed}). */
 export type Event<R extends Receipted = Receipted> =
   | {
@@ -96,7 +96,7 @@ export type Wire =
   | { readonly kind: "sent" | "live" }
   | { readonly kind: "answered"; readonly answer: Answer };
 
-/** `parked`: held unsent, and every record after it, on its row's owed key ({@link Holding}). */
+/** `parked`: held unsent, and every record after it, on its row's owed key ({@link Hold}). */
 export type State =
   | { readonly kind: "queued" | "stub" | "forgotten" | "ended" | "parked" }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }

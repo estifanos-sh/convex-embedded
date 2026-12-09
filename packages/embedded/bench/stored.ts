@@ -18,7 +18,7 @@ import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Release, Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
-import type { Pending } from "../../../docs/spec/files/reads.yaml";
+import type { Uninstalled } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
 import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
@@ -134,10 +134,10 @@ type Folder = {
  * and keep both strings as written, the device's rows are the deployment's, the second device
  * holds every file's bytes, and the first, offline, still reads each file its held rows name, by
  * its minted id and its hosted id. In step 7 a third device whose every download fails holds the
- * rows naming the five files ({@link Pending}): online its watch of `attachments:urls` answers no
+ * rows naming the five files ({@link Uninstalled}): online its watch of `attachments:urls` answers no
  * `null`, offline the query is refused `EMBEDDED_UNHELD`, and once its downloads read and
  * its network returns the watch answers every URL, and a device-only query reading each file's
- * `_storage` document and catching its refusal never answers a stand-in online ({@link Pending}).
+ * `_storage` document and catching its refusal never answers a stand-in online ({@link Uninstalled}).
  * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
  * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
@@ -160,7 +160,7 @@ type Folder = {
  * (`linear/local/files.ts`, `fileAttached`), as the notes demo places an image: while its upload is
  * refused and tried again its watch of the URLs answers no error and no `null` and replication reads
  * `online`, since a refused transfer is a wait, not the deployment out of reach ({@link One},
- * {@link Pending}); reopened while its transfers are still refused, it answers the same before its
+ * {@link Uninstalled}); reopened while its transfers are still refused, it answers the same before its
  * socket opens, the refused transfer counting no failed attempt ({@link States}); once the
  * transfers read, both URLs answer and the deployment holds both rows.
  * In step 12 a device whose first binding the deployment refuses `EMBEDDED_INVALID_ARGUMENT` posts

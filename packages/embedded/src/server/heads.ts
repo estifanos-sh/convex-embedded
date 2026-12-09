@@ -56,7 +56,7 @@ import type {
   Applied,
   Behind,
   Born,
-  Holding,
+  Hold,
   Hosted as HostedLaw,
   Inserted,
   Prepared as Carried,
@@ -1469,7 +1469,7 @@ export class Heads {
   }
 
   /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
-   * row the call's transaction writes (`holds`) folds in it first ({@link Holding}), its rows
+   * row the call's transaction writes (`holds`) folds in it first ({@link Hold}), its rows
    * applied there and never logged, and answers each its check read unstarted as it stays bare, on
    * the call's own snapshot, but no field's chunks: a device lands those by its chunks read, at the
    * transition that read answers, with the rest of the row ({@link Holds}); the log writes the
@@ -1673,7 +1673,7 @@ export class Heads {
     };
   }
 
-  /** {@link Holding}, {@link Deferred}: the trial of the hold of `rows`, the rows of a run's records
+  /** {@link Hold}, {@link Deferred}: the trial of the hold of `rows`, the rows of a run's records
    * prepared and not yet run that the call tries: every held field of each row with the call's
    * records of it and the run's own as authored, each field keeping, at `k`, those of the run's
    * first `k + 1` records, for the run to try with the records it commits; none where no field of
@@ -1721,7 +1721,7 @@ export class Heads {
       : await Folds.trial(this.ctx, this.installation, fields, this.call.writer);
   }
 
-  /** {@link Holding}: what the trial `args` found, every field held or not, and what it would
+  /** {@link Hold}: what the trial `args` found, every field held or not, and what it would
    * refuse of the call's own records. */
   async tried(
     args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,

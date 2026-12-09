@@ -663,12 +663,12 @@ pub(crate) struct PushLane {
     /// counted not lagging since the device no longer held their row; a refusal putting the row
     /// back counts each again.
     gone: BTreeSet<String>,
-    /// docs/spec/fields/log.yaml, Holding: the record answered `held`, which with every record
+    /// docs/spec/fields/log.yaml, Hold: the record answered `held`, which with every record
     /// after it waits unsent until its row's owed key is answered (`passed`).
     waiting: Option<Stall>,
 }
 
-/// docs/spec/fields/log.yaml, Holding: a `held` record's counter and the row it waits on.
+/// docs/spec/fields/log.yaml, Hold: a `held` record's counter and the row it waits on.
 struct Stall {
     counter: u64,
     wait: crate::push::Wait,
@@ -685,7 +685,7 @@ impl PushLane {
             .map(|waiting| &waiting.wait)
     }
 
-    /// docs/spec/fields/log.yaml, Holding: the counter and backlog a call states whose first record
+    /// docs/spec/fields/log.yaml, Hold: the counter and backlog a call states whose first record
     /// is the one last answered `held` (`front`, none to measure the most a call states).
     fn waited(&self, front: Option<u64>) -> Option<(u64, u64)> {
         self.waiting
@@ -694,7 +694,7 @@ impl PushLane {
             .map(|waiting| (waiting.counter, waiting.wait.backlog))
     }
 
-    /// docs/spec/fields/log.yaml, Holding: the `held` record's row key is answered, so it goes
+    /// docs/spec/fields/log.yaml, Hold: the `held` record's row key is answered, so it goes
     /// again, with every record after it.
     pub(crate) fn pass(&mut self) {
         if let Some(waiting) = self.waiting.as_mut() {
@@ -881,7 +881,7 @@ impl PushLane {
         );
     }
 
-    /// docs/spec/sync/replication.yaml, Waiting
+    /// docs/spec/sync/replication.yaml, Unaccepted
     pub(crate) fn forget(&mut self, session: &mut Session) {
         let Some(call) = self.call.take() else {
             return;
@@ -1360,7 +1360,7 @@ impl PushLane {
                         break 'answers;
                     }
                     Effect::Forget => return Err(RemoteError::Epoch),
-                    // docs/spec/fields/log.yaml, Holding: it and every record after it wait
+                    // docs/spec/fields/log.yaml, Hold: it and every record after it wait
                     // unsent on its row's owed key.
                     Effect::Owe => {
                         if let Some(wait) = answer.wait {

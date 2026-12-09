@@ -252,7 +252,7 @@ call whose sealed argument needs a key, keyring log or sender key the device doe
 commits nothing and is never handed to the deployment, which would carry its plaintext. While the
 deployment is reachable it waits in memory and runs again at each event that can deliver what it
 needs; it is refused `EMBEDDED_UNHELD` once the device is unreachable, or once the deployment has
-answered for good that the key will not come (`docs/spec/fields/sealed.yaml, Pending`). A read of a
+answered for good that the key will not come (`docs/spec/fields/sealed.yaml, Unkeyed`). A read of a
 sealed value whose key the device lacks loads, and refuses `EMBEDDED_UNHELD` once the deployment
 answered so; a value that does not open is `EMBEDDED_SEALED` (`forged` or `shape`), and nothing
 stands in for it. Envelopes, wraps, sender records and keyring entries are frozen layouts every

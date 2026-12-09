@@ -1,13 +1,13 @@
 import { ConvexError } from "convex/values";
 
 import { record } from "../lib/record";
-import type { Deferred, Holding } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Hold } from "../../../../docs/spec/fields/log.yaml";
 
 /** A row by its table and id. */
 type Row = { table: string; rowId: string };
 
 /**
- * {@link Deferred}, {@link Holding}: the throw that ends a record's replay once its run renders a
+ * {@link Deferred}, {@link Hold}: the throw that ends a record's replay once its run renders a
  * row of a held field it names and its call has not tried that row's hold, or writes any column of
  * a row its call tried and its trial does not hold, or a plain column of one an earlier record's
  * held write deferred, its own run's or a nested call's: the hold folds at the call's end, after

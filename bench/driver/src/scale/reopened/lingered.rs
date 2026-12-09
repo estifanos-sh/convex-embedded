@@ -248,7 +248,7 @@ pub fn attached(dir: &Path) -> Result<[usize; 3], String> {
 }
 
 /// docs/spec/fields/log.yaml, Seeded
-/// docs/spec/sync/pages.yaml, Closing
+/// docs/spec/sync/pages.yaml, Closed
 pub fn sealed(dir: &Path) -> Result<[usize; 6], String> {
     let setup = Setup {
         sealing: true,
@@ -318,7 +318,7 @@ pub fn written(
     played.drain()
 }
 
-/// docs/spec/sync/pages.yaml, Closing
+/// docs/spec/sync/pages.yaml, Closed
 pub fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u64), String> {
     let mut order = (0..n).collect::<Vec<_>>();
     let answers = if wide { n } else { 8 };
@@ -385,7 +385,7 @@ pub fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u6
     Ok((spent / answers as u64, played.pushed as u64))
 }
 
-/// docs/spec/sync/pages.yaml, Closing: the pages still lingering and asleep once `moved` has
+/// docs/spec/sync/pages.yaml, Closed: the pages still lingering and asleep once `moved` has
 /// happened to a page left while a record of its field waits.
 pub fn left_by(
     dir: &Path,
@@ -415,7 +415,7 @@ pub fn left_by(
     ))
 }
 
-/// docs/spec/sync/pages.yaml, Closing: a page left with one record unanswered, then a second
+/// docs/spec/sync/pages.yaml, Closed: a page left with one record unanswered, then a second
 /// field of it going unanswered (`landed`: a write to a landed field; `grown`: a watch that adds
 /// a row), then the first answered.
 pub fn kept_by(dir: &Path, name: &str) -> Result<(usize, usize), String> {
@@ -466,7 +466,7 @@ pub fn kept_by(dir: &Path, name: &str) -> Result<(usize, usize), String> {
     ))
 }
 
-/// docs/spec/sync/pages.yaml, Closing: a page in use whose landed field is answered, written, then
+/// docs/spec/sync/pages.yaml, Closed: a page in use whose landed field is answered, written, then
 /// left.
 pub fn written_then_left(dir: &Path, same_turn: bool) -> Result<(usize, usize), String> {
     let setup = Setup {

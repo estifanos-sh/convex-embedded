@@ -215,7 +215,7 @@ impl Feeds {
         Ok((pages, left.iter().map(place).collect()))
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
+    /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn relist(
         &mut self,
         session: &Session,

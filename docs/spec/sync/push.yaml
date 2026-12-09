@@ -57,13 +57,15 @@ Serial:
     so a later record naming one stands or falls with it (fields/log.yaml, Flipped), and a field no
     page watches brings its entry only once followed again (Settles). A record answered `held`
     holds the lane, it and every record after it unsent, until its row's key is answered
-    (fields/log.yaml, Holding, Owed), the event that frees it.
+    (fields/log.yaml, Hold, Owed), the event that frees it.
   from: [Judged, principles.Events, principles.Cost]
 
-Waiting:
+Awaited:
   rule: >-
     Every queued record goes at once while a feed page or snapshot waits on one of the replica's
-    records, so the feed and the push never wait on each other.
+    records, so the feed and the push never wait on each other, unless a record answered `held`
+    holds the lane: that record and every one after it stay unsent until its row's key is answered
+    (Serial).
   from: [Serial, principles.Events]
 
 Envelope:
@@ -167,7 +169,7 @@ Settles:
     once answered and, if merged or Head'ed, once the feed of each field it waits in brings its
     entry: each it wrote, and each other its Head queued that the device follows. A field no page
     watches brings its entry when a page disclosing it is subscribed again (sync/pages.yaml,
-    Closing), and waits on nothing meanwhile: no call (Serial), no rotation (sync/reclaim.yaml,
+    Closed), and waits on nothing meanwhile: no call (Serial), no rotation (sync/reclaim.yaml,
     Rotate). A refusal of its row flips then (fields/log.yaml, Flipped); until then the row stands
     as the store holds it, the device's truth for it as offline (sync/pages.yaml, CatchUp).
   from: [principles.NoLoss]

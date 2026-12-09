@@ -101,7 +101,7 @@ Withheld:
     ]
   checked: [disclose]
 
-Landing:
+Unlanded:
   rule: >-
     A mutation reading a disclosed field not yet landed commits nothing and, while reachable, reruns when
     the feed answer lands or reachability moves; unreachable, `EMBEDDED_UNHELD`.

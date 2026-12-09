@@ -1,6 +1,6 @@
 import Embedded.Register
 import Embedded.Front
-import Embedded.Staging
+import Embedded.Staged
 import Embedded.Held
 import Embedded.Outbox
 import Embedded.Sender

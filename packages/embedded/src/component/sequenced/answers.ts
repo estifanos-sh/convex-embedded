@@ -134,7 +134,7 @@ export const answerValidator = () =>
     held: v.optional(judgedValidator()),
     /** A `held` record's row, the key `(ts, seq)` of its log's last row on the call's snapshot,
      * which the row's settle passes before the record goes again, and the backlog of every row it
-     * holds, in rows past each control's `through` (docs/spec/fields/log.yaml, Holding, Owed). */
+     * holds, in rows past each control's `through` (docs/spec/fields/log.yaml, Hold, Owed). */
     wait: v.optional(
       v.object({
         table: v.string(),

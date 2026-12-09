@@ -17,11 +17,6 @@ returns.
 
 One sync answers every `flush` among a call's inputs.
 
-## Gate
-
-On a Durable Object the output gate is the fence: nothing the object sends leaves before the writes
-ahead of it are durable.
-
 ## Terminal
 
 `close` is idempotent and terminal: it stops issuing work, the replication client stopped, the run in

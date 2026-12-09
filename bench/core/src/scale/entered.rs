@@ -105,7 +105,7 @@ enum Fault {
     Apart,
     /// Every token the core asks for fails, as a provider's fetch does.
     Tokens,
-    /// docs/spec/sync/replication.yaml, Waiting: a deployment of another wire contract, whose
+    /// docs/spec/sync/replication.yaml, Unaccepted: a deployment of another wire contract, whose
     /// identity answer names it and which refuses each push typed.
     Foreign,
     /// docs/spec/sync/replication.yaml, Mismatch: the identity read refused typed, naming the
@@ -1362,7 +1362,7 @@ struct Crossed {
     queued: u64,
 }
 
-/// docs/spec/sync/replication.yaml, Waiting: a store of `a`'s holding one write it never pushed
+/// docs/spec/sync/replication.yaml, Unaccepted: a store of `a`'s holding one write it never pushed
 /// relaunches against a deployment of another contract, whose refusal of the push reaches the
 /// device after the identity read's, then the deployment comes to the device's contract on that
 /// socket.
@@ -1467,7 +1467,7 @@ fn mark(driven: &mut Driven) -> Result<u32, String> {
     Ok(call)
 }
 
-/// docs/spec/sync/replication.yaml, Mismatch, Waiting: a signed-out store meets a deployment of
+/// docs/spec/sync/replication.yaml, Mismatch, Unaccepted: a signed-out store meets a deployment of
 /// another contract at its start, as the `mismatch` check's device does, holding a watch of a
 /// replicated query (a scope no page of which opens while it stands), calls a mutation of the
 /// deployment's own (docs/spec/queries/watches.yaml, Mismatch) and then commits a write while it

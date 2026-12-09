@@ -237,7 +237,7 @@ fn pushes(effects: &[Effect]) -> usize {
         .count()
 }
 
-/// docs/spec/sync/replication.yaml, Waiting: a queued push answered by no one, the session
+/// docs/spec/sync/replication.yaml, Unaccepted: a queued push answered by no one, the session
 /// authenticated in place, its read failing, then authenticated in place again over a dropped
 /// socket: the pushes sent before a read accepts, and after.
 fn unaccepted(dir: &Path) -> Result<(usize, usize), String> {

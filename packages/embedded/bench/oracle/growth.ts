@@ -548,7 +548,7 @@ export class Growth {
     return { pairs: 1, failed: 1 };
   }
 
-  /** docs/spec/fields/log.yaml, Holding: a call of a `jot`, which defers its held write's fold,
+  /** docs/spec/fields/log.yaml, Hold: a call of a `jot`, which defers its held write's fold,
    * then {@link CHAINED} and `10x` as many plain `label`s of its row, each tried with the row as its
    * run left it. `calls`: the function calls the pushes committed, per record (a trial throws, so
    * it rolls back uncounted); `applies`: the records the chunk fields apply, per record. */

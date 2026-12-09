@@ -54,7 +54,7 @@ inductive Answer where
   /-- Its counter holds another record, of another seed (sync/reclaim.yaml, Taken). -/
   | taken
   /-- Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
-  it, until the row's settle passes the answer's bound (fields/log.yaml, Holding). -/
+  it, until the row's settle passes the answer's bound (fields/log.yaml, Hold). -/
   | held
 deriving DecidableEq, Repr
 
@@ -104,7 +104,7 @@ inductive Event where
   | admit (a : Admit)
   | ran (r : Ran)
   /-- The deployment's trial of its rows' hold did not hold them, refused none of its own, and
-  their backlog is smaller than the one its last `held` answer named (fields/log.yaml, Holding):
+  their backlog is smaller than the one its last `held` answer named (fields/log.yaml, Hold):
   answered unrun, its counter unspent. A backlog not smaller is `ran .limit`. -/
   | hold
   /-- Its row's owed key is answered: the row's settle passed the bound, or the row is gone or
@@ -357,7 +357,7 @@ theorem taken_kept (gap : Bool) (entry : Entry) :
   cases entry <;> rfl
 
 /-- A held record writes no receipt, spends no counter, and goes again, with every record after
-it, once its row's key is answered (fields/log.yaml, Holding, Owed). -/
+it, once its row's key is answered (fields/log.yaml, Hold, Owed). -/
 theorem held_waits (gap : Bool) (entry : Entry) :
     step (.wire entry .live) .hold = (.wire entry (.answered .held), [.answer .held]) ∧
       delivered gap entry .held = (.parked, [.owe]) ∧ step .parked .pass = (.queued, [.resend]) :=
