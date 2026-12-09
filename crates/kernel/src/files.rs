@@ -215,7 +215,7 @@ impl Core {
         };
         let opening = match self.outbox.sealer.opening(&self.store, &metadata) {
             Ok(opening) => opening,
-            Err(Unread::Loading) => return Ok(none),
+            Err(Unread::Unloaded) => return Ok(none),
             Err(Unread::Refused(failure)) => return Err(failure),
         };
         let Some(body) = self.stored(&mut |store| store.file().body(&metadata.sha256))? else {

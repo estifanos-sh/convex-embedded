@@ -10,7 +10,7 @@ export const seed = replicated.mutation({
   args: { run: v.string(), count: v.number() },
   handler: async (ctx, { run, count }) => {
     for (let n = 0; n < count; n += 1)
-      await ctx.db.insert("parents", { run, n, status: "pending" });
+      await ctx.db.insert("parents", { run, n, status: "unapproved" });
     return null;
   },
 });
@@ -18,7 +18,8 @@ export const seed = replicated.mutation({
 /** Row `n` of `run`, `pending`. */
 export const create = replicated.mutation({
   args: { run: v.string(), n: v.number() },
-  handler: async (ctx, { run, n }) => await ctx.db.insert("parents", { run, n, status: "pending" }),
+  handler: async (ctx, { run, n }) =>
+    await ctx.db.insert("parents", { run, n, status: "unapproved" }),
 });
 
 /** Approves row `n` of `run`. */
@@ -52,7 +53,7 @@ export const adopt = replicated.mutation({
   handler: async (ctx, { child, n }) => {
     const held = await ctx.db.get(child);
     if (held === null) throw new ConvexError({ code: "NOT_FOUND", child });
-    const parent = await ctx.db.insert("parents", { run: held.run, n, status: "pending" });
+    const parent = await ctx.db.insert("parents", { run: held.run, n, status: "unapproved" });
     await ctx.db.patch(child, { parent });
     return parent;
   },

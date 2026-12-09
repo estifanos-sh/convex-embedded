@@ -302,7 +302,7 @@ impl Keys<'_> {
         owner: [u8; 16],
         local: bool,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let queue = self.schedule_state(identity, ScheduledState::RUNNING, local)?;
+        let queue = self.schedule_state(identity, ScheduledState::IN_PROGRESS, local)?;
         let mut ids = Vec::new();
         self.queue_range(
             &queue,

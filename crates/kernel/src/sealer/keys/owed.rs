@@ -23,9 +23,9 @@ impl Keys {
                 .entry(log)
                 .or_default()
                 .insert((audience.0.to_owned(), audience.1.to_owned()));
-            return Unopened::Loading;
+            return Unopened::Unloaded;
         }
-        Unopened::Pending("signer's log")
+        Unopened::Unheld("signer's log")
     }
 
     /// Whether this device holds no opened key of its account: `None` when it holds one, else

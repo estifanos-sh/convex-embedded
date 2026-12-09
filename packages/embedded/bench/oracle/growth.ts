@@ -2,7 +2,7 @@
  * `oracle growth [kind] [axis]`: the growth sweep, the quadratic gate (AGENTS.md, Principle 7).
  * Each size axis grows from `s` to `10s` alone, the others held at their base, over the same
  * seeded history built by {@link Growth.history}: the items of the field, the operations already
- * applied (history), the records one push carries, the records a device holds unsent (pending),
+ * applied (history), the records one push carries, the records a device holds unsent (queued),
  * and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
  * of a row one record names. Every probed operation's counted work is attributed to its kind
  * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
@@ -32,7 +32,7 @@ import type { Versions } from "./store";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
-export type Axis = "items" | "history" | "records" | "pending" | "writers";
+export type Axis = "items" | "history" | "records" | "queued" | "writers";
 
 /** Each axis's `s`; every other axis stands at {@link BASE} while one grows to `10s`. The items
  * start past a chunk's bound (`component/chunked/container.ts`, `BOUND`: 4,096 bytes), a list's
@@ -42,7 +42,7 @@ export const AXES: readonly (readonly [Axis, number])[] = [
   ["items", 400],
   ["history", 20],
   ["records", 20],
-  ["pending", 20],
+  ["queued", 20],
   ["writers", 20],
 ];
 /** {@link Growth.answered}'s records a call, and its order's `s` in blocks: two chunks' worth of
@@ -63,7 +63,7 @@ const BASE: Readonly<Record<Axis, number>> = {
   items: 20,
   history: 0,
   records: 1,
-  pending: 0,
+  queued: 0,
   writers: 2,
 };
 export const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
@@ -319,7 +319,7 @@ export class Growth {
       take({ t: "settle" });
     }
     if (at.history > 0) take({ t: "sync", d: 0 });
-    for (let held = 0; held < at.pending; held += 1) write(1);
+    for (let held = 0; held < at.queued; held += 1) write(1);
     for (let round = 0; round < ROUNDS; round += 1) {
       for (let more = 1; more < at.records; more += 1) write(0);
       write(0, "write");

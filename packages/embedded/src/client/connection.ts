@@ -19,7 +19,7 @@ import type { Facts, Failed, Protocol } from "../../../../docs/spec/sync/status.
  */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
-  | { readonly status: "starting" }
+  | { readonly status: "unopened" }
   | { readonly status: "ready" }
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
@@ -32,7 +32,7 @@ export type EmbeddedLocalConnectionState =
  */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
-  | { readonly status: "starting" }
+  | { readonly status: "unopened" }
   | { readonly status: "offline" }
   | { readonly status: "online"; readonly sync: "queued" | "idle" }
   | { readonly status: "blocked"; readonly error: EmbeddedConnectionError }
@@ -198,7 +198,7 @@ export function replicationState(status: Status): EmbeddedReplicationConnectionS
           "EMBEDDED_REPLICATION",
         ),
       };
-    case "starting":
+    case "unopened":
     case "offline":
     case "closed":
       return { status: status.phase };

@@ -172,7 +172,7 @@ impl Core {
     /// Answers the store's own calls the unit holds: the leader fences and resets in order, then
     /// every flush behind one sync, since a sync covers each commit before it.
     pub(super) fn serve(&mut self) {
-        let ended = matches!(self.phase, Phase::Closing | Phase::Closed);
+        let ended = matches!(self.phase, Phase::Fenced | Phase::Closed);
         while let Some(ask) = self.asked.stored.pop_front() {
             let (call, answer) = match ask {
                 Stored::Fence {
@@ -219,9 +219,9 @@ impl Core {
         }
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
-                Phase::Closing => Ok(()),
+                Phase::Fenced => Ok(()),
                 Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Stopping => self.edge(),
+                Phase::Open | Phase::Halted => self.edge(),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
@@ -255,16 +255,16 @@ impl Core {
     /// the host comes back for the next.
     pub(super) fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
         match self.phase {
-            Phase::Stopping if self.reopening => Ok(IDLE),
-            Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
-            Phase::Open | Phase::Stopping => {
+            Phase::Halted if self.reopening => Ok(IDLE),
+            Phase::Open | Phase::Halted if self.setup.is_some() => self.migrate(now),
+            Phase::Open | Phase::Halted => {
                 let step = self.maintain()?;
                 if self.pages.maintained(step == Step::Busy) {
                     self.release_pages();
                 }
                 Ok(step)
             }
-            Phase::Closing => {
+            Phase::Fenced => {
                 // A reopen that carries the calls closes in one unit, so no call of the host's
                 // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
                 let closed = if self.reopening && self.carrying() {

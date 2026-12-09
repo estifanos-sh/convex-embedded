@@ -190,7 +190,7 @@ function frames({ frames }: Peers): HTMLElement {
 
 function state(link: PeersLink): HTMLElement {
   const counted = link.state === "linked" || link.state === "greeted";
-  return badge(link.state, counted ? "success" : link.state === "refusing" ? "error" : "pending");
+  return badge(link.state, counted ? "success" : link.state === "refused" ? "error" : "pending");
 }
 
 /** A key's first 8 hex characters, as the `peer.link` span names it. */

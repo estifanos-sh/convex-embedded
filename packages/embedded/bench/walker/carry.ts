@@ -657,7 +657,7 @@ class Follower {
 
 interface Write {
   readonly name: string;
-  outcome: "pending" | "answered" | "indeterminate" | "refused";
+  outcome: "unanswered" | "answered" | "indeterminate" | "refused";
 }
 
 class Tab {
@@ -724,7 +724,9 @@ class Tab {
 
   async leave(): Promise<void> {
     if (!this.warned())
-      this.world.left.unwarned += this.writes.filter(({ outcome }) => outcome === "pending").length;
+      this.world.left.unwarned += this.writes.filter(
+        ({ outcome }) => outcome === "unanswered",
+      ).length;
     this.fire("pagehide");
     await this.world.tasks.quiet();
     this.world.locks.kill(this.owner);
@@ -750,7 +752,7 @@ class Tab {
   post(count: number): void {
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
-      const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
+      const write: Write = { name: `${this.name}:${at}`, outcome: "unanswered" };
       this.writes.push(write);
       this.runner.mutation(ADD, { write: write.name }).then(
         () => {
@@ -766,7 +768,7 @@ class Tab {
   call(count: number): void {
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
-      const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
+      const write: Write = { name: `${this.name}:${at}`, outcome: "unanswered" };
       this.writes.push(write);
       this.client.mutation(ADD, { write: write.name }).then(
         () => {
@@ -888,7 +890,7 @@ class World {
         const applied = this.disk.applied.get(write.name) ?? 0;
         if (applied > 1) counted.twice += 1;
         if (applied === 0) counted.lost += 1;
-        if (write.outcome === "pending") counted.unanswered += 1;
+        if (write.outcome === "unanswered") counted.unanswered += 1;
         if (write.outcome === "indeterminate") counted.indeterminate += 1;
       }
     }

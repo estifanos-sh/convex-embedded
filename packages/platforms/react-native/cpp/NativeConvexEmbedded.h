@@ -10,7 +10,7 @@
 
 namespace facebook::react {
 
-struct Pending;
+struct Unsettled;
 struct Stores;
 struct Listeners;
 
@@ -60,7 +60,7 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
 
  private:
   std::shared_ptr<convex_embedded::Platform> platform_;
-  std::shared_ptr<Pending> pending_;
+  std::shared_ptr<Unsettled> pending_;
   std::shared_ptr<Stores> stores_;
   std::shared_ptr<Listeners> listeners_;
 };

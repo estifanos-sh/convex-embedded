@@ -217,7 +217,7 @@ fun DevicesScreen(workspace: Workspace) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 48.dp)) {
             item(key = "title") { LargeTitle("Devices", standing(app.connection, app.session)) }
             when (val state = workspace.devices.state) {
-                Live.State.Loading -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
+                Live.State.Unloaded -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
                 is Live.State.Failed -> item(key = "failed") {
                     Empty(
                         "Your devices didn’t load",

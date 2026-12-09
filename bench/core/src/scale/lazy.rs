@@ -151,7 +151,7 @@ fn reopened(heard: Option<Vec<CoreEffect>>) -> bool {
             CoreEffect::Status { status } => Some(status.phase),
             _ => None,
         })
-        .any(|phase| matches!(phase, ReplicationPhase::Starting))
+        .any(|phase| matches!(phase, ReplicationPhase::Unopened))
 }
 
 /// A device that pushed once after an export, connected and idle, as the export is imported over
@@ -212,7 +212,7 @@ fn restarted(heard: Option<Vec<CoreEffect>>) -> bool {
         if let CoreEffect::Status { status } = effect {
             match status.phase {
                 ReplicationPhase::Online => online = true,
-                ReplicationPhase::Starting if online => return true,
+                ReplicationPhase::Unopened if online => return true,
                 _ => {}
             }
         }

@@ -12,7 +12,7 @@ import { client, linked } from "./client";
  * session: said in words, never in a colour.
  */
 export interface Stance {
-  readonly kind: "synced" | "syncing" | "connecting" | "offline" | "stopped" | "outdated";
+  readonly kind: "synced" | "unsettled" | "dialed" | "offline" | "stopped" | "outdated";
   /** Writes this device holds that the deployment has not answered, while offline or stopped. */
   readonly unsent: number | null;
   /** The account's devices this one is linked to directly. */
@@ -37,10 +37,10 @@ export function standing(
   if (protocol === "mismatched") return shown("outdated");
   if (failure !== null) return shown("stopped", connection.inflightMutations);
   if (connection.isWebSocketConnected)
-    return shown(connection.inflightMutations === 0 ? "synced" : "syncing");
+    return shown(connection.inflightMutations === 0 ? "synced" : "unsettled");
   if (connection.hasEverConnected || connection.connectionRetries > 0)
     return shown("offline", connection.inflightMutations);
-  return shown("connecting");
+  return shown("dialed");
 }
 
 function useProtocol(): "current" | "mismatched" {
@@ -100,9 +100,9 @@ export function spoken(state: Stance): string {
   switch (state.kind) {
     case "synced":
       return "Synced";
-    case "syncing":
+    case "unsettled":
       return "Sending your edits";
-    case "connecting":
+    case "dialed":
       return "Connecting";
     default:
       return sentence(state) ?? "";

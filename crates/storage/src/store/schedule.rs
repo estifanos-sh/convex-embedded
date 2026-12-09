@@ -108,7 +108,7 @@ impl Txn<'_> {
         {
             return Ok(None);
         }
-        self.schedule_transition(job_id, ScheduledState::RUNNING, state, now_ms, error)
+        self.schedule_transition(job_id, ScheduledState::IN_PROGRESS, state, now_ms, error)
     }
 
     #[inline(never)]
@@ -150,7 +150,7 @@ impl Txn<'_> {
                 ));
             };
             match &current.state {
-                ScheduledState::Pending | ScheduledState::Running { .. } => {
+                ScheduledState::Pending | ScheduledState::InProgress { .. } => {
                     if self
                         .schedule_state(
                             job_id,
@@ -198,7 +198,7 @@ impl Txn<'_> {
     ) -> Result<Option<ScheduledJob>, StorageError> {
         if let Some(job) = self.schedule_state(
             job_id,
-            ScheduledState::RUNNING,
+            ScheduledState::IN_PROGRESS,
             ScheduledState::Failed,
             now_ms,
             Some(error),

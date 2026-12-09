@@ -350,7 +350,7 @@ pub enum PageAnswer {
     Rows { page_id: String, page: PullPage },
     /// A split's remainder, held dirty with nothing read yet, which the device re-runs over its
     /// span.
-    Pending {
+    Remnant {
         page_id: String,
         seam: Option<Value>,
     },
@@ -401,7 +401,7 @@ impl PageAnswer {
     pub fn page_id(&self) -> &str {
         match self {
             Self::Rows { page_id, .. }
-            | Self::Pending { page_id, .. }
+            | Self::Remnant { page_id, .. }
             | Self::Refused { page_id, .. } => page_id,
             Self::Withheld { .. } => "",
         }
@@ -417,7 +417,7 @@ impl PageAnswer {
     ) -> RemoteResult<Self> {
         if fields.present("pending") == Some(&[::value::Tag::TRUE]) {
             fields.only(&["pageId", "seam", "pending"])?;
-            return Ok(Self::Pending { page_id, seam });
+            return Ok(Self::Remnant { page_id, seam });
         }
         if fields.optional("refused").is_some() {
             let Ok(Some(refused)) = fields.optional_string("refused") else {

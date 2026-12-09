@@ -320,7 +320,7 @@ impl Cell {
 /// Placed): the field's landing, or a dot its frontier names that the member does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wait {
-    Landing,
+    Unlanded,
     Dot(sequence::Writer, u64),
 }
 
@@ -936,7 +936,7 @@ impl Keys<'_> {
     fn wait_key(&self, place: Place<'_>, wait: Wait) -> Result<Key, StorageError> {
         let key = self.place(Table::SessionFields, place)?;
         Ok(match wait {
-            Wait::Landing => key.fixed(&[0]),
+            Wait::Unlanded => key.fixed(&[0]),
             Wait::Dot(writer, counter) => key
                 .fixed(&[1])
                 .fixed(&writer.0)
@@ -970,7 +970,7 @@ impl Keys<'_> {
         woken: Option<(sequence::Writer, u64)>,
     ) -> Result<Vec<(u32, Turn)>, StorageError> {
         let prefix = match woken {
-            None => self.wait_key(place, Wait::Landing)?,
+            None => self.wait_key(place, Wait::Unlanded)?,
             Some((writer, _)) => self
                 .place(Table::SessionFields, place)?
                 .fixed(&[1])

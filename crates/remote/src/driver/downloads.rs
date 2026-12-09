@@ -142,7 +142,7 @@ impl Downloads {
                 .pop();
             let Some(download) = next else {
                 let failed = self.walk.take().is_some_and(|walk| walk.failed);
-                self.retry = if failed { Retry::Waiting } else { Retry::Clear };
+                self.retry = if failed { Retry::Backoff } else { Retry::Clear };
                 return Ok(());
             };
             if let Some(walk) = self.walk.as_mut() {

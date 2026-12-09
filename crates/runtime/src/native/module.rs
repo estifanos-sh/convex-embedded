@@ -29,11 +29,11 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         Some(Failed::Rejected(reason)) => {
             // SAFETY: the state holds `reason`; the context takes the reference thrown.
             unsafe { sys::JS_Throw(ctx, sys::JS_DupValue(ctx, *reason)) };
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         None => {}
     }
-    let definition = engine::module(ctx, name.str()).ok_or(Fault::Pending)?;
+    let definition = engine::module(ctx, name.str()).ok_or(Fault::Thrown)?;
     let module = JSValue::module(definition.as_ptr());
     let caller = state(ctx).import(ctx);
     // SAFETY: `definition` is a module the context holds; the reference the evaluation takes is
@@ -57,7 +57,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
     if evaluated.is_exception() {
         free(ctx, imported.rejected);
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     // QuickJS can neither evaluate an errored module again nor forget one, and an import runs at
     // the import clock and seed on a budget of its own, so evaluating it again would end the same
@@ -89,7 +89,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             Ok(())
         } else {
             sys::JS_Throw(ctx, result);
-            Err(Fault::Pending)
+            Err(Fault::Thrown)
         }
     };
     if let Err(fault) = settled {
@@ -102,12 +102,12 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         state(ctx)
             .failed
             .insert(name.str().into(), Failed::Rejected(reason));
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     // SAFETY: `definition` is a module the context holds, evaluated.
     let namespace = unsafe { sys::JS_GetModuleNamespace(ctx, definition.as_ptr()) };
     if namespace.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     Ok(namespace)
 }

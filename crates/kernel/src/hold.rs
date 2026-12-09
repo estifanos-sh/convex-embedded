@@ -51,7 +51,7 @@ impl Hold {
             {
                 let waits = match held.on {
                     Stands::Row(author, turn) => !answered.contains(&(author, turn)),
-                    Stands::Landing => store.fields().landing(&front.push)?,
+                    Stands::Unlanded => store.fields().landing(&front.push)?,
                 };
                 if waits {
                     return Ok(Some(front.push.counter));

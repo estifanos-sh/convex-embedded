@@ -23,7 +23,7 @@ enum class Icon(val symbol: String, val fill: Boolean) {
     `showCode`("qr_code_2", false),
     `scanCode`("qr_code_scanner", false),
     `synced`("cloud_done", false),
-    `syncing`("sync", false),
+    `unsettled`("sync", false),
     `offline`("cloud_off", false),
     `refused`("warning", false),
     `comment`("chat_bubble", false),

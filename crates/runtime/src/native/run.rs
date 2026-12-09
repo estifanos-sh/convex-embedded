@@ -47,7 +47,7 @@ fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             message,
         },
     );
-    Err(Fault::Pending)
+    Err(Fault::Thrown)
 }
 
 /// Ends the run whose JavaScript is on `ctx`'s stack with `message`, past every catch; answers

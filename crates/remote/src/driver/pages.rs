@@ -77,7 +77,7 @@ pub enum Names {
     /// The rows and part the store refused of the page.
     Refused,
     /// Other rows than those, the store having refused the page.
-    Refusing,
+    Refusal,
     /// What the page holds; for a refusal, one the page holds owed.
     Held,
     Other,
@@ -124,7 +124,7 @@ pub enum State {
 /// answer replacing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
-    Standing,
+    Stood,
     Asked,
 }
 
@@ -160,7 +160,7 @@ pub enum Effect {
     Stood,
     Rehold,
     Discard,
-    Refusing,
+    Refusal,
 }
 
 /// The most effects a step gives.
@@ -214,7 +214,7 @@ impl Read {
 impl Part {
     const fn kept(self) -> Kept {
         match self {
-            Self::Stands => Kept::Standing,
+            Self::Stands => Kept::Stood,
             Self::Whole => Kept::Asked,
         }
     }
@@ -257,7 +257,7 @@ impl State {
                 (Self::Rerun, Effects::of([Effect::Discard]))
             }
             (Self::Staged | Self::Desynced, Event::Refuse) => {
-                (Self::Watched, Effects::of([Effect::Refusing]))
+                (Self::Watched, Effects::of([Effect::Refusal]))
             }
             (
                 Self::Watched
@@ -323,7 +323,7 @@ fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
         (_, Answer::Refused, Names::Held) => {
             held(rel, [Effect::Unrefuse, Effect::Report, Effect::Held])
         }
-        (_, Answer::Refused, Names::Refused | Names::Refusing | Names::Other) => (
+        (_, Answer::Refused, Names::Refused | Names::Refusal | Names::Other) => (
             State::Staged,
             Effects::of([Effect::Unrefuse, Effect::Take(Kept::Asked)]),
         ),
@@ -331,7 +331,7 @@ fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
             State::Watched,
             Effects::of([Effect::Took, Effect::Stands, Effect::Settle]),
         ),
-        (_, Answer::Rows(_), Names::Refusing) => (
+        (_, Answer::Rows(_), Names::Refusal) => (
             State::Rerun,
             Effects::of([
                 Effect::Unrefuse,

@@ -195,7 +195,7 @@ enum Mark {
     Shelved(Vec<String>),
     Bound(String),
     Called(String),
-    Settling(String),
+    Settled(String),
     Refused(String),
 }
 
@@ -363,7 +363,7 @@ impl Play {
             return;
         }
         for id in &live {
-            self.mark(Mark::Settling(id.clone()));
+            self.mark(Mark::Settled(id.clone()));
         }
         #[expect(
             clippy::unused_result_ok,
@@ -381,7 +381,7 @@ impl Play {
             let Some(id) = self.call(identity, ARGS) else {
                 return;
             };
-            self.mark(Mark::Settling(id.clone()));
+            self.mark(Mark::Settled(id.clone()));
             #[expect(
                 clippy::unused_result_ok,
                 reason = "a commit that fails ends the driver, which the next step reads"
@@ -399,7 +399,7 @@ impl Play {
             let Some(id) = self.call(identity, size) else {
                 continue;
             };
-            self.mark(Mark::Settling(id.clone()));
+            self.mark(Mark::Settled(id.clone()));
             let mut frames = Vec::new();
             if round == 0 {
                 frames.push(Frame::Bound {
@@ -731,7 +731,7 @@ fn verify(
             Mark::Called(id) => {
                 called.insert(id.as_str());
             }
-            Mark::Settling(id) => {
+            Mark::Settled(id) => {
                 settling.insert(id.as_str());
             }
             Mark::Refused(id) => {

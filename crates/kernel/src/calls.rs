@@ -21,7 +21,7 @@ pub(crate) struct Tenure {
 /// refused offline.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gate {
-    Waiting,
+    Awaited,
     Admitted,
     Offline,
 }
@@ -394,7 +394,7 @@ impl Calls {
     pub(crate) fn gate(&mut self, provider: u32, gate: Gate, outbox: &mut Outbox) {
         self.gates.insert(provider, gate);
         self.changes = self.changes.wrapping_add(1);
-        if gate == Gate::Waiting {
+        if gate == Gate::Awaited {
             return;
         }
         for waiting in self.blocked.take(provider) {
@@ -416,7 +416,7 @@ impl Calls {
             Stand::Any => Verdict::Serve,
             Stand::Provider { provider } => match self.gates.get(provider) {
                 Some(Gate::Admitted) => Verdict::Serve,
-                Some(Gate::Waiting) => Verdict::Wait(*provider),
+                Some(Gate::Awaited) => Verdict::Wait(*provider),
                 Some(Gate::Offline) => Verdict::Offline,
                 None => Verdict::Left,
             },

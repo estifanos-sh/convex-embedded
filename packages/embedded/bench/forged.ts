@@ -321,7 +321,7 @@ export class ForgedCheck {
     const identityReads = new Set<unknown>();
     const carriers = new Map<string, string>();
     const moved = new Map<string, boolean>();
-    let phase: "expiring" | "refused" | "good" = "expiring";
+    let phase: "expired" | "refused" | "good" = "expired";
     let refusedFrom: number | undefined;
     let signal = (): void => {};
     const device = new Replica(join(stores, `forged-${run}`, "store.db"), url, {
@@ -384,7 +384,7 @@ export class ForgedCheck {
     const person = new SignIn(`forged-carol-${run}`);
     const expires = Date.now() + EXPIRING_MS;
     const token = async () => {
-      if (phase === "expiring") return await person.token(expires - LIFETIME_MS);
+      if (phase === "expired") return await person.token(expires - LIFETIME_MS);
       const fresh = await person.token(Date.now());
       if (phase === "good") return fresh;
       seen.badTokens += 1;

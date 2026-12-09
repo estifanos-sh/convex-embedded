@@ -1,0 +1,9 @@
+id: no-ing-name-ts
+valid:
+  - 'type PeerState = { kind: "closed" } | { kind: "open"; endpoint: Endpoint };'
+  - 'const block = { type: "heading", level: 1 };'
+  - "class Keyring {}"
+invalid:
+  - 'type State = { kind: "opening"; id: number } | { kind: "open" };'
+  - "class Framing {}"
+  - 'this.state = { kind: "waiting" };'

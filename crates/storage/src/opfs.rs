@@ -158,7 +158,7 @@ impl Folder {
         // SAFETY: the name is valid for its length for this call; the import copies it.
         let handle = unsafe { opfs_get_file(file.as_ptr(), file.len()) };
         if handle < 0 {
-            return Err(pack::Error::Missing(file.to_owned()));
+            return Err(pack::Error::Incomplete(file.to_owned()));
         }
         Ok(Handle(handle))
     }
@@ -167,7 +167,8 @@ impl Folder {
 impl pack::Place for Folder {
     fn read(&self, file: &str) -> Result<Vec<u8>, pack::Error> {
         let handle = Self::handle(file)?;
-        let size = lsm::File::size(&handle).map_err(|_| pack::Error::Missing(file.to_owned()))?;
+        let size =
+            lsm::File::size(&handle).map_err(|_| pack::Error::Incomplete(file.to_owned()))?;
         let mut bytes = vec![0; usize::try_from(size).map_err(|_| unread(file))?];
         match lsm::File::read(&handle, 0, &mut bytes) {
             Ok(read) if read == bytes.len() => Ok(bytes),
@@ -176,7 +177,7 @@ impl pack::Place for Folder {
     }
 
     fn size(&self, file: &str) -> Result<u64, pack::Error> {
-        lsm::File::size(&Self::handle(file)?).map_err(|_| pack::Error::Missing(file.to_owned()))
+        lsm::File::size(&Self::handle(file)?).map_err(|_| pack::Error::Incomplete(file.to_owned()))
     }
 
     fn open(&self, file: &str, size: u64) -> Result<Box<dyn pack::Source>, pack::Error> {

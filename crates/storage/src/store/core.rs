@@ -805,7 +805,7 @@ impl Txn<'_> {
         self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-            crate::keyspace::bootstrap::MaterializeState::Pending.bytes(),
+            crate::keyspace::bootstrap::MaterializeState::Unstarted.bytes(),
         )?;
         self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?;
         self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_CHECK_CURSOR_KEY)

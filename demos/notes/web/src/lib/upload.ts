@@ -4,7 +4,7 @@ import { Signal } from "../../../lib/signal";
 import type { Blocks } from "./blocks";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
-export type UploadState = { kind: "storing" } | { kind: "failed"; message: string };
+export type UploadState = { kind: "unstored" } | { kind: "failed"; message: string };
 
 /** Where the editor's file route serves an attachment, by its token. */
 export const filePath = "/__convex_embedded/file/";
@@ -16,7 +16,7 @@ export const filePath = "/__convex_embedded/file/";
  */
 export class Upload {
   readonly token = crypto.randomUUID();
-  readonly state = new Signal<UploadState>({ kind: "storing" });
+  readonly state = new Signal<UploadState>({ kind: "unstored" });
 
   constructor(
     private readonly blocks: Blocks,
@@ -45,7 +45,7 @@ export class Upload {
    * block's id, or `undefined` refused.
    */
   async store(): Promise<string | undefined> {
-    this.state.write({ kind: "storing" });
+    this.state.write({ kind: "unstored" });
     try {
       return await this.blocks.store({
         file: this.file,

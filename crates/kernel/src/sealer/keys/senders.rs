@@ -296,14 +296,14 @@ impl Keys {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let wait = |what| {
             if asking {
-                Unopened::Loading
+                Unopened::Unloaded
             } else {
-                Unopened::Pending(what)
+                Unopened::Unheld(what)
             }
         };
         if let Some(missing) = self.unkeyed() {
             return Err(if missing {
-                Unopened::Pending("account key of this device")
+                Unopened::Unheld("account key of this device")
             } else {
                 wait("account key of this device")
             });
@@ -313,18 +313,18 @@ impl Keys {
             return Err(Unopened::Forged);
         };
         if held.failed && held.opened.is_empty() {
-            return Err(Unopened::Pending("keyring"));
+            return Err(Unopened::Unheld("keyring"));
         }
         if held.ring.log.is_none() {
             return Err(if held.found == Found::Unrooted {
-                Unopened::Pending("keyring")
+                Unopened::Unheld("keyring")
             } else {
                 wait("keyring")
             });
         }
         if held.opened.is_empty() {
             return Err(if held.wrapped {
-                Unopened::Pending("wrap")
+                Unopened::Unheld("wrap")
             } else {
                 wait("wrap")
             });
@@ -341,7 +341,7 @@ impl Keys {
             return Ok(());
         }
         let Some(generation_key) = Self::generation(held, at).map(|(key, _)| key.clone()) else {
-            return Err(Unopened::Pending("generation"));
+            return Err(Unopened::Unheld("generation"));
         };
         let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
@@ -400,7 +400,7 @@ impl Keys {
         // nothing of another writer's not yet held; once the read answered without a new one it
         // is Pending, not loading.
         Err(if exhausted {
-            Unopened::Pending("sender record")
+            Unopened::Unheld("sender record")
         } else {
             wait("sender record")
         })

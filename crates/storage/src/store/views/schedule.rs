@@ -144,7 +144,7 @@ impl Lease<'_> {
                         return Ok((None, failed));
                     };
                     let updated = ScheduledJob {
-                        state: ScheduledState::Running {
+                        state: ScheduledState::InProgress {
                             lease: crate::types::Lease::Held { owner },
                         },
                         updated_time: now_ms,

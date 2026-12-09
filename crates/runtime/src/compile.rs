@@ -46,7 +46,7 @@ impl Place for Staged {
         if file == self.icu.0 {
             let path = self.icu.1.to_str().unwrap_or_default();
             let size = std::fs::metadata(path)
-                .map_err(|_| ::pack::Error::Missing(file.to_owned()))?
+                .map_err(|_| ::pack::Error::Incomplete(file.to_owned()))?
                 .len();
             return Ok(Box::new(::pack::Mapped::open(path, 0, size)?));
         }
@@ -54,7 +54,7 @@ impl Place for Staged {
             .iter()
             .find(|(held, _)| held == file)
             .map(|(_, bytes)| Box::new(Memory::new(bytes.clone())) as Box<dyn Source>)
-            .ok_or_else(|| ::pack::Error::Missing(file.to_owned()))
+            .ok_or_else(|| ::pack::Error::Incomplete(file.to_owned()))
     }
 }
 

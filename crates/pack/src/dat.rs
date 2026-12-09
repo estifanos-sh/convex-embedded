@@ -127,7 +127,7 @@ impl<S: Source> Pack for Dat<S> {
             .as_str()
             .strip_prefix(self.section.as_str())
             .and_then(|rest| rest.strip_prefix('/'))
-            .ok_or_else(|| Error::Missing(format!("entry {name}")))?;
+            .ok_or_else(|| Error::Incomplete(format!("entry {name}")))?;
         let mut item = self.package.clone();
         item.push(b'/');
         item.extend_from_slice(rest.as_bytes());

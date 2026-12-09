@@ -1011,7 +1011,7 @@ export class Heads {
       case "prepared":
         if (again !== undefined) return { kind: "ready", held: again };
         throw hostedError("EMBEDDED_INVARIANT", "a held record prepared again unprepared");
-      case "preparing":
+      case "preparation":
         break;
       default:
         throw hostedError("EMBEDDED_INVARIANT", `a held record prepared ${stepped.state.kind}`);
@@ -1264,7 +1264,7 @@ export class Heads {
     ran: ReadonlySet<number> = new Set(),
   ): Promise<HeldAnswer[]> {
     const spelling = new Names(hosted);
-    if (this.#step(record, { kind: "ran" }).state.kind !== "judging")
+    if (this.#step(record, { kind: "ran" }).state.kind !== "trial")
       throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {

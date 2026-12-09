@@ -10,8 +10,8 @@ declare global {
 /** Where the camera stands: not asked yet, opening, reading frames, or why it cannot. */
 export type ScannerState =
   | { readonly kind: "idle" }
-  | { readonly kind: "starting" }
-  | { readonly kind: "scanning" }
+  | { readonly kind: "asked" }
+  | { readonly kind: "live" }
   | { readonly kind: "unsupported" }
   | { readonly kind: "denied"; readonly message: string };
 
@@ -45,7 +45,7 @@ export class Scanner {
       this.#write({ kind: "unsupported" });
       return;
     }
-    this.#write({ kind: "starting" });
+    this.#write({ kind: "asked" });
     try {
       this.#stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
@@ -58,24 +58,24 @@ export class Scanner {
       });
       return;
     }
-    if (this.#state.kind !== "starting") return this.close();
+    if (this.#state.kind !== "asked") return this.close();
     const reader = new Reader({ formats: ["qr_code"] });
     video.srcObject = this.#stream;
     this.#video = video;
     await video.play();
-    this.#write({ kind: "scanning" });
+    this.#write({ kind: "live" });
     const next = (): void => {
       this.#frame = video.requestVideoFrameCallback(() => {
         void reader.detect(video).then(
           (codes) => {
             const text = codes[0]?.rawValue;
-            if (this.#state.kind !== "scanning") return;
+            if (this.#state.kind !== "live") return;
             if (text === undefined) return next();
             this.close();
             this.read(text);
           },
           () => {
-            if (this.#state.kind === "scanning") next();
+            if (this.#state.kind === "live") next();
           },
         );
       });

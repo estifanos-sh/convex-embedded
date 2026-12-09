@@ -6,7 +6,7 @@ import { useFailure } from "./lib/failure";
 import { useProtocol } from "./lib/protocol";
 
 /** Where the device stands with the deployment. */
-type Link = "synced" | "syncing" | "offline" | "connecting" | "outdated" | "stopped";
+type Link = "synced" | "unsettled" | "offline" | "dialed" | "outdated" | "stopped";
 
 /**
  * The sync state in words: the deployment link from Convex's `ConnectionState`, the writes still
@@ -25,11 +25,11 @@ export function Status(): ReactElement {
       ? "stopped"
       : connection.isWebSocketConnected
         ? connection.inflightMutations > 0
-          ? "syncing"
+          ? "unsettled"
           : "synced"
         : connection.hasEverConnected || connection.connectionRetries > 0
           ? "offline"
-          : "connecting";
+          : "dialed";
   return (
     <Said
       link={link}
@@ -49,13 +49,13 @@ function said(link: Link, unsent: number): string {
   switch (link) {
     case "synced":
       return "Up to date";
-    case "syncing":
+    case "unsettled":
       return `Sending ${edits(unsent)}`;
     case "offline":
       return unsent > 0
         ? `No connection. ${edits(unsent)} wait on this browser.`
         : "No connection. Your notes are on this browser.";
-    case "connecting":
+    case "dialed":
       return "Connecting";
     case "outdated":
       return "Reload to keep syncing: this version is out of date.";

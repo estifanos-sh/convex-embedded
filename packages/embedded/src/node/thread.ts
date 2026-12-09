@@ -57,9 +57,9 @@ type Install = Extract<WorkerRequest, { op: "install" }>;
  * refusing them with that failure; or closed.
  */
 type ThreadState =
-  | { kind: "waiting" }
-  | { kind: "opening"; init: InitRequest }
-  | { kind: "serving"; init: InitRequest; leader: Leader }
+  | { kind: "parked" }
+  | { kind: "asked"; init: InitRequest }
+  | { kind: "live"; init: InitRequest; leader: Leader }
   | { kind: "failed"; init: InitRequest; error: Error }
   | { kind: "closed" };
 
@@ -73,7 +73,7 @@ type ThreadState =
  * thread exits.
  */
 export class Thread {
-  state: ThreadState = { kind: "waiting" };
+  state: ThreadState = { kind: "parked" };
   private runner: RunnerState | undefined;
   /** Requests that arrived while the store was opening, answered once it serves. */
   private readonly held: WorkerRequest[] = [];
@@ -100,7 +100,7 @@ export class Thread {
   private handle(request: WorkerRequest): void {
     switch (request.op) {
       case "init":
-        if (this.state.kind !== "waiting")
+        if (this.state.kind !== "parked")
           return this.refuse(
             request.id,
             new EmbeddedInvariantError("Convex embedded worker is already initialized."),
@@ -130,7 +130,7 @@ export class Thread {
   private route(request: WorkerRequest): void {
     const { state, runner } = this;
     switch (state.kind) {
-      case "waiting":
+      case "parked":
         if (request.op === "reset") {
           void this.erase(request.id);
           return;
@@ -141,7 +141,7 @@ export class Thread {
             `Convex embedded worker has not been initialized for ${request.op}.`,
           ),
         );
-      case "opening":
+      case "asked":
         this.held.push(request);
         return;
       case "failed":
@@ -152,7 +152,7 @@ export class Thread {
         return this.refuse(request.id, state.error);
       case "closed":
         return this.refuse(request.id, new EmbeddedClosedError());
-      case "serving":
+      case "live":
         if (request.op === "reset") {
           void this.reset(request);
           return;
@@ -185,7 +185,7 @@ export class Thread {
       sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
-    this.state = { kind: "opening", init };
+    this.state = { kind: "asked", init };
     let localConfigured: boolean;
     try {
       localConfigured = await this.promote(init);
@@ -228,7 +228,7 @@ export class Thread {
       const opened = await host.open(init.storagePath);
       store = opened;
       opening.event("store-setup");
-      page.frame({ local: { status: "starting" } });
+      page.frame({ local: { status: "unopened" } });
       const local = await Worker.runner(
         opened,
         { ...bundle, storeSchema: () => host.schema() },
@@ -259,7 +259,7 @@ export class Thread {
         await current.close();
         throw new EmbeddedClosedError();
       }
-      this.state = { kind: "serving", init, leader: current };
+      this.state = { kind: "live", init, leader: current };
       if (init.remote !== undefined) current.ensureRemote(init.remote);
       await current.attach(runner, this.carry(), { carries: false, held: false, reset: false });
       return local.local.configured;
@@ -297,10 +297,10 @@ export class Thread {
    */
   private async reset(request: Extract<WorkerRequest, { op: "reset" }>): Promise<void> {
     const { state } = this;
-    if (state.kind !== "serving" && state.kind !== "failed") return;
-    this.state = { kind: "opening", init: state.init };
+    if (state.kind !== "live" && state.kind !== "failed") return;
+    this.state = { kind: "asked", init: state.init };
     try {
-      if (state.kind === "serving")
+      if (state.kind === "live")
         await state.leader.close().catch((error: unknown) => {
           if (!storeReopen(error)) throw error;
         });
@@ -351,7 +351,7 @@ export class Thread {
   private async teardown(): Promise<void> {
     const { state } = this;
     this.state = { kind: "closed" };
-    const leader = state.kind === "serving" ? state.leader : undefined;
+    const leader = state.kind === "live" ? state.leader : undefined;
     const closed = await leader?.close().then(
       () => undefined,
       (error: unknown) => ({ error }),

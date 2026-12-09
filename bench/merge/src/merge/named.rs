@@ -192,7 +192,11 @@ fn arrival(closed: &[Row]) -> Result<Vec<usize>, Fail> {
     reason = "one history's measures, in the order printed"
 )]
 fn case(records: u64, writers: usize, marks: bool, out: Option<&str>) -> Result<bool, Fail> {
-    let shape = if marks { Shape::Marks } else { Shape::Typing };
+    let shape = if marks {
+        Shape::Marks
+    } else {
+        Shape::Keystrokes
+    };
     let (log, _) = history(records, writers, shape)?;
     let mut bases = Bases::default();
     let (mut closed, mut named, mut whole) = (Vec::new(), Vec::new(), Vec::new());

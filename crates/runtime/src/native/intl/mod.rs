@@ -118,7 +118,7 @@ fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<Text>, Fault> {
     let mut len = 0i64;
     // SAFETY: `array` is a live value of the context.
     if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let count = u32::try_from(len).map_err(|_| Fault::range("too many strings"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
@@ -126,7 +126,7 @@ fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<Text>, Fault> {
         // SAFETY: `array` is live; the element answered is owned here and freed below.
         let value = unsafe { sys::JS_GetPropertyUint32(ctx, array, item) };
         if value.is_exception() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         out.push(Text::of(ctx, value));
         // SAFETY: `value` is owned here and freed once.

@@ -134,7 +134,7 @@ impl Lease<'_> {
                     after,
                     posting,
                 } => txn.upload_lease_claim_next(now_ms, after.as_ref(), &posting),
-                UploadLeaseWrite::Pending {
+                UploadLeaseWrite::Unclaimed {
                     local_storage_id,
                     now_ms,
                 } => txn.upload_lease_release(&local_storage_id, now_ms),

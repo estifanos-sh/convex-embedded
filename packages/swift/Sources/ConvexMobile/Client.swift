@@ -32,6 +32,8 @@ public enum WebSocketState {
   /// The replication session's socket is open.
   case connected
   /// The socket is not open: connecting, waiting on the reconnect backoff, or offline.
+  // convex-swift's own `WebSocketState`, spelled as the SDK spells it.
+  // ast-grep-ignore: no-ing-name-swift
   case connecting
 }
 

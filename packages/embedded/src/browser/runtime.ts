@@ -62,7 +62,7 @@ const OPEN_EVENT_BY_PHASE: Record<string, string> = {
   "worker:store:setup:start": "store-setup",
 };
 
-const STARTING: ConnectionFrame = { local: { status: "starting" } };
+const STARTING: ConnectionFrame = { local: { status: "unopened" } };
 
 /**
  * The browser's worker runtime: the store instance in OPFS on the WASM module, and its candidate

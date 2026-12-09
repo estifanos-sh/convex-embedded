@@ -1,0 +1,8 @@
+id: no-ing-name-swift
+valid:
+  - "enum Phase { case open(Int), closed }"
+  - "struct Keyring {}"
+  - "enum AuthState<T> { case authenticated(T), unauthenticated, loading }"
+invalid:
+  - "enum Phase { case pending, open }"
+  - "struct Framing {}"

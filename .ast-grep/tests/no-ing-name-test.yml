@@ -1,0 +1,9 @@
+id: no-ing-name
+valid:
+  - "enum Link { Open { socket: OpId }, Fenced, Ended }"
+  - "struct Keyring { keys: Vec<Key> }"
+  - "enum Answer { Nothing, Ping }"
+invalid:
+  - "enum Link { Connecting { socket: OpId }, Open }"
+  - "struct Framing { at: u32 }"
+  - "enum State { Running, Stopped }"

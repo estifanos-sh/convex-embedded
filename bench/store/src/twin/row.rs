@@ -1855,7 +1855,7 @@ fn held_land(note: &Note, name: &str, which: usize, member: &str) -> Out<()> {
 /// Each member another writer's landing adds in the older case, one a landing.
 const THEIRS_EACH: [&str; 3] = ["b", "d", "e"];
 
-/// What a held write refused `EMBEDDED_PENDING` throws with (`StorageError::Pending`).
+/// What a held write refused `EMBEDDED_PENDING` throws with (`StorageError::Unheld`).
 const PENDING_TEXT: &str = "is not held on this device";
 
 /// The member the other writer's transition adds, which the row keeps filed unrendered.

@@ -2700,7 +2700,7 @@ impl History {
                     }
                     true
                 }
-                Err(sequence::Error::Missing(_)) if held != writer => false,
+                Err(sequence::Error::Absent(_)) if held != writer => false,
                 Err(_) => {
                     self.fail(format!("device {at} could not apply a settled row"));
                     true

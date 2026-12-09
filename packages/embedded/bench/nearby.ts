@@ -280,7 +280,7 @@ class Subject {
         const key = Hex.decode(order.key);
         if (key === undefined) return;
         const addresses = order.relayOnly ? new Uint8Array(0) : await this.book.book().read(key);
-        this.send({ kind: "dialing", addresses: addresses.length / 18 });
+        this.send({ kind: "dialed", addresses: addresses.length / 18 });
         this.endpoint.dial(key, addresses, true);
         return;
       }

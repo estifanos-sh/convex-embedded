@@ -70,7 +70,7 @@ extension Wire {
 
   enum ScheduledState: String {
     case pending = "pending"
-    case running = "running"
+    case inProgress = "inProgress"
     case complete = "complete"
     case canceled = "canceled"
     case failed = "failed"
@@ -339,7 +339,7 @@ extension Wire {
   }
 
   enum UploadState: String {
-    case pending = "pending"
+    case unclaimed = "unclaimed"
     case claimed = "claimed"
   }
 
@@ -877,7 +877,7 @@ extension Wire {
   }
 
   enum ReplicationPhase: String {
-    case starting = "starting"
+    case unopened = "unopened"
     case online = "online"
     case offline = "offline"
     case error = "error"
@@ -1329,7 +1329,7 @@ extension Wire {
   static func writeScheduledState(_ out: Writer, _ value: ScheduledState) throws {
     switch value {
       case .pending: out.u32(0)
-      case .running: out.u32(1)
+      case .inProgress: out.u32(1)
       case .complete: out.u32(2)
       case .canceled: out.u32(3)
       case .failed: out.u32(4)
@@ -1339,7 +1339,7 @@ extension Wire {
   static func readScheduledState(_ input: Reader) throws -> ScheduledState {
     switch try input.tag(5) {
       case 0: return .pending
-      case 1: return .running
+      case 1: return .inProgress
       case 2: return .complete
       case 3: return .canceled
       default: return .failed
@@ -1816,14 +1816,14 @@ extension Wire {
 
   static func writeUploadState(_ out: Writer, _ value: UploadState) throws {
     switch value {
-      case .pending: out.u32(0)
+      case .unclaimed: out.u32(0)
       case .claimed: out.u32(1)
     }
   }
 
   static func readUploadState(_ input: Reader) throws -> UploadState {
     switch try input.tag(2) {
-      case 0: return .pending
+      case 0: return .unclaimed
       default: return .claimed
     }
   }
@@ -2525,7 +2525,7 @@ extension Wire {
 
   static func writeReplicationPhase(_ out: Writer, _ value: ReplicationPhase) throws {
     switch value {
-      case .starting: out.u32(0)
+      case .unopened: out.u32(0)
       case .online: out.u32(1)
       case .offline: out.u32(2)
       case .error: out.u32(3)
@@ -2535,7 +2535,7 @@ extension Wire {
 
   static func readReplicationPhase(_ input: Reader) throws -> ReplicationPhase {
     switch try input.tag(5) {
-      case 0: return .starting
+      case 0: return .unopened
       case 1: return .online
       case 2: return .offline
       case 3: return .error

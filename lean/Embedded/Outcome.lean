@@ -137,7 +137,7 @@ deriving DecidableEq, Repr
 /-- On the wire: sent, admitted and running, or answered. -/
 inductive Wire where
   | sent
-  | running
+  | live
   | answered (a : Answer)
 deriving DecidableEq, Repr
 
@@ -155,7 +155,7 @@ inductive State where
   /-- Its replication ended typed, the record held queued in its store. -/
   | ended
   /-- Held unsent, and every record after it, on its row's owed key. -/
-  | waiting
+  | parked
 deriving DecidableEq, Repr
 
 inductive Effect where
@@ -228,7 +228,7 @@ def admitted : Entry → Admit → State × List Effect
     (.wire .asked (.answered .outOfOrder), [.answer .outOfOrder])
   | e, .behind => (.wire e (.answered .clock), [.clocked])
   | e, .stale => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
-  | .pushed, .next => (.wire .pushed .running, [.admitted])
+  | .pushed, .next => (.wire .pushed .live, [.admitted])
   | .stub, .next => (.wire .stub (.answered (.refused .rejected)), [.refuse .rejected])
   | .oversize, .next =>
     (.wire .oversize (.answered (.refused .inadmissible)), [.refuse .inadmissible])
@@ -257,7 +257,7 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | _, .clock => (.queued, [.reclock, .resend])
   | _, .unbound => (.queued, [.unbind, .resend])
   | _, .taken => (.queued, [.remint, .resend])
-  | _, .held => (.waiting, [.owe])
+  | _, .held => (.parked, [.owe])
 
 def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
@@ -265,8 +265,8 @@ def step : State → Event → State × List Effect
   | .stub, .send | .stub, .ask => (.wire .stub .sent, [.stubbed])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
-  | .wire entry .running, .ran r => (.wire entry (.answered r.answer), [.receipt])
-  | .wire entry .running, .hold => (.wire entry (.answered .held), [.answer .held])
+  | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.receipt])
+  | .wire entry .live, .hold => (.wire entry (.answered .held), [.answer .held])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
   | .wire .stub _, .fail _ => (.ended, [.end_])
@@ -275,10 +275,10 @@ def step : State → Event → State × List Effect
   | .wire .stub _, .close _ => (.stub, [])
   | .wire _ _, .close false => (.queued, [.halve])
   | .wire _ _, .close true => (.queued, [])
-  | .waiting, .pass => (.queued, [.resend])
+  | .parked, .pass => (.queued, [.resend])
   | .queued, .replay | .stub, .replay | .wire _ _, .replay | .forgotten, .replay
-  | .ended, .replay | .waiting, .replay => (.queued, [.replayed])
-  | .queued, .rotate | .stub, .rotate | .ended, .rotate | .waiting, .rotate =>
+  | .ended, .replay | .parked, .replay => (.queued, [.replayed])
+  | .queued, .rotate | .stub, .rotate | .ended, .rotate | .parked, .rotate =>
     (.queued, [.renamed])
   | s, _ => (s, [])
 
@@ -304,7 +304,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
     ∃ entry a gap, s = .wire entry (.answered a) ∧ e = .deliver gap := by
   cases s with
   | applied _ | refused _ => simp [State.final] at h
-  | queued | stub | forgotten | ended | waiting =>
+  | queued | stub | forgotten | ended | parked =>
     cases e <;> (try rename_i b; cases b) <;> simp_all [step, State.final]
   | wire entry w =>
     cases w with
@@ -318,7 +318,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | past => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
-    | running =>
+    | live =>
       cases e with
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
@@ -346,7 +346,7 @@ theorem kept_refused (s : State) (e : Event) (c : Code) (h : s.final = false)
 waits on its store's replay, or waits on its row's owed key. -/
 theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
     (delivered gap entry a).1.final = true ∨ (delivered gap entry a).1 = .queued ∨
-      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .waiting := by
+      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .parked := by
   cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
     simp [delivered, State.final]
 
@@ -359,13 +359,13 @@ theorem taken_kept (gap : Bool) (entry : Entry) :
 /-- A held record writes no receipt, spends no counter, and goes again, with every record after
 it, once its row's key is answered (fields/log.yaml, Holding, Owed). -/
 theorem held_waits (gap : Bool) (entry : Entry) :
-    step (.wire entry .running) .hold = (.wire entry (.answered .held), [.answer .held]) ∧
-      delivered gap entry .held = (.waiting, [.owe]) ∧ step .waiting .pass = (.queued, [.resend]) :=
+    step (.wire entry .live) .hold = (.wire entry (.answered .held), [.answer .held]) ∧
+      delivered gap entry .held = (.parked, [.owe]) ∧ step .parked .pass = (.queued, [.resend]) :=
   ⟨by cases entry <;> rfl, by cases entry <;> rfl, rfl⟩
 
 /-- A waiting record goes again only on its key's answer, its store's replay or a rotation. -/
 theorem waiting_rests (e : Event) (h : e ≠ .pass) (h' : e ≠ .replay) (h'' : e ≠ .rotate) :
-    step .waiting e = (.waiting, []) := by
+    step .parked e = (.parked, []) := by
   cases e <;> simp_all [step]
 
 /-- A run's answer, kept as its receipt, is the answer a resend of the same claim meets. -/

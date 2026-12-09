@@ -8,7 +8,7 @@ pub enum Phase {
     Open,
     /// The generation and offset of the log's end when close was called: every commit up to it
     /// is durable, and no commit lands past it.
-    Closing {
+    Fenced {
         target: (u64, u64),
     },
     Closed,
@@ -106,7 +106,7 @@ impl<'e> Maintenance<'e> {
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
-        let closing = matches!(load.phase, Phase::Closing { .. });
+        let closing = matches!(load.phase, Phase::Fenced { .. });
         let due = match wake {
             _ if load.phase == Phase::Closed => false,
             _ if closing => true,
@@ -135,7 +135,7 @@ impl<'e> Maintenance<'e> {
     }
 
     /// Captures the log's end as the close target and makes every commit to it durable; later
-    /// commits answer `Closing`, and steps drain the fold to the target and finish the merges
+    /// commits answer `Fenced`, and steps drain the fold to the target and finish the merges
     /// under way. Answers the target.
     pub fn close(&self) -> Result<(u64, u64), Error> {
         let mut state = self.engine.state()?;

@@ -213,7 +213,7 @@ fn unit(entropy: &mut Entropy) -> f64 {
 pub(crate) enum Silence {
     #[default]
     Off,
-    Listening {
+    Live {
         socket: u32,
         since: f64,
     },
@@ -225,7 +225,7 @@ pub(crate) enum Silence {
 impl Silence {
     /// The session began waiting on `socket`: it connects, opened, or a frame of it was taken.
     pub(crate) const fn heard(&mut self, socket: u32, now: Time) {
-        *self = Self::Listening {
+        *self = Self::Live {
             socket,
             since: now.mono_ms(),
         };
@@ -235,9 +235,9 @@ impl Silence {
     /// more, and the core waits on the socket again from `now`.
     pub(crate) const fn queued(&mut self, waiting: bool, now: Time) {
         match *self {
-            Self::Listening { socket, .. } if waiting => *self = Self::Held { socket },
+            Self::Live { socket, .. } if waiting => *self = Self::Held { socket },
             Self::Held { socket } if !waiting => self.heard(socket, now),
-            Self::Off | Self::Listening { .. } | Self::Held { .. } => {}
+            Self::Off | Self::Live { .. } | Self::Held { .. } => {}
         }
     }
 
@@ -252,7 +252,7 @@ impl Silence {
     )]
     pub(crate) const fn at(&self) -> Option<f64> {
         match *self {
-            Self::Listening { since, .. } => Some(since + Clocks::SILENCE_MS as f64),
+            Self::Live { since, .. } => Some(since + Clocks::SILENCE_MS as f64),
             Self::Off | Self::Held { .. } => None,
         }
     }
@@ -260,10 +260,10 @@ impl Silence {
     /// The socket silent too long by `now`, if it is.
     pub(crate) fn due(&self, now: Time) -> Option<u32> {
         match *self {
-            Self::Listening { socket, .. } if self.at().is_some_and(|at| at <= now.mono_ms()) => {
+            Self::Live { socket, .. } if self.at().is_some_and(|at| at <= now.mono_ms()) => {
                 Some(socket)
             }
-            Self::Off | Self::Listening { .. } | Self::Held { .. } => None,
+            Self::Off | Self::Live { .. } | Self::Held { .. } => None,
         }
     }
 }

@@ -170,7 +170,7 @@ pub(super) struct Authored {
 #[optimize(size)]
 #[inline(never)]
 pub(super) fn pending(table: &str, row: &str, field: &str) -> StorageError {
-    StorageError::Pending(format!("{table}.{field} of {row}"))
+    StorageError::Unheld(format!("{table}.{field} of {row}"))
 }
 
 #[cold]
@@ -4693,7 +4693,7 @@ impl Txn<'_> {
                 field: &def.field,
             };
             standing |= self.driver.keys(&mut |keys| {
-                let prefix = keys.place(crate::keyspace::table::Table::FieldPending, at)?;
+                let prefix = keys.place(crate::keyspace::table::Table::FieldUnanswered, at)?;
                 keys.held(prefix)
             })?;
         }

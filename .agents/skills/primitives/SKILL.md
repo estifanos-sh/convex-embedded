@@ -150,7 +150,7 @@ the type.
   record leaves.
 - **Cost:** must be O(what moved) per answer.
 - **Use this for:** registering any record whose decision arrives with chunks
-  (`Effect::Pending`, `placed`).
+  (`Effect::Filed`, `placed`).
 - **Never build:** a per-call walk over every record a field holds. `placing` and `forget_left`
   once walked `rooms.values()`; they now ask `rooms.telling()` and `rooms.leaving(...)`. Keep a
   count and a `ts`-ordered index.

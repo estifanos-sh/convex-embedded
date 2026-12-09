@@ -49,8 +49,8 @@ struct SettingsScreen: View {
   private static func short(_ phase: Phase) -> String {
     switch phase {
     case .synced: "Up to date"
-    case .syncing: "Sending"
-    case .connecting: "Connecting"
+    case .unsettled: "Sending"
+    case .dialed: "Connecting"
     case .offline: "Offline"
     case .outdated: "Needs an update"
     case .stopped: "Stopped"
@@ -88,7 +88,7 @@ struct DevicesScreen: View {
   var body: some View {
     Group {
       switch workspace.keys.state {
-      case .loading: LoadingState()
+      case .unloaded: LoadingState()
       case .failed(let failed):
         EmptyState(
           title: "Your devices can't be shown",
@@ -156,7 +156,7 @@ private struct DeviceList: View {
     List {
       Section {
         switch workspace.devices.state {
-        case .loading: ProgressView().frame(maxWidth: .infinity)
+        case .unloaded: ProgressView().frame(maxWidth: .infinity)
         case .failed(let failed): FailureRow(message: failed.message) { workspace.devices.reopen() }
         case .ready(let devices):
           ForEach(Self.ordered(devices)) { device in

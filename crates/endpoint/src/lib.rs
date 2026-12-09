@@ -336,7 +336,7 @@ pub enum Down {
     Tls,
     Upgrade,
     Version,
-    Framing,
+    Frame,
     Denied,
     Closed,
     Socket,
@@ -351,7 +351,7 @@ impl Down {
             Self::Tls => "tls",
             Self::Upgrade => "upgrade",
             Self::Version => "version",
-            Self::Framing => "framing",
+            Self::Frame => "frame",
             Self::Denied => "denied",
             Self::Closed => "closed",
             Self::Socket => "socket",
@@ -958,10 +958,10 @@ impl Endpoint {
         let handshake = match state {
             State::Handshake(_) | State::Withheld => true,
             State::Opened(_)
-            | State::Refusing
+            | State::Refused
             | State::Linked
             | State::Greeted
-            | State::Leaving
+            | State::Departed
             | State::Orphan => false,
             State::Ended | State::Dropped => return 0,
         };

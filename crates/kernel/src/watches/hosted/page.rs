@@ -203,7 +203,7 @@ impl Watches {
         self.online()
             && self.hosts.scoped.contains(&watch)
             && self.watched.get(&watch).is_some_and(|entry| {
-                entry.view.offline() || matches!(entry.view.last, Last::None | Last::Loading)
+                entry.view.offline() || matches!(entry.view.last, Last::None | Last::Unloaded)
             })
     }
 

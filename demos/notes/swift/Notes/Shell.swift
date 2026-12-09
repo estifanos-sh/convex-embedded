@@ -11,7 +11,7 @@ struct RootScreen: View {
       if let workspace = app.workspace {
         WorkspaceScreen(app: app, workspace: workspace)
           .transition(.opacity)
-      } else if app.auth == .restoring {
+      } else if app.auth == .unknown {
         LoadingState()
       } else {
         SignInScreen(app: app).transition(.opacity)
@@ -50,10 +50,10 @@ private struct SignInScreen: View {
         .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
         .padding(.top, Theme.spaceXxl)
       Button(action: submit) {
-        if app.auth == .signingIn { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue") }
+        if app.auth == .asked { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue") }
       }
       .buttonStyle(Ink())
-      .disabled(blank || app.auth == .signingIn)
+      .disabled(blank || app.auth == .asked)
       .padding(.top, Theme.spaceMd)
       if let failure = app.signInFailure {
         Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)

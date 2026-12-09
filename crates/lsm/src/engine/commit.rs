@@ -96,7 +96,7 @@ impl Engine {
         let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
         if state.phase != Phase::Open {
-            return Err(Error::Closing);
+            return Err(Error::Fenced);
         }
         // Counted before the append: a failed one may have moved the log.
         state.commits += 1;
@@ -229,7 +229,7 @@ impl Engine {
     ) -> Result<usize, Error> {
         match phase {
             Phase::Closed => Ok(0),
-            Phase::Closing { .. } | Phase::Open => self.run(work, budget),
+            Phase::Fenced { .. } | Phase::Open => self.run(work, budget),
         }
     }
 
@@ -237,7 +237,7 @@ impl Engine {
     /// A fold the file bound holds back waits on merges instead of running them all to their end.
     pub(super) fn run(&self, work: &mut Work, budget: usize) -> Result<usize, Error> {
         let (done, progress) = self.fold_step(work, budget)?;
-        if progress == Progress::Pending || done >= budget {
+        if progress == Progress::Unfolded || done >= budget {
             return Ok(done);
         }
         Ok(done + self.advance(work, budget - done)?)

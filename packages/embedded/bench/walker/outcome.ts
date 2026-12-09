@@ -143,12 +143,12 @@ const stateJson = (state: State): Json => {
     case "stub":
     case "forgotten":
     case "ended":
-    case "waiting":
+    case "parked":
       return state.kind;
     case "wire":
       switch (state.wire.kind) {
         case "sent":
-        case "running":
+        case "live":
           return [state.wire.kind, state.entry];
         case "answered":
           return ["answered", state.entry, answerJson(state.wire.answer)];

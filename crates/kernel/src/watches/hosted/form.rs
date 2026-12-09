@@ -270,7 +270,7 @@ impl Watches {
         lens: &Lens<'_>,
     ) -> Shown {
         let Some((done, value, reads)) = outcome else {
-            return Shown::Loading;
+            return Shown::Unloaded;
         };
         let scoped = self.rescope(watch, false);
         // Replication ended with a failure no restart outlives: that is the copy a watch that
@@ -339,7 +339,7 @@ impl Watches {
                 .watched
                 .get(&watch)
                 .map(|entry| entry.request.name.clone());
-            return Err(StorageError::Pending(name.unwrap_or_default()));
+            return Err(StorageError::Unheld(name.unwrap_or_default()));
         }
         if scoped {
             let key = self.scoping(watch, lens);

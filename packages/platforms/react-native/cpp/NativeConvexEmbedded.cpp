@@ -28,18 +28,18 @@ namespace facebook::react {
 
 /// One promise's two ends, kept until it settles. They are touched, and freed, only inside the
 /// call invoker's task on the JavaScript thread.
-struct Pending;
+struct Unsettled;
 
-struct Settling {
+struct Settler {
   std::shared_ptr<CallInvoker> invoker;
-  std::shared_ptr<Pending> pending;
+  std::shared_ptr<Unsettled> pending;
   std::optional<jsi::Function> resolve;
   std::optional<jsi::Function> reject;
 };
 
 /// The promises still waiting on native work. Only the JavaScript thread touches it.
-struct Pending {
-  std::set<std::shared_ptr<Settling>> states;
+struct Unsettled {
+  std::set<std::shared_ptr<Settler>> states;
 };
 
 /// The stores this module opened and JavaScript has not closed, by the number JavaScript names
@@ -97,9 +97,9 @@ class Settle {
 
   /// A new promise, handed its `Settle` through `start` before it is returned.
   static jsi::Value promise(jsi::Runtime &rt, const std::shared_ptr<CallInvoker> &invoker,
-                            const std::shared_ptr<Pending> &pending,
+                            const std::shared_ptr<Unsettled> &pending,
                             const std::function<void(Settle)> &start) {
-    auto state = std::make_shared<Settling>();
+    auto state = std::make_shared<Settler>();
     state->invoker = invoker;
     state->pending = pending;
     jsi::Function executor = jsi::Function::createFromHostFunction(
@@ -162,9 +162,9 @@ class Settle {
   }
 
  private:
-  explicit Settle(std::shared_ptr<Settling> state) : state_(std::move(state)) {}
+  explicit Settle(std::shared_ptr<Settler> state) : state_(std::move(state)) {}
 
-  std::shared_ptr<Settling> state_;
+  std::shared_ptr<Settler> state_;
 };
 
 /// The library's failure text, freed.
@@ -261,8 +261,8 @@ void wipe(std::vector<uint8_t> &bytes) noexcept {
 /// the store's thread: the platform performs the store's IO, each completion handed back through
 /// `cem_give` from whichever thread finished, and JavaScript its application's effects. A
 /// completion that outlives the store finds its handle closed.
-class Performing final : public performed::Performer,
-                         public std::enable_shared_from_this<Performing> {
+class StorePerformer final : public performed::Performer,
+                             public std::enable_shared_from_this<StorePerformer> {
  public:
   std::shared_ptr<CallInvoker> invoker;
   std::shared_ptr<Platform> platform;
@@ -280,7 +280,7 @@ class Performing final : public performed::Performer,
       std::lock_guard<std::mutex> guard(mutex_);
       sockets_.insert(socket);
     }
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->socketOpen(handle, socket, url, {{"Convex-Client", std::move(convexClientHeader)}},
                            [self, socket](std::string error) { self->opened(socket, error); });
@@ -309,7 +309,7 @@ class Performing final : public performed::Performer,
   }
 
   void upload(uint32_t op, performed::Upload upload) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->upload(handle, upload.uploadUrl, std::move(upload.contentType), op,
                        static_cast<uint64_t>(upload.size),
@@ -328,7 +328,7 @@ class Performing final : public performed::Performer,
   }
 
   void download(uint32_t op, std::string url, uint32_t chunk) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->download(handle, url, op, chunk, [self, op](std::string error, int status) {
         if (!error.empty()) {
@@ -353,7 +353,7 @@ class Performing final : public performed::Performer,
   /// Reads the secret slot `name` on the platform's keystore, answered `slotted`; the seed is wiped
   /// once given (docs/spec/sync/keys.yaml, Slot); a `synced` slot where the platform syncs it.
   void slot(uint32_t op, std::string name, bool synced) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->slotRead(store, name, synced, group,
                          [self, op](std::string error, std::optional<std::vector<uint8_t>> secret) {
@@ -372,7 +372,7 @@ class Performing final : public performed::Performer,
   /// Writes the seed `secret` to the empty slot `name`, answered `filled`; the platform copies it
   /// for the write and it is wiped here once handed over.
   void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->slotFill(store, name, synced, group, secret, [self, op](std::string error) {
         self->give(performed::filled(
@@ -386,7 +386,7 @@ class Performing final : public performed::Performer,
 
   /// Removes the slot `name`, answered `emptied`.
   void empty(uint32_t op, std::string name, bool synced) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->slotEmpty(store, name, synced, group, [self, op](std::string error) {
         self->give(performed::emptied(
@@ -414,7 +414,7 @@ class Performing final : public performed::Performer,
   }
 
   void fetch(uint32_t op, performed::FetchRequest request) override {
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       convex_embedded::Headers headers;
       headers.reserve(request.headers.size());
@@ -461,7 +461,7 @@ class Performing final : public performed::Performer,
       return;
     }
     give(performed::connected(socket, std::nullopt));
-    std::shared_ptr<Performing> self = shared_from_this();
+    std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
       platform->socketGone(handle, socket,
                            [self, socket](std::optional<uint32_t> code, std::string reason) {
@@ -479,14 +479,14 @@ class Performing final : public performed::Performer,
 };
 
 /// The performer a `CemPerformer`'s context holds, kept alive by every completion in flight.
-std::shared_ptr<Performing> performing(void *context) {
-  return *static_cast<std::shared_ptr<Performing> *>(context);
+std::shared_ptr<StorePerformer> performing(void *context) {
+  return *static_cast<std::shared_ptr<StorePerformer> *>(context);
 }
 
 /// Starts each effect of the turn the platform performs, in order. A reply that does not read as
 /// one starts nothing past where it stopped reading, and ends the store.
 void perform(void *context, CemSlice effects) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
+  std::shared_ptr<StorePerformer> self = performing(context);
   try {
     performed::perform(effects.ptr, effects.len, *self);
   } catch (const std::exception &error) {
@@ -497,7 +497,7 @@ void perform(void *context, CemSlice effects) noexcept {
 /// Hands JavaScript the turn's reply, every effect the platform does not perform, in order.
 void deliver(void *context, CemBuffer buffer) noexcept {
   auto reply = std::make_shared<Reply>(buffer);
-  std::shared_ptr<Performing> self = performing(context);
+  std::shared_ptr<StorePerformer> self = performing(context);
   std::shared_ptr<Listener> listener = self->listener;
   if (!listener) return;
   self->invoker->invokeAsync([listener, reply](jsi::Runtime &rt) {
@@ -512,9 +512,9 @@ void deliver(void *context, CemBuffer buffer) noexcept {
 
 /// The store closed: its listener is let go of on the JavaScript thread, where it was made.
 void release(void *context) noexcept {
-  std::unique_ptr<std::shared_ptr<Performing>> owned(
-      static_cast<std::shared_ptr<Performing> *>(context));
-  Performing &self = **owned;
+  std::unique_ptr<std::shared_ptr<StorePerformer>> owned(
+      static_cast<std::shared_ptr<StorePerformer> *>(context));
+  StorePerformer &self = **owned;
   std::shared_ptr<Listener> listener = std::move(self.listener);
   if (!listener) return;
   self.invoker->invokeAsync([listeners = self.listeners, listener](jsi::Runtime &) {
@@ -523,11 +523,11 @@ void release(void *context) noexcept {
 }
 
 /// A store the library opened, answered from its own thread.
-struct Opening {
+struct Opener {
   Settle settle;
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Stores> stores;
-  std::shared_ptr<Performing> performing;
+  std::shared_ptr<StorePerformer> performing;
 };
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
@@ -548,7 +548,7 @@ Withdrawn withdraw(Platform &platform, uint64_t handle) {
 }
 
 void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
-  std::unique_ptr<Opening> opening(static_cast<Opening *>(context));
+  std::unique_ptr<Opener> opening(static_cast<Opener *>(context));
   if (handle == 0) {
     opening->settle.reject(consume(error, "Rust storage rejected the database path or could not open it."));
     return;
@@ -584,7 +584,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
 }
 
 /// A store the library deleted, whose key's slot is cleared after it.
-struct Removing {
+struct Remover {
   Settle settle;
   std::shared_ptr<Platform> platform;
   std::string store;
@@ -595,7 +595,7 @@ struct Removing {
 /// The slot goes only once the store it keyed is gone, so a refused delete leaves both
 /// (docs/spec/storage/cipher.md, Key).
 void removed(void *context, CemBuffer buffer) noexcept {
-  std::unique_ptr<Removing> removing(static_cast<Removing *>(context));
+  std::unique_ptr<Remover> removing(static_cast<Remover *>(context));
   std::string error = consume(buffer, "");
   if (!error.empty()) return removing->settle.reject(error);
   try {
@@ -616,26 +616,26 @@ void removed(void *context, CemBuffer buffer) noexcept {
 constexpr const char *kIcuData = "icu.dat";
 
 /// A placing of a device pack, which answers the root of the pack it placed.
-struct Placing {
+struct Placer {
   Settle settle;
   std::string root;
 };
 
 void placed(void *context, const CemPlacement *, CemBuffer buffer) noexcept {
-  std::unique_ptr<Placing> placing(static_cast<Placing *>(context));
+  std::unique_ptr<Placer> placing(static_cast<Placer *>(context));
   placing->settle.end(consume(buffer, ""), [root = placing->root](jsi::Runtime &rt) -> jsi::Value {
     return jsi::String::createFromUtf8(rt, root);
   });
 }
 
 /// A close the library ended, after the platform's own part of it.
-struct Closing {
+struct Closer {
   Settle settle;
   Withdrawn withdrawn;
 };
 
 void closed(void *context, CemBuffer buffer) noexcept {
-  std::unique_ptr<Closing> closing(static_cast<Closing *>(context));
+  std::unique_ptr<Closer> closing(static_cast<Closer *>(context));
   std::string error = consume(buffer, "");
   closing->settle.end(error.empty() ? closing->withdrawn.failed : error);
 }
@@ -655,7 +655,7 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
                                            std::shared_ptr<Platform> platform)
     : NativeConvexEmbeddedCxxSpec(std::move(jsInvoker)),
       platform_(std::move(platform)),
-      pending_(std::make_shared<Pending>()),
+      pending_(std::make_shared<Unsettled>()),
       stores_(std::make_shared<Stores>()),
       listeners_(std::make_shared<Listeners>()) {}
 
@@ -711,7 +711,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
       return;
     }
     listeners_->held.insert(listener);
-    auto performing = std::make_shared<Performing>();
+    auto performing = std::make_shared<StorePerformer>();
     performing->invoker = jsInvoker_;
     performing->platform = platform_;
     performing->listeners = listeners_;
@@ -719,14 +719,14 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     performing->store = resolved;
     performing->group = keychainAccessGroup;
     CemPerformer table{
-        .context = std::make_unique<std::shared_ptr<Performing>>(performing).release(),
+        .context = std::make_unique<std::shared_ptr<StorePerformer>>(performing).release(),
         .perform = perform,
         .app = deliver,
         .release = release,
     };
     // The store's key is read from its slot, or drawn and filled there, before the library reads
     // any byte of the store (docs/spec/storage/cipher.md, Key).
-    auto opening = std::make_shared<Opening>(Opening{settle, platform_, stores_, performing});
+    auto opening = std::make_shared<Opener>(Opener{settle, platform_, stores_, performing});
     auto start = [resolved, selectorKey, defaultIdentityKey, table,
                   opening](std::vector<uint8_t> key) {
       cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), key.data(),
@@ -784,7 +784,7 @@ jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path,
       std::string name = consume(slot, "");
       if (name.empty()) return settle.reject(storageFailure("the store's path names no slot"));
       cem_delete_path(resolved.c_str(),
-                      handOver(Removing{settle, platform_, resolved, std::move(name),
+                      handOver(Remover{settle, platform_, resolved, std::move(name),
                                         std::move(keychainAccessGroup)}),
                       removed);
     } catch (const std::exception &error) {
@@ -827,7 +827,7 @@ jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, std::s
                                      CemFile{icu.c_str(), kIcuData}};
       std::string root = (std::filesystem::path(resolved) / "manifest").string();
       cem_place(resolved.c_str(), renamed.data(), renamed.size(), origin.dir.c_str(), origin.assets,
-                handOver(Placing{settle, std::move(root)}), placed);
+                handOver(Placer{settle, std::move(root)}), placed);
     } catch (const std::exception &error) {
       settle.reject(error.what());
     }
@@ -932,7 +932,7 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
       }
     }
     Withdrawn withdrawn = withdraw(*platform_, store);
-    cem_close(store, handOver(Closing{settle, std::move(withdrawn)}), closed);
+    cem_close(store, handOver(Closer{settle, std::move(withdrawn)}), closed);
   });
 }
 

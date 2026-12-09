@@ -51,7 +51,7 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
         lsm::Error::Indeterminate | lsm::Error::Withdrawn => {
             StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
         }
-        lsm::Error::Ended | lsm::Error::Closing => StorageError::Ended,
+        lsm::Error::Ended | lsm::Error::Fenced => StorageError::Ended,
         lsm::Error::Limit { .. } => StorageError::Exceeded(error.to_string()),
         other => StorageError::Engine(other),
     }

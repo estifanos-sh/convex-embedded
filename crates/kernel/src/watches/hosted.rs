@@ -60,7 +60,7 @@ pub(crate) enum Link {
 enum Last {
     #[default]
     None,
-    Loading,
+    Unloaded,
     Value(Digest),
     Error(Digest),
 }
@@ -389,12 +389,12 @@ enum Cover {
     /// run's value answers.
     Covered,
     /// Covered, and the last answer is the run's own value, whatever the retained result holds.
-    Answering,
+    Answered,
 }
 
 /// What a run publishes.
 pub(super) enum Shown {
-    Loading,
+    Unloaded,
     Value(Vec<u8>),
     Error(binding::CoreAnswer),
 }

@@ -21,7 +21,7 @@ type Audiences = Vec<((String, String), Vec<(String, String)>)>;
 /// Why a sealed file is not read opened now.
 pub(crate) enum Unread {
     /// The deployment has not answered a key it waits on: the read loads.
-    Loading,
+    Unloaded,
     Refused(Failure),
 }
 
@@ -231,7 +231,7 @@ impl Sealer {
                 ),
             )
             .into()),
-            Err(Unread::Loading) => Err(Unsealed {
+            Err(Unread::Unloaded) => Err(Unsealed {
                 failure: Box::new(pending(&format!(
                     "file {id}'s audience keys are not answered yet"
                 ))),
@@ -569,7 +569,7 @@ impl Sealer {
         let online = self.online;
         let Some(keys) = self.keys.as_mut() else {
             return Err(if self.keying {
-                Unread::Loading
+                Unread::Unloaded
             } else {
                 Unread::Refused(pending(
                     "this device holds no key of the signed-in user's account",
@@ -636,8 +636,8 @@ impl Sealer {
             }
             match found {
                 Ok(()) => return Ok(opened),
-                Err(Unopened::Loading) => loading = true,
-                Err(Unopened::Pending(what)) => {
+                Err(Unopened::Unloaded) => loading = true,
+                Err(Unopened::Unheld(what)) => {
                     if waiting.is_none() {
                         waiting = Some(format!(
                             "this device holds no {what} of audience {table}.{row}"
@@ -649,7 +649,7 @@ impl Sealer {
         }
         if loading {
             self.file_waited = true;
-            return Err(Unread::Loading);
+            return Err(Unread::Unloaded);
         }
         if let Some(what) = waiting {
             return Err(Unread::Refused(pending(&what)));

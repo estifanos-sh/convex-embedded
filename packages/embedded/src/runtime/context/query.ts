@@ -43,7 +43,7 @@ interface Serialized {
 
 /** A stream being read: the rows its last port call answered, how far the handler took them. */
 interface Streamed {
-  readonly kind: "executing";
+  readonly kind: "streamed";
   readonly stream: unknown;
   rows: unknown[];
   at: number;
@@ -52,7 +52,7 @@ interface Streamed {
 }
 
 type QueryState =
-  | { kind: "preparing"; query: Serialized }
+  | { kind: "planned"; query: Serialized }
   | Streamed
   | { kind: "closed" }
   | { kind: "consumed" };
@@ -151,7 +151,7 @@ export class Query implements AsyncIterableIterator<unknown> {
     private readonly disclosing: Disclosed | undefined,
     query: Serialized,
   ) {
-    this.state = { kind: "preparing", query };
+    this.state = { kind: "planned", query };
     this.table =
       query.source.type === "FullTableScan"
         ? query.source.tableName
@@ -199,7 +199,7 @@ export class Query implements AsyncIterableIterator<unknown> {
     if (this.state.kind === "closed" || this.state.kind === "consumed") {
       closed(this.state.kind);
     }
-    const executing = this.state.kind === "preparing" ? this.start() : this.state;
+    const executing = this.state.kind === "planned" ? this.start() : this.state;
     if (executing.at === executing.rows.length && !executing.ended)
       await this.read(executing, false);
     if (executing.at === executing.rows.length) {
@@ -295,7 +295,7 @@ export class Query implements AsyncIterableIterator<unknown> {
   }
 
   private take_(): Serialized {
-    if (this.state.kind !== "preparing") {
+    if (this.state.kind !== "planned") {
       throw new Error(
         "A query can only be chained once and can't be chained after iteration begins.",
       );
@@ -306,18 +306,18 @@ export class Query implements AsyncIterableIterator<unknown> {
   }
 
   private start(): Streamed {
-    if (this.state.kind === "executing") {
+    if (this.state.kind === "streamed") {
       throw new Error("Iteration can only begin on a query once.");
     }
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const stream = this.port.sync(Op.stream, { query: this.state.query });
-    const executing: Streamed = { kind: "executing", stream, rows: [], at: 0, ended: false };
+    const executing: Streamed = { kind: "streamed", stream, rows: [], at: 0, ended: false };
     this.state = executing;
     return executing;
   }
 
   private close(): void {
-    if (this.state.kind === "executing" && !this.state.ended)
+    if (this.state.kind === "streamed" && !this.state.ended)
       this.port.sync(Op.cleanup, { stream: this.state.stream });
     this.state = { kind: "consumed" };
   }

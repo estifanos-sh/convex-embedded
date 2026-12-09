@@ -19,14 +19,14 @@ const outline = makeFunctionReference<"query">("papers:outline");
 const BLOCKS = 40;
 
 /** How the device met the paper's outline before it inserted. */
-type Before = "released" | "unwatched" | "pending" | "offline";
+type Before = "released" | "unwatched" | "unsettled" | "offline";
 
 /**
  * The `stale` product check: {@link Call} and {@link OwnWrites}. One Node device inserts
  * {@link BLOCKS} blocks into each of four papers of the bench's `papers` and calls the paper's
  * outline. Before inserting it watched the outline until it answered `[]` and released the watch
  * (`released`), never watched it (`unwatched`), released it and calls before its inserts settle
- * (`pending`), or released it while a watch of the paper holds the paper ({@link Held}) and inserts
+ * (`unsettled`), or released it while a watch of the paper holds the paper ({@link Held}) and inserts
  * and calls offline (`offline`). Every call, and every answer a watch opened after the calls hands,
  * must list every block: online a query call answers the deployment's copy or the device's own
  * writes, never the result a released watch retained from before them.
@@ -67,13 +67,13 @@ export class StaleCheck {
     const answered: Record<Before, number[]> = {
       released: [],
       unwatched: [],
-      pending: [],
+      unsettled: [],
       offline: [],
     };
     const watched: Record<Before, number[]> = {
       released: [],
       unwatched: [],
-      pending: [],
+      unsettled: [],
       offline: [],
     };
     const call = async (before: Before, paper: string, when: string) => {
@@ -89,7 +89,7 @@ export class StaleCheck {
         after = String(await device.mutation(insert, { paper, after, text: `block ${index}` }));
     };
 
-    for (const before of ["released", "unwatched", "pending", "offline"] as const) {
+    for (const before of ["released", "unwatched", "unsettled", "offline"] as const) {
       stage = before;
       const paper = String(await hosted.mutation(create, { run: `${run}-${before}` }));
       if (before === "offline")
@@ -110,7 +110,7 @@ export class StaleCheck {
         );
       }
       await inserts(paper);
-      if (before === "pending" || before === "offline") await call(before, paper, "first");
+      if (before === "unsettled" || before === "offline") await call(before, paper, "first");
       if (before === "offline") device.network.raise();
       await bounded(
         "the inserts to settle",

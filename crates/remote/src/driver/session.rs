@@ -135,7 +135,7 @@ pub(crate) enum Down {
     Idle,
     /// A connect, a socket or a token failed: the reconnect clock (`clock::Reconnect`) or the
     /// network coming up ends it.
-    Retrying,
+    Failed,
     /// The host reports the network down: its coming up ends it.
     Unreachable,
 }
@@ -195,7 +195,7 @@ pub(crate) enum Link {
         op: OpId,
     },
     /// A socket is asked for (`Input::Connected` or `Input::Closed`).
-    Connecting {
+    Dialed {
         socket: OpId,
     },
     Open {
@@ -352,7 +352,7 @@ impl Session {
 
     /// Whether a socket is open or being opened.
     pub(crate) const fn linked(&self) -> bool {
-        matches!(self.link, Link::Open { .. } | Link::Connecting { .. })
+        matches!(self.link, Link::Open { .. } | Link::Dialed { .. })
     }
 
     pub(crate) const fn drops(&self) -> u32 {
@@ -361,7 +361,7 @@ impl Session {
 
     /// Whether the link waits on the reconnect clock.
     pub(crate) const fn retrying(&self) -> bool {
-        matches!(self.link, Link::Down(Down::Retrying))
+        matches!(self.link, Link::Down(Down::Failed))
     }
 
     /// Something asks for the deployment: a session that never connected connects now. One down
@@ -422,7 +422,7 @@ impl Session {
             url: self.config.deployment_url.sync_url(),
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
-        self.link = Link::Connecting { socket };
+        self.link = Link::Dialed { socket };
         self.silence.heard(socket, self.clock);
         Ok(())
     }
@@ -465,7 +465,7 @@ impl Session {
     /// there. Whether it opened, or nothing for a socket the session no longer holds. A socket that
     /// opens proves the network up, whatever the host last reported.
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
-        if self.link != (Link::Connecting { socket }) {
+        if self.link != (Link::Dialed { socket }) {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return None;
         }
@@ -502,7 +502,7 @@ impl Session {
     /// The host closed `socket`, or it failed: whether it was the session's.
     pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
         match self.link {
-            Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
+            Link::Open { socket: held } | Link::Dialed { socket: held } if held == socket => {
                 if matches!(self.link, Link::Open { .. }) {
                     self.lost = lost(&reason, code)
                         .and_then(|limit| self.base.running().map(|request| (limit, request)));
@@ -530,7 +530,7 @@ impl Session {
                 self.ops.abandon(socket);
                 Some(socket)
             }
-            Link::Connecting { socket } => {
+            Link::Dialed { socket } => {
                 self.ops.abandon(socket);
                 None
             }
@@ -551,7 +551,7 @@ impl Session {
         self.silence.off();
         self.decoder.reset();
         self.link = Link::Down(if self.ops.reconnect.online() {
-            Down::Retrying
+            Down::Failed
         } else {
             Down::Unreachable
         });
@@ -560,7 +560,7 @@ impl Session {
     /// Ends the socket for `reason` and waits to connect again, as Convex's client's
     /// `closeAndReconnect` does on a protocol failure or a silent server.
     fn restart(&mut self, reason: String, close: Close, end: End) {
-        if let Link::Open { socket } | Link::Connecting { socket } = self.link {
+        if let Link::Open { socket } | Link::Dialed { socket } = self.link {
             self.effects.push(Effect::Close { socket });
         }
         self.down(reason, close, end);
@@ -576,7 +576,7 @@ impl Session {
 
     /// The reconnect clock fired: a session waiting for it connects again.
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
-        if self.link == Link::Down(Down::Retrying) {
+        if self.link == Link::Down(Down::Failed) {
             self.begin()?;
         }
         Ok(())
@@ -588,9 +588,9 @@ impl Session {
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
-            (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin()?,
-            (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
-            (false, Link::Open { .. } | Link::Connecting { .. }) => {
+            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin()?,
+            (false, Link::Down(Down::Failed)) => self.link = Link::Down(Down::Unreachable),
+            (false, Link::Open { .. } | Link::Dialed { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
             }
             _ => {}
@@ -601,7 +601,7 @@ impl Session {
     /// Closes the session for good: the socket goes, and nothing connects again.
     pub(crate) fn end(&mut self) {
         match self.link {
-            Link::Open { socket } | Link::Connecting { socket } => {
+            Link::Open { socket } | Link::Dialed { socket } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
             }
@@ -880,7 +880,7 @@ impl Session {
                 self.ops.abandon(op);
                 self.begin()?;
             }
-            Link::Connecting { socket } => {
+            Link::Dialed { socket } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
                 self.silence.off();

@@ -91,13 +91,13 @@ pub enum State {
     /// The endpoint opened it; the core's session has not taken it.
     Opened(Side),
     /// This end closed or refused it before the session counted it, or no longer counts it.
-    Refusing,
+    Refused,
     /// A member's, counted, its `hello` sent.
     Linked,
     /// The far end's `hello` held.
     Greeted,
     /// Counted, and this end refused or closed it.
-    Leaving,
+    Departed,
     /// Its session closed.
     Orphan,
     /// Its end given.
@@ -204,36 +204,35 @@ impl State {
             ),
             (Self::Withheld, Event::Ended(ended)) => gone(Side::Dialed, ended),
             (Self::Opened(_), Event::Admit(admit)) => admitted(admit),
-            (Self::Opened(_) | Self::Refusing, Event::Ended(ended)) => {
+            (Self::Opened(_) | Self::Refused, Event::Ended(ended)) => {
                 (Self::Ended, Effects::ended(ended, []))
             }
             (Self::Linked | Self::Greeted, Event::Hello(Hello::Held)) => {
                 (Self::Greeted, Effects::of([Effect::Replay]))
             }
             (Self::Linked | Self::Greeted, Event::Hello(Hello::Forked) | Event::Removed) => (
-                Self::Leaving,
+                Self::Departed,
                 Effects::of([Effect::Refuse(Refusal::Identity), Effect::Part]),
             ),
             (Self::Linked | Self::Greeted, Event::Fault(fault)) => {
-                (Self::Leaving, Effects::of([fault.effect(), Effect::Part]))
+                (Self::Departed, Effects::of([fault.effect(), Effect::Part]))
             }
             (Self::Linked | Self::Greeted, Event::Supersede) => (
-                Self::Refusing,
+                Self::Refused,
                 Effects::of([Effect::Uncount, Effect::Close, Effect::Part]),
             ),
-            (Self::Leaving, Event::Supersede) => (
-                Self::Refusing,
-                Effects::of([Effect::Uncount, Effect::Close]),
-            ),
-            (Self::Linked | Self::Greeted | Self::Leaving, Event::Shut) => {
+            (Self::Departed, Event::Supersede) => {
+                (Self::Refused, Effects::of([Effect::Uncount, Effect::Close]))
+            }
+            (Self::Linked | Self::Greeted | Self::Departed, Event::Shut) => {
                 (Self::Orphan, Effects::of([Effect::Close]))
             }
-            (Self::Refusing, Event::Shut) => (Self::Orphan, Effects::default()),
+            (Self::Refused, Event::Shut) => (Self::Orphan, Effects::default()),
             (Self::Linked | Self::Greeted, Event::Ended(ended)) => (
                 Self::Ended,
                 Effects::ended(ended, [Effect::Uncount, Effect::Part]),
             ),
-            (Self::Leaving, Event::Ended(ended)) => {
+            (Self::Departed, Event::Ended(ended)) => {
                 (Self::Ended, Effects::ended(ended, [Effect::Uncount]))
             }
             (Self::Orphan, Event::Ended(ended)) => {
@@ -243,10 +242,10 @@ impl State {
                 Self::Handshake(_)
                 | Self::Withheld
                 | Self::Opened(_)
-                | Self::Refusing
+                | Self::Refused
                 | Self::Linked
                 | Self::Greeted
-                | Self::Leaving
+                | Self::Departed
                 | Self::Orphan
                 | Self::Ended
                 | Self::Dropped,
@@ -266,7 +265,7 @@ impl State {
     /// Whether the core's session counts the link among its member links.
     #[must_use]
     pub const fn counted(self) -> bool {
-        matches!(self, Self::Linked | Self::Greeted | Self::Leaving)
+        matches!(self, Self::Linked | Self::Greeted | Self::Departed)
     }
 }
 
@@ -316,13 +315,13 @@ fn handshake(side: Side, connected: Connected) -> (State, Effects) {
 /// docs/spec/sync/peers.yaml, Members
 fn admitted(admit: Admit) -> (State, Effects) {
     match admit {
-        Admit::Spare => (State::Refusing, Effects::of([Effect::Close])),
+        Admit::Spare => (State::Refused, Effects::of([Effect::Close])),
         Admit::Stranger => (
-            State::Refusing,
+            State::Refused,
             Effects::of([Effect::Refuse(Refusal::Identity)]),
         ),
         Admit::Exiled => (
-            State::Leaving,
+            State::Departed,
             Effects::of([Effect::Count, Effect::Refuse(Refusal::Identity)]),
         ),
         Admit::Member => (State::Linked, Effects::of([Effect::Count, Effect::Hello])),

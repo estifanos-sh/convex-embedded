@@ -89,7 +89,7 @@ const decodeAnswer = (name: string): Answer => {
 const decodeNames = (name: string): Names => {
   switch (name) {
     case "refused":
-    case "refusing":
+    case "refusal":
     case "held":
     case "other":
       return name;

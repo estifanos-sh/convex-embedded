@@ -11,11 +11,11 @@ import { Banner, decodeFailure, Empty, Loading, type Failure } from "./ui";
 
 type OpenState =
   | { kind: "idle" }
-  | { kind: "opening" }
+  | { kind: "asked" }
   | { kind: "opened"; token: string }
   | { kind: "failed"; failure: Failure };
 
-type JoinState = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: Failure };
+type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
 
 /** A refusal of a join as the person reads it. */
 function refusal(error: unknown): Failure {
@@ -54,7 +54,7 @@ export function Join(props: { text: string }): ReactElement {
     );
   if (opening.kind === "opened") return <Invited token={opening.token} />;
   const open = (): void => {
-    setOpening({ kind: "opening" });
+    setOpening({ kind: "asked" });
     file({ value: props.text }).then(
       (answer) =>
         setOpening(
@@ -74,10 +74,10 @@ export function Join(props: { text: string }): ReactElement {
         <button
           className="button primary block"
           type="button"
-          disabled={opening.kind === "opening"}
+          disabled={opening.kind === "asked"}
           onClick={open}
         >
-          {opening.kind === "opening" ? <span className="spinner" /> : "Open invite"}
+          {opening.kind === "asked" ? <span className="spinner" /> : "Open invite"}
         </button>
         <button className="plainButton" type="button" onClick={() => router.go({ kind: "home" })}>
           Not now
@@ -135,7 +135,7 @@ function Invitation(props: {
   const open = (): void =>
     router.go(props.home === null ? { kind: "home" } : { kind: "page", id: props.home });
   const run = (): void => {
-    setJoining({ kind: "joining" });
+    setJoining({ kind: "asked" });
     join({ token: props.token }).then(open, (error: unknown) =>
       setJoining({ kind: "failed", failure: refusal(error) }),
     );
@@ -166,10 +166,10 @@ function Invitation(props: {
           <button
             className="button primary block"
             type="button"
-            disabled={joining.kind === "joining"}
+            disabled={joining.kind === "asked"}
             onClick={run}
           >
-            {joining.kind === "joining" ? <span className="spinner" /> : "Join"}
+            {joining.kind === "asked" ? <span className="spinner" /> : "Join"}
           </button>
           <button className="plainButton" type="button" onClick={() => router.go({ kind: "home" })}>
             Not now

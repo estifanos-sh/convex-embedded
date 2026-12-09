@@ -118,7 +118,7 @@ fn lazy(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             );
             sys::JS_FreeAtom(ctx, atom);
             if defined < 0 {
-                return Err(Fault::Pending);
+                return Err(Fault::Thrown);
             }
         }
     }
@@ -164,7 +164,7 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
     let namespace = unsafe {
         let module = sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE);
         if module.is_exception() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         if module.tag() != sys::JS_TAG_MODULE {
             sys::JS_FreeValue(ctx, module);
@@ -180,7 +180,7 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
         }
         let evaluated = sys::JS_EvalFunction(ctx, module);
         if evaluated.is_exception() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         // A chunk awaits nothing: its evaluation settles before `JS_EvalFunction` returns.
         let settled: c_int = sys::JS_PromiseState(ctx, evaluated);
@@ -188,13 +188,13 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
             let reason = sys::JS_PromiseResult(ctx, evaluated);
             sys::JS_FreeValue(ctx, evaluated);
             sys::JS_Throw(ctx, reason);
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         sys::JS_FreeValue(ctx, evaluated);
         sys::JS_GetModuleNamespace(ctx, definition)
     };
     if namespace.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     state(ctx)
         .natives

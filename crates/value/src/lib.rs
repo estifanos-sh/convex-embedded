@@ -82,7 +82,7 @@ pub enum Fault {
     /// Canonically spelled, but past the width the field holds.
     Overflow,
     /// Bytes after the end of the message.
-    Trailing,
+    Surplus,
     /// Anything else: a tag, a boolean or text out of range.
     Malformed,
 }

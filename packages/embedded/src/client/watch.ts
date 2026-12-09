@@ -35,7 +35,7 @@ export type StopOnUpdate = Stop;
 
 type Shown =
   | { kind: "value"; value: unknown }
-  | { kind: "loading" }
+  | { kind: "unloaded" }
   | { kind: "error"; error: unknown }
   | { kind: "unlanded" };
 
@@ -326,7 +326,7 @@ export class Watch {
         if (held === undefined && !patched) return failed(undefined);
         ({ decoded, patch } = this.answers.edited(edits, puts));
       } else if (answer === undefined)
-        return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
+        return new Publication({ kind: "unloaded" }, undefined, transition, undefined, recipients);
       else decoded = this.answers.plain(answer);
     } catch (error) {
       return failed(error);

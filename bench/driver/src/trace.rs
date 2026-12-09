@@ -119,7 +119,7 @@ fn state_json(state: State) -> Json {
         State::Queued => json!("queued"),
         State::Stub => json!("stub"),
         State::Wire(entry, Wire::Sent) => json!(["sent", entry_json(entry)]),
-        State::Wire(entry, Wire::Running) => json!(["running", entry_json(entry)]),
+        State::Wire(entry, Wire::Live) => json!(["live", entry_json(entry)]),
         State::Wire(entry, Wire::Answered(answer)) => {
             json!(["answered", entry_json(entry), answer_json(answer)])
         }
@@ -127,7 +127,7 @@ fn state_json(state: State) -> Json {
         State::Refused(code) => json!(["refused", code_json(code)]),
         State::Forgotten => json!("forgotten"),
         State::Ended => json!("ended"),
-        State::Waiting => json!("waiting"),
+        State::Parked => json!("parked"),
     }
 }
 

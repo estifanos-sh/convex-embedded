@@ -49,8 +49,8 @@ function decodeParents(value: unknown): Parent[] | undefined {
   });
 }
 
-/** What a round read of row `n` after its reopen: its status, or `missing` when no answer held it. */
-type Seen = "approved" | "pending" | "missing";
+/** What a round read of row `n` after its reopen: its status, or `absent` when no answer held it. */
+type Seen = "approved" | "unapproved" | "absent";
 
 /**
  * A device whose page ends and loads again as a browser's reload ends it: a browser tab reloads;
@@ -182,8 +182,8 @@ export class SettledCheck {
       decodeParents(rows)?.find((row) => row.n === n)?.status === "approved"
         ? "approved"
         : decodeParents(rows)?.some((row) => row.n === n)
-          ? "pending"
-          : "missing";
+          ? "unapproved"
+          : "absent";
     stage = "created";
     for (let n = SEEDED; n < ROWS; n += 1) {
       await device.device.mutation(create, { run, n });
@@ -284,7 +284,7 @@ export class SettledCheck {
       if (there === "approved") counts.hosted += 1;
     }
     for (const round of rounds)
-      if (Object.values(round).some((seen) => seen === "pending" || seen === "missing"))
+      if (Object.values(round).some((seen) => seen === "unapproved" || seen === "absent"))
         failures.push(`reload: row ${round.n} read ${JSON.stringify(round)}`);
 
     // `minted`: a parent created, approved and noted offline; `held`: one created and approved

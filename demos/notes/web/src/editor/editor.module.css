@@ -294,7 +294,7 @@
   font-size: var(--type-footnote);
 }
 
-.figure[data-state="storing"] .frame {
+.figure[data-state="unstored"] .frame {
   opacity: 0.72;
 }
 

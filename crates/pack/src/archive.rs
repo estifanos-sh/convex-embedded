@@ -30,13 +30,13 @@ pub(crate) struct Archive {
 
 impl Archive {
     /// # Errors
-    /// [`Error::Missing`] for an archive that cannot be read, [`Error::Malformed`] for one that is
+    /// [`Error::Incomplete`] for an archive that cannot be read, [`Error::Malformed`] for one that is
     /// no zip archive, a zip64 one, or one whose entry under `dir` is compressed.
     pub(crate) fn open(path: &str, dir: &str) -> Result<Self, Error> {
-        let file = File::open(path).map_err(|_| Error::Missing(path.to_owned()))?;
+        let file = File::open(path).map_err(|_| Error::Incomplete(path.to_owned()))?;
         let size = file
             .metadata()
-            .map_err(|_| Error::Missing(path.to_owned()))?
+            .map_err(|_| Error::Incomplete(path.to_owned()))?
             .len();
         let tail_at = size.saturating_sub((END_SIZE + COMMENT) as u64);
         let tail = read(&file, size, tail_at, size - tail_at, path)?;
@@ -126,13 +126,13 @@ impl Archive {
             .ok()
             .and_then(|at| self.entries.get(at))
             .map(|&(_, at, length)| (at, length))
-            .ok_or_else(|| Error::Missing(file.to_owned()))
+            .ok_or_else(|| Error::Incomplete(file.to_owned()))
     }
 
     /// The whole of the entry `file`.
     pub(crate) fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         let (at, length) = self.find(file)?;
-        let opened = File::open(&self.path).map_err(|_| Error::Missing(file.to_owned()))?;
+        let opened = File::open(&self.path).map_err(|_| Error::Incomplete(file.to_owned()))?;
         read(&opened, self.size, at, length, &self.path)
     }
 }

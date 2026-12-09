@@ -144,7 +144,7 @@ impl Links {
             Some(Stands::Row(author, turn)) => {
                 self.rows.insert(((author, turn), counter));
             }
-            Some(Stands::Landing) => {
+            Some(Stands::Unlanded) => {
                 self.landing.insert(counter);
             }
             None => {}
@@ -169,7 +169,7 @@ impl Links {
             Some(Stands::Row(author, turn)) => {
                 self.rows.remove(&((author, turn), counter));
             }
-            Some(Stands::Landing) => {
+            Some(Stands::Unlanded) => {
                 self.landing.remove(&counter);
             }
             None => {}

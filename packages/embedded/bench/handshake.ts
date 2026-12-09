@@ -281,7 +281,7 @@ export class HandshakeCheck {
       await within(
         device.reach(
           ({ local, replication }) =>
-            local.status !== "starting" && replication.status !== "starting",
+            local.status !== "unopened" && replication.status !== "unopened",
         ),
         "the offline reload",
       );

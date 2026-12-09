@@ -121,12 +121,12 @@ private func handlerMessage(_ message: String) -> String {
 @MainActor @Observable
 final class Live<Value: Decodable & Equatable> {
   enum State: Equatable {
-    case loading
+    case unloaded
     case ready(Value)
     case failed(Failure)
   }
 
-  private(set) var state: State = .loading
+  private(set) var state: State = .unloaded
   /// How many times `state` moved: an equal answer leaves it as it was.
   @ObservationIgnored private(set) var answers = 0
   @ObservationIgnored var changed: (() -> Void)?
@@ -149,7 +149,7 @@ final class Live<Value: Decodable & Equatable> {
   /// back. A query still holding answers is left as it is.
   func reopen() {
     guard failure != nil else { return }
-    state = .loading
+    state = .unloaded
     answers += 1
     watched = .now
     subscribe()
@@ -312,7 +312,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
 /// deployment never connects, and no fact of that state says so: it is offline from the start.
 @MainActor @Observable
 final class Connection {
-  enum Link { case starting, online, offline }
+  enum Link { case unopened, online, offline }
 
   private(set) var link: Link
   /// The writes the deployment has not settled, sent or not.
@@ -330,7 +330,7 @@ final class Connection {
   @ObservationIgnored private var failureSubscription: AnyCancellable?
 
   init(_ client: ConvexClient, deployed: Bool) {
-    link = deployed ? .starting : .offline
+    link = deployed ? .unopened : .offline
     subscription = client.watchConnectionState()
       .receive(on: DispatchQueue.main)
       .sink { [weak self] state in
@@ -339,7 +339,7 @@ final class Connection {
           let next: Link =
             state.isWebSocketConnected
             ? .online
-            : !deployed || state.hasEverConnected || state.connectionRetries > 0 ? .offline : .starting
+            : !deployed || state.hasEverConnected || state.connectionRetries > 0 ? .offline : .unopened
           let opening = next == .online && self.link != .online
           if next != self.link { self.link = next }
           if state.inflightMutations != self.unsent { self.unsent = state.inflightMutations }
@@ -375,7 +375,7 @@ final class Perf {
     case keystroke = "key→commit"
     case search = "search"
     case update = "write→list"
-    case typing = "key main"
+    case keypress = "key main"
     case rows = "rows main"
   }
 

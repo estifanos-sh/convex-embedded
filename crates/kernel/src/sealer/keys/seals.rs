@@ -45,7 +45,7 @@ impl Keys {
                 plaintext,
                 &mut out,
             )
-            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
+            .map_err(|_| Unopened::Unheld("sealed value within a document's bound"))?;
         self.counted.sealed += 1;
         Ok(out)
     }
@@ -82,12 +82,12 @@ impl Keys {
         }
         self.sealable(&name, account, resolve, asking)?;
         let Some(held) = self.audiences.get(&name) else {
-            return Err(Unopened::Pending("verified keyring"));
+            return Err(Unopened::Unheld("verified keyring"));
         };
         let unwrapped = if held.wrapped || !asking {
-            Unopened::Pending("wrap of the newest generation")
+            Unopened::Unheld("wrap of the newest generation")
         } else {
-            Unopened::Loading
+            Unopened::Unloaded
         };
         let Some(newest) = held.opened.keys().next_back().copied() else {
             return Err(unwrapped);
@@ -105,21 +105,21 @@ impl Keys {
         }
         let sender = self
             .own_sender(entropy, &name, newest)
-            .map_err(Unopened::Pending)?;
+            .map_err(Unopened::Unheld)?;
         let Some(held) = self.audiences.get(&name) else {
-            return Err(Unopened::Pending("verified keyring"));
+            return Err(Unopened::Unheld("verified keyring"));
         };
         let root = held
             .ring
             .root()
-            .ok_or(Unopened::Pending("verified keyring"))?;
+            .ok_or(Unopened::Unheld("verified keyring"))?;
         let bound = Bound::new(&root, place.0, place.1)
-            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
+            .map_err(|_| Unopened::Unheld("sealed value within a document's bound"))?;
         let at = held
             .succession()
             .1
             .checked_add(newest)
-            .ok_or(Unopened::Pending("generation within an ordinal"))?;
+            .ok_or(Unopened::Unheld("generation within an ordinal"))?;
         Ok((bound, at, sender))
     }
 
@@ -137,9 +137,9 @@ impl Keys {
     ) -> Result<(Bound, u32, Key), Unopened> {
         let wait = |what| {
             if asking {
-                Unopened::Loading
+                Unopened::Unloaded
             } else {
-                Unopened::Pending(what)
+                Unopened::Unheld(what)
             }
         };
         let named = Name::Audience {
@@ -149,14 +149,14 @@ impl Keys {
         let held = self
             .audiences
             .get(name)
-            .ok_or(Unopened::Pending("verified keyring"))?;
+            .ok_or(Unopened::Unheld("verified keyring"))?;
         let log = held
             .ring
             .log
             .as_ref()
-            .ok_or(Unopened::Pending("verified keyring"))?;
+            .ok_or(Unopened::Unheld("verified keyring"))?;
         if held.failed || held.ring.split || !log.names(&named) {
-            return Err(Unopened::Pending("verified keyring"));
+            return Err(Unopened::Unheld("verified keyring"));
         }
         if !held.ring.reading.is_empty() || log.removing() {
             return Err(wait("generation past its pending removal"));
@@ -168,7 +168,7 @@ impl Keys {
                 .is_some_and(|own| own.pinned(by))
         });
         if !pinned {
-            return Err(Unopened::Pending(
+            return Err(Unopened::Unheld(
                 "keyring a member this device pinned added it to",
             ));
         }
@@ -179,20 +179,20 @@ impl Keys {
         let root = held
             .ring
             .root()
-            .ok_or(Unopened::Pending("verified keyring"))?;
+            .ok_or(Unopened::Unheld("verified keyring"))?;
         let at = held
             .succession()
             .1
             .checked_add(newest)
-            .ok_or(Unopened::Pending("generation within an ordinal"))?;
-        let key = Key::fresh(entropy).map_err(|_| Unopened::Pending("sender key"))?;
+            .ok_or(Unopened::Unheld("generation within an ordinal"))?;
+        let key = Key::fresh(entropy).map_err(|_| Unopened::Unheld("sender key"))?;
         let writer: [u8; 16] = entropy.bytes();
         let record = Sender::signed(&self.device, entropy, &root, (&id, &public), &writer, &key)
-            .map_err(|_| Unopened::Pending("sender record"))?;
+            .map_err(|_| Unopened::Unheld("sender record"))?;
         self.counted.wrapped += 1;
         self.file_sender(name, newest, (root, id), &key, &record);
         let bound = Bound::new(&root, place.0, place.1)
-            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
+            .map_err(|_| Unopened::Unheld("sealed value within a document's bound"))?;
         Ok((bound, at, key))
     }
 

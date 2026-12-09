@@ -245,7 +245,7 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
 enum Undo {
     Row(usize, Touched, Set),
     Added(usize),
-    Mapping { key: Option<String> },
+    Mapped { key: Option<String> },
 }
 
 /// A mutation's staged state, held by the store from `run.start` to `run.finish`.
@@ -602,7 +602,7 @@ impl Run {
         let added = self.mapped.insert(key.clone());
         self.mappings.push(mapping);
         if let Some(undo) = &mut self.undo {
-            undo.push(Undo::Mapping {
+            undo.push(Undo::Mapped {
                 key: added.then_some(key),
             });
         }
@@ -664,7 +664,7 @@ impl Run {
                         self.bases.truncate(self.rows.len());
                     }
                 }
-                Undo::Mapping { key } => {
+                Undo::Mapped { key } => {
                     self.mappings.pop();
                     if let Some(key) = key {
                         self.mapped.remove(&key);

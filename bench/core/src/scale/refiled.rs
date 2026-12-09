@@ -365,7 +365,7 @@ fn restarted(socket: &mut Socket, driven: &mut Driven, case: &Case) -> Result<bo
         .flatten()
         .rev()
         .find_map(|effect| match effect {
-            CoreEffect::Status { status } => Some(status.phase == ReplicationPhase::Starting),
+            CoreEffect::Status { status } => Some(status.phase == ReplicationPhase::Unopened),
             _ => None,
         })
         .unwrap_or(false);

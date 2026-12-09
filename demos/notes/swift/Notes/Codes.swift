@@ -154,7 +154,7 @@ struct ScanSheet: View {
   }
 
   private enum Progress: Equatable {
-    case idle, working
+    case idle, busy
     case failed(String)
   }
 
@@ -162,7 +162,7 @@ struct ScanSheet: View {
     NavigationStack {
       Group {
         if let request {
-          Approval(workspace: workspace, request: request, busy: state == .working, failure: failure) {
+          Approval(workspace: workspace, request: request, busy: state == .busy, failure: failure) {
             add(request)
           } cancel: {
             dismiss()
@@ -199,13 +199,13 @@ struct ScanSheet: View {
           .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
         Button("Continue") { read(typed) }
           .buttonStyle(Ink())
-          .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state == .working)
+          .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state == .busy)
       } else {
         Scanner { text in read(text) }
           .clipShape(RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
           .frame(maxHeight: 420)
       }
-      if state == .working {
+      if state == .busy {
         ProgressView().frame(maxWidth: .infinity)
       }
       if let failure {
@@ -244,7 +244,7 @@ struct ScanSheet: View {
 
   /// A request goes to the approval first; any other text straight to `keys.unlock`.
   private func read(_ text: String) {
-    guard state != .working else { return }
+    guard state != .busy else { return }
     if scanning == .add, MarkShape.decode(text) != nil {
       state = .idle
       request = text
@@ -254,8 +254,8 @@ struct ScanSheet: View {
   }
 
   private func add(_ text: String) {
-    guard state != .working else { return }
-    state = .working
+    guard state != .busy else { return }
+    state = .busy
     Task {
       guard await Owner.confirm("Add a device to your notes") else {
         state = .idle
@@ -266,7 +266,7 @@ struct ScanSheet: View {
   }
 
   private func submit(_ text: String) {
-    state = .working
+    state = .busy
     Task {
       if let failure = await workspace.unlock(text) {
         state = .failed(failure)

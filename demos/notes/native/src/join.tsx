@@ -17,7 +17,7 @@ import { Banner, Button, Empty, Loading } from "./ui";
 
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
 
-type JoinState = { kind: "idle" } | { kind: "joining" } | { kind: "failed"; failure: string };
+type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: string };
 
 /** A refusal of `spaces.join` as the person reads it. */
 function refusal(error: unknown): string {
@@ -138,7 +138,7 @@ function Invitation(props: {
     if (props.home !== null) navigator.open(space, props.home, wide);
   };
   const run = () => {
-    setJoining({ kind: "joining" });
+    setJoining({ kind: "asked" });
     join({ token: props.token }).then(enter, (error: unknown) =>
       setJoining({ kind: "failed", failure: refusal(error) }),
     );
@@ -179,7 +179,7 @@ function Invitation(props: {
           <Button label="Open" onPress={() => enter(props.space)} />
         ) : (
           <>
-            <Button busy={joining.kind === "joining"} label="Join" onPress={run} />
+            <Button busy={joining.kind === "asked"} label="Join" onPress={run} />
             <Button kind={ios ? "plain" : "secondary"} label="Not now" onPress={props.onClose} />
           </>
         )}

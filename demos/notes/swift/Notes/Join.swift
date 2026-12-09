@@ -8,7 +8,7 @@ import SwiftUI
 /// row admits it.
 struct JoinScreen: View {
   enum Stage: Equatable {
-    case opening
+    case asked
     case opened(String)
     case failed(String)
   }
@@ -16,13 +16,13 @@ struct JoinScreen: View {
   let app: AppModel
   let workspace: Workspace
   let invitation: Invitation
-  @State private var opening = Stage.opening
+  @State private var opening = Stage.asked
 
   var body: some View {
     ZStack {
       Theme.backgroundSecondary.ignoresSafeArea()
       switch opening {
-      case .opening:
+      case .asked:
         LoadingState()
       case .opened(let token):
         Invited(app: app, workspace: workspace, token: token)
@@ -34,7 +34,7 @@ struct JoinScreen: View {
   }
 
   private func open() async {
-    opening = .opening
+    opening = .asked
     do {
       if let unlocked = try await workspace.open(invite: invitation.text) {
         opening = .opened(unlocked.token)
@@ -91,7 +91,7 @@ private struct Invited: View {
         Stopped(
           title: "This invite didn't open", message: refusal(failure), again: { read?.reopen() },
           leave: { app.invitation = nil })
-      case .loading?, nil:
+      case .unloaded?, nil:
         LoadingState()
       }
     }
@@ -106,7 +106,7 @@ private struct Invited: View {
 private struct InviteCard: View {
   enum Attempt: Equatable {
     case idle
-    case joining
+    case asked
     case failed(String)
   }
 
@@ -142,10 +142,10 @@ private struct InviteCard: View {
         Button("Open", action: open).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
       } else {
         Button(action: join) {
-          if joining == .joining { ProgressView().tint(Theme.contentOnAccent) } else { Text("Join") }
+          if joining == .asked { ProgressView().tint(Theme.contentOnAccent) } else { Text("Join") }
         }
         .buttonStyle(Ink())
-        .disabled(joining == .joining)
+        .disabled(joining == .asked)
         .padding(.top, Theme.spaceXl)
         Button("Not now") { app.invitation = nil }.buttonStyle(Quiet()).padding(.top, Theme.spaceXs)
       }
@@ -184,7 +184,7 @@ private struct InviteCard: View {
   }
 
   private func join() {
-    joining = .joining
+    joining = .asked
     Task {
       do {
         _ = try await workspace.join(token)

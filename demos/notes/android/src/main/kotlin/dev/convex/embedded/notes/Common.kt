@@ -77,7 +77,7 @@ val Icon.drawable: Int
         Icon.showCode -> R.drawable.ic_qr_code_2
         Icon.scanCode -> R.drawable.ic_qr_code_scanner
         Icon.synced -> R.drawable.ic_cloud_done
-        Icon.syncing -> R.drawable.ic_sync
+        Icon.unsettled -> R.drawable.ic_sync
         Icon.offline -> R.drawable.ic_cloud_off
         Icon.refused -> R.drawable.ic_warning
         Icon.comment -> R.drawable.ic_chat_bubble
@@ -133,16 +133,16 @@ fun Glyph(@DrawableRes drawable: Int, modifier: Modifier = Modifier, size: Dp = 
 }
 
 /** Where the device's writes stand, said in words: no status colour, no glyph (`system.md`, Tokens). */
-enum class Phase { Connecting, Synced, Syncing, Offline, Outdated, Stopped }
+enum class Phase { Dialed, Synced, Unsettled, Offline, Outdated, Stopped }
 
 fun phase(connection: Connection): Phase =
     when {
         connection.outdated -> Phase.Outdated
         connection.failure != null -> Phase.Stopped
-        connection.link == Connection.Link.Online && connection.pending -> Phase.Syncing
+        connection.link == Connection.Link.Online && connection.pending -> Phase.Unsettled
         connection.link == Connection.Link.Online -> Phase.Synced
         connection.link == Connection.Link.Offline -> Phase.Offline
-        else -> Phase.Connecting
+        else -> Phase.Dialed
     }
 
 /** The links the peer session holds, 0 while closed. */
@@ -163,7 +163,7 @@ fun standing(connection: Connection, session: SessionState): String? {
         Phase.Outdated -> "This version of Notes can no longer sync. Update the app to keep syncing."
         Phase.Stopped -> "Sync stopped. $saved"
         Phase.Offline -> "No internet here. $saved$nearby"
-        Phase.Synced, Phase.Syncing, Phase.Connecting -> nearby.trim().ifEmpty { null }
+        Phase.Synced, Phase.Unsettled, Phase.Dialed -> nearby.trim().ifEmpty { null }
     }
 }
 

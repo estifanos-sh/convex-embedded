@@ -94,7 +94,7 @@ pub(crate) struct Negotiation {
 /// docs/spec/sync/replication.yaml, Failing
 pub(crate) enum Read {
     Accepted(AcceptedIdentity),
-    Failing(Failure),
+    Failed(Failure),
     Ended(RemoteError),
 }
 
@@ -102,7 +102,7 @@ impl Read {
     fn decode(answer: Result<Answered, RemoteError>) -> Option<Self> {
         match answer {
             Ok(Answered::Identity(accepted)) => Some(Self::Accepted(accepted)),
-            Ok(Answered::Failing(cause)) => Some(Self::Failing(Failure::coded(
+            Ok(Answered::Failed(cause)) => Some(Self::Failed(Failure::coded(
                 cause.code.as_deref().unwrap_or("EMBEDDED_REPLICATION"),
                 cause.message,
             ))),
@@ -122,8 +122,8 @@ impl Read {
 /// answer how until the host stops it), or ended by the host's stop.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
-    Running,
-    Stopping,
+    Live,
+    Halted,
     Ended,
     Stopped,
 }
@@ -162,7 +162,7 @@ impl Client {
             arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
-            state: State::Running,
+            state: State::Live,
             provider,
             authenticates: VecDeque::new(),
             actions: BTreeMap::new(),
@@ -270,7 +270,7 @@ impl Client {
 
     /// Whether the driver runs and no stop was asked of it.
     pub(crate) fn running(&self) -> bool {
-        self.state == State::Running
+        self.state == State::Live
     }
 
     /// Whether inputs wait for the client's next run.
@@ -317,7 +317,7 @@ impl Client {
 
     pub(crate) fn stop(&mut self, call: u64) {
         if !self.ended() {
-            self.state = State::Stopping;
+            self.state = State::Halted;
         }
         self.wait(Input::Call {
             call,
@@ -755,7 +755,7 @@ impl Client {
                 return;
             }
             Effect::Ended(ended) => {
-                self.state = if self.state == State::Stopping {
+                self.state = if self.state == State::Halted {
                     State::Stopped
                 } else {
                     State::Ended

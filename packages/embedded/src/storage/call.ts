@@ -53,7 +53,7 @@ export interface IdMap {
   updatedTime: number;
 }
 export type FunctionKind = "mutation" | "action";
-export type ScheduledState = "pending" | "running" | "complete" | "canceled" | "failed";
+export type ScheduledState = "pending" | "inProgress" | "complete" | "canceled" | "failed";
 export interface ScheduledJob {
   jobId: string;
   kind: FunctionKind;
@@ -187,7 +187,7 @@ export interface Transfer {
   chunk: number;
   contentType?: string;
 }
-export type UploadState = "pending" | "claimed";
+export type UploadState = "unclaimed" | "claimed";
 export interface PendingUpload {
   localStorageId: string;
   sha256: string;
@@ -425,7 +425,7 @@ export interface Tick {
   stale: number;
   pending?: Backlog;
 }
-export type ReplicationPhase = "starting" | "online" | "offline" | "error" | "closed";
+export type ReplicationPhase = "unopened" | "online" | "offline" | "error" | "closed";
 export interface Status {
   phase: ReplicationPhase;
   queued: boolean;
@@ -806,7 +806,7 @@ function readScheduledState(input: Reader): ScheduledState {
     case 0:
       return "pending";
     case 1:
-      return "running";
+      return "inProgress";
     case 2:
       return "complete";
     case 3:
@@ -1200,7 +1200,7 @@ function readTransfer(input: Reader): Transfer {
 function readUploadState(input: Reader): UploadState {
   switch (input.tag(2)) {
     case 0:
-      return "pending";
+      return "unclaimed";
     default:
       return "claimed";
   }
@@ -1756,7 +1756,7 @@ function readTick(input: Reader): Tick {
 function readReplicationPhase(input: Reader): ReplicationPhase {
   switch (input.tag(5)) {
     case 0:
-      return "starting";
+      return "unopened";
     case 1:
       return "online";
     case 2:

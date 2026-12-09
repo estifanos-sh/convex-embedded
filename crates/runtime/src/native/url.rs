@@ -102,7 +102,7 @@ fn mime(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     };
     let out = call.object();
     if out.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     call.set(out, c"essence", call.string(parsed.essence_str()));
     let boundary = match parsed.get_param(mime::BOUNDARY) {
@@ -197,7 +197,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     for part in parts {
         let item = call.object();
         if item.is_exception() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         call.set(item, c"name", call.string(&part.name));
         let text = part.text.map_or(JSValue::NULL, |text| call.string(&text));
@@ -207,7 +207,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             Some(file) => {
                 let out = call.object();
                 if out.is_exception() {
-                    return Err(Fault::Pending);
+                    return Err(Fault::Thrown);
                 }
                 let content_type = file
                     .content_type
@@ -249,7 +249,7 @@ fn multipart_fault(error: &multer::Error) -> Fault {
 fn parts(call: &Call<'_>, url: &Url) -> Result<JSValue, Fault> {
     let out = call.object();
     if out.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let origin = quirks::origin(url);
     let fields: [(&CStr, &str); 11] = [
@@ -281,7 +281,7 @@ fn pairs_of(call: &Call<'_>, array: JSValue) -> Result<Vec<(String, String)>, Fa
     let mut len = 0i64;
     // SAFETY: `array` is a live value of the context.
     if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let count = u32::try_from(len).map_err(|_| Fault::range("too many pairs"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
@@ -289,7 +289,7 @@ fn pairs_of(call: &Call<'_>, array: JSValue) -> Result<Vec<(String, String)>, Fa
         // SAFETY: `array` is live; the element answered is owned here and freed below.
         let pair = unsafe { sys::JS_GetPropertyUint32(ctx, array, at) };
         if pair.is_exception() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         let item = |index: u32| {
             // SAFETY: `pair` is live until it is freed below; the element is owned here.

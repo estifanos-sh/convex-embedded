@@ -669,7 +669,7 @@ export class ResetCheck {
     const heldSlices = await ResetCheck.slices(marks, heldSince, hosted);
     const revivedSlices = await ResetCheck.slices(marks, revivedSince, hosted);
 
-    phase = "standing";
+    phase = "stood";
     const standingSent = new Sent();
     const standingDevice = device("standing", { taps: { sent: standingSent.tap } });
     await standingDevice.open(true);

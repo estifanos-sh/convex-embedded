@@ -381,7 +381,7 @@ impl Watches {
         if copy {
             reads.join(copied);
         }
-        entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
+        entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Unloaded));
         if entry.reads != reads {
             #[cfg(feature = "counters")]
             let _refile = storage::Phase::enter("watch refile");

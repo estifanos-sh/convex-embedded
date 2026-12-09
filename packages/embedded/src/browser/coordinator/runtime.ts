@@ -52,10 +52,10 @@ export type OpenRuntime = (
 ) => Promise<Worker>;
 
 type State =
-  | { kind: "seeking" }
-  | { kind: "attaching"; term: Term }
+  | { kind: "unled" }
+  | { kind: "asked"; term: Term }
   | { kind: "follower"; term: Term }
-  | { kind: "promoting" }
+  | { kind: "promoted" }
   | { kind: "leader"; leader: Leader }
   | { kind: "closed" };
 
@@ -72,7 +72,7 @@ declare const navigator: { locks?: LockManagerLike } | undefined;
  * the leader's core judges every carried request (`crates/kernel/src/scope.rs`).
  */
 export class Coordinator {
-  state: State = { kind: "seeking" };
+  state: State = { kind: "unled" };
   private readonly identity: RuntimeIdentity;
   private readonly scope: string;
   private readonly workerId: string;
@@ -321,7 +321,7 @@ export class Coordinator {
     const { leader } = this.state;
     this.control?.send({ op: "resetting", term: leader.term });
     this.unlead();
-    this.state = { kind: "promoting" };
+    this.state = { kind: "promoted" };
     this.promotion = undefined;
     try {
       await leader.close().catch((error: unknown) => {
@@ -387,7 +387,7 @@ export class Coordinator {
   private acknowledge(mutationIds: string[] | undefined): void {
     if (mutationIds === undefined) return;
     if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, mutationIds);
-    else if (this.state.kind === "follower" || this.state.kind === "attaching")
+    else if (this.state.kind === "follower" || this.state.kind === "asked")
       this.inbox?.send({
         mutationIds,
         op: "ack",
@@ -398,7 +398,7 @@ export class Coordinator {
 
   private keep(mutationIds: string[], client: string | undefined): void {
     if (this.state.kind === "leader") this.state.leader.keep(this.workerId, mutationIds, client);
-    else if (this.state.kind === "follower" || this.state.kind === "attaching")
+    else if (this.state.kind === "follower" || this.state.kind === "asked")
       this.inbox?.send({
         mutationIds,
         op: "keep",
@@ -458,7 +458,7 @@ export class Coordinator {
   /** Whether a frame under `term` is of the term this worker follows or attaches to. */
   private current(term: Term): boolean {
     return (
-      (this.state.kind === "follower" || this.state.kind === "attaching") &&
+      (this.state.kind === "follower" || this.state.kind === "asked") &&
       sameTerm(term, this.state.term)
     );
   }
@@ -520,7 +520,7 @@ export class Coordinator {
         if (this.current(message.term)) this.resetting = true;
         return;
       case "attached":
-        if (this.state.kind !== "attaching" || !sameTerm(message.term, this.state.term)) return;
+        if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
         this.state = { kind: "follower", term: message.term };
         this.resetting = false;
         for (const held of this.pending.values()) if (!held.sent) this.forward(held);
@@ -528,7 +528,7 @@ export class Coordinator {
         this.post({ op: "attached" });
         return;
       case "rejected":
-        if (this.state.kind !== "attaching" || !sameTerm(message.term, this.state.term)) return;
+        if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
         return this.fail(deserializeError(message.error));
       case "response":
         if (this.current(message.term)) this.answer(message.response);
@@ -563,19 +563,19 @@ export class Coordinator {
     if (term.leaderId === this.workerId || this.state.kind === "closed") return;
     const stale = this.floor !== undefined && compareFence(term.fence, this.floor) < 0;
     this.heard(term);
-    if (stale || this.state.kind === "leader" || this.state.kind === "promoting") return;
-    if (this.state.kind !== "seeking") {
+    if (stale || this.state.kind === "leader" || this.state.kind === "promoted") return;
+    if (this.state.kind !== "unled") {
       if (compareFence(term.fence, this.state.term.fence) <= 0) return;
       if (term.leaderId !== this.state.term.leaderId) this.resetting = false;
     } else this.resetting = false;
     const reset = this.resetting;
-    this.state = { kind: "attaching", term };
+    this.state = { kind: "asked", term };
     // The attach is sent once: a leader holds its state before it opens the door and announces
     // its term, and this worker's pair was open before it heard the term, so the attach reaches
     // the leader and the answer reaches this worker. The term is left only when its leader's
     // lock or a newer term says so, however long the answer takes.
     this.watch(term.leaderId, () => {
-      if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
+      if (this.state.kind !== "asked" && this.state.kind !== "follower") return;
       if (this.state.term.leaderId !== term.leaderId) return;
       this.leave();
       this.seek();
@@ -639,7 +639,7 @@ export class Coordinator {
    * a beacon. A leader of another build hears the same seek and fails the scope closed.
    */
   private seek(): void {
-    if (this.closing.started || this.state.kind !== "seeking") return;
+    if (this.closing.started || this.state.kind !== "unled") return;
     this.control?.send({ op: "seek", workerId: this.workerId });
   }
 
@@ -652,8 +652,8 @@ export class Coordinator {
 
   /** Back to seeking from an attach or a followed term. */
   private leave(): void {
-    if (this.state.kind === "attaching" || this.state.kind === "follower") {
-      this.state = { kind: "seeking" };
+    if (this.state.kind === "asked" || this.state.kind === "follower") {
+      this.state = { kind: "unled" };
     }
   }
 
@@ -674,7 +674,7 @@ export class Coordinator {
 
   private async becomeLeader(): Promise<void> {
     this.leave();
-    this.state = { kind: "promoting" };
+    this.state = { kind: "promoted" };
     // The store opens while this worker's own lock is granted; only the announcement below waits
     // for the lock its followers watch.
     const [lease, opened] = await Promise.allSettled([
@@ -742,11 +742,11 @@ export class Coordinator {
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
       if (
-        this.state.kind === "promoting" ||
+        this.state.kind === "promoted" ||
         (this.state.kind === "leader" && this.state.leader === leader)
       ) {
         this.unlead();
-        this.state = { kind: "seeking" };
+        this.state = { kind: "unled" };
       }
       throw error;
     } finally {
@@ -815,7 +815,7 @@ export class Coordinator {
   /** {@link Leave} */
   private part(): Promise<void> {
     const { state } = this;
-    if (state.kind !== "follower" && state.kind !== "attaching") return Promise.resolve();
+    if (state.kind !== "follower" && state.kind !== "asked") return Promise.resolve();
     const { term } = state;
     if (this.released !== undefined && sameTerm(this.released, term)) return Promise.resolve();
     const done = Promise.withResolvers<void>();

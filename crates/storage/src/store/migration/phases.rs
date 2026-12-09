@@ -169,15 +169,18 @@ impl Txn<'_> {
             )?;
             self.write_bootstrap(CANDIDATE_SOURCE_KEY, &bootstrap::number(active_generation))?;
             self.write_bootstrap(CANDIDATE_CONTRACT_KEY, target_json)?;
-            self.write_bootstrap(CANDIDATE_COPY_STATE_KEY, CopyState::Pending.bytes())?;
+            self.write_bootstrap(CANDIDATE_COPY_STATE_KEY, CopyState::Unstarted.bytes())?;
             self.write_bootstrap(
                 CANDIDATE_MATERIALIZE_STATE_KEY,
-                MaterializeState::Pending.bytes(),
+                MaterializeState::Unstarted.bytes(),
             )?;
-            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Pending.bytes())?;
+            self.write_bootstrap(
+                CANDIDATE_FINALIZE_STATE_KEY,
+                FinalizeState::Unstarted.bytes(),
+            )?;
             self.write_bootstrap(
                 CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                PolicyState::Collecting.bytes(),
+                PolicyState::Collection.bytes(),
             )?;
             for key in [
                 CANDIDATE_DELETE_STATE_KEY,

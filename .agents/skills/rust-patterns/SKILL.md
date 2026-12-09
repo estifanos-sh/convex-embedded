@@ -92,7 +92,7 @@ state of an explicit `enum` holding the id it waits for, and the input carrying 
 the host hands the driver inputs and performs the effects it answers with.
 
 **Canonical: `crates/remote/src/driver/session.rs`:** `Link` (`Down`, `Token { op }`,
-`Connecting { socket }`, `Open { socket }`, `Ended`), advanced by `token`, `connected`, `closed`,
+`Dialed { socket }`, `Open { socket }`, `Ended`), advanced by `token`, `connected`, `closed`,
 `retry` and `network`; and `crates/remote/src/driver/ops.rs`, the one table of outstanding
 operations every completion is looked up in, a stale one dropped and counted. A lane's round trip
 names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer resumes it.

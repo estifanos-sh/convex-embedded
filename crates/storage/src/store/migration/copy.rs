@@ -464,7 +464,7 @@ fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
     Ok(match table {
         Table::Counts => {
             let name = name(rest)?;
-            name == Count::Uploads.name() || name == Count::Standing.name()
+            name == Count::Uploads.name() || name == Count::Stood.name()
         }
         Table::Meta => {
             let name = name(rest)?;

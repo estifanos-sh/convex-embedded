@@ -2569,6 +2569,8 @@ export class Replay {
               name: `${SETTLES}run`,
               args: { table: App.TABLE, rowId: id },
               scheduledTime: 0,
+              // Convex's own `_scheduled_functions` state, spelled as Convex spells it.
+              // ast-grep-ignore: no-ing-name-ts
               state: { kind: "pending" },
             });
           });

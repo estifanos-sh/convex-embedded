@@ -101,8 +101,8 @@ impl Bench {
                 asking,
             )
             .map_err(|unsealed| match unsealed {
-                Unopened::Loading => "loading".to_owned(),
-                Unopened::Pending(what) => what.to_owned(),
+                Unopened::Unloaded => "loading".to_owned(),
+                Unopened::Unheld(what) => what.to_owned(),
                 Unopened::Forged => "forged".to_owned(),
             })
     }
@@ -148,8 +148,8 @@ impl Bench {
         self.keys
             .open(audience, place, envelope, false)
             .map_err(|unopened| match unopened {
-                Unopened::Loading => "loading".to_owned(),
-                Unopened::Pending(what) => format!("pending {what}"),
+                Unopened::Unloaded => "loading".to_owned(),
+                Unopened::Unheld(what) => format!("pending {what}"),
                 Unopened::Forged => "forged".to_owned(),
             })
     }
@@ -167,8 +167,8 @@ impl Bench {
         self.keys
             .open(audience, place, envelope, true)
             .map_err(|unopened| match unopened {
-                Unopened::Loading => "loading".to_owned(),
-                Unopened::Pending(what) => format!("pending {what}"),
+                Unopened::Unloaded => "loading".to_owned(),
+                Unopened::Unheld(what) => format!("pending {what}"),
                 Unopened::Forged => "forged".to_owned(),
             })
     }
@@ -459,7 +459,7 @@ impl Bench {
     pub fn request(&self) -> Option<String> {
         match self.keys.status(true) {
             Read::Held(status) => status.request,
-            Read::Loading | Read::Pending | Read::Refused(_) => None,
+            Read::Unloaded | Read::Unheld | Read::Refused(_) => None,
         }
     }
 
@@ -840,7 +840,7 @@ impl Bench {
     pub fn unverified(&self) -> Vec<String> {
         match self.keys.status(true) {
             Read::Held(status) => status.unverified,
-            Read::Loading | Read::Pending | Read::Refused(_) => Vec::new(),
+            Read::Unloaded | Read::Unheld | Read::Refused(_) => Vec::new(),
         }
     }
 
@@ -863,8 +863,8 @@ impl Bench {
                 status.recovery,
                 status.fingerprint,
             ))),
-            Read::Loading => Ok(None),
-            Read::Pending => Err(Failure::coded(
+            Read::Unloaded => Ok(None),
+            Read::Unheld => Err(Failure::coded(
                 "EMBEDDED_PENDING",
                 "the device's keys, which only the deployment answers",
             )),

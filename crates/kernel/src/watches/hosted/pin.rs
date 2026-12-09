@@ -72,7 +72,7 @@ impl Watches {
             Err(error) => {
                 entry.view.cover = Cover::Uncovered;
                 let seen = (result.key.clone(), result.skeleton_hash);
-                if !matches!(error, StorageError::Pending(_))
+                if !matches!(error, StorageError::Unheld(_))
                     && entry.view.unresolved.as_deref() != Some(&seen)
                 {
                     entry.view.unresolved = Some(Box::new(seen));

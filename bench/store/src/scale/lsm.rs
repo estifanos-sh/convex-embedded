@@ -965,14 +965,14 @@ type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scripted {
     Held,
-    Folding,
-    Clearing,
+    Folded,
+    Cleared,
     Marked,
     Beside,
     Raced,
-    Landing,
+    Landed,
     Called,
-    Merging,
+    Merged,
 }
 
 const CLEARING: u32 = 24;
@@ -1034,7 +1034,7 @@ fn apply_between(
             }
             true
         }
-        Scripted::Landing if counters.published == 0 && step < 512 => {
+        Scripted::Landed if counters.published == 0 && step < 512 => {
             let size = if merging && landed == 2 { past } else { 8 };
             let value = vec![(step % 251) as u8; size];
             txn.write(key(step % 40), value.clone());
@@ -1105,7 +1105,7 @@ fn clear(
     let maintenance = engine.maintenance();
     // A clear planned while a fold is due inherits the fold's debt and publishes within its step:
     // the fold settles first, so the clear's merge spans the steps commits land between.
-    if scripted == Scripted::Landing {
+    if scripted == Scripted::Landed {
         while engine.logs().is_ok_and(|[_, frozen]| frozen > 0) {
             if maintenance.step(lsm::STEP).is_err() {
                 made.failed = true;
@@ -1113,7 +1113,7 @@ fn clear(
             }
         }
     }
-    if scripted != Scripted::Clearing {
+    if scripted != Scripted::Cleared {
         made.failed |= engine
             .transaction()
             .visit(
@@ -1129,7 +1129,7 @@ fn clear(
     let mut halted = false;
     let sliced = matches!(
         scripted,
-        Scripted::Beside | Scripted::Landing | Scripted::Called | Scripted::Merging
+        Scripted::Beside | Scripted::Landed | Scripted::Called | Scripted::Merged
     );
     loop {
         match maintenance.wake(Wake::Idle) {
@@ -1147,7 +1147,7 @@ fn clear(
         let counters = engine.counters();
         halted = match scripted {
             Scripted::Called => counters.clears > counters.planned,
-            Scripted::Merging => counters.planned > counters.published,
+            Scripted::Merged => counters.planned > counters.published,
             _ => false,
         };
         if halted {
@@ -1170,11 +1170,11 @@ fn clear(
     }
     let counters = engine.counters();
     made.failed |= match scripted {
-        Scripted::Clearing => counters.clears == counters.marked,
+        Scripted::Cleared => counters.clears == counters.marked,
         Scripted::Beside => counters.beside == 0,
         Scripted::Raced => counters.marked == 0 || counters.clears <= counters.marked,
-        Scripted::Landing => made.landed == 0,
-        Scripted::Called | Scripted::Merging => !halted,
+        Scripted::Landed => made.landed == 0,
+        Scripted::Called | Scripted::Merged => !halted,
         _ => counters.marked == 0,
     };
 }
@@ -1186,7 +1186,7 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         tape: Arc::clone(&tape),
     });
     let options = Options {
-        backlog: if scripted == Scripted::Folding {
+        backlog: if scripted == Scripted::Folded {
             512
         } else {
             BACKLOG
@@ -1211,14 +1211,14 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         let mut txn = engine.transaction();
         let mut next = rows.clone();
         match scripted {
-            Scripted::Clearing => apply_clearing(commit, &mut txn, &mut next),
+            Scripted::Cleared => apply_clearing(commit, &mut txn, &mut next),
             Scripted::Marked
             | Scripted::Beside
             | Scripted::Raced
-            | Scripted::Landing
+            | Scripted::Landed
             | Scripted::Called
-            | Scripted::Merging => apply_marked(commit, &mut txn, &mut next),
-            Scripted::Held | Scripted::Folding => apply(commit, keys, &mut txn, &mut next),
+            | Scripted::Merged => apply_marked(commit, &mut txn, &mut next),
+            Scripted::Held | Scripted::Folded => apply(commit, keys, &mut txn, &mut next),
         }
         made.commit(txn, &mut rows, next);
         if commit == commits / 2 && engine.flush(false).is_ok() {
@@ -1237,7 +1237,7 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         }
     }
     let maintenance = engine.maintenance();
-    if !matches!(scripted, Scripted::Held | Scripted::Folding) {
+    if !matches!(scripted, Scripted::Held | Scripted::Folded) {
         clear(&engine, scripted, fail, &mut made, &mut rows);
     }
     if maintenance.close().is_ok() {
@@ -1326,24 +1326,24 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
     let mut tally = CutTally::default();
     for scripted in [
         Scripted::Held,
-        Scripted::Folding,
-        Scripted::Clearing,
+        Scripted::Folded,
+        Scripted::Cleared,
         Scripted::Marked,
         Scripted::Beside,
         Scripted::Raced,
-        Scripted::Landing,
+        Scripted::Landed,
         Scripted::Called,
-        Scripted::Merging,
+        Scripted::Merged,
     ] {
         let commits = match scripted {
-            Scripted::Clearing => CLEARING,
+            Scripted::Cleared => CLEARING,
             Scripted::Marked
             | Scripted::Beside
             | Scripted::Raced
-            | Scripted::Landing
+            | Scripted::Landed
             | Scripted::Called
-            | Scripted::Merging => 14,
-            Scripted::Held | Scripted::Folding => commits,
+            | Scripted::Merged => 14,
+            Scripted::Held | Scripted::Folded => commits,
         };
         let made = script(commits, scripted, 0)?;
         if made.failed || made.closed == usize::MAX {

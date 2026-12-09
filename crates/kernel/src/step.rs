@@ -212,13 +212,13 @@ impl Core {
         }
         // The store closes only once every POST the client left has kept its receipt: the
         // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
-        if self.phase == Phase::Stopping
+        if self.phase == Phase::Halted
             && self.calls.quiet()
             && (self.hosted.quiet() || self.carrying())
             && !self.handlers.as_ref().is_some_and(Handlers::running)
             && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
         {
-            self.phase = Phase::Closing;
+            self.phase = Phase::Fenced;
             if self.closed {
                 self.outbox.end_replays(&failed(&indeterminate().into()));
             }
@@ -429,7 +429,7 @@ impl Core {
                 }
             },
             // A stop waits for the run in flight, so a sleeping action's wake is all it waits on.
-            Ok(Step::Idle { .. }) if self.phase == Phase::Stopping => Step::Idle {
+            Ok(Step::Idle { .. }) if self.phase == Phase::Halted => Step::Idle {
                 wake: self
                     .handlers
                     .as_ref()

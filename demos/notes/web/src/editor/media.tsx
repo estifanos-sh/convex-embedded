@@ -216,7 +216,7 @@ export function UploadView(props: { upload: Upload }): ReactElement {
             </div>
           )}
           <figcaption className={styles.uploadState} role="status">
-            {state.kind === "storing" ? (
+            {state.kind === "unstored" ? (
               <>
                 <span className="spinner" />
                 Saving on this device

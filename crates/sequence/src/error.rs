@@ -13,7 +13,7 @@ pub enum Error {
     Limit(String),
     Mismatch(String),
     /// The log holds no row a fold's frontier names.
-    Missing(String),
+    Absent(String),
 }
 
 impl Error {
@@ -35,7 +35,7 @@ impl Error {
     #[optimize(size)]
     #[inline(never)]
     pub fn missing(what: impl Into<String>) -> Self {
-        Self::Missing(what.into())
+        Self::Absent(what.into())
     }
 
     #[cold]
@@ -57,7 +57,7 @@ impl fmt::Display for Error {
         match self {
             Self::Decode(refusal) => write!(f, "{refusal}"),
             Self::Invalid(what) | Self::Limit(what) => f.write_str(what),
-            Self::Mismatch(what) | Self::Missing(what) => write!(f, "sequence: {what}"),
+            Self::Mismatch(what) | Self::Absent(what) => write!(f, "sequence: {what}"),
         }
     }
 }

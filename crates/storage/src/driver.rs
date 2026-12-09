@@ -655,7 +655,7 @@ impl Driver {
     pub(crate) fn failed(&self, error: lsm::Error) -> StorageError {
         if matches!(
             error,
-            lsm::Error::Indeterminate | lsm::Error::Ended | lsm::Error::Closing
+            lsm::Error::Indeterminate | lsm::Error::Ended | lsm::Error::Fenced
         ) {
             self.ended.store(true, Ordering::Release);
         }
@@ -713,7 +713,7 @@ impl Driver {
                     .map(|_| false)
                     .map_err(|error| self.failed(error))
             }
-            lsm::Phase::Closing { .. } => {
+            lsm::Phase::Fenced { .. } => {
                 maintenance
                     .step(lsm::STEP)
                     .map_err(|error| self.failed(error))?;

@@ -324,7 +324,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let rowed = self
             .driver
-            .keys(&mut |keys| keys.count_read(&identity, Count::Standing))?
+            .keys(&mut |keys| keys.count_read(&identity, Count::Stood))?
             > 0;
         drop(identity);
         self.store().rowed.write(Some(rowed));

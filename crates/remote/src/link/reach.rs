@@ -108,9 +108,9 @@ impl Links {
         }
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in &gone {
-            if let Some(Up::Taking(link)) = self.upstreams.get(author).copied() {
+            if let Some(Up::Taken(link)) = self.upstreams.get(author).copied() {
                 leaves.entry(link).or_default().push(*author);
-                self.upstreams.insert(*author, Up::Leaving(link));
+                self.upstreams.insert(*author, Up::Left(link));
             }
         }
         for (link, authors) in leaves {
@@ -371,11 +371,11 @@ impl Links {
         for author in authors {
             let want = self.choose(author);
             match self.upstreams.get(&author).copied() {
-                Some(Up::Leaving(_)) => {}
-                Some(Up::Taking(link)) if Some(link) == want => {}
-                Some(Up::Taking(link)) if self.ends.contains_key(&link) => {
+                Some(Up::Left(_)) => {}
+                Some(Up::Taken(link)) if Some(link) == want => {}
+                Some(Up::Taken(link)) if self.ends.contains_key(&link) => {
                     leaves.entry(link).or_default().push(author);
-                    self.upstreams.insert(author, Up::Leaving(link));
+                    self.upstreams.insert(author, Up::Left(link));
                 }
                 _ => {
                     self.upstreams.remove(&author);
@@ -389,7 +389,7 @@ impl Links {
                             .entry(link)
                             .or_default()
                             .push((author, held.max(floor)));
-                        self.upstreams.insert(author, Up::Taking(link));
+                        self.upstreams.insert(author, Up::Taken(link));
                     }
                 }
             }

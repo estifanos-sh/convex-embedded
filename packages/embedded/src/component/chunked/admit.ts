@@ -55,8 +55,8 @@ export type Event =
   | { readonly kind: "ready" | "ran" | "corrected" | "unrun" | "answer" | "reject" | "drop" };
 
 export type State =
-  | { readonly kind: "arrived" | "preparing" | "prepared" | "ahead" }
-  | { readonly kind: "judging" | "correcting" | "judged"; readonly verdicts: readonly Verdict[] }
+  | { readonly kind: "arrived" | "preparation" | "prepared" | "ahead" }
+  | { readonly kind: "trial" | "correction" | "judged"; readonly verdicts: readonly Verdict[] }
   | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
 
 export type Effect =
@@ -148,7 +148,7 @@ export class Admit {
           default:
             return this.#same();
         }
-      case "preparing":
+      case "preparation":
         switch (event.kind) {
           case "field":
             return Admit.#fielded(event.fielded);
@@ -160,19 +160,19 @@ export class Admit {
       case "prepared":
         switch (event.kind) {
           case "ran":
-            return Admit.#to({ kind: "judging", verdicts: [] });
+            return Admit.#to({ kind: "trial", verdicts: [] });
           case "unrun":
             return Admit.#to({ kind: "ahead" });
           default:
             return this.#same();
         }
-      case "judging":
+      case "trial":
         switch (event.kind) {
           case "wrote":
             return Admit.#wrote(state.verdicts, event.wrote);
           case "again":
             return Admit.#to(
-              { kind: "judging", verdicts: [...state.verdicts, { refused: event.code }] },
+              { kind: "trial", verdicts: [...state.verdicts, { refused: event.code }] },
               { kind: "log", verdict: { refused: event.code } },
             );
           case "answer":
@@ -183,7 +183,7 @@ export class Admit {
           default:
             return this.#same();
         }
-      case "correcting":
+      case "correction":
         switch (event.kind) {
           case "corrected":
             return Admit.#corrected(state.verdicts);
@@ -231,7 +231,7 @@ export class Admit {
         );
       }
       case "fresh":
-        return Admit.#to({ kind: "preparing" }, { kind: "behind" });
+        return Admit.#to({ kind: "preparation" }, { kind: "behind" });
       default:
         return Admit.#never(prep);
     }
@@ -244,11 +244,11 @@ export class Admit {
       case "restored":
         return Admit.#refusing(REJECTED, { kind: "restored" });
       case "moved":
-        return Admit.#to({ kind: "preparing" }, { kind: "unkeyed" });
+        return Admit.#to({ kind: "preparation" }, { kind: "unkeyed" });
       case "checked": {
         const code = Admit.refusal(fielded.check);
         return code === undefined
-          ? Admit.#to({ kind: "preparing" }, { kind: "pend" })
+          ? Admit.#to({ kind: "preparation" }, { kind: "pend" })
           : Admit.#refusing(code, { kind: "admit", check: fielded.check, view: fielded.view });
       }
       default:
@@ -267,22 +267,22 @@ export class Admit {
     switch (wrote) {
       case "none":
         return Admit.#to(
-          { kind: "judging", verdicts: [...verdicts, "applied"] },
+          { kind: "trial", verdicts: [...verdicts, "applied"] },
           { kind: "log", verdict: "applied" },
         );
       case "kept":
         return Admit.#to(
-          { kind: "judging", verdicts: [...verdicts, "retracted"] },
+          { kind: "trial", verdicts: [...verdicts, "retracted"] },
           { kind: "log", verdict: "retracted" },
         );
       case "respelled":
         return Admit.#to(
-          { kind: "judging", verdicts: [...verdicts, "applied"] },
+          { kind: "trial", verdicts: [...verdicts, "applied"] },
           { kind: "correct" },
           { kind: "log", verdict: "applied" },
         );
       case "other":
-        return Admit.#to({ kind: "correcting", verdicts }, { kind: "correct" });
+        return Admit.#to({ kind: "correction", verdicts }, { kind: "correct" });
       default:
         return Admit.#never(wrote);
     }
@@ -290,7 +290,7 @@ export class Admit {
 
   static #corrected(this: void, verdicts: readonly Verdict[]): Stepped {
     return Admit.#to(
-      { kind: "judging", verdicts: [...verdicts, "replaced"] },
+      { kind: "trial", verdicts: [...verdicts, "replaced"] },
       { kind: "log", verdict: "replaced" },
     );
   }

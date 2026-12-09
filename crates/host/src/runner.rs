@@ -61,7 +61,7 @@ pub(crate) type Stopped = (Settled<()>, Result<(), Failure>);
 enum State {
     Open,
     Failed(Failure),
-    Stopping(Settled<()>),
+    Fenced(Settled<()>),
     Stopped {
         answer: Settled<()>,
         result: Result<(), Failure>,
@@ -287,10 +287,10 @@ impl Runner {
             Event::Call { request, answer } => answer.send(match &self.state {
                 State::Open => self.core.call(self.clock.last, &request),
                 State::Failed(failure) => Reply::failed(failure).into(),
-                State::Stopping(_) | State::Stopped { .. } => Reply::failed(&closed()).into(),
+                State::Fenced(_) | State::Stopped { .. } => Reply::failed(&closed()).into(),
             }),
             Event::Inputs(inputs) => {
-                if matches!(self.state, State::Open | State::Stopping(_)) {
+                if matches!(self.state, State::Open | State::Fenced(_)) {
                     self.inputs.extend(inputs);
                 }
             }
@@ -299,7 +299,7 @@ impl Runner {
                 text,
                 taken,
             } => {
-                if !matches!(self.state, State::Open | State::Stopping(_)) || !self.core.reading() {
+                if !matches!(self.state, State::Open | State::Fenced(_)) || !self.core.reading() {
                     taken.send(false);
                     return None;
                 }
@@ -318,7 +318,7 @@ impl Runner {
                 let read = match &self.state {
                     State::Failed(failure) => Err(failure.clone()),
                     State::Stopped { .. } => Err(closed()),
-                    State::Open | State::Stopping(_) => self
+                    State::Open | State::Fenced(_) => self
                         .core
                         .transfer(self.clock.last, op, index, &mut out)
                         .map_err(Failure::from),
@@ -327,7 +327,7 @@ impl Runner {
             }
             Event::Close(answer) => match &self.state {
                 State::Open => {
-                    self.state = State::Stopping(answer);
+                    self.state = State::Fenced(answer);
                     self.inputs.push(CoreInput::Close { call: 0 });
                 }
                 State::Failed(failure) => {
@@ -336,12 +336,12 @@ impl Runner {
                         result: Err(failure.clone()),
                     };
                 }
-                State::Stopping(_) | State::Stopped { .. } => answer.send(Err(closed())),
+                State::Fenced(_) | State::Stopped { .. } => answer.send(Err(closed())),
             },
             Event::Suspend(answer) => match &self.state {
                 State::Open => return Some(answer),
                 State::Failed(failure) => answer.send(Err(failure.clone())),
-                State::Stopping(_) | State::Stopped { .. } => answer.send(Err(closed())),
+                State::Fenced(_) | State::Stopped { .. } => answer.send(Err(closed())),
             },
             Event::Resume(answer) => answer.send(Ok(())),
             #[cfg(feature = "endpoint")]
@@ -351,7 +351,7 @@ impl Runner {
     }
 
     fn turn(&mut self) -> Wake {
-        if !matches!(self.state, State::Open | State::Stopping(_)) {
+        if !matches!(self.state, State::Open | State::Fenced(_)) {
             return Wake::default();
         }
         if let Err(failure) = self.clock.read() {
@@ -426,7 +426,7 @@ impl Runner {
     fn stopped(&mut self, answer: CoreAnswer) {
         let state = std::mem::replace(&mut self.state, State::Open);
         self.state = match state {
-            State::Stopping(waiting) => State::Stopped {
+            State::Fenced(waiting) => State::Stopped {
                 answer: waiting,
                 result: match answer {
                     CoreAnswer::Done => Ok(()),
@@ -463,7 +463,7 @@ impl Runner {
         self.inputs.clear();
         let state = std::mem::replace(&mut self.state, State::Failed(failure.clone()));
         match state {
-            State::Stopping(answer) | State::Stopped { answer, .. } => {
+            State::Fenced(answer) | State::Stopped { answer, .. } => {
                 self.state = State::Stopped {
                     answer,
                     result: Err(failure),

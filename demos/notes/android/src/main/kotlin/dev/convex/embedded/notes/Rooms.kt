@@ -274,14 +274,14 @@ private fun RoleMenu(role: String, roles: List<Pair<String, String>>, remove: ((
  */
 class JoinModel(private val workspace: Workspace, val text: String) {
     sealed interface State {
-        data object Opening : State
+        data object Asked : State
 
         data class Opened(val token: String, val invite: Live<Invited?>, val inside: Pages<Inside>) : State
 
         data class Failed(val message: String, val again: Boolean) : State
     }
 
-    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed("This link is missing its last part. Open the whole link you were sent.", again = false) else State.Opening)
+    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed("This link is missing its last part. Open the whole link you were sent.", again = false) else State.Asked)
         private set
     var joining by mutableStateOf(false)
         private set
@@ -290,12 +290,12 @@ class JoinModel(private val workspace: Workspace, val text: String) {
     private var closed = false
 
     init {
-        if (state == State.Opening) open()
+        if (state == State.Asked) open()
     }
 
     /** Files the join: as the screen first shows, and again after it failed. */
     fun open() {
-        state = State.Opening
+        state = State.Asked
         workspace.scope.launch {
             state = try {
                 val opened = workspace.client.mutation<Opened?>("_embedded/keys:unlock", mapOf("value" to text))
@@ -366,7 +366,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
 fun JoinScreen(workspace: Workspace, text: String) {
     val join = remember(text) { workspace.joining(text) }
     when (val state = join.state) {
-        JoinModel.State.Opening -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+        JoinModel.State.Asked -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
         is JoinModel.State.Failed -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
             Empty(
                 "This invite didn’t open",
@@ -377,7 +377,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
         is JoinModel.State.Opened -> {
             val invited = state.invite.state
             when {
-                invited is Live.State.Loading -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+                invited is Live.State.Unloaded -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                 invited is Live.State.Failed -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
                     Empty("This invite didn’t open", invited.message, action = "Try again" to join::reopen)
                 }

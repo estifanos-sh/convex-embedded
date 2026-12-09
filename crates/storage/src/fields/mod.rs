@@ -30,7 +30,7 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
             StorageError::Inadmissible(crate::types::Refusal::LimitExceeded, bound)
         }
         sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
-        sequence::Error::Mismatch(what) | sequence::Error::Missing(what) => {
+        sequence::Error::Mismatch(what) | sequence::Error::Absent(what) => {
             StorageError::Invariant(what)
         }
     }

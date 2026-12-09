@@ -1744,7 +1744,7 @@ fn string(out: &mut Writer, text: &str) {
 fn state_name(state: storage::ScheduledState) -> &'static str {
     match state {
         storage::ScheduledState::Pending => "pending",
-        storage::ScheduledState::Running { .. } => "inProgress",
+        storage::ScheduledState::InProgress { .. } => "inProgress",
         storage::ScheduledState::Complete => "success",
         storage::ScheduledState::Failed => "failed",
         storage::ScheduledState::Canceled => "canceled",

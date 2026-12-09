@@ -51,7 +51,7 @@ Offline:
     the answer. The deployment is out of reach while the host reports its network down, whatever
     the attempts counted, and once an attempt of the session failed since it last answered and no
     socket is open: the first failed dial, or a dial unanswered until Convex's inactivity close,
-    ends the wait, though watches still read a `starting` session connected (queries/watches.yaml,
+    ends the wait, though watches still read a `unopened` session connected (queries/watches.yaml,
     Connected). The host reports how each socket ended as a fact: the deployment's close frame, its
     code and reason, or a failure on the device. A socket the deployment answered and then closed
     with its reason, as it closes one whose mutation failed its retries, is no failed attempt: the

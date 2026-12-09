@@ -136,7 +136,7 @@ internal class Device private constructor(
   sealed interface State {
     data object Open : State
 
-    data object Closing : State
+    data object Fenced : State
 
     data class Closed(val error: Throwable?) : State
   }
@@ -563,7 +563,7 @@ internal class Device private constructor(
   suspend fun close() {
     val closing = withContext(host) {
       if (state !is State.Open) return@withContext false
-      state = State.Closing
+      state = State.Fenced
       shut = true
       handed.clear()
       edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
@@ -575,7 +575,7 @@ internal class Device private constructor(
       Native.closed(handle)
     } finally {
       withContext(NonCancellable + host) {
-        if (state is State.Closing) state = State.Closed(null)
+        if (state is State.Fenced) state = State.Closed(null)
         transfers.abort()
         sockets.closeAll()
         nearby?.close()

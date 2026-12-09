@@ -160,7 +160,7 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Holds
     pub(in super::super) fn holds(&self, watch: Watch, shown: &Shown) -> bool {
-        matches!(shown, Shown::Loading)
+        matches!(shown, Shown::Unloaded)
             && self.online()
             && self
                 .watched
@@ -175,7 +175,7 @@ impl Watches {
                 .is_some_and(|entry| match entry.view.last {
                     Last::Value(_) => true,
                     Last::Error(_) => entry.view.connected,
-                    Last::None | Last::Loading => false,
+                    Last::None | Last::Unloaded => false,
                 })
     }
 
@@ -197,12 +197,12 @@ impl Watches {
     ) -> Option<(i64, Option<binding::CoreAnswer>)> {
         let online = self.online();
         let entry = self.watched.get_mut(&watch)?;
-        if online && entry.view.offline() && matches!(shown, Shown::Loading) {
+        if online && entry.view.offline() && matches!(shown, Shown::Unloaded) {
             return None;
         }
         entry.view.connected = online;
         let (last, answer) = match shown {
-            Shown::Loading => (Last::Loading, None),
+            Shown::Unloaded => (Last::Unloaded, None),
             Shown::Value(bytes) => (
                 Last::Value(Domain::VALUE.hash(&bytes)),
                 Some(binding::CoreAnswer::Returned { value: bytes }),

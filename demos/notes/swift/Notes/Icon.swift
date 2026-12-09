@@ -21,7 +21,7 @@ enum Icon: String {
   case showCode
   case scanCode
   case synced
-  case syncing
+  case unsettled
   case offline
   case refused
   case comment
@@ -85,7 +85,7 @@ enum Icon: String {
     case .showCode: "qrcode"
     case .scanCode: "qrcode.viewfinder"
     case .synced: "checkmark.icloud"
-    case .syncing: "arrow.triangle.2.circlepath"
+    case .unsettled: "arrow.triangle.2.circlepath"
     case .offline: "icloud.slash"
     case .refused: "exclamationmark.triangle"
     case .comment: "bubble.left"

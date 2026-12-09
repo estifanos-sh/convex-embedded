@@ -49,7 +49,7 @@ impl Core {
     /// once it has stopped the core reopens the same path (docs/spec/storage/end.md, Reopen).
     pub(super) fn end_instance(&mut self) {
         self.reopening = true;
-        self.phase = Phase::Stopping;
+        self.phase = Phase::Halted;
         self.end_firsts();
         self.hosted.stir();
         self.close_client();

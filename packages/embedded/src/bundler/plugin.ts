@@ -26,7 +26,7 @@ export interface Bundler {
 
 type State =
   | { kind: "idle" }
-  | { kind: "pending"; bundle: Promise<Bundle> }
+  | { kind: "asked"; bundle: Promise<Bundle> }
   | { kind: "ready"; bundle: Bundle }
   | { kind: "failed"; error: unknown; application: boolean };
 
@@ -70,7 +70,7 @@ export class Plugin implements Bundler {
    */
   open(): Promise<Bundle> {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
-    if (this.state.kind === "pending") return this.state.bundle;
+    if (this.state.kind === "asked") return this.state.bundle;
     if (this.state.kind === "failed") return Promise.reject(this.state.error);
     const run = this.settled.then(() => this.build(() => this.opening(bundle)));
     const bundle: Promise<Bundle> = run.then((opened) => opened ?? this.open());
@@ -78,7 +78,7 @@ export class Plugin implements Bundler {
       () => {},
       () => {},
     );
-    this.state = { bundle, kind: "pending" };
+    this.state = { bundle, kind: "asked" };
     return bundle;
   }
 
@@ -202,7 +202,7 @@ export class Plugin implements Bundler {
   }
 
   private opening(bundle: Promise<Bundle>): boolean {
-    return this.state.kind === "pending" && this.state.bundle === bundle;
+    return this.state.kind === "asked" && this.state.bundle === bundle;
   }
 
   private use<T>(read: (bundle: Bundle) => T): T | Promise<T> {

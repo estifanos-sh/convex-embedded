@@ -112,7 +112,7 @@ impl Txn<'_> {
                 ..
             }) => {
                 if self.row_has_pending_edit(table, &local_id)? {
-                    Deletion::Pending
+                    Deletion::Unsettled
                 } else {
                     Deletion::Settled
                 }

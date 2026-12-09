@@ -3703,7 +3703,7 @@ impl RowsLane {
                         return Ok(());
                     };
                     let asked = match kept {
-                        Kept::Standing => held.standing(),
+                        Kept::Stood => held.standing(),
                         Kept::Asked => held.asked(),
                     };
                     answers.0.push((answer.at(session.results_ts), asked));
@@ -3719,7 +3719,7 @@ impl RowsLane {
                 | Effect::Stood
                 | Effect::Rehold
                 | Effect::Discard
-                | Effect::Refusing => {}
+                | Effect::Refusal => {}
             }
         }
         Ok(())
@@ -3737,7 +3737,7 @@ impl RowsLane {
             if self.refused(page_id, answer) {
                 Names::Refused
             } else {
-                Names::Refusing
+                Names::Refusal
             }
         } else if self
             .pages
@@ -4282,7 +4282,7 @@ impl RowsLane {
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
         for (answer, mut held) in answers {
-            let printed = split.is_none() && !matches!(answer, PageAnswer::Pending { .. });
+            let printed = split.is_none() && !matches!(answer, PageAnswer::Remnant { .. });
             let page = match answer {
                 PageAnswer::Rows {
                     page_id, mut page, ..
@@ -4331,7 +4331,7 @@ impl RowsLane {
                     ))
                 }
                 PageAnswer::Withheld { .. } => None,
-                PageAnswer::Pending { page_id, seam } => {
+                PageAnswer::Remnant { page_id, seam } => {
                     if let Some(seam) = seam {
                         held.seam = Some(seam);
                     }

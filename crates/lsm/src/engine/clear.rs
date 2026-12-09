@@ -38,7 +38,7 @@ impl Engine {
     }
 
     pub(super) fn clear_freezes(state: &State) -> bool {
-        matches!(state.clear, Clear::Folding(_)) && state.frozen.is_none()
+        matches!(state.clear, Clear::Frozen(_)) && state.frozen.is_none()
     }
 
     /// Answers whether the step freezes the live log for a clear.
@@ -46,7 +46,7 @@ impl Engine {
         if let Some(whole) = Self::clears(state) {
             let marked = std::mem::take(&mut state.marked);
             let work = std::mem::take(&mut state.wasted).saturating_mul(Self::stored(state).mean());
-            state.clear = Clear::Folding(if whole {
+            state.clear = Clear::Frozen(if whole {
                 Target::Whole
             } else {
                 Target::Spans(marked, work)
@@ -55,8 +55,7 @@ impl Engine {
             self.marked.fetch_add(u64::from(!whole), Ordering::Relaxed);
         }
         let freezes = Self::clear_freezes(state);
-        if freezes && let Clear::Folding(target) = std::mem::replace(&mut state.clear, Clear::Idle)
-        {
+        if freezes && let Clear::Frozen(target) = std::mem::replace(&mut state.clear, Clear::Idle) {
             state.clear = Clear::Called(target);
         }
         freezes && !state.live.is_empty()
@@ -120,10 +119,10 @@ impl Engine {
                 .map_or_default(|end| free[..end].iter().map(|segment| segment.work).sum()),
         };
         let cleared = match &state.clear {
-            Clear::Folding(Target::Whole) | Clear::Called(Target::Whole) if !due => {
+            Clear::Frozen(Target::Whole) | Clear::Called(Target::Whole) if !due => {
                 state.segments.iter().map(|segment| segment.work).sum()
             }
-            Clear::Folding(Target::Spans(_, work)) | Clear::Called(Target::Spans(_, work))
+            Clear::Frozen(Target::Spans(_, work)) | Clear::Called(Target::Spans(_, work))
                 if !due =>
             {
                 *work

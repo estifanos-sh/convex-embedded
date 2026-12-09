@@ -54,7 +54,7 @@ impl Assets {
 
 impl Origin for Assets {
     fn open(&self, file: &str) -> Result<Box<dyn Read + '_>, Error> {
-        let missing = || Error::Missing(file.to_owned());
+        let missing = || Error::Incomplete(file.to_owned());
         let name = if self.dir.is_empty() {
             file.to_owned()
         } else {

@@ -47,7 +47,7 @@ pub const MESSAGE: usize = 10 + LARGEST;
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     #[cfg(feature = "stream")]
-    Upgrading,
+    Asked,
     Challenged,
     Ready,
 }
@@ -123,7 +123,7 @@ impl Relay {
             None
         };
         let mut relay = Self {
-            state: State::Upgrading,
+            state: State::Asked,
             signer,
             bound: url.canonical(),
             carried: Carried::Stream {
@@ -290,7 +290,7 @@ impl Relay {
         received: &mut VecDeque<Received>,
     ) -> Result<(), Down> {
         if message.len() > LARGEST {
-            return Err(Down::Framing);
+            return Err(Down::Frame);
         }
         self.frame(message, received)
     }
@@ -346,7 +346,7 @@ impl Relay {
         received: &mut VecDeque<Received>,
     ) -> Result<(), Down> {
         loop {
-            if self.state == State::Upgrading {
+            if self.state == State::Asked {
                 let Some(end) = inbound.windows(4).position(|four| four == b"\r\n\r\n") else {
                     return if inbound.len() > LARGEST {
                         Err(Down::Upgrade)
@@ -379,7 +379,7 @@ impl Relay {
             };
             let opcode = first & 0x0f;
             if second & 0x80 != 0 || first & 0x80 == 0 {
-                return Err(Down::Framing);
+                return Err(Down::Frame);
             }
             let (len, at) = match second & 0x7f {
                 126 => match inbound.get(2..4) {
@@ -399,7 +399,7 @@ impl Relay {
                 short => (usize::from(short), 2),
             };
             if len > LARGEST {
-                return Err(Down::Framing);
+                return Err(Down::Frame);
             }
             if inbound.len() < at + len {
                 return Ok(());
@@ -408,7 +408,7 @@ impl Relay {
             message.advance(at);
             match opcode {
                 0x2 => self.frame(message, received)?,
-                0x0 | 0x1 => return Err(Down::Framing),
+                0x0 | 0x1 => return Err(Down::Frame),
                 0x8 => return Err(Down::Closed),
                 0x9 => self.message(0xa, &message, &[]),
                 _ => {}
@@ -422,12 +422,12 @@ impl Relay {
         received: &mut VecDeque<Received>,
     ) -> Result<(), Down> {
         let Some(&kind) = frame.first() else {
-            return Err(Down::Framing);
+            return Err(Down::Frame);
         };
         frame.advance(1);
         match (kind, &self.state) {
             (CHALLENGE, State::Challenged) => {
-                let challenge = frame.get(..16).ok_or(Down::Framing)?;
+                let challenge = frame.get(..16).ok_or(Down::Frame)?;
                 let signed = blake3::Hasher::new_derive_key(SIGNED)
                     .update(challenge)
                     .update(self.bound.as_bytes())
@@ -449,9 +449,9 @@ impl Relay {
                 self.served = true;
                 let header = if kind == FROM_RELAY_BATCH { 35 } else { 33 };
                 if frame.len() < header {
-                    return Err(Down::Framing);
+                    return Err(Down::Frame);
                 }
-                let from = Key(frame[..32].try_into().map_err(|_| Down::Framing)?);
+                let from = Key(frame[..32].try_into().map_err(|_| Down::Frame)?);
                 let ecn = frame[32];
                 let segment = (kind == FROM_RELAY_BATCH)
                     .then(|| u16::from_be_bytes([frame[33], frame[34]]))
@@ -468,7 +468,7 @@ impl Relay {
                 self.served = true;
                 let mut body = [0u8; 9];
                 body[0] = PONG;
-                body[1..].copy_from_slice(frame.get(..8).ok_or(Down::Framing)?);
+                body[1..].copy_from_slice(frame.get(..8).ok_or(Down::Frame)?);
                 self.message(0x2, &body, &[]);
             }
             _ => {}

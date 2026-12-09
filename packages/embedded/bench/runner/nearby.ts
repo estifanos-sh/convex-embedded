@@ -398,7 +398,7 @@ export class NearbyCheck {
       for (const relayOnly of [false, true]) {
         const how = relayOnly ? "relay" : "local";
         a.order({ kind: "dial", key: b.key, relayOnly });
-        const dialing = await a.take("its dial", (report) => report.kind === "dialing");
+        const dialing = await a.take("its dial", (report) => report.kind === "dialed");
         const dialed = await a.take(`a ${how} link to b`, (report) => {
           return report.kind === "opened" || report.kind === "ended";
         });

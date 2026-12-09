@@ -572,7 +572,7 @@ const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
             source={{ uri: upload.picked.uri }}
             style={[StyleSheet.absoluteFill, styles.storing]}
           />
-          {state.phase === "storing" ? (
+          {state.phase === "unstored" ? (
             <View style={styles.badge}>
               <ActivityIndicator color={colors.content.primary} size="small" />
               <Text style={styles.badgeText}>Saving to this device</Text>

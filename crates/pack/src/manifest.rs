@@ -378,7 +378,7 @@ impl Installed {
     /// it names must be in place at its length; none is opened yet.
     ///
     /// # Errors
-    /// [`Error::Engine`] for a pack built for another engine, [`Error::Missing`] for a file not in
+    /// [`Error::Engine`] for a pack built for another engine, [`Error::Incomplete`] for a file not in
     /// place, [`Error::Malformed`] for a manifest that is none or a section of another length.
     pub fn open(place: Rc<dyn Place>, root: &str, engine: &Digest) -> Result<Self, Error> {
         let manifest = Manifest::decode(&place.read(root)?, engine)?;
@@ -417,23 +417,23 @@ impl Pack for Installed {
         let at = self
             .manifest
             .at(section)
-            .ok_or_else(|| Error::Missing(format!("section of {name}")))?;
+            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
         let slot = self
             .open
             .get_mut(at)
-            .ok_or_else(|| Error::Missing(format!("section of {name}")))?;
+            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
         if slot.is_none() {
             let named = self
                 .manifest
                 .sections()
                 .get(at)
-                .ok_or_else(|| Error::Missing(format!("section of {name}")))?;
+                .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
             let source = self.place.open(&named.file(), named.size)?;
             *slot = Some(Dat::open(section, source)?);
         }
         let dat = slot
             .as_mut()
-            .ok_or_else(|| Error::Missing(format!("section of {name}")))?;
+            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
         dat.read(name)
     }
 }
@@ -465,7 +465,7 @@ impl Folder {
     /// inside a package names the package's path, [`INSIDE`], and the root's path within it.
     ///
     /// # Errors
-    /// The package's refusal: [`Error::Missing`] for one that cannot be read,
+    /// The package's refusal: [`Error::Incomplete`] for one that cannot be read,
     /// [`Error::Malformed`] for one that is not a zip archive or holds the pack compressed.
     pub fn of(root: &str) -> Result<(Self, String), Error> {
         let (package, inner) = root
@@ -503,7 +503,7 @@ impl Folder {
         let text = |path: &std::path::Path| {
             path.to_str()
                 .map(str::to_owned)
-                .ok_or_else(|| Error::Missing(file.to_owned()))
+                .ok_or_else(|| Error::Incomplete(file.to_owned()))
         };
         match (&self.outside, &self.dir) {
             (Some((named, path)), _) if named == file => Ok((text(path)?, 0, None)),
@@ -521,7 +521,9 @@ impl Place for Folder {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         match (&self.dir, self.find(file)?) {
             (Dir::Package(archive), (_, _, Some(_))) => archive.read(file),
-            (_, (path, _, _)) => std::fs::read(path).map_err(|_| Error::Missing(file.to_owned())),
+            (_, (path, _, _)) => {
+                std::fs::read(path).map_err(|_| Error::Incomplete(file.to_owned()))
+            }
         }
     }
 
@@ -530,7 +532,7 @@ impl Place for Folder {
             (_, _, Some(length)) => Ok(length),
             (path, _, None) => std::fs::metadata(path)
                 .map(|metadata| metadata.len())
-                .map_err(|_| Error::Missing(file.to_owned())),
+                .map_err(|_| Error::Incomplete(file.to_owned())),
         }
     }
 

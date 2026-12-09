@@ -131,7 +131,7 @@ impl Links {
             }
             Message::Left(left) => {
                 for (author, through) in left {
-                    if self.upstreams.get(&author) == Some(&Up::Leaving(link)) {
+                    if self.upstreams.get(&author) == Some(&Up::Left(link)) {
                         self.upstreams.remove(&author);
                         let floor = self.floors.entry(author).or_default();
                         *floor = (*floor).max(through);
@@ -423,7 +423,7 @@ impl Links {
             rows.clear();
         }
         if !placed.held.is_empty() {
-            self.effects.push(Effect::Pending { held: placed.held });
+            self.effects.push(Effect::Filed { held: placed.held });
         }
         rows.extend(placed.rendered);
         if !rows.is_empty() {
@@ -485,7 +485,7 @@ impl Links {
                 .session()
                 .retract(verdict.author, verdict.counter, vouch)?;
             if !held.is_empty() {
-                self.effects.push(Effect::Pending { held });
+                self.effects.push(Effect::Filed { held });
             }
             (commit, rows)
         } else {

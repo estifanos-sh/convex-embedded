@@ -18,7 +18,7 @@ the same lines over the real steps.
 The trace: `domain`, `seed`, `n` and `ops`, each `["read", p, read]` (`read` one of `pieces`,
 `refused`, `owed`, `moved`, `same`, `rows`, `whole`), `["see", p, seen]` (`off`, `drifted`, `taken`,
 `fenced`, `opened`, `drifts`, `names`), `["take", p, answer, names]` (`answer` one of `split`,
-`refused`, `holds`, `stands`, `whole`; `names` one of `refused`, `refusing`, `held`, `other`),
+`refused`, `holds`, `stands`, `whole`; `names` one of `refused`, `refusal`, `held`, `other`),
 `["desync", p]`, `["reach", p]`, `["watch", p]`, `["lands", p]`, `["ran", p]`, `["land", p]`,
 `["untake", p]`, `["discard", p]` or `["refuse", p]`.
 -/
@@ -82,13 +82,13 @@ def seenOf : String → Except String Seen
 
 def namesName : Names → String
   | .refused => "refused"
-  | .refusing => "refusing"
+  | .refusal => "refusal"
   | .held => "held"
   | .other => "other"
 
 def namesOf : String → Except String Names
   | "refused" => .ok .refused
-  | "refusing" => .ok .refusing
+  | "refusal" => .ok .refusal
   | "held" => .ok .held
   | "other" => .ok .other
   | n => .error s!"no names {n}"
@@ -121,14 +121,14 @@ def effectJson : Effect → Json
   | .report => "report"
   | .drift => "drift"
   | .settle => "settle"
-  | .take .standing => Json.arr #["take", "standing"]
+  | .take .stood => Json.arr #["take", "stood"]
   | .take .asked => Json.arr #["take", "asked"]
   | .watch => "watch"
   | .stage => "stage"
   | .stood => "stood"
   | .rehold => "rehold"
   | .discard => "discard"
-  | .refusing => "refusing"
+  | .refusal => "refusal"
 
 def opJson (p : Nat) : Event → Json
   | .read r => Json.arr #["read", toJson p, Json.str (readName r)]
@@ -205,7 +205,7 @@ def sights : Array Seen :=
 
 def answers : Array Answer := #[.split, .refused, .holds, .rows .stands, .rows .whole]
 
-def namings : Array Names := #[.refused, .refusing, .held, .held, .other, .other, .other]
+def namings : Array Names := #[.refused, .refusal, .held, .held, .other, .other, .other]
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=

@@ -30,7 +30,7 @@ pub(crate) fn wrap(call: &mut Call<'_>, value: Held) -> Result<JSValue, Fault> {
     // SAFETY: the context is live and the class is registered with its runtime.
     let object = unsafe { sys::JS_NewObjectClass(call.ctx, class) };
     if object.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let held = Box::into_raw(Box::new(value));
     // SAFETY: `object` is a new object of the class, whose finalizer takes `held` back.

@@ -329,7 +329,7 @@ pub(super) fn readings() -> Result<bool, Fail> {
                 }
                 match fold.apply(row) {
                     Ok(()) => {}
-                    Err(sequence::Error::Missing(_)) if !log.is_empty() => {
+                    Err(sequence::Error::Absent(_)) if !log.is_empty() => {
                         waits += 1;
                         log.push_back(row);
                     }

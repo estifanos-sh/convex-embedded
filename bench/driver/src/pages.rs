@@ -50,7 +50,7 @@ fn answer_of(name: &str) -> Option<Answer> {
 fn names_of(name: &str) -> Option<Names> {
     Some(match name {
         "refused" => Names::Refused,
-        "refusing" => Names::Refusing,
+        "refusal" => Names::Refusal,
         "held" => Names::Held,
         "other" => Names::Other,
         _ => return None,
@@ -105,7 +105,7 @@ fn state_json(state: State) -> Json {
 fn effect_json(effect: Effect) -> Json {
     match effect {
         Effect::Answer(answer) => json!(["answer", answer_name(answer)]),
-        Effect::Take(Kept::Standing) => json!(["take", "standing"]),
+        Effect::Take(Kept::Stood) => json!(["take", "stood"]),
         Effect::Take(Kept::Asked) => json!(["take", "asked"]),
         Effect::Rewatch => json!("rewatch"),
         Effect::Fence => json!("fence"),
@@ -126,7 +126,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Stood => json!("stood"),
         Effect::Rehold => json!("rehold"),
         Effect::Discard => json!("discard"),
-        Effect::Refusing => json!("refusing"),
+        Effect::Refusal => json!("refusal"),
     }
 }
 

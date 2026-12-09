@@ -56,13 +56,13 @@ def stateJson : State → Json
   | .queued => "queued"
   | .stub => "stub"
   | .wire x .sent => Json.arr #["sent", entryJson x]
-  | .wire x .running => Json.arr #["running", entryJson x]
+  | .wire x .live => Json.arr #["live", entryJson x]
   | .wire x (.answered a) => Json.arr #["answered", entryJson x, answerJson a]
   | .applied v => Json.arr #["applied", verdictJson v]
   | .refused c => Json.arr #["refused", codeJson c]
   | .forgotten => "forgotten"
   | .ended => "ended"
-  | .waiting => "waiting"
+  | .parked => "parked"
 
 def effectJson : Effect → Json
   | .answer a => Json.arr #["answer", answerJson a]
@@ -251,7 +251,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 90 then let (g, a) := g.bool 50; (g, .fail a)
     else if r < 97 then let (g, a) := g.bool 50; (g, .close a)
     else (g, .replay)
-  | .wire _ .running =>
+  | .wire _ .live =>
     if r < 80 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
     else if r < 88 then (g, .hold)
     else if r < 94 then let (g, a) := g.bool 50; (g, .fail a)
@@ -262,7 +262,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 96 then let (g, a) := g.bool 50; (g, .close a)
     else let (g, a) := g.bool 50; (g, .fail a)
   | .forgotten | .ended => (g, .replay)
-  | .waiting => if r < 88 then (g, .pass) else if r < 96 then (g, .replay) else (g, .rotate)
+  | .parked => if r < 88 then (g, .pass) else if r < 96 then (g, .replay) else (g, .rotate)
   | .applied _ | .refused _ => g.any
 
 def Gen.run (g : Gen) (r : Nat) (e : Event) : Gen :=

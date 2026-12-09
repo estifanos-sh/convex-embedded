@@ -44,7 +44,7 @@ pub enum Doc {
     Values = 8,
     /// A landing kept while an own record written before it is pending, at its sequence
     /// (docs/spec/mutations/revisions.yaml, Shown).
-    Landing = 9,
+    Landed = 9,
     /// The sequence its document shows while its view waits filed unrendered, at container 0 and
     /// number 0, written as it changes, apart from the head every flush writes
     /// (docs/spec/fields/base.yaml, Restart).
@@ -67,7 +67,7 @@ impl Doc {
             6 => Some(Self::Directory),
             7 => Some(Self::Raw),
             8 => Some(Self::Values),
-            9 => Some(Self::Landing),
+            9 => Some(Self::Landed),
             10 => Some(Self::Shown),
             11 => Some(Self::Token),
             _ => None,
@@ -499,7 +499,7 @@ impl Chars {
             };
             flush
                 .docs
-                .push((0, Doc::Landing, landing_number(sequence)?, bytes));
+                .push((0, Doc::Landed, landing_number(sequence)?, bytes));
         }
         let mut counters: Vec<i64> = std::mem::take(&mut self.unsaved.records)
             .into_iter()
@@ -542,7 +542,7 @@ impl Saved {
             match doc {
                 Doc::Shown => shown = Some(shown_of(bytes)?),
                 Doc::Token => token = token_of(bytes)?,
-                Doc::Landing => landings.push(
+                Doc::Landed => landings.push(
                     Remnant::decode(bytes)
                         .map_err(|refusal| StorageError::unread("a held landing", &refusal))?,
                 ),

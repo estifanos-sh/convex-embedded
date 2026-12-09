@@ -286,11 +286,11 @@ export function Status(): ReactElement {
       ? "stopped"
       : connection.isWebSocketConnected
         ? connection.inflightMutations > 0
-          ? "syncing"
+          ? "unsettled"
           : "synced"
         : connection.hasEverConnected || connection.connectionRetries > 0
           ? "offline"
-          : "connecting";
+          : "dialed";
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of

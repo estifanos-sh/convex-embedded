@@ -82,7 +82,7 @@ rows than those, the store having refused the page; what the page holds (for a r
 refusal the page holds owed, reported again only for another reason); or anything else. -/
 inductive Names where
   | refused
-  | refusing
+  | refusal
   | held
   | other
 deriving DecidableEq, Repr
@@ -138,7 +138,7 @@ deriving DecidableEq, Repr
 /-- How a taken answer finds its page: standing, its part and what it says kept, or asked, its
 answer replacing them. -/
 inductive Kept where
-  | standing
+  | stood
   | asked
 deriving DecidableEq, Repr
 
@@ -175,7 +175,7 @@ inductive Effect where
   | stood
   | rehold
   | discard
-  | refusing
+  | refusal
 deriving DecidableEq, Repr
 
 /-- docs/spec/sync/pages.yaml, Watch, Owed, Known: an owed read, a moved end or other than one
@@ -188,7 +188,7 @@ def Read.answer : Read → Answer
   | .whole => .rows .whole
 
 def Part.kept : Part → Kept
-  | .stands => .standing
+  | .stands => .stood
   | .whole => .asked
 
 /-- What a page whose watch names other rows also does once its answer is held. -/
@@ -207,7 +207,7 @@ def taken : Rel → Answer → Names → State × List Effect
   | r, .refused, .held => (.watched, [.unrefuse, .report, .held] ++ r.drift ++ [.settle])
   | _, .refused, _ => (.staged, [.unrefuse, .take .asked])
   | _, .rows _, .refused => (.watched, [.took, .stands, .settle])
-  | _, .rows _, .refusing => (.rerun, [.unrefuse, .unfollow, .lapse, .rerun, .settle])
+  | _, .rows _, .refusal => (.rerun, [.unrefuse, .unfollow, .lapse, .rerun, .settle])
   | r, .rows _, .held => (.watched, [.held] ++ r.drift ++ [.settle])
   | _, .rows p, .other => (.staged, [.take p.kept])
 
@@ -232,7 +232,7 @@ def step : State → Event → State × List Effect
   | .staged, .land => (.watched, [.stood])
   | .staged, .untake => (.rerun, [.rehold, .lapse, .rerun])
   | .staged, .discard | .desynced, .discard => (.rerun, [.discard])
-  | .staged, .refuse | .desynced, .refuse => (.watched, [.refusing])
+  | .staged, .refuse | .desynced, .refuse => (.watched, [.refusal])
   | s, _ => (s, [])
 
 /-! ## Laws -/

@@ -360,7 +360,7 @@ impl FunctionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledState {
     Pending,
-    Running,
+    InProgress,
     Complete,
     Canceled,
     Failed,
@@ -370,7 +370,7 @@ impl ScheduledState {
     pub fn encode(&self, out: &mut Writer) {
         out.u64(match self {
             Self::Pending => 0,
-            Self::Running => 1,
+            Self::InProgress => 1,
             Self::Complete => 2,
             Self::Canceled => 3,
             Self::Failed => 4,
@@ -380,7 +380,7 @@ impl ScheduledState {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(5)? {
             0 => Self::Pending,
-            1 => Self::Running,
+            1 => Self::InProgress,
             2 => Self::Complete,
             3 => Self::Canceled,
             _ => Self::Failed,
@@ -392,7 +392,7 @@ impl ScheduledState {
     pub fn text(self) -> &'static str {
         match self {
             Self::Pending => "pending",
-            Self::Running => "running",
+            Self::InProgress => "inProgress",
             Self::Complete => "complete",
             Self::Canceled => "canceled",
             Self::Failed => "failed",
@@ -1333,21 +1333,21 @@ impl Transfer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadState {
-    Pending,
+    Unclaimed,
     Claimed,
 }
 
 impl UploadState {
     pub fn encode(&self, out: &mut Writer) {
         out.u64(match self {
-            Self::Pending => 0,
+            Self::Unclaimed => 0,
             Self::Claimed => 1,
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
-            0 => Self::Pending,
+            0 => Self::Unclaimed,
             _ => Self::Claimed,
         })
     }
@@ -1356,7 +1356,7 @@ impl UploadState {
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
-            Self::Pending => "pending",
+            Self::Unclaimed => "unclaimed",
             Self::Claimed => "claimed",
         }
     }
@@ -2776,7 +2776,7 @@ impl Tick {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplicationPhase {
-    Starting,
+    Unopened,
     Online,
     Offline,
     Error,
@@ -2786,7 +2786,7 @@ pub enum ReplicationPhase {
 impl ReplicationPhase {
     pub fn encode(&self, out: &mut Writer) {
         out.u64(match self {
-            Self::Starting => 0,
+            Self::Unopened => 0,
             Self::Online => 1,
             Self::Offline => 2,
             Self::Error => 3,
@@ -2796,7 +2796,7 @@ impl ReplicationPhase {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(5)? {
-            0 => Self::Starting,
+            0 => Self::Unopened,
             1 => Self::Online,
             2 => Self::Offline,
             3 => Self::Error,
@@ -2808,7 +2808,7 @@ impl ReplicationPhase {
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
-            Self::Starting => "starting",
+            Self::Unopened => "unopened",
             Self::Online => "online",
             Self::Offline => "offline",
             Self::Error => "error",

@@ -28,7 +28,7 @@ pub(super) enum Axis {
     Items,
     History,
     Records,
-    Pending,
+    Queued,
     Writers,
 }
 
@@ -38,7 +38,7 @@ impl Axis {
             Self::Items => "items",
             Self::History => "history",
             Self::Records => "records",
-            Self::Pending => "pending",
+            Self::Queued => "queued",
             Self::Writers => "writers",
         }
     }
@@ -50,7 +50,7 @@ const AXES: [(Axis, usize); 5] = [
     (Axis::Items, 400),
     (Axis::History, 20),
     (Axis::Records, 20),
-    (Axis::Pending, 20),
+    (Axis::Queued, 20),
     (Axis::Writers, 20),
 ];
 const CHARACTERS: usize = 2000;
@@ -258,7 +258,7 @@ fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static st
         at(Axis::Items, 20),
         at(Axis::History, 0),
         at(Axis::Records, 1),
-        at(Axis::Pending, 0),
+        at(Axis::Queued, 0),
         at(Axis::Writers, 2),
     );
     let mut built = Built {

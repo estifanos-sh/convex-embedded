@@ -107,14 +107,14 @@ class Live<Value>(
     private val results: () -> Flow<Result<Value>>,
 ) {
     sealed interface State<out Value> {
-        data object Loading : State<Nothing>
+        data object Unloaded : State<Nothing>
 
         data class Ready<Value>(val value: Value) : State<Value>
 
         data class Failed(val message: String, val code: EmbeddedErrorCode? = null) : State<Nothing>
     }
 
-    var state: State<Value> by mutableStateOf<State<Value>>(State.Loading)
+    var state: State<Value> by mutableStateOf<State<Value>>(State.Unloaded)
         private set
     var changed: (() -> Unit)? = null
     private var job: Job? = null
@@ -141,7 +141,7 @@ class Live<Value>(
      */
     fun reopen() {
         if (failure == null) return
-        state = State.Loading
+        state = State.Unloaded
         watched = SystemClock.elapsedRealtimeNanos()
         subscribe()
     }
@@ -308,9 +308,9 @@ inline fun <reified Item> ConvexClient.pages(
  * never connects, and no fact of that state says so: it is offline from the start.
  */
 class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean) {
-    enum class Link { Starting, Online, Offline }
+    enum class Link { Unopened, Online, Offline }
 
-    var link: Link by mutableStateOf(if (deployed) Link.Starting else Link.Offline)
+    var link: Link by mutableStateOf(if (deployed) Link.Unopened else Link.Offline)
         private set
 
     /** A write the deployment has not settled, sent or not. */
@@ -338,7 +338,7 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
                 val next = when {
                     state.isWebSocketConnected -> Link.Online
                     !deployed || state.hasEverConnected || state.connectionRetries > 0 -> Link.Offline
-                    else -> Link.Starting
+                    else -> Link.Unopened
                 }
                 val opening = next == Link.Online && link != Link.Online
                 link = next

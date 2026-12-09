@@ -332,7 +332,7 @@ impl Core {
         self.receipts(&mut |store| store.mutation().receipt().flush());
         self.hosted.stir();
         if self.phase == Phase::Open {
-            self.phase = Phase::Stopping;
+            self.phase = Phase::Halted;
             self.end_firsts();
             self.close_client();
         }

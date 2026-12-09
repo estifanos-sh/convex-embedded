@@ -138,7 +138,7 @@ impl Txn<'_> {
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time, in
-    /// that order. A row lacking a required one of `fields` is `Pending`, and only the row `read`
+    /// that order. A row lacking a required one of `fields` is `Unheld`, and only the row `read`
     /// names refuses it (docs/spec/fields/disclosure.yaml, Absent).
     pub(super) fn doc_built(
         &self,
@@ -171,7 +171,7 @@ impl Txn<'_> {
                         if read == Some(id) {
                             lacking = Some((id.to_owned(), field));
                         }
-                        Built::Pending
+                        Built::Unheld
                     }
                 });
                 Ok(true)

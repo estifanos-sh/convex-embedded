@@ -231,7 +231,7 @@ pub(crate) fn invalid(message: &str) -> Fault {
 #[optimize(size)]
 #[inline(never)]
 fn pending_file(storage_id: &str) -> Fault {
-    typed(StorageError::Pending(format!("file {storage_id}")))
+    typed(StorageError::Unheld(format!("file {storage_id}")))
 }
 
 #[cold]
@@ -336,7 +336,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return unsupported(&format!("Replicated functions cannot access {what}."));
         }
         self.state.forwarded = true;
-        typed(StorageError::Pending(format!(
+        typed(StorageError::Unheld(format!(
             "{what}, which the deployment holds"
         )))
     }
@@ -397,7 +397,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/queries/watches.yaml, Fields
     pub(crate) fn unread(&mut self, def: &TableDef, error: StorageError) -> Fault {
-        if matches!(error, StorageError::Pending(_)) {
+        if matches!(error, StorageError::Unheld(_)) {
             self.state.tracker.table(&def.name);
             for field in &def.merge_fields {
                 self.state.tracker.read(&def.name, &field.field);
@@ -762,7 +762,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(());
         }
         self.state.forwarded = true;
-        Err(typed(StorageError::Pending(format!("{table} row {id}"))))
+        Err(typed(StorageError::Unheld(format!("{table} row {id}"))))
     }
 
     /// `written`, a row of `failed` a held page withholds refused as one.
@@ -821,12 +821,12 @@ impl<'a, 'e> Session<'a, 'e> {
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
-            return Err(typed(StorageError::Pending(format!(
+            return Err(typed(StorageError::Unheld(format!(
                 "{write} {table} while the deployment would decide the call"
             ))));
         }
         if self.env.sealer.keyless() {
-            return Err(typed(StorageError::Pending(format!(
+            return Err(typed(StorageError::Unheld(format!(
                 "{write} {table} before this device holds its keys"
             ))));
         }
@@ -1260,7 +1260,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     at.push(Value::Float64(index as f64));
                     values.push(value);
                 }
-                Built::Pending => pending.push(Value::Float64(index as f64)),
+                Built::Unheld => pending.push(Value::Float64(index as f64)),
                 Built::Absent => {}
             }
         }
@@ -1377,12 +1377,12 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.mutation && self.env.sealer.membership(&def.name) {
             self.state.members = true;
             if self.state.forwarded {
-                return Err(typed(StorageError::Pending(format!(
+                return Err(typed(StorageError::Unheld(format!(
                     "an insert into {table} while the deployment would decide the call"
                 ))));
             }
             if self.env.sealer.keyless() {
-                return Err(typed(StorageError::Pending(format!(
+                return Err(typed(StorageError::Unheld(format!(
                     "an insert into {table} before this device holds its keys"
                 ))));
             }
@@ -1817,7 +1817,7 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let opening = match self.env.sealer.opening(self.env.store, &metadata) {
             Ok(opening) => opening,
-            Err(Unread::Loading) => {
+            Err(Unread::Unloaded) => {
                 self.state.tracker.waiting = true;
                 return Err(pending_file(storage_id));
             }

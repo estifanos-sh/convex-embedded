@@ -119,14 +119,14 @@ pub(crate) enum Completion {
 pub(crate) enum Retry {
     #[default]
     Clear,
-    Waiting,
-    Trying,
+    Backoff,
+    Retried,
 }
 
 impl Retry {
     /// Whether the lane waits for the clock.
     pub(crate) fn waiting(self) -> bool {
-        self == Self::Waiting
+        self == Self::Backoff
     }
 
     /// Whether what failed has not succeeded since.
@@ -136,8 +136,8 @@ impl Retry {
 
     /// The clock fired, or the network came up.
     pub(crate) fn fired(&mut self) {
-        if *self == Self::Waiting {
-            *self = Self::Trying;
+        if *self == Self::Backoff {
+            *self = Self::Retried;
         }
     }
 }

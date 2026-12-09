@@ -129,13 +129,13 @@ impl Migration<'_> {
                 ));
             }
             let finalize_state = match txn.bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)? {
-                None => Some(FinalizeState::Pending),
+                None => Some(FinalizeState::Unstarted),
                 Some(bytes) => FinalizeState::decode(&bytes),
             };
-            if finalize_state == Some(FinalizeState::Running) {
+            if finalize_state == Some(FinalizeState::Started) {
                 return Ok(());
             }
-            if finalize_state != Some(FinalizeState::Pending) {
+            if finalize_state != Some(FinalizeState::Unstarted) {
                 return Err(StorageError::IncompatibleStore(
                     "candidate finalization state is invalid; the active store was preserved"
                         .to_owned(),
@@ -147,7 +147,7 @@ impl Migration<'_> {
             txn.driver.generation_write(generation);
             let reset = txn.atomic(|| {
                 txn.reset_candidate_projection(schema, generation)?;
-                txn.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Running.bytes())
+                txn.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Started.bytes())
             });
             txn.driver.generation_write(previous_generation);
             *txn.store().tables.lock() = previous_tables;
@@ -189,7 +189,7 @@ impl Migration<'_> {
                 ));
             }
             if txn.bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?.as_deref()
-                != Some(FinalizeState::Running.bytes())
+                != Some(FinalizeState::Started.bytes())
                 || txn
                     .bootstrap_read(CANDIDATE_MATERIALIZE_STATE_KEY)?
                     .as_deref()

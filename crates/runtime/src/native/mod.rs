@@ -28,7 +28,7 @@ pub(crate) enum Fault {
     /// A `DOMException` of the name (`"NotSupportedError"`, `"DataError"`, `"OperationError"`...).
     Dom(&'static str, String),
     /// An exception QuickJS already holds (an allocation failure, a getter that threw).
-    Pending,
+    Thrown,
     /// What ends the run past every catch, as `run.fail` ends it.
     Failed(Abort),
     /// The run's budget spent: it ends past every catch, as the interrupt ends it.
@@ -94,7 +94,7 @@ impl Fault {
                     let name = text(name.to_owned());
                     sys::JS_ThrowDOMException(ctx, name.as_ptr(), format, text(message).as_ptr())
                 }
-                Self::Pending => JSValue::EXCEPTION,
+                Self::Thrown => JSValue::EXCEPTION,
                 Self::Failed(ending) => run::fail(ctx, ending),
                 Self::Exceeded => run::exceed(ctx),
             }
@@ -228,7 +228,7 @@ impl<'a> Call<'a> {
         }
         let text = Text::of(self.ctx, value);
         if text.ptr.is_null() {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         Ok(text)
     }
@@ -237,7 +237,7 @@ impl<'a> Call<'a> {
         let mut out = 0.0;
         // SAFETY: the argument is a live value of the context.
         if unsafe { sys::JS_ToFloat64(self.ctx, &raw mut out, self.arg(at)) } < 0 {
-            return Err(Fault::Pending);
+            return Err(Fault::Thrown);
         }
         Ok(out)
     }
@@ -274,7 +274,7 @@ impl<'a> Call<'a> {
                 &raw mut width,
             );
             if buffer.is_exception() {
-                return Err(Fault::Pending);
+                return Err(Fault::Thrown);
             }
             let data = sys::JS_GetArrayBuffer(ctx, &raw mut len, buffer);
             sys::JS_FreeValue(ctx, buffer);

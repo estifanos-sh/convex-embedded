@@ -32,9 +32,9 @@ function standingWord(state: Stance): string {
   switch (state.kind) {
     case "synced":
       return "Up to date";
-    case "syncing":
+    case "unsettled":
       return "Sending";
-    case "connecting":
+    case "dialed":
       return "Connecting";
     case "offline":
       return "No internet";
@@ -342,7 +342,7 @@ export function RecoveryScreen({ screen }: { screen: string }) {
         </Text>
       </View>
       {code === null ? (
-        lock.kind === "loading" ? (
+        lock.kind === "unloaded" ? (
           <Loading />
         ) : (
           <Footnote>You typed it back, so it no longer shows here.</Footnote>

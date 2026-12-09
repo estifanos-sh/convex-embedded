@@ -338,12 +338,12 @@ enum Stored {
 }
 
 /// Where the store stands in its life: open, waiting for the client and the run in flight to end
-/// before it closes (`Stopping`), closing one bounded unit at a time, or closed.
+/// before it closes (`Halted`), closing one bounded unit at a time, or closed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Open,
-    Stopping,
-    Closing,
+    Halted,
+    Fenced,
     Closed,
 }
 

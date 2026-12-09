@@ -21,7 +21,7 @@ pub enum Built {
     Held(value::Value),
     Absent,
     /// A field under it the device does not hold, in a row the handler did not read.
-    Pending,
+    Unheld,
 }
 
 /// docs/spec/storage/ids.md, Unnamed
@@ -67,7 +67,7 @@ impl Doc<'_> {
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
     /// in that order: what a query's handler reads on its first read of the key. The row `read` names is the one the handler read: a field it
-    /// lacks refuses the read; another row's leaves that row `Pending`.
+    /// lacks refuses the read; another row's leaves that row `Unheld`.
     pub fn built(
         &self,
         table: &str,

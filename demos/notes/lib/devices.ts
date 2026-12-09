@@ -48,7 +48,7 @@ function grouped(bare: string, sizes: readonly number[], separator: string): str
 
 /** What the Devices screen shows of this device's keys, without the codes themselves. */
 export type Lock =
-  | { readonly kind: "loading" }
+  | { readonly kind: "unloaded" }
   | { readonly kind: "locked"; readonly fingerprint: string }
   | {
       readonly kind: "unlocked";
@@ -60,7 +60,7 @@ export type Lock =
 
 /** The lock state a screen renders from `keys.state`'s answer, `undefined` while it loads. */
 export function decodeLock(keys: Keys | undefined): Lock {
-  if (keys === undefined) return { kind: "loading" };
+  if (keys === undefined) return { kind: "unloaded" };
   if (keys.kind === "locked") return { kind: "locked", fingerprint: keys.fingerprint };
   return {
     kind: "unlocked",

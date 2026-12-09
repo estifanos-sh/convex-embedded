@@ -76,7 +76,7 @@ impl Txn<'_> {
             }
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                MaterializeState::Running.bytes(),
+                MaterializeState::Started.bytes(),
             )?;
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,

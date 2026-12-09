@@ -76,7 +76,7 @@ impl Offers {
         self.rows.insert(dot, (bytes, inserted));
         match wait {
             None => self.unshown.insert(dot),
-            Some(Wait::Landing) => self.landing.insert(dot),
+            Some(Wait::Unlanded) => self.landing.insert(dot),
             Some(Wait::Dot(writer, counter)) => self.dots.insert(((writer, counter), dot)),
         };
     }
@@ -279,7 +279,7 @@ impl Txn<'_> {
                 if stored.is_none() {
                     self.store().fields.lock().wanted.insert(place.clone());
                 }
-                return Ok(Judged::Waits(Wait::Landing));
+                return Ok(Judged::Waits(Wait::Unlanded));
             }
         };
         let (writer, dot) = (row.writer, row.counter);

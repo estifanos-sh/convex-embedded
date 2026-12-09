@@ -278,7 +278,7 @@ fn persisted(device: &mut Device) -> Out<(usize, usize, usize)> {
         flush
             .docs
             .iter()
-            .filter(|(_, doc, ..)| (*doc == Doc::Landing) == landing)
+            .filter(|(_, doc, ..)| (*doc == Doc::Landed) == landing)
             .filter_map(|(.., bytes)| bytes.as_ref())
             .map(Vec::len)
             .sum()

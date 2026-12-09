@@ -171,7 +171,7 @@ pub(crate) struct Hosted {
 enum Mapped {
     Ready(Value),
     /// The row, as table and local id, whose pending write may map it.
-    Pending((String, String)),
+    Queued((String, String)),
     Unmapped,
 }
 
@@ -528,7 +528,7 @@ impl Core {
                 (ClientState::Active(client), _) if client.running() => {
                     client.action(asked.call, asked.path, args, asked.provider);
                 }
-                (_, Deployed::Starting) => {
+                (_, Deployed::Reachable) => {
                     self.hosted.sessions.push(Asked { args, ..asked });
                 }
                 (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
@@ -817,7 +817,7 @@ impl Core {
     fn map_args(&mut self, asked: Asked, park: fn(Asked) -> Parked) -> Option<Asked> {
         match mapped(&self.store, &asked.args) {
             Ok(Mapped::Ready(args)) => Some(asked.with(args)),
-            Ok(Mapped::Pending(row)) => {
+            Ok(Mapped::Queued(row)) => {
                 self.hosted.park(row, park(asked));
                 None
             }
@@ -862,7 +862,7 @@ impl Core {
                     let provider = crate::provider_of(&query.stand);
                     match mapped(&self.store, &query.args) {
                         Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args, provider),
-                        Ok(Mapped::Pending(row)) => self.hosted.park(row, Parked::Watch(watch)),
+                        Ok(Mapped::Queued(row)) => self.hosted.park(row, Parked::Watch(watch)),
                         Ok(Mapped::Unmapped) => {
                             let at = self.watches.at();
                             self.outbox.publish(watch, at, Some(unmapped()));
@@ -901,7 +901,7 @@ impl Core {
         }
         let running = matches!(&self.client, ClientState::Active(client) if !client.ended());
         if running || self.startable(now) {
-            Deployed::Starting
+            Deployed::Reachable
         } else {
             Deployed::Unreachable
         }
@@ -911,7 +911,7 @@ impl Core {
 #[derive(Clone, Copy)]
 enum Deployed {
     None,
-    Starting,
+    Reachable,
     Unreachable,
     /// Replication ended for good: the deployment cannot speak to this build.
     Refused,
@@ -959,7 +959,7 @@ fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
     }
 }
 
-/// `args` with every local id swapped for the hosted id it maps to: `Pending`, with the first such
+/// `args` with every local id swapped for the hosted id it maps to: `Queued`, with the first such
 /// row, while one has a write pending that may map it, `Unmapped` once one has none, so it never
 /// will. Mappings only ever appear, so an id that mapped between the reads is read again at once.
 fn mapped(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
@@ -992,7 +992,7 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
             moved = true;
         }
         if let (false, Some(row)) = (moved, pending) {
-            return Ok(Mapped::Pending(row));
+            return Ok(Mapped::Queued(row));
         }
     }
 }

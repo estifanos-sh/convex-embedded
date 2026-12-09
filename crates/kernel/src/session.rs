@@ -675,7 +675,7 @@ impl Session {
                 }
                 Effect::Held { rows } => self.placed.extend(rows),
                 Effect::Resolve { inserts } => self.resolving.extend(inserts),
-                Effect::Pending { held } => self.pending.extend(held),
+                Effect::Filed { held } => self.pending.extend(held),
                 Effect::Tips { link, tips, reply } => self.asked.push((link, tips, reply)),
                 Effect::Keys { link, records } => {
                     self.keys
@@ -706,10 +706,10 @@ const fn stated(state: State) -> &'static str {
         State::Handshake(_) => "handshake",
         State::Withheld => "withheld",
         State::Opened(_) => "opened",
-        State::Refusing => "refusing",
+        State::Refused => "refused",
         State::Linked => "linked",
         State::Greeted => "greeted",
-        State::Leaving => "leaving",
+        State::Departed => "departed",
         State::Orphan => "orphan",
         State::Ended => "ended",
         State::Dropped => "dropped",

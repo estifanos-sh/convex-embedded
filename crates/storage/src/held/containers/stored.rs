@@ -414,7 +414,7 @@ impl Containers {
                 | Doc::Page
                 | Doc::Directory
                 | Doc::Raw
-                | Doc::Landing
+                | Doc::Landed
                 | Doc::Shown
                 | Doc::Token => {
                     vec![(doc, number, None)]
@@ -477,7 +477,7 @@ impl Containers {
         for sequence in std::mem::replace(&mut self.stored_landings, past) {
             flush
                 .docs
-                .push((0, Doc::Landing, landing_number(sequence)?, None));
+                .push((0, Doc::Landed, landing_number(sequence)?, None));
         }
         for sequence in std::mem::take(&mut self.unsaved_landings) {
             let Some(landing) = self.retained.get(&sequence) else {
@@ -486,7 +486,7 @@ impl Containers {
             if first.is_some_and(|first| sequence > first) {
                 flush.docs.push((
                     0,
-                    Doc::Landing,
+                    Doc::Landed,
                     landing_number(sequence)?,
                     Some(landing.encode(&self.addresses, &self.kinds)?),
                 ));
@@ -553,7 +553,7 @@ impl Containers {
                     docs.ids.insert(*number, ids);
                 }
                 Doc::Page => {}
-                Doc::Landing => {
+                Doc::Landed => {
                     let landing = Landed::decode(bytes, &field.addresses, &field.contents)?;
                     field.retained.insert(u64::from(*number), landing);
                     field.stored_landings.insert(u64::from(*number));

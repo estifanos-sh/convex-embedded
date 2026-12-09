@@ -307,7 +307,7 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.count_add(&identity, Count::Standing, delta))?;
+            .keys(&mut |keys| keys.count_add(&identity, Count::Stood, delta))?;
         drop(identity);
         if delta > 0 {
             self.store().rowed.write(Some(true));

@@ -130,7 +130,7 @@ pub enum Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
     Sent,
-    Running,
+    Live,
     Answered(Answer),
 }
 
@@ -144,7 +144,7 @@ pub enum State {
     Forgotten,
     Ended,
     /// Held unsent, and every record after it, on its row's owed key.
-    Waiting,
+    Parked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,7 +243,7 @@ impl State {
             | Self::Refused(_)
             | Self::Forgotten
             | Self::Ended
-            | Self::Waiting => None,
+            | Self::Parked => None,
         }
     }
 
@@ -267,11 +267,11 @@ impl State {
                 Effects::one(Effect::Oversize),
             ),
             (Self::Wire(entry, Wire::Sent), Event::Admit(admit)) => admitted(entry, admit),
-            (Self::Wire(entry, Wire::Running), Event::Ran(ran)) => (
+            (Self::Wire(entry, Wire::Live), Event::Ran(ran)) => (
                 Self::Wire(entry, Wire::Answered(ran.answer())),
                 Effects::one(Effect::Receipt),
             ),
-            (Self::Wire(entry, Wire::Running), Event::Hold) => (
+            (Self::Wire(entry, Wire::Live), Event::Hold) => (
                 Self::Wire(entry, Wire::Answered(Answer::Held)),
                 Effects::one(Effect::Answer(Answer::Held)),
             ),
@@ -292,17 +292,17 @@ impl State {
                 (Self::Queued, Effects::one(Effect::Halve))
             }
             (Self::Wire(_, _), Event::Close { alone: true }) => (Self::Queued, Effects::default()),
-            (Self::Waiting, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
+            (Self::Parked, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
                 | Self::Stub
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Waiting,
+                | Self::Parked,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (Self::Queued | Self::Stub | Self::Ended | Self::Waiting, Event::Rotate) => {
+            (Self::Queued | Self::Stub | Self::Ended | Self::Parked, Event::Rotate) => {
                 (Self::Queued, Effects::one(Effect::Renamed))
             }
             (
@@ -313,7 +313,7 @@ impl State {
                 | Self::Refused(_)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Waiting,
+                | Self::Parked,
                 Event::Send
                 | Event::Ask
                 | Event::Past
@@ -365,7 +365,7 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
             Effects::one(Effect::Clocked),
         ),
         (Entry::Pushed, Admit::Next) => (
-            State::Wire(entry, Wire::Running),
+            State::Wire(entry, Wire::Live),
             Effects::one(Effect::Admitted),
         ),
         (Entry::Stub, Admit::Next) => refused(RejectionCode::Rejected),
@@ -408,6 +408,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Clock, _) => (State::Queued, Effects::two(Effect::Reclock, Effect::Resend)),
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
         (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
-        (_, Answer::Held, _) => (State::Waiting, Effects::one(Effect::Owe)),
+        (_, Answer::Held, _) => (State::Parked, Effects::one(Effect::Owe)),
     }
 }

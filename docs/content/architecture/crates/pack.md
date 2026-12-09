@@ -43,7 +43,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 | `Lease`             | bytes held in place for as long as a reader uses them                                                                                                                 |
 | `Install`, `Origin` | placing a pack (Unix): each file streamed, verified and renamed into place, the manifest last                                                                         |
 | `Verifier`          | a placed file's SHA-256, taken as it is copied in chunks: the one hash it gets before its name is trusted                                                             |
-| `Error`             | `Missing`, `Engine`, `Absent`, `Malformed`, `Unwritten`, `Unsigned`                                                                                                   |
+| `Error`             | `Incomplete`, `Engine`, `Absent`, `Malformed`, `Unwritten`, `Unsigned`                                                                                                |
 
 ## Sections
 

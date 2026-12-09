@@ -232,8 +232,8 @@ private struct HistorySheet: View {
   var body: some View {
     NavigationStack {
       Group {
-        switch page.revisions?.state ?? .loading {
-        case .loading: LoadingState()
+        switch page.revisions?.state ?? .unloaded {
+        case .unloaded: LoadingState()
         case .failed(let failed):
           EmptyState(title: "History can't be shown", message: failed.message)
         case .ready(let result):

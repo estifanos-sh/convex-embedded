@@ -1,0 +1,9 @@
+id: no-ing-name-kotlin
+valid:
+  - "sealed class State { object Open : State() }"
+  - "class AuthLoading"
+  - "enum class Kind { STRING, OPEN }"
+invalid:
+  - "enum class Phase { LOADING, OPEN }"
+  - "sealed class State { object Loading : State() }"
+  - "class Browsing(val x: Int)"

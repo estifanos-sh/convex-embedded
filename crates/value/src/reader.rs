@@ -103,7 +103,7 @@ impl<'a> Reader<'a> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
-            self.fault(Fault::Trailing, "the end of the message")
+            self.fault(Fault::Surplus, "the end of the message")
         }
     }
 

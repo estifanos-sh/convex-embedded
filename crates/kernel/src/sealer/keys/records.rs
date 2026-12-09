@@ -77,9 +77,9 @@ impl Keys {
     ) -> Result<(), Unopened> {
         let wait = |what| {
             if asking {
-                Unopened::Loading
+                Unopened::Unloaded
             } else {
-                Unopened::Pending(what)
+                Unopened::Unheld(what)
             }
         };
         let held = self
@@ -92,12 +92,12 @@ impl Keys {
         };
         let Some(account) = account else {
             return Err(match self.unkeyed() {
-                Some(true) => Unopened::Pending("account key of this device"),
+                Some(true) => Unopened::Unheld("account key of this device"),
                 _ => wait("account key of this device"),
             });
         };
         if held.failed {
-            return Err(Unopened::Pending("verified keyring"));
+            return Err(Unopened::Unheld("verified keyring"));
         }
         let owes = || {
             self.owed.values().any(|owed| {
@@ -112,7 +112,7 @@ impl Keys {
                 .values()
                 .any(|rooting| rooting.name.as_ref() == Some(name));
             return Err(if held.found == Found::Unrooted && !rooting && !owes() {
-                Unopened::Pending("verified keyring")
+                Unopened::Unheld("verified keyring")
             } else {
                 wait("verified keyring")
             });
@@ -123,12 +123,12 @@ impl Keys {
             return Err(if held.next.is_some() || !held.refused {
                 wait("keyring the deployment's log agrees with")
             } else {
-                Unopened::Pending("keyring the deployment's log agrees with")
+                Unopened::Unheld("keyring the deployment's log agrees with")
             });
         }
         if log.rooted(&named, &account).is_err() {
             return Err(if held.ring.settled(log.length()) && !owes() {
-                Unopened::Pending("verified keyring")
+                Unopened::Unheld("verified keyring")
             } else {
                 wait("verified keyring")
             });
@@ -144,7 +144,7 @@ impl Keys {
             return Err(if asked {
                 wait("keyring a member this device trusts admitted it to")
             } else {
-                Unopened::Pending("keyring a member this device trusts admitted it to")
+                Unopened::Unheld("keyring a member this device trusts admitted it to")
             });
         }
         // docs/spec/fields/sealed.yaml, Pending: a `Key` held whose recipients are not yet read

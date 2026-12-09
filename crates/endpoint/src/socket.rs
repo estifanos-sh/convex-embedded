@@ -6,7 +6,7 @@
 //! reconnect wait after a socket that reached the relay closed ([`Backoff`]).
 //!
 //! The host performs what each event tells it ([`Told`]), letting go of its socket before opening
-//! the next, so it holds at most one, and this holds a socket in [`Held::Dialing`] or
+//! the next, so it holds at most one, and this holds a socket in [`Held::Dialed`] or
 //! [`Held::Open`] exactly while the host does.
 
 use std::net::SocketAddr;
@@ -27,8 +27,8 @@ pub enum Held {
     /// None, until a dial through the relay, the network coming up or the page becoming visible.
     Down,
     /// The reconnect wait runs until this instant.
-    Waiting(Instant),
-    Dialing,
+    Backoff(Instant),
+    Dialed,
     /// Open; `reached` once the relay's handshake completed on it.
     Open {
         reached: bool,
@@ -73,10 +73,10 @@ impl Socket {
 
     /// Asks the host for the relay's socket when it holds none, ending a reconnect wait.
     fn connect(&mut self, endpoint: &Endpoint, told: &mut Told) {
-        if matches!(self.held, Held::Down | Held::Waiting(_))
+        if matches!(self.held, Held::Down | Held::Backoff(_))
             && let Some(url) = endpoint.relay_socket()
         {
-            self.held = Held::Dialing;
+            self.held = Held::Dialed;
             told.dial = Some(url);
         }
     }
@@ -86,7 +86,7 @@ impl Socket {
     fn ended(&mut self, endpoint: &mut Endpoint, now: Instant) {
         endpoint.relay_closed();
         self.held = match self.held {
-            Held::Open { reached: true } => Held::Waiting(now + self.backoff.wait()),
+            Held::Open { reached: true } => Held::Backoff(now + self.backoff.wait()),
             _ => Held::Down,
         };
     }
@@ -150,9 +150,9 @@ impl Socket {
         told: &mut Told,
     ) {
         match self.held {
-            Held::Dialing => {}
+            Held::Dialed => {}
             Held::Open { .. } => return self.fail(endpoint, now, Down::Socket, told),
-            Held::Down | Held::Waiting(_) => {
+            Held::Down | Held::Backoff(_) => {
                 told.drop = true;
                 return;
             }
@@ -218,7 +218,7 @@ impl Socket {
 
     /// The host's socket closed or erred.
     pub fn closed(&mut self, endpoint: &mut Endpoint, now: Instant) {
-        if matches!(self.held, Held::Dialing | Held::Open { .. }) {
+        if matches!(self.held, Held::Dialed | Held::Open { .. }) {
             self.ended(endpoint, now);
         }
     }
@@ -230,7 +230,7 @@ impl Socket {
             self.connect(endpoint, told);
             return;
         }
-        if matches!(self.held, Held::Dialing | Held::Open { .. }) {
+        if matches!(self.held, Held::Dialed | Held::Open { .. }) {
             told.drop = true;
             endpoint.relay_closed();
         }
@@ -251,7 +251,7 @@ impl Socket {
         udp: &mut dyn FnMut(SocketAddr, &[u8]),
         told: &mut Told,
     ) -> bool {
-        if let Held::Waiting(at) = self.held
+        if let Held::Backoff(at) = self.held
             && at <= now
         {
             self.connect(endpoint, told);
@@ -270,7 +270,7 @@ impl Socket {
     #[must_use]
     pub fn deadline(&self, endpoint: &Endpoint) -> Option<Instant> {
         let waiting = match self.held {
-            Held::Waiting(at) => Some(at),
+            Held::Backoff(at) => Some(at),
             _ => None,
         };
         match (endpoint.deadline(), waiting) {

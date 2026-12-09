@@ -166,12 +166,12 @@ export interface PendingUpload {
   sha256: string;
   size: number;
   contentType?: string;
-  state: "pending" | "claimed";
+  state: "unclaimed" | "claimed";
   createdTime: number;
   updatedTime: number;
 }
 
-export type ScheduledState = "pending" | "running" | "complete" | "canceled" | "failed";
+export type ScheduledState = "pending" | "inProgress" | "complete" | "canceled" | "failed";
 
 export type ScheduledFunctionKind = "mutation" | "action";
 

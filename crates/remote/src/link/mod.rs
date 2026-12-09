@@ -65,7 +65,7 @@ pub enum Effect {
     Resolve { inserts: Vec<(String, String)> },
     /// docs/spec/sync/peers.yaml, Released: placement filed these held records in their fields,
     /// each pending until its author's push is decided.
-    Pending { held: Vec<storage::PlacedHeld> },
+    Filed { held: Vec<storage::PlacedHeld> },
     /// docs/spec/sync/peers.yaml, Keyrings: the keyrings the far end of `link` holds, which this
     /// end answers with the key records it lacks, and with its own tips where the far end holds
     /// what this end lacks and `reply` is false.
@@ -358,15 +358,15 @@ pub struct Route {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Up {
     /// `take` went over the link: the author's frames come over it alone.
-    Taking(u32),
+    Taken(u32),
     /// `leave` went over the link, its `left` not yet in: frames still in flight come over it.
-    Leaving(u32),
+    Left(u32),
 }
 
 impl Up {
     const fn link(self) -> u32 {
         match self {
-            Self::Taking(link) | Self::Leaving(link) => link,
+            Self::Taken(link) | Self::Left(link) => link,
         }
     }
 }
@@ -683,9 +683,9 @@ impl Links {
             Route {
                 author: *author,
                 link: up.map(|up| match *up {
-                    Up::Taking(link) | Up::Leaving(link) => link,
+                    Up::Taken(link) | Up::Left(link) => link,
                 }),
-                leaving: matches!(up, Some(Up::Leaving(_))),
+                leaving: matches!(up, Some(Up::Left(_))),
                 held: self
                     .held
                     .get(author)

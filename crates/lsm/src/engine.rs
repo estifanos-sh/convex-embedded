@@ -580,7 +580,7 @@ impl Engine {
         }
         let version = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
         if version.closed {
-            return Err(Error::Closing);
+            return Err(Error::Fenced);
         }
         Ok(version)
     }
@@ -756,9 +756,9 @@ impl Engine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Clear {
     Idle,
-    Folding(Target),
+    Frozen(Target),
     Called(Target),
-    Merging(u64, Target),
+    Merged(u64, Target),
 }
 
 /// docs/spec/storage/segments.md, Clear: every key, or the marked ones and the work wasted there.
@@ -798,7 +798,7 @@ enum Progress {
     /// next step on.
     Done,
     /// The fold is under way.
-    Pending,
+    Unfolded,
     /// The file bound holds the fold back until the merges under way finish.
     Held,
 }

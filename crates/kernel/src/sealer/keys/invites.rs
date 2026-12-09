@@ -750,7 +750,7 @@ impl Keys {
             .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
-        if audience.found == Found::Asking {
+        if audience.found == Found::Asked {
             audience.found = Found::Rooted(root);
             self.roots.insert(root, name);
         }

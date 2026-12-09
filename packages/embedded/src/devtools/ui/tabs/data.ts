@@ -99,7 +99,7 @@ export class DataTab implements Tab {
         () => undefined,
       );
     }
-    if (state.local.status !== "ready" && state.local.status !== "starting") {
+    if (state.local.status !== "ready" && state.local.status !== "unopened") {
       this.tables = undefined;
       this.loaded = undefined;
     }

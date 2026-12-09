@@ -58,7 +58,7 @@ impl Session<'_, '_> {
     /// A read the keys answer once the deployment or the host does: held unpublished.
     fn waits(&mut self) -> Fault {
         self.state.tracker.waiting = true;
-        typed(storage::StorageError::Pending(
+        typed(storage::StorageError::Unheld(
             "the device's keys".to_owned(),
         ))
     }
@@ -79,7 +79,7 @@ impl Session<'_, '_> {
             }
             Moved::Waits => {
                 self.state.keyed = true;
-                Err(typed(storage::StorageError::Pending(
+                Err(typed(storage::StorageError::Unheld(
                     "the device's keys".to_owned(),
                 )))
             }

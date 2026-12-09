@@ -41,7 +41,7 @@ export type Rel = "drifts" | "names";
  * rows the store having refused the page, what the page holds (a refusal it holds owed), or
  * anything else.
  */
-export type Names = "refused" | "refusing" | "held" | "other";
+export type Names = "refused" | "refusal" | "held" | "other";
 
 export type Event =
   | { readonly kind: "read"; readonly read: Read }
@@ -75,7 +75,7 @@ export type State =
   | { readonly kind: "fetched"; readonly rel: Rel };
 
 /** How a taken answer finds its page: its part kept standing, or asked, replaced. */
-export type Kept = "standing" | "asked";
+export type Kept = "stood" | "asked";
 
 export type Effect =
   | { readonly kind: "answer"; readonly answer: Answer }
@@ -101,7 +101,7 @@ export type Effect =
         | "stood"
         | "rehold"
         | "discard"
-        | "refusing";
+        | "refusal";
     };
 
 /** A step: the state it leads to and its effects, in order. */
@@ -234,7 +234,7 @@ export class Pages {
       case "discard":
         return Pages.#to(at("rerun"), "discard");
       case "refuse":
-        return Pages.#to(at("watched"), "refusing");
+        return Pages.#to(at("watched"), "refusal");
       default:
         return this.#same();
     }
@@ -293,7 +293,7 @@ export class Pages {
           case "held":
             return Pages.#held(rel, "unrefuse", "report", "held");
           case "refused":
-          case "refusing":
+          case "refusal":
           case "other":
             return {
               state: at("staged"),
@@ -306,7 +306,7 @@ export class Pages {
         switch (names) {
           case "refused":
             return Pages.#to(at("watched"), "took", "stands", "settle");
-          case "refusing":
+          case "refusal":
             return Pages.#to(at("rerun"), "unrefuse", "unfollow", "lapse", "rerun", "settle");
           case "held":
             return Pages.#held(rel, "held");
@@ -326,7 +326,7 @@ export class Pages {
   static #kept(this: void, part: Part): Kept {
     switch (part) {
       case "stands":
-        return "standing";
+        return "stood";
       case "whole":
         return "asked";
       default:

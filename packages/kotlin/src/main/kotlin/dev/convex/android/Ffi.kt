@@ -5,6 +5,8 @@ enum class WebSocketState {
     /** The replication session's socket is open. */
     CONNECTED,
     /** The socket is not open: connecting, waiting on the reconnect backoff, or offline. */
+    // convex-mobile's own `WebSocketState`, spelled as the SDK spells it.
+    // ast-grep-ignore: no-ing-name-kotlin
     CONNECTING,
 }
 

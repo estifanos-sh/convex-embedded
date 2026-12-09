@@ -56,7 +56,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) = Unit
   }
 
-  private val browsing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browsing() else null
+  private val browsing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browse() else null
 
   init {
     val advertised = NsdServiceInfo().apply {
@@ -88,7 +88,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
 
   /** The browse, the instances it found and the networks it runs on. */
   @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-  private inner class Browsing {
+  private inner class Browse {
     private val executor = core.executor
     private var listener: Listener? = null
     /** Each network's addresses, whose change starts the browse again. */

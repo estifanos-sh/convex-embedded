@@ -84,7 +84,7 @@ export const BINDING_DECLARATION = {
       },
     },
     FunctionKind: { values: ["mutation", "action"] },
-    ScheduledState: { values: ["pending", "running", "complete", "canceled", "failed"] },
+    ScheduledState: { values: ["pending", "inProgress", "complete", "canceled", "failed"] },
     ScheduledJob: {
       fields: {
         jobId: "str",
@@ -224,7 +224,7 @@ export const BINDING_DECLARATION = {
     // \`transfer.append\`), their size when it reads, and the bytes one append or chunk carries;
     // a sealed file's opened bytes also name the content type its envelope holds.
     Transfer: { fields: { op: "u32", size: "i64", chunk: "u32", contentType: "str?" } },
-    UploadState: { values: ["pending", "claimed"] },
+    UploadState: { values: ["unclaimed", "claimed"] },
     PendingUpload: {
       fields: {
         localStorageId: "str",
@@ -509,7 +509,7 @@ export const BINDING_DECLARATION = {
     // identity, \`offline\` while the network is down or the deployment out of reach, \`error\`
     // while a failure the session cannot retry past holds it (\`failure\` says which), and
     // \`closed\` once the host stopped it.
-    ReplicationPhase: { values: ["starting", "online", "offline", "error", "closed"] },
+    ReplicationPhase: { values: ["unopened", "online", "offline", "error", "closed"] },
     // The \`status\` effect: the phase, whether anything is queued, in flight or owed, the failure
     // an \`error\` holds, the failure replication ended by until the event that clears it
     // (\`ended\`, its code the connection state's), and Convex's own \`ConnectionState\` facts

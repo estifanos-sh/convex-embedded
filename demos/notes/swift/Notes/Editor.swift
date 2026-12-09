@@ -1294,7 +1294,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       MainActor.assumeIsolated {
         guard let self, let started = self.keyAt else { return }
         self.keyAt = nil
-        self.perf.record(.typing, since: started)
+        self.perf.record(.keypress, since: started)
       }
     }
     CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)

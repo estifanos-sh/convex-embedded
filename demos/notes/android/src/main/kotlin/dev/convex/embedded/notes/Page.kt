@@ -505,7 +505,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel) {
             }
         }
         when (val state = page.revisions.state) {
-            Live.State.Loading -> Waiting(Modifier.weight(1f))
+            Live.State.Unloaded -> Waiting(Modifier.weight(1f))
             is Live.State.Failed -> Empty("History didn’t load", state.message, Modifier.weight(1f), action = "Try again" to page::reopen)
             is Live.State.Ready -> {
                 val versions = state.value.page.filter { it.status == "retained" }.sortedBy { it.createdAt }

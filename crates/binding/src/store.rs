@@ -198,7 +198,7 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
         };
         let state = match job.state.as_str() {
             "pending" => crate::ScheduledState::Pending,
-            "running" => crate::ScheduledState::Running,
+            "inProgress" => crate::ScheduledState::InProgress,
             "complete" => crate::ScheduledState::Complete,
             "canceled" => crate::ScheduledState::Canceled,
             _ => crate::ScheduledState::Failed,
@@ -436,7 +436,7 @@ impl From<storage::PendingUpload> for PendingUpload {
         Self {
             state: match upload.lease {
                 storage::Lease::Held { .. } => crate::UploadState::Claimed,
-                storage::Lease::Free => crate::UploadState::Pending,
+                storage::Lease::Free => crate::UploadState::Unclaimed,
             },
             local_storage_id: upload.local_storage_id,
             sha256: upload.sha256,

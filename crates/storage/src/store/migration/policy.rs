@@ -233,12 +233,12 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         self.ensure_candidate(generation)?;
         let state = match self.bootstrap_read(CANDIDATE_QUEUE_POLICY_STATE_KEY)? {
-            None => PolicyState::Collecting,
+            None => PolicyState::Collection,
             Some(bytes) => PolicyState::decode(&bytes).ok_or_else(|| phase_invalid(&bytes))?,
         };
         let done = match state {
             PolicyState::Complete => true,
-            PolicyState::Collecting => return self.queue_policy_collect_page(target, generation),
+            PolicyState::Collection => return self.queue_policy_collect_page(target, generation),
             PolicyState::Associate => self.queue_policy_association_page(generation)?,
             PolicyState::Apply => self.queue_policy_apply_page(generation)?,
             PolicyState::Cleanup => self.queue_policy_cleanup_page(generation)?,

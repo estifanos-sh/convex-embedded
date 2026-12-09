@@ -289,8 +289,8 @@ function written(at: Private, block: Block, sealed: Sealed): Promise<null> {
 }
 
 export class Upload {
-  readonly state = new Signal<{ phase: "storing" } | { phase: "failed"; error: string }>({
-    phase: "storing",
+  readonly state = new Signal<{ phase: "unstored" } | { phase: "failed"; error: string }>({
+    phase: "unstored",
   });
 
   constructor(
@@ -301,7 +301,7 @@ export class Upload {
   ) {}
 
   async store(): Promise<void> {
-    this.state.write({ phase: "storing" });
+    this.state.write({ phase: "unstored" });
     const { picked } = this;
     let id: string;
     try {

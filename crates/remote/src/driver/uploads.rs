@@ -67,11 +67,11 @@ enum Step {
     #[default]
     Idle,
     /// The reservation of `upload`, whose bytes `content` holds.
-    Reserving { upload: PendingUpload, content: u64 },
+    Reserved { upload: PendingUpload, content: u64 },
     /// The host's POST `op` of `upload`'s bytes.
-    Posting { op: OpId, upload: PendingUpload },
+    Posted { op: OpId, upload: PendingUpload },
     /// The binding of the file its receipt names to `upload`.
-    Binding { upload: PendingUpload },
+    Bound { upload: PendingUpload },
 }
 
 /// What the deployment answered a reservation or a binding: its value; its refusal of the
@@ -200,7 +200,7 @@ impl Uploads {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         match std::mem::take(&mut self.step) {
-            Step::Reserving { upload, content } => {
+            Step::Reserved { upload, content } => {
                 let reserved = match Self::classify(result) {
                     Ok(Answer::Value(reserved)) => Reservation::decode(&reserved).map(Some),
                     Ok(Answer::Refused(error) | Answer::Rejected(error)) => {
@@ -229,7 +229,7 @@ impl Uploads {
                 }
                 self.walk_on(session, &mut tick)?;
             }
-            Step::Binding { upload } => match self.bound(session, &mut tick, &upload, result) {
+            Step::Bound { upload } => match self.bound(session, &mut tick, &upload, result) {
                 Ok(None) => {
                     if next {
                         self.walk_on(session, &mut tick)?;
@@ -248,7 +248,7 @@ impl Uploads {
                     Self::survive(&mut tick, error)?;
                 }
             },
-            step @ (Step::Idle | Step::Posting { .. }) => {
+            step @ (Step::Idle | Step::Posted { .. }) => {
                 self.step = step;
                 session.ops.stale = session.ops.stale.saturating_add(1);
             }
@@ -271,7 +271,7 @@ impl Uploads {
         hold: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let own = matches!(self.step, Step::Posting { op: posting, .. } if posting == op);
+        let own = matches!(self.step, Step::Posted { op: posting, .. } if posting == op);
         let hold = hold && !session.ops.mismatched;
         let settled = session
             .store
@@ -280,7 +280,7 @@ impl Uploads {
             self.owed = true;
             return Ok(tick);
         }
-        let Step::Posting { upload, .. } = std::mem::take(&mut self.step) else {
+        let Step::Posted { upload, .. } = std::mem::take(&mut self.step) else {
             return Ok(tick);
         };
         match settled {
@@ -307,7 +307,7 @@ impl Uploads {
     /// this stay claims them again; a receipt stays with its upload. A POST in flight keeps its
     /// claim and its operation, which its answer settles.
     pub(super) fn abandon(&mut self, session: &mut Session) -> RemoteResult<()> {
-        if let Step::Posting { upload, .. } = std::mem::take(&mut self.step) {
+        if let Step::Posted { upload, .. } = std::mem::take(&mut self.step) {
             self.claimed.remove(&upload.local_storage_id);
         }
         self.walk = Walk::default();
@@ -341,7 +341,7 @@ impl Uploads {
                                 protocol::push_function()?,
                                 request,
                             )?;
-                            self.step = Step::Reserving { upload, content };
+                            self.step = Step::Reserved { upload, content };
                             return Ok(());
                         }
                         Err(error) => self.failed(tick, upload, error)?,
@@ -367,7 +367,7 @@ impl Uploads {
         }
         .bind(&receipt.storage_id);
         session.mutation(Waiter::Upload, protocol::push_function()?, request)?;
-        self.step = Step::Binding { upload };
+        self.step = Step::Bound { upload };
         Ok(())
     }
 
@@ -395,7 +395,7 @@ impl Uploads {
                 upload_url,
             },
         });
-        self.step = Step::Posting { op, upload };
+        self.step = Step::Posted { op, upload };
         Ok(())
     }
 
@@ -439,7 +439,7 @@ impl Uploads {
         self.retry = if walk.failed.is_empty() {
             Retry::Clear
         } else {
-            Retry::Waiting
+            Retry::Backoff
         };
         self.release(session, walk.failed)
     }
@@ -464,7 +464,7 @@ impl Uploads {
         let now_ms = session.clock.now_ms();
         session.store.write(move |store| {
             for local_storage_id in uploads {
-                store.upload().lease().write(UploadLeaseWrite::Pending {
+                store.upload().lease().write(UploadLeaseWrite::Unclaimed {
                     local_storage_id,
                     now_ms,
                 })?;

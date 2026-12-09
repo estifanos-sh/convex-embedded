@@ -38,14 +38,14 @@ enum State {
     /// No source set yet: the provider runs as the identity the store holds.
     Unset,
     /// The provider's token is being read; `forced` once its first read answered no one.
-    Reading {
+    Asked {
         op: u32,
         forced: bool,
     },
     /// The provider names no one: the store is moved to the signed-out partition.
-    Signing,
+    SignedOut,
     /// The identity it names is the deployment's to accept.
-    Waiting,
+    Awaited,
     /// No deployment can accept the identity it names.
     Offline,
     Admitted,
@@ -169,14 +169,14 @@ impl Identity {
         entry.reported = None;
         let next = if source {
             Self::ask(provider, false, stage)
-                .map_or(State::Waiting, |op| State::Reading { op, forced: false })
+                .map_or(State::Awaited, |op| State::Asked { op, forced: false })
         } else {
-            State::Signing
+            State::SignedOut
         };
         enter_state(&mut self.signing, provider, entry, next);
         let generation = entry.generation;
         self.claims.set(provider, fresh);
-        gate(&mut self.claims, provider, Gate::Waiting, stage);
+        gate(&mut self.claims, provider, Gate::Awaited, stage);
         let rereads = stage.watches.reread(Some(provider), stage.outbox);
         stage.tally.reread(rereads);
         Some(generation)
@@ -257,7 +257,7 @@ impl Identity {
             return;
         };
         let result = result.map(|token| token.filter(|token| !token.is_empty()));
-        let State::Reading {
+        let State::Asked {
             op: reading,
             forced,
         } = entry.state
@@ -270,11 +270,11 @@ impl Identity {
         match result {
             Ok(None) if !forced => {
                 entry.state = Self::ask(provider, true, stage)
-                    .map_or(State::Waiting, |op| State::Reading { op, forced: true });
+                    .map_or(State::Awaited, |op| State::Asked { op, forced: true });
             }
             Ok(None) => {
                 entry.refused = true;
-                enter_state(&mut self.signing, provider, entry, State::Signing);
+                enter_state(&mut self.signing, provider, entry, State::SignedOut);
             }
             Ok(Some(token)) => {
                 entry.subject = Subject::of(&token);
@@ -307,7 +307,7 @@ impl Identity {
         if named {
             self.admit(provider, true, true, stage);
         } else if entry.hosted {
-            entry.state = State::Waiting;
+            entry.state = State::Awaited;
         } else {
             entry.state = State::Offline;
             gate(&mut self.claims, provider, Gate::Offline, stage);
@@ -428,7 +428,7 @@ impl Identity {
             if self
                 .providers
                 .get(&provider)
-                .is_some_and(|entry| entry.state == State::Signing)
+                .is_some_and(|entry| entry.state == State::SignedOut)
             {
                 self.admit(provider, false, true, stage);
             }
@@ -448,7 +448,7 @@ impl Identity {
             .filter(|(_, entry)| {
                 !matches!(
                     entry.state,
-                    State::Unset | State::Reading { .. } | State::Signing
+                    State::Unset | State::Asked { .. } | State::SignedOut
                 )
             })
             .map(|(provider, entry)| (*provider, entry.owns(&key, identity.as_ref())))
@@ -459,8 +459,8 @@ impl Identity {
             } else if let Some(entry) = self.providers.get_mut(&provider)
                 && entry.state == State::Admitted
             {
-                entry.state = State::Waiting;
-                gate(&mut self.claims, provider, Gate::Waiting, stage);
+                entry.state = State::Awaited;
+                gate(&mut self.claims, provider, Gate::Awaited, stage);
             }
         }
     }
@@ -498,9 +498,9 @@ impl Identity {
 /// Moves `entry`, the provider `provider`, to `state`, keeping `signing` the providers that sign
 /// out.
 fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider, state: State) {
-    if state == State::Signing {
+    if state == State::SignedOut {
         signing.insert(provider);
-    } else if entry.state == State::Signing {
+    } else if entry.state == State::SignedOut {
         signing.remove(&provider);
     }
     entry.state = state;

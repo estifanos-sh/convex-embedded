@@ -1,6 +1,6 @@
 //! The edit histories the merge harnesses replay (`named.rs`, `reach.rs`): writers typing at their
 //! own views and pushing in batches, 78% of edits keystrokes, 12% marks and 10% deletes
-//! (`Marks`), or 90% keystrokes and 10% deletes (`Typing`), or, as `Items`, 88% keystrokes and
+//! (`Marks`), or 90% keystrokes and 10% deletes (`Keystrokes`), or, as `Items`, 88% keystrokes and
 //! 12% marks over a list of `ITEMS` items each holding a rich text.
 
 use sequence::fold::{Fold, Form, Op, PENDING, Row};
@@ -14,7 +14,7 @@ const ITEMS: usize = 50;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shape {
     Marks,
-    Typing,
+    Keystrokes,
     Items,
 }
 

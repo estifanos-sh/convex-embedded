@@ -6,13 +6,13 @@ import { unlock } from "./keys";
 import { Signal } from "../../lib/signal";
 
 /**
- * The invite link this device last opened: `opening` while `keys.unlock` files the join with the
+ * The invite link this device last opened: `asked` while `keys.unlock` files the join with the
  * link's text, `opened` with the token the unlock answered, by which the app's row of the invite
  * is read, or `failed` with what to say.
  */
 export type JoinState =
   | { readonly kind: "idle" }
-  | { readonly kind: "opening"; readonly text: string }
+  | { readonly kind: "asked"; readonly text: string }
   | { readonly kind: "opened"; readonly text: string; readonly token: string }
   | { readonly kind: "failed"; readonly text: string; readonly failure: string };
 
@@ -29,7 +29,7 @@ export class Joins {
   open(text: string): void {
     const now = this.state.get();
     if (now.kind !== "idle" && now.kind !== "failed" && now.text === text) return;
-    this.state.write({ kind: "opening", text });
+    this.state.write({ kind: "asked", text });
     this.client.mutation(unlock, { value: text }).then(
       (answer) =>
         this.#settle(
@@ -48,7 +48,7 @@ export class Joins {
 
   #settle(text: string, next: JoinState): void {
     const now = this.state.get();
-    if (now.kind === "opening" && now.text === text) this.state.write(next);
+    if (now.kind === "asked" && now.text === text) this.state.write(next);
   }
 }
 

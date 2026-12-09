@@ -61,7 +61,7 @@ pub enum StorageError {
     /// What a held page disclosed or a write names that this device does not hold yet: a field held
     /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Pending).
     #[error("{0} is not held on this device; its state has not been loaded")]
-    Pending(String),
+    Unheld(String),
 
     /// Input the caller passed that the API does not accept: a plan naming an identity outside
     /// the field it edits.
@@ -124,7 +124,7 @@ impl StorageError {
                 "EMBEDDED_INADMISSIBLE"
             }
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
-            Self::Pending(_) => "EMBEDDED_PENDING",
+            Self::Unheld(_) => "EMBEDDED_PENDING",
             Self::Outbox(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             Self::Ended
             | Self::IncompatibleStore(_)
@@ -220,7 +220,7 @@ impl StorageError {
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_)
             | Self::Rejected(_)
-            | Self::Pending(_)
+            | Self::Unheld(_)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
             | Self::Inadmissible(..)

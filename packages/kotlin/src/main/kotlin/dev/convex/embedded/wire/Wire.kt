@@ -53,7 +53,7 @@ enum class FunctionKind(val text: String) {
 
 enum class ScheduledState(val text: String) {
   Pending("pending"),
-  Running("running"),
+  InProgress("inProgress"),
   Complete("complete"),
   Canceled("canceled"),
   Failed("failed");
@@ -136,7 +136,7 @@ data class FileStoreInput(val storageId: String, val createdTime: Long, val upda
 data class Transfer(val op: Long, val size: Long, val chunk: Long, val contentType: String? = null)
 
 enum class UploadState(val text: String) {
-  Pending("pending"),
+  Unclaimed("unclaimed"),
   Claimed("claimed");
 
   companion object {
@@ -260,7 +260,7 @@ data class KeysReport(val state: String, val devices: List<dev.convex.embedded.w
 data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Backlog? = null)
 
 enum class ReplicationPhase(val text: String) {
-  Starting("starting"),
+  Unopened("unopened"),
   Online("online"),
   Offline("offline"),
   Error("error"),
@@ -616,7 +616,7 @@ internal fun writeScheduledState(out: Writer, value: ScheduledState) {
 internal fun readScheduledState(input: Reader): ScheduledState {
   return when (input.tag(5)) {
     0 -> ScheduledState.Pending
-    1 -> ScheduledState.Running
+    1 -> ScheduledState.InProgress
     2 -> ScheduledState.Complete
     3 -> ScheduledState.Canceled
     else -> ScheduledState.Failed
@@ -1146,7 +1146,7 @@ internal fun writeUploadState(out: Writer, value: UploadState) {
 
 internal fun readUploadState(input: Reader): UploadState {
   return when (input.tag(2)) {
-    0 -> UploadState.Pending
+    0 -> UploadState.Unclaimed
     else -> UploadState.Claimed
   }
 }
@@ -1863,7 +1863,7 @@ internal fun writeReplicationPhase(out: Writer, value: ReplicationPhase) {
 
 internal fun readReplicationPhase(input: Reader): ReplicationPhase {
   return when (input.tag(5)) {
-    0 -> ReplicationPhase.Starting
+    0 -> ReplicationPhase.Unopened
     1 -> ReplicationPhase.Online
     2 -> ReplicationPhase.Offline
     3 -> ReplicationPhase.Error

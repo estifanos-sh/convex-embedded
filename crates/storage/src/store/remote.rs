@@ -232,7 +232,7 @@ pub(super) fn adopt_batch(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletion {
     None,
-    Pending,
+    Unsettled,
     Settled,
 }
 

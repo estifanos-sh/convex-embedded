@@ -167,6 +167,8 @@ export class Registry {
         name: named(reference),
         args: crossed(args ?? {}),
         scheduledTime: at,
+        // Convex's own `_scheduled_functions` state, spelled as Convex spells it.
+        // ast-grep-ignore: no-ing-name-ts
         state: { kind: "pending" },
       });
     };

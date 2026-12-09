@@ -28,8 +28,8 @@ pub(crate) struct Status {
 /// to come, refused `EMBEDDED_PENDING` (docs/spec/sync/keys.yaml, Unlocked).
 pub(crate) enum Read<T> {
     Held(T),
-    Loading,
-    Pending,
+    Unloaded,
+    Unheld,
     Refused(Failure),
 }
 
@@ -38,8 +38,8 @@ impl<T> Read<T> {
         match (held, halted) {
             (Some(held), _) => Self::Held(held),
             (None, Some(halted)) if answerable => Self::Refused(halted.clone()),
-            (None, _) if answerable => Self::Loading,
-            (None, _) => Self::Pending,
+            (None, _) if answerable => Self::Unloaded,
+            (None, _) => Self::Unheld,
         }
     }
 }
@@ -54,7 +54,7 @@ pub(crate) struct Listed {
 /// The wrap of the newest generation a code's member holds, as the deployment answered it: asked,
 /// none, or held.
 pub(super) enum Asked {
-    Asking,
+    Unanswered,
     Answered(Option<Wrap>),
 }
 
@@ -486,7 +486,7 @@ impl Keys {
                 return Ok(Act::Join {
                     root: *root,
                     link,
-                    wrap: Asked::Asking,
+                    wrap: Asked::Unanswered,
                     appended: None,
                 });
             }
@@ -498,7 +498,7 @@ impl Keys {
                 return Ok(Act::Reset {
                     root: *root,
                     rescue,
-                    wrap: Asked::Asking,
+                    wrap: Asked::Unanswered,
                     fresh: None,
                     appended: None,
                 });
@@ -598,7 +598,7 @@ impl Keys {
                     return unknown();
                 }
                 let held = match wrap {
-                    Asked::Asking => return Moved::Waits,
+                    Asked::Unanswered => return Moved::Waits,
                     Asked::Answered(None) => return unknown(),
                     Asked::Answered(Some(held)) => held.clone(),
                 };
@@ -636,7 +636,7 @@ impl Keys {
                     return unknown();
                 }
                 let held = match wrap {
-                    Asked::Asking => return Moved::Waits,
+                    Asked::Unanswered => return Moved::Waits,
                     Asked::Answered(None) => return unknown(),
                     Asked::Answered(Some(held)) => held.clone(),
                 };

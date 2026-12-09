@@ -88,13 +88,13 @@ fn text(full: bool, text: &str) -> Option<String> {
 
 fn states() -> impl Iterator<Item = ScheduledState> {
     successors(Some(ScheduledState::Pending), |state| match state {
-        ScheduledState::Pending => Some(ScheduledState::Running {
+        ScheduledState::Pending => Some(ScheduledState::InProgress {
             lease: Lease::Held { owner: OWNER },
         }),
-        ScheduledState::Running {
+        ScheduledState::InProgress {
             lease: Lease::Held { .. },
-        } => Some(ScheduledState::Running { lease: Lease::Free }),
-        ScheduledState::Running { lease: Lease::Free } => Some(ScheduledState::Complete),
+        } => Some(ScheduledState::InProgress { lease: Lease::Free }),
+        ScheduledState::InProgress { lease: Lease::Free } => Some(ScheduledState::Complete),
         ScheduledState::Complete => Some(ScheduledState::Canceled),
         ScheduledState::Canceled => Some(ScheduledState::Failed),
         ScheduledState::Failed => None,
@@ -179,8 +179,8 @@ fn placements() -> impl Iterator<Item = TablePlacement> {
 fn counts() -> impl Iterator<Item = Count> {
     successors(Some(Count::Envelopes), |count| match count {
         Count::Envelopes => Some(Count::Uploads),
-        Count::Uploads => Some(Count::Standing),
-        Count::Standing => None,
+        Count::Uploads => Some(Count::Stood),
+        Count::Stood => None,
     })
 }
 
@@ -1157,7 +1157,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::FieldMeta
         | Table::FieldRows
         | Table::FieldReplica
-        | Table::FieldPending
+        | Table::FieldUnanswered
         | Table::FieldCaps
         | Table::FieldDeferred
         | Table::FieldBases
@@ -1236,7 +1236,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 row: ROW,
                 field: "body",
             };
-            keys.session_wait_write(place, Wait::Landing, 3, crate::Turn::new(1, 41))?;
+            keys.session_wait_write(place, Wait::Unlanded, 3, crate::Turn::new(1, 41))?;
             keys.session_wait_write(
                 place,
                 Wait::Dot(sequence::Writer([1; sequence::WRITER]), 7),

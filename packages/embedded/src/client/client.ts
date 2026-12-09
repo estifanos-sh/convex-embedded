@@ -505,8 +505,8 @@ export class EmbeddedClient implements QuerySource {
     }
     this.opened = true;
     this.apply({
-      local: { status: "starting" },
-      replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+      local: { status: "unopened" },
+      replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
     this.started = Promise.resolve().then(() => {
       if (this.ended) throw new EmbeddedClosedError();
@@ -977,8 +977,8 @@ export class EmbeddedClient implements QuerySource {
 
   private async relaunch(watches: readonly QueryWatch[]): Promise<void> {
     this.apply({
-      local: { status: "starting" },
-      replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+      local: { status: "unopened" },
+      replication: this.hosted === undefined ? { status: "disabled" } : { status: "unopened" },
     });
     this.started = this.launch();
     try {
@@ -1175,7 +1175,7 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private blockReplication(error: EmbeddedConnectionError): void {
-    if (this.state.get().replication.status !== "starting") return;
+    if (this.state.get().replication.status !== "unopened") return;
     this.apply({ replication: { error, status: "blocked" } });
   }
 

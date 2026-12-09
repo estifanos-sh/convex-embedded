@@ -109,7 +109,7 @@ pub(crate) enum Withheld {
 enum Opened {
     Same,
     Changed(CoreAnswer),
-    Loading,
+    Unloaded,
 }
 
 #[derive(Default)]
@@ -188,8 +188,8 @@ pub(crate) struct Sealer {
 #[inline(never)]
 fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
     let (what, loading) = match *unsealed {
-        Unopened::Loading => ("answer", true),
-        Unopened::Pending(what) => (what, false),
+        Unopened::Unloaded => ("answer", true),
+        Unopened::Unheld(what) => (what, false),
         Unopened::Forged => ("verified keyring", false),
     };
     Unsealed {
@@ -634,7 +634,7 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered: what `answer` becomes with every sealed field of
-    /// each document it carries opened or refused: `Same` when none moved, `Loading` while a key
+    /// each document it carries opened or refused: `Same` when none moved, `Unloaded` while a key
     /// it waits on loads.
     fn opened(&mut self, answer: &CoreAnswer) -> Opened {
         let CoreAnswer::Returned { value } = answer else {
@@ -653,7 +653,7 @@ impl Sealer {
         self.numbers = None;
         match self.walk(&store, &mut decoded, 0, &mut loading) {
             Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
-            Ok(_) if loading => Opened::Loading,
+            Ok(_) if loading => Opened::Unloaded,
             Ok(false) => Opened::Same,
             Ok(true) => Opened::Changed(CoreAnswer::Returned {
                 value: decoded.encode(),
@@ -700,7 +700,7 @@ impl Sealer {
         };
         let answer = match opened {
             Opened::Same => return Some(waiting),
-            Opened::Loading => {
+            Opened::Unloaded => {
                 self.waiting.push(waiting);
                 return None;
             }
@@ -939,11 +939,11 @@ impl Sealer {
                 self.online,
             ) {
                 Ok(plain) => plain,
-                Err(Unopened::Loading) => {
+                Err(Unopened::Unloaded) => {
                     *loading = true;
                     continue;
                 }
-                Err(Unopened::Pending(what)) => {
+                Err(Unopened::Unheld(what)) => {
                     self.pending = self.pending.saturating_add(1);
                     return Err(pending(&format!(
                         "this device holds no {what} of audience {}.{row}",
@@ -1083,8 +1083,8 @@ impl Sealer {
                     asking,
                 )
                 .map_err(|unopened| match unopened {
-                    Unopened::Loading => unsealed_of(&unopened, &audience, &to),
-                    Unopened::Pending(_) | Unopened::Forged => Unsealed::from(refused(
+                    Unopened::Unloaded => unsealed_of(&unopened, &audience, &to),
+                    Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
                         "EMBEDDED_INVALID_ARGUMENT",
                         &format!(
                             "a move of {table}.{field} to audience {audience}.{to}, which this device holds no generation of to seal it again under"
@@ -1367,8 +1367,8 @@ impl Sealer {
     fn read<T>(read: Read<T>) -> Result<Option<T>, Failure> {
         match read {
             Read::Held(held) => Ok(Some(held)),
-            Read::Loading => Ok(None),
-            Read::Pending => Err(pending(
+            Read::Unloaded => Ok(None),
+            Read::Unheld => Err(pending(
                 "the device's keys, which only the deployment answers",
             )),
             Read::Refused(failure) => Err(failure),

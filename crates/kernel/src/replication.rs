@@ -62,7 +62,7 @@ pub(crate) struct Replication {
 enum Attach {
     #[default]
     Detached,
-    Reading,
+    Asked,
     Attached,
 }
 
@@ -346,7 +346,7 @@ impl Core {
                     client.give(input);
                 }
                 self.client = ClientState::Active(client);
-                self.replication.attach = Attach::Reading;
+                self.replication.attach = Attach::Asked;
                 #[cfg(feature = "counters")]
                 {
                     self.replication.sessions += 1;
@@ -559,7 +559,7 @@ impl Core {
     fn identified(&mut self, negotiation: Negotiation) {
         let Negotiation { provider, answer } = negotiation;
         let error = match answer {
-            Read::Failing(failure) => {
+            Read::Failed(failure) => {
                 self.replication.failing = Some(failure);
                 return;
             }
@@ -570,7 +570,7 @@ impl Core {
                 }
                 let replication = &mut self.replication;
                 replication.failing = None;
-                if replication.attach == Attach::Reading {
+                if replication.attach == Attach::Asked {
                     replication.attach = Attach::Attached;
                     replication.fault = None;
                     replication.failures = 0;
@@ -595,7 +595,7 @@ impl Core {
                 self.end(failure);
             }
         } else {
-            if self.replication.attach == Attach::Reading {
+            if self.replication.attach == Attach::Asked {
                 self.replication.fail(failure);
             }
             self.restart();
@@ -719,7 +719,7 @@ impl Core {
                 replication.fault.as_ref().or(unreached.as_ref()),
             )
         } else {
-            (ReplicationPhase::Starting, None)
+            (ReplicationPhase::Unopened, None)
         };
         // docs/spec/queries/watches.yaml, Connected
         let link = if reopen {

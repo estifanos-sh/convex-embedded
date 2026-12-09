@@ -204,7 +204,7 @@ impl Deref for Lease {
 pub enum Error {
     /// No section of the pack is the entry's, or a file the manifest names is not in place: the
     /// host installed an incomplete pack.
-    Missing(String),
+    Incomplete(String),
     /// A manifest written for another engine, whose bytecode this engine must not read.
     Engine,
     /// The entry's section is installed and holds no such item: a dataset that lacks what its
@@ -236,7 +236,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing(name) => write!(out, "the device's pack has no {name}"),
+            Self::Incomplete(name) => write!(out, "the device's pack has no {name}"),
             Self::Engine => out.write_str("the device's pack was built for another engine"),
             Self::Absent(name) => write!(out, "the device's pack holds no item {name}"),
             Self::Malformed(name) => write!(out, "the device's pack has a malformed entry {name}"),

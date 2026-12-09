@@ -42,7 +42,7 @@ impl Foreign {
 
 const fn phase(phase: ReplicationPhase) -> &'static str {
     match phase {
-        ReplicationPhase::Starting => "starting",
+        ReplicationPhase::Unopened => "unopened",
         ReplicationPhase::Online => "online",
         ReplicationPhase::Offline => "offline",
         ReplicationPhase::Error => "error",

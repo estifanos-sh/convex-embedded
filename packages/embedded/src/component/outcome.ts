@@ -93,12 +93,12 @@ export type Event<R extends Receipted = Receipted> =
 export type Entry = "pushed" | "asked" | "stub" | "oversize";
 
 export type Wire =
-  | { readonly kind: "sent" | "running" }
+  | { readonly kind: "sent" | "live" }
   | { readonly kind: "answered"; readonly answer: Answer };
 
-/** `waiting`: held unsent, and every record after it, on its row's owed key ({@link Holding}). */
+/** `parked`: held unsent, and every record after it, on its row's owed key ({@link Holding}). */
 export type State =
-  | { readonly kind: "queued" | "stub" | "forgotten" | "ended" | "waiting" }
+  | { readonly kind: "queued" | "stub" | "forgotten" | "ended" | "parked" }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
   | { readonly kind: "refused"; readonly code: Code };
@@ -261,7 +261,7 @@ export class Outcome {
         }
       case "ended":
         return this.#rest(event);
-      case "waiting":
+      case "parked":
         return event.kind === "pass" ? Outcome.#to(QUEUED, "resend") : this.#rest(event);
       case "applied":
       case "refused":
@@ -315,7 +315,7 @@ export class Outcome {
           default:
             return this.#same();
         }
-      case "running":
+      case "live":
         switch (event.kind) {
           case "ran":
             return Outcome.#to(
@@ -416,7 +416,7 @@ export class Outcome {
         switch (entry) {
           case "pushed":
             return {
-              state: { kind: "wire", entry, wire: { kind: "running" } },
+              state: { kind: "wire", entry, wire: { kind: "live" } },
               effect: { kind: "admitted" },
             };
           case "stub":
@@ -505,7 +505,7 @@ export class Outcome {
       case "taken":
         return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
       case "held":
-        return { state: { kind: "waiting" }, effects: [{ kind: "owe" }] };
+        return { state: { kind: "parked" }, effects: [{ kind: "owe" }] };
       default:
         return Outcome.#never(answer);
     }

@@ -69,7 +69,7 @@ fn into(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let bytes = input.as_bytes().get(..written).unwrap_or_default();
     let out = call.object();
     if out.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     call.set(out, c"bytes", call.uint8(bytes));
     #[expect(
@@ -115,7 +115,7 @@ fn decoder(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     // SAFETY: the context is live and the class is registered with its runtime.
     let object = unsafe { sys::JS_NewObjectClass(call.ctx, class) };
     if object.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let held = Box::into_raw(Box::new(Stream { decoder, fatal }));
     // SAFETY: `object` is a new object of the class, whose finalizer takes `held` back.
@@ -149,7 +149,7 @@ fn atob(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let config = base64_13::STANDARD_NO_PAD.decode_allow_trailing_bits(true);
     let out = call.object();
     if out.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     match base64_13::decode_config(encoded, config) {
         Ok(bytes) => {
@@ -166,7 +166,7 @@ fn btoa(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let text = string(call, 0)?;
     let out = call.object();
     if out.is_exception() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     let bytes: Option<Vec<u8>> = text
         .chars()
@@ -229,7 +229,7 @@ fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
     // SAFETY: `value` is a live string of the context; the C string is freed below, once.
     let held = unsafe { sys::JS_ToCStringLen2(call.ctx, &raw mut len, value, false) };
     if held.is_null() {
-        return Err(Fault::Pending);
+        return Err(Fault::Thrown);
     }
     // SAFETY: QuickJS lent `len` bytes at `held`, live until it is freed.
     let bytes = unsafe { std::slice::from_raw_parts(held.cast::<u8>(), len) };

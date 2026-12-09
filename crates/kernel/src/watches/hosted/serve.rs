@@ -55,7 +55,7 @@ impl Watches {
             None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
         };
         if own || reading.moved(&store)? {
-            return Err(StorageError::Pending(entry.request.name.clone()));
+            return Err(StorageError::Unheld(entry.request.name.clone()));
         }
         Ok(true)
     }
@@ -117,11 +117,11 @@ impl Watches {
             .is_some_and(|described| described.held.is_some());
         self.pin(watch, reads, &served);
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Shown::Loading;
+            return Shown::Unloaded;
         };
         entry.view.healing = false;
         entry.view.cover = match (served.local, entry.view.cover) {
-            (true, _) => Cover::Answering,
+            (true, _) => Cover::Answered,
             (false, Cover::Uncovered) => Cover::Uncovered,
             (false, _) => Cover::Covered,
         };
@@ -130,7 +130,7 @@ impl Watches {
                 || (!served.complete && held)
                 || ((reads.unreached || reads.unreturned) && served.cache.is_none()))
         {
-            return Shown::Loading;
+            return Shown::Unloaded;
         }
         match served.cache {
             Some(cache) => Shown::Value(cache.bytes),
@@ -151,14 +151,14 @@ impl Watches {
     ) -> Shown {
         let online = self.online();
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Shown::Loading;
+            return Shown::Unloaded;
         };
-        if entry.view.cover == Cover::Answering {
+        if entry.view.cover == Cover::Answered {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
         if online && (!landed || (pending(&answer) && !reads.opened)) {
-            return Shown::Loading;
+            return Shown::Unloaded;
         }
         Shown::Error(answer)
     }
@@ -348,7 +348,7 @@ impl Watches {
         }
         Ok(match self.copy(watch, reads, kept, Some(value), lens)? {
             None if withheld && !self.online() => {
-                return Err(StorageError::Pending(kept.entry.key.clone()));
+                return Err(StorageError::Unheld(kept.entry.key.clone()));
             }
             None => Served::run(false),
             Some(cache) => Served {

@@ -71,7 +71,7 @@ impl Engine {
     pub(super) fn folds(&self, state: &State) -> bool {
         match state.phase {
             Phase::Open => state.log.size() > self.options.backlog,
-            Phase::Closing { .. } => !state.live.is_empty(),
+            Phase::Fenced { .. } => !state.live.is_empty(),
             Phase::Closed => false,
         }
     }
@@ -100,7 +100,7 @@ impl Engine {
                     let segments = state.manifest.segments.clone();
                     self.freeze(&mut state, segments)?;
                     self.publish(&mut state);
-                    return Ok((0, Progress::Pending));
+                    return Ok((0, Progress::Unfolded));
                 }
                 let mut mem = state.live.clone();
                 mem.sort(state.stamp)?;
@@ -141,7 +141,7 @@ impl Engine {
                 if let (Some(frozen), Some(job)) = (state.frozen.as_mut(), &work.fold) {
                     frozen.left = job.left();
                 }
-                return Ok((done, Progress::Pending));
+                return Ok((done, Progress::Unfolded));
             }
             Ok((done, true)) => match work.fold.take() {
                 Some(job) => {
@@ -360,7 +360,7 @@ impl Engine {
     /// Captures the close target and syncs the log to it: answers the target, or the one an
     /// earlier close captured.
     pub(crate) fn close_capture(&self, state: &mut State) -> Result<(u64, u64), Error> {
-        if let Phase::Closing { target } = state.phase {
+        if let Phase::Fenced { target } = state.phase {
             return Ok(target);
         }
         let target = (state.manifest.generation, state.log.next());
@@ -370,7 +370,7 @@ impl Engine {
         }
         synced?;
         if state.phase == Phase::Open {
-            state.phase = Phase::Closing { target };
+            state.phase = Phase::Fenced { target };
         }
         Ok(target)
     }

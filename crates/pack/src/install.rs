@@ -44,7 +44,7 @@ impl Origin for Directory {
     fn open(&self, file: &str) -> Result<Box<dyn Read + '_>, Error> {
         File::open(self.0.join(file))
             .map(|opened| Box::new(opened) as Box<dyn Read>)
-            .map_err(|_| Error::Missing(file.to_owned()))
+            .map_err(|_| Error::Incomplete(file.to_owned()))
     }
 }
 
@@ -179,7 +179,7 @@ impl Install {
     /// the new pack, which is bundled and current, and of the one it replaced.
     ///
     /// # Errors
-    /// [`Error::Engine`] for a pack of another engine, [`Error::Missing`] for a file `origin`
+    /// [`Error::Engine`] for a pack of another engine, [`Error::Incomplete`] for a file `origin`
     /// lacks or cannot read whole, [`Error::Malformed`] for a manifest that is none or a section
     /// that is not the one it names, [`Error::Unwritten`] when the directory refuses a write.
     pub fn place(&self, origin: &dyn Origin, engine: &Digest) -> Result<Manifest, Error> {
@@ -187,7 +187,7 @@ impl Install {
         origin
             .open(MANIFEST)?
             .read_to_end(&mut bytes)
-            .map_err(|_| Error::Missing(MANIFEST.to_owned()))?;
+            .map_err(|_| Error::Incomplete(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
         let held = std::fs::read(self.root()).ok();
         let previous = held
@@ -277,7 +277,7 @@ fn copy(from: &mut dyn Read, part: &mut Part) -> Result<(), Error> {
             Ok(0) => return Ok(()),
             Ok(read) => read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Error::Missing(part.file.clone())),
+            Err(_) => return Err(Error::Incomplete(part.file.clone())),
         };
         part.write(chunk.get(..read).unwrap_or_default())?;
     }

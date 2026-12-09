@@ -51,7 +51,7 @@ impl Watches {
         }
         self.again(watch);
         if scoped && let Some(entry) = self.watched.get_mut(&watch) {
-            entry.view.last = Last::Loading;
+            entry.view.last = Last::Unloaded;
         }
         Some(scoped)
     }

@@ -981,7 +981,7 @@ impl Handlers {
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 );
                 return Err(Refused {
-                    fault: typed(StorageError::Pending(shown)),
+                    fault: typed(StorageError::Unheld(shown)),
                     unheld: true,
                     loading: false,
                 });
@@ -1444,7 +1444,7 @@ impl Handlers {
         let bytes = match finished {
             Some(Finished::Returned(_) | Finished::Threw(_)) if state.forwarded => {
                 failure(cx);
-                return Ran::threw(typed(StorageError::Pending(name.to_owned())), state.members);
+                return Ran::threw(typed(StorageError::Unheld(name.to_owned())), state.members);
             }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
@@ -1718,7 +1718,7 @@ enum Performed {
     Now(Result<Value, Rejected>),
     Wait(Wait),
     /// The action's `setTimeout`, which `wake_due` resumes at its time.
-    Sleeping,
+    Asleep,
 }
 
 impl Handlers {
@@ -1811,7 +1811,7 @@ impl Handlers {
             };
             match self.perform(cx, run, &request, out) {
                 Performed::Wait(wait) => out.waits.push(wait),
-                Performed::Sleeping => {}
+                Performed::Asleep => {}
                 Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
                     Ok(more) => queue.extend(more),
                     Err(failure) => {
@@ -1989,7 +1989,7 @@ impl Handlers {
                     return Performed::Now(Ok(Value::Null));
                 }
                 self.sleeping.insert(run, effect, until);
-                Performed::Sleeping
+                Performed::Asleep
             }
             2 => Performed::Now(self.call_effect(cx, run, argument, out)),
             3 => Performed::Now(

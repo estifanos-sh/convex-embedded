@@ -140,11 +140,11 @@ function Viewfinder(props: { busy: boolean; onRead: (text: string) => void }): R
   return (
     <div className="viewfinder" data-state={current.kind}>
       <video ref={video} muted playsInline />
-      {current.kind === "scanning" ? null : (
+      {current.kind === "live" ? null : (
         <div className="viewfinderCover">
           {current.kind === "denied" ? (
             <p>{current.message}</p>
-          ) : current.kind === "starting" || props.busy ? (
+          ) : current.kind === "asked" || props.busy ? (
             <span className="spinner" />
           ) : (
             <button
@@ -235,7 +235,7 @@ export function Devices(): ReactElement {
   const [adding, setAdding] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
-  if (lock.kind === "loading" || keys === undefined) return <Loading />;
+  if (lock.kind === "unloaded" || keys === undefined) return <Loading />;
   if (lock.kind === "locked") return <Locked />;
   return (
     <section>

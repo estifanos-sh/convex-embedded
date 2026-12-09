@@ -19,7 +19,7 @@ type Unlogged = (
 pub enum Stands {
     /// A field it wrote whose log has yet to land (docs/spec/fields/log.yaml, Unlanded): it
     /// carries no row of it yet, and the landing makes its write one, on whatever frontier.
-    Landing,
+    Unlanded,
     /// The least other member's row, `(author, turn)`, its field rows stand on that this store
     /// holds unanswered.
     Row(u32, crate::Turn),
@@ -166,7 +166,7 @@ impl Fields<'_> {
     pub fn stands(&self, push: &crate::push::Push) -> Result<Option<Stands>, StorageError> {
         self.store.read(|txn| {
             if txn.fields_landing(push)? {
-                return Ok(Some(Stands::Landing));
+                return Ok(Some(Stands::Unlanded));
             }
             Ok(txn
                 .fields_needs(&push.fields)?

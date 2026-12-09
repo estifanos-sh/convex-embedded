@@ -371,7 +371,7 @@ impl Txn<'_> {
                 lacks,
             };
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
-                if self.deletion(table, server_document_id)? == Deletion::Pending {
+                if self.deletion(table, server_document_id)? == Deletion::Unsettled {
                     continue;
                 }
                 unmapped.push(RemoteMember {

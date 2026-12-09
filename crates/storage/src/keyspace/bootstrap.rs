@@ -61,7 +61,7 @@ states! {
     /// Where a candidate's copy stands: its replicas, the tables it carries, the holds on the
     /// files they name, then its origin records.
     CopyState {
-        Pending = "pending",
+        Unstarted = "unstarted",
         Replicas = "replicas",
         Tables = "tables",
         Holds = "holds",
@@ -73,8 +73,8 @@ states! {
 states! {
     /// Where a candidate's materialization stands: its origin records, then its documents.
     MaterializeState {
-        Pending = "pending",
-        Running = "running",
+        Unstarted = "unstarted",
+        Started = "started",
         Documents = "documents",
         Complete = "complete",
     }
@@ -83,15 +83,15 @@ states! {
 states! {
     /// Whether a candidate's cutover has started.
     FinalizeState {
-        Pending = "pending",
-        Running = "running",
+        Unstarted = "unstarted",
+        Started = "started",
     }
 }
 
 states! {
     /// Where a candidate's queued-mutation policy stands.
     PolicyState {
-        Collecting = "collecting",
+        Collection = "collection",
         Associate = "associate",
         Apply = "apply",
         Cleanup = "cleanup",

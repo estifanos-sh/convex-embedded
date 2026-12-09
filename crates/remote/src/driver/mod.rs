@@ -9,9 +9,9 @@
 //!   answer carries. The sync client keeps every query and unanswered mutation across connections
 //!   and sends them again on each new one, as Convex's client does, so such a wait always names a
 //!   live request and ends on the `Frame` answering it.
-//! - `Connecting` (`Link::Connecting`, `session.rs`): `Connected` or `Closed`.
+//! - `Dialed` (`Link::Dialed`, `session.rs`): `Connected` or `Closed`.
 //! - `Token` (`Link::Token`, `session.rs`, an identity call's token): `Token`.
-//! - `Retrying`: the link after a failure, an entry the store refused, a transfer walk that
+//! - `Failed`: the link after a failure, an entry the store refused, a transfer walk that
 //!   failed, an identity read that failed: the reconnect clock (`clock::Reconnect`) or
 //!   `Network(true)`. Its failures start over once everything that failed has succeeded.
 //! - `Unreachable` (`Down::Unreachable`, `session.rs`): `Network(true)`.
@@ -222,7 +222,7 @@ pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
     /// docs/spec/sync/replication.yaml, Failing
-    Failing(RemoteMutationCause),
+    Failed(RemoteMutationCause),
     Action(ActionEnd),
     Mutation(ActionEnd),
     /// The driver ended before the deployment answered the mutation numbered `request`; `sent`
@@ -739,7 +739,7 @@ impl RemoteDriver {
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
             self.session.link,
-            session::Link::Connecting { socket: held } | session::Link::Open { socket: held }
+            session::Link::Dialed { socket: held } | session::Link::Open { socket: held }
                 if held == socket
         )
     }
@@ -1019,7 +1019,7 @@ impl RemoteDriver {
                     Some(Host::Identity { call }) => match result {
                         Ok(token) => self.session.identity_token(call, token)?,
                         Err(error) => {
-                            self.attach = Retry::Waiting;
+                            self.attach = Retry::Backoff;
                             self.answer(
                                 call,
                                 Err(RemoteError::Auth(format!(
@@ -1084,7 +1084,7 @@ impl RemoteDriver {
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
-            session::Link::Down(session::Down::Retrying | session::Down::Unreachable)
+            session::Link::Down(session::Down::Failed | session::Down::Unreachable)
         ) {
             return;
         }
@@ -1140,7 +1140,7 @@ impl RemoteDriver {
     }
 
     /// A socket opened: every query runs again, and, after the network was down, every
-    /// `Retrying` wait ends.
+    /// `Failed` wait ends.
     fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) -> RemoteResult<()> {
         tick.connected = Some(true);
         tick.reconnected = true;
@@ -1155,7 +1155,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The reconnect clock fired or the network came up: every `Retrying` wait ends.
+    /// The reconnect clock fired or the network came up: every `Failed` wait ends.
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
@@ -1539,7 +1539,7 @@ impl RemoteDriver {
                 if let Some(cause) = Session::failing(results.get(&subscriber)) {
                     let stamp = results.stamp(&subscriber).unwrap_or_default();
                     self.session.ops.park(subscriber, waiter, stamp);
-                    self.answer(call, Ok(Answered::Failing(cause)));
+                    self.answer(call, Ok(Answered::Failed(cause)));
                     continue;
                 }
                 if let Some(mismatch) = Session::mismatched(results.get(&subscriber)) {
@@ -1685,7 +1685,7 @@ impl RemoteDriver {
                 self.attach = if answer.is_ok() {
                     Retry::Clear
                 } else {
-                    Retry::Waiting
+                    Retry::Backoff
                 };
                 let authenticated = answer.is_ok() && self.authenticating;
                 self.answer(call, answer.map(Answered::Identity));
@@ -1992,7 +1992,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Arms the reconnect clock when a `Retrying` wait began, its first wait following how the
+    /// Arms the reconnect clock when a `Failed` wait began, its first wait following how the
     /// session's last connection ended when the session waits, and lets its failures start over
     /// once everything that failed has succeeded and the session has synced past its last
     /// reconnect (Convex's `hasSyncedPastLastReconnect`).

@@ -72,9 +72,10 @@ impl ScheduledFunctionKind {
 /// Scheduled job lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledState {
+    // ast-grep-ignore: no-ing-name -- Convex's `_scheduled_functions` state spells it "pending".
     Pending,
     /// Running under `lease`; a job written running by no lease is held by no stay.
-    Running {
+    InProgress {
         lease: super::Lease,
     },
     Complete,
@@ -87,13 +88,13 @@ impl ScheduledState {
     pub(crate) const COMPLETE: &'static str = "complete";
     pub(crate) const FAILED: &'static str = "failed";
     pub(crate) const PENDING: &'static str = "pending";
-    pub(crate) const RUNNING: &'static str = "running";
+    pub(crate) const IN_PROGRESS: &'static str = "inProgress";
 
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Pending => Self::PENDING,
-            Self::Running { .. } => Self::RUNNING,
+            Self::InProgress { .. } => Self::IN_PROGRESS,
             Self::Complete => Self::COMPLETE,
             Self::Canceled => Self::CANCELED,
             Self::Failed => Self::FAILED,
@@ -105,7 +106,7 @@ impl ScheduledState {
     pub fn decode(value: &str) -> Option<Self> {
         match value {
             Self::PENDING => Some(Self::Pending),
-            Self::RUNNING => Some(Self::Running {
+            Self::IN_PROGRESS => Some(Self::InProgress {
                 lease: super::Lease::Free,
             }),
             Self::COMPLETE => Some(Self::Complete),
@@ -118,7 +119,7 @@ impl ScheduledState {
     /// The state as the store keeps it: its name, and a running job's owner.
     pub(crate) fn decode_stored(value: &str, owner: Option<&[u8]>) -> Option<Self> {
         match (Self::decode(value)?, owner) {
-            (Self::Running { .. }, owner) => Some(Self::Running {
+            (Self::InProgress { .. }, owner) => Some(Self::InProgress {
                 lease: super::Lease::decode(owner)?,
             }),
             (state, None) => Some(state),
@@ -136,7 +137,7 @@ impl ScheduledState {
     #[must_use]
     pub fn lease(&self) -> super::Lease {
         match self {
-            Self::Running { lease } => *lease,
+            Self::InProgress { lease } => *lease,
             _ => super::Lease::Free,
         }
     }

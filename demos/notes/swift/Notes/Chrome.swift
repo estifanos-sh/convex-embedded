@@ -14,15 +14,15 @@ extension Image {
 
 /// Where the device's link to the deployment and its unsent writes stand.
 enum Phase: CaseIterable {
-  case connecting, synced, syncing, offline, outdated, stopped
+  case dialed, synced, unsettled, offline, outdated, stopped
 
   @MainActor static func of(_ connection: Connection) -> Phase {
     if connection.outdated { return .outdated }
     if connection.failure != nil { return .stopped }
     switch connection.link {
-    case .online: return connection.pending ? .syncing : .synced
+    case .online: return connection.pending ? .unsettled : .synced
     case .offline: return .offline
-    case .starting: return .connecting
+    case .unopened: return .dialed
     }
   }
 
@@ -37,8 +37,8 @@ enum Phase: CaseIterable {
     let said: String? =
       switch of(connection) {
       case .synced: nil
-      case .connecting: "Connecting."
-      case .syncing: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."
+      case .dialed: "Connecting."
+      case .unsettled: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."
       case .offline: "No internet here. \(here)"
       case .outdated: "Update Notes to keep syncing. \(here)"
       case .stopped: "Syncing stopped. \(here) It starts again when Notes reopens."
@@ -87,13 +87,13 @@ struct LoadingState: View {
 
 /// A sealed value this device cannot read yet, or one that did not verify.
 struct SealedState: View {
-  enum Kind { case locked, waiting, forged }
+  enum Kind { case locked, awaited, forged }
 
   let kind: Kind
 
   static func of(_ failure: Failure?, lock: KeysState.Kind?) -> Kind? {
     switch failure?.code {
-    case .pending?: lock == .locked ? .locked : .waiting
+    case .pending?: lock == .locked ? .locked : .awaited
     case .sealed?: .forged
     default: nil
     }
@@ -110,7 +110,7 @@ struct SealedState: View {
   private var title: String {
     switch kind {
     case .locked: "Only your added devices can open this"
-    case .waiting: "Arriving"
+    case .awaited: "Arriving"
     case .forged: "This couldn't be opened"
     }
   }
@@ -118,7 +118,7 @@ struct SealedState: View {
   private var detail: String {
     switch kind {
     case .locked: "Add this \(Device.model) from a device that already has your notes."
-    case .waiting: "It opens once this \(Device.model) has its key."
+    case .awaited: "It opens once this \(Device.model) has its key."
     case .forged: "It doesn't match what its writer sealed, so it stays closed."
     }
   }

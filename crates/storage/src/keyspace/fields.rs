@@ -233,7 +233,7 @@ impl Keys<'_> {
         ordinal: u64,
     ) -> Result<(), StorageError> {
         let key = self
-            .place(Table::FieldPending, place)?
+            .place(Table::FieldUnanswered, place)?
             .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.write(key, ordinal.to_be_bytes().to_vec());
@@ -247,7 +247,7 @@ impl Keys<'_> {
         counter: u64,
     ) -> Result<Option<u64>, StorageError> {
         let key = self
-            .place(Table::FieldPending, place)?
+            .place(Table::FieldUnanswered, place)?
             .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         Ok(self
@@ -263,7 +263,7 @@ impl Keys<'_> {
         counter: u64,
     ) -> Result<(), StorageError> {
         let key = self
-            .place(Table::FieldPending, place)?
+            .place(Table::FieldUnanswered, place)?
             .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.delete(key);
@@ -279,9 +279,9 @@ impl Keys<'_> {
         counter: u64,
         limit: usize,
     ) -> Result<Vec<(u64, u64)>, StorageError> {
-        let prefix = self.place(Table::FieldPending, place)?.fixed(&writer.0);
+        let prefix = self.place(Table::FieldUnanswered, place)?.fixed(&writer.0);
         let from = self
-            .place(Table::FieldPending, place)?
+            .place(Table::FieldUnanswered, place)?
             .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         let mut after = Vec::new();
@@ -307,7 +307,7 @@ impl Keys<'_> {
         &self,
         place: Place<'_>,
     ) -> Result<Vec<(Writer, u64)>, StorageError> {
-        let prefix = self.place(Table::FieldPending, place)?;
+        let prefix = self.place(Table::FieldUnanswered, place)?;
         let mut firsts = Vec::new();
         let mut past = None;
         loop {
@@ -341,7 +341,7 @@ impl Keys<'_> {
         &self,
         place: Place<'_>,
     ) -> Result<Vec<(Writer, u64, u64)>, StorageError> {
-        let prefix = self.place(Table::FieldPending, place)?;
+        let prefix = self.place(Table::FieldUnanswered, place)?;
         let mut held = Vec::new();
         self.range(
             &prefix,
@@ -375,7 +375,7 @@ impl Keys<'_> {
         identity: &str,
         writers: &[Writer],
     ) -> Result<Vec<Writer>, StorageError> {
-        let prefix = self.scoped(Table::FieldPending, identity)?;
+        let prefix = self.scoped(Table::FieldUnanswered, identity)?;
         let mut holding = Vec::new();
         self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |key, _| {
             let rest = key.rest();
@@ -401,9 +401,9 @@ impl Keys<'_> {
         place: Place<'_>,
         own: &Writer,
     ) -> Result<bool, StorageError> {
-        let prefix = self.place(Table::FieldPending, place)?;
+        let prefix = self.place(Table::FieldUnanswered, place)?;
         let past = self
-            .place(Table::FieldPending, place)?
+            .place(Table::FieldUnanswered, place)?
             .fixed(&own.0)
             .fixed(&[0xFF; 8]);
         let mut other = false;
@@ -866,7 +866,7 @@ impl Keys<'_> {
             Table::FieldMeta,
             Table::FieldRows,
             Table::FieldWindow,
-            Table::FieldPending,
+            Table::FieldUnanswered,
             Table::FieldDeferred,
             Table::FieldBases,
         ] {
@@ -979,7 +979,7 @@ impl Keys<'_> {
             Table::FieldMeta,
             Table::FieldRows,
             Table::FieldWindow,
-            Table::FieldPending,
+            Table::FieldUnanswered,
             Table::FieldCaps,
             Table::FieldDeferred,
             Table::FieldBases,
@@ -1010,7 +1010,7 @@ impl Keys<'_> {
             Table::FieldMeta,
             Table::FieldRows,
             Table::FieldWindow,
-            Table::FieldPending,
+            Table::FieldUnanswered,
             Table::FieldCaps,
             Table::FieldDeferred,
             Table::FieldBases,

@@ -58,9 +58,9 @@ const STAGED: usize = Limits::INDEX_RANGES / 4;
 /// Why a value did not open.
 pub(crate) enum Unopened {
     /// The deployment has not answered a read the key waits on.
-    Loading,
+    Unloaded,
     /// No key this device holds or was answered opens it: what is missing.
-    Pending(&'static str),
+    Unheld(&'static str),
     Forged,
 }
 
@@ -457,7 +457,7 @@ type Grantee = (Digest, [u8; 32]);
 /// What the deployment answered of the root naming an audience row.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Found {
-    Asking,
+    Asked,
     Unrooted,
     Rooted(Digest),
 }
@@ -525,7 +525,7 @@ impl Audience {
     fn new() -> Self {
         Self {
             ring: Ring::default(),
-            found: Found::Asking,
+            found: Found::Asked,
             wrap: None,
             wrapped: false,
             opened: BTreeMap::new(),
@@ -611,7 +611,7 @@ impl Audience {
     fn root(&self) -> Option<Digest> {
         self.ring.root().or(match self.found {
             Found::Rooted(root) => Some(root),
-            Found::Asking | Found::Unrooted => None,
+            Found::Asked | Found::Unrooted => None,
         })
     }
 }

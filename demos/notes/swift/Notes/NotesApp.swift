@@ -119,9 +119,9 @@ final class SignIn: AuthProvider, @unchecked Sendable {
 final class AppModel {
   enum Auth: Equatable {
     /// Reading whether this device signed in before.
-    case restoring
+    case unknown
     case signedOut
-    case signingIn
+    case asked
     case signedIn(String)
   }
 
@@ -133,7 +133,7 @@ final class AppModel {
   /// An invite link opened and not yet answered with Join or Not now, kept through sign-in.
   var invitation: Invitation?
   let perf = Perf()
-  private(set) var auth: Auth = .restoring
+  private(set) var auth: Auth = .unknown
   private(set) var workspace: Workspace?
   /// Where this device's peer session stands: how many of the user's other devices it links to.
   private(set) var session: SessionState = .closed
@@ -165,7 +165,7 @@ final class AppModel {
           }
         }
     }
-    guard auth == .restoring else { return }
+    guard auth == .unknown else { return }
     guard SignIn.remembered != nil else {
       auth = .signedOut
       return
@@ -182,8 +182,8 @@ final class AppModel {
 
   func signIn(_ name: String) async {
     let shown = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !shown.isEmpty, auth != .signingIn else { return }
-    auth = .signingIn
+    guard !shown.isEmpty, auth != .asked else { return }
+    auth = .asked
     signInFailure = nil
     provider.name = shown
     switch await client.login() {

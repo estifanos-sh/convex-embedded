@@ -79,7 +79,7 @@ impl Engine {
             self.planned.fetch_add(1, Ordering::Relaxed);
             self.beside
                 .fetch_add(u64::from(state.merges.len() > 1), Ordering::Relaxed);
-            state.clear = Clear::Merging(id, target);
+            state.clear = Clear::Merged(id, target);
         }
         drop(state);
         work.jobs.insert(0, job);
@@ -88,7 +88,7 @@ impl Engine {
 
     /// Calls again for the clear a merge that failed or was dropped was writing.
     pub(super) fn recall(state: &mut State) {
-        if let Clear::Merging(_, target) = std::mem::replace(&mut state.clear, Clear::Idle) {
+        if let Clear::Merged(_, target) = std::mem::replace(&mut state.clear, Clear::Idle) {
             state.clear = Clear::Called(target);
         }
     }
@@ -183,7 +183,7 @@ impl Engine {
             }
             drop(members);
             state.merges.remove(0);
-            if matches!(state.clear, Clear::Merging(merging, _) if merging == id) {
+            if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
                 state.clear = Clear::Idle;
                 self.published.fetch_add(1, Ordering::Relaxed);
             }
@@ -193,7 +193,7 @@ impl Engine {
         published.map(|written| (written, true)).inspect_err(|_| {
             if let Ok(mut state) = self.state() {
                 state.merges.remove(0);
-                if matches!(state.clear, Clear::Merging(merging, _) if merging == id) {
+                if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
                     Self::recall(&mut state);
                 }
             }
