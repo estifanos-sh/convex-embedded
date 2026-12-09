@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
-
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { transformWithOxc } from "vite-plus";
@@ -11,27 +11,42 @@ const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
 
+const component = new URL("./src/component/", import.meta.url);
+
+/** The builders `src/component/server.ts` exports, each registering a function. */
+const builders = [
+  ...readFileSync(new URL("server.ts", component), "utf8").matchAll(
+    /^export const (\w+): \w+Builder</gm,
+  ),
+].map(([, name]) => name);
+
+const registers = new RegExp(`^export const \\w+ = (?:${builders.join("|")})\\(`, "m");
+
+/**
+ * The component's modules, each shipped as `.js`, the names Convex deploys its functions from: its
+ * definition, its schema, and every module exporting a function a builder registers.
+ */
+const COMPONENT = new Set([
+  "component/convex.config",
+  "component/schema",
+  ...readdirSync(component, { recursive: true, encoding: "utf8" })
+    .filter(
+      (file) =>
+        file.endsWith(".ts") &&
+        !file.split(sep).includes("_generated") &&
+        registers.test(readFileSync(new URL(file, component), "utf8")),
+    )
+    .map((file) => `component/${file.slice(0, -".ts".length).split(sep).join("/")}`),
+]);
+
 const entry = {
   bundler: "src/bundler.ts",
   "browser-embedded": "src/browser/embedded.ts",
   browser: "src/browser.ts",
   bun: "src/bun.ts",
   "bun/worker": "src/bun/worker.ts",
-  "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
-  "component/contracts": "src/component/contracts.ts",
-  "component/directory": "src/component/directory.ts",
-  "component/protocol": "src/component/protocol.ts",
-  "component/fields": "src/component/fields.ts",
-  "component/rev": "src/component/rev.ts",
-  "component/rows": "src/component/rows.ts",
-  "component/rooms": "src/component/rooms.ts",
-  "component/receipts": "src/component/receipts.ts",
-  "component/replicas": "src/component/replicas.ts",
-  "component/schema": "src/component/schema.ts",
-  "component/steps": "src/component/steps.ts",
-  "component/chunks": "src/component/chunks.ts",
-  "component/keyrings": "src/component/keyrings.ts",
+  ...Object.fromEntries([...COMPONENT].map((name) => [name, `src/${name}.ts`])),
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/keyrings": "src/keyrings/keyrings.ts",
@@ -53,23 +68,6 @@ const entry = {
   values: "src/values.ts",
   vite: "src/vite.ts",
 };
-
-const COMPONENT = new Set([
-  "component/convex.config",
-  "component/schema",
-  "component/contracts",
-  "component/directory",
-  "component/protocol",
-  "component/rev",
-  "component/rows",
-  "component/rooms",
-  "component/receipts",
-  "component/replicas",
-  "component/fields",
-  "component/steps",
-  "component/chunks",
-  "component/keyrings",
-]);
 
 const neverBundle = [
   "virtual:convex-embedded",

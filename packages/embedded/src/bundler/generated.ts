@@ -465,25 +465,29 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
   }
 
   /**
-   * Replaces the checked-in modules atomically, leaving an already-current file untouched; the
-   * transport and builders directories hold only the modules of this bundle's replicated
-   * functions.
+   * Leaves the builders directory holding the pack and exactly the files this bundle names, each
+   * replaced atomically, the rest removed before the contexts are counted over the Convex directory.
    *
    * @throws `EMBEDDED_DEFINITION` when a search index names a collaborative text and
    * `convex/embedded.ts` exports none of the functions that keep its versions; if a generated file
    * cannot be replaced.
    */
   async write(): Promise<void> {
-    await Generated.#replace(this.path, this.render());
-    await Generated.#replace(this.project.localPath, this.local());
     const replicated = this.#replicated();
     const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);
-    const transports = this.transports();
-    const builders = mount === undefined ? new Map<string, string>() : this.builders(mount);
+    const named = new Map([
+      [this.path, this.render()],
+      [this.project.localPath, this.local()],
+      ...this.transports(),
+      ...(mount === undefined ? [] : this.builders(mount)),
+    ]);
+    for (const file of await Generated.#files(this.project.buildersDir))
+      if (!named.has(file) && path.relative(this.pack, file).split(path.sep)[0] === "..")
+        await rm(file, { force: true });
     // The counts are a literal in `_embedded/schema.ts`, which imports nothing, so the bundle they
     // are counted from is the one written with them: the counts it held stand until counted again.
     const counted = this.project.buildersPath(ANALYSIS);
-    for (const [file, source] of [...transports, ...builders])
+    for (const [file, source] of named)
       await Generated.#replace(
         file,
         file === counted ? await Generated.#carried(file, source) : source,
@@ -496,18 +500,6 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
       );
       await Generated.#replace(counted, this.#schema());
     }
-    for (const dir of [this.project.transportDir, this.project.buildersDir])
-      for (const file of await Generated.#files(dir))
-        if (!this.#kept(file, transports, builders)) await rm(file, { force: true });
-  }
-
-  #kept(file: string, ...written: Array<ReadonlyMap<string, string>>): boolean {
-    return (
-      file === this.path ||
-      file === this.project.localPath ||
-      path.relative(this.pack, file).split(path.sep)[0] !== ".." ||
-      written.some((files) => files.has(file))
-    );
   }
 
   /** Every file under `dir`; a missing directory holds none. */
