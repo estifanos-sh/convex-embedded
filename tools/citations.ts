@@ -13,9 +13,10 @@
 // dead rules and unknown checks main held when the gate began, to `tools/spec/baseline.json`, which
 // may only shrink. `--baseline` writes it from the tree; `--report` prints, without failing, the
 // YAML rules that are axioms, that no code cites and that no product check exercises, and the counts.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { extname, posix } from "node:path";
+import { type Declared, Declarations } from "./spec/bound.ts";
 import { Source } from "./spec/comments.ts";
 import { Citations, Library, Sources } from "./spec/spec.ts";
 
@@ -47,6 +48,16 @@ const ROOTED =
   /`((?:packages|crates|scripts|demos|docs|\.agents|\.claude|\.codex|\.ast-grep)\/[^`\s*<>{}|]*)`/g;
 
 process.chdir(new URL("..", import.meta.url).pathname);
+// docs/spec/principles.yaml, Explicit: the shapes the `explicit-state*` rules report, read while the
+// rest of the gate runs.
+const explicit = new Promise<string>((done, failed) => {
+  execFile(
+    "node_modules/.bin/ast-grep",
+    ["scan", "--filter", "^explicit-state", "--json=compact", "crates", "packages", "demos"],
+    { encoding: "utf8", maxBuffer: 1 << 28 },
+    (error, out) => (error === null ? done(out) : failed(error)),
+  );
+});
 const markdown = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".md"))
@@ -96,6 +107,25 @@ const library = new Library(".");
 const all = execFileSync("jj", ["file", "list"], { encoding: "utf8" }).split("\n");
 const tracked = all.filter((path) => TEXT.has(extname(path)) && existsSync(path));
 const IMPORT = /import type \{([^}]*)\} from "([^"]*docs\/spec\/[^"]*\.(?:yaml|md))"/g;
+const CODE = /\.(?:rs|ts|tsx|swift|kt)$/;
+// Every rule that declares a machine, as `spec/storage/lifecycle.yaml#Lifecycle`.
+const machines = new Set<string>();
+for (const file of tracked.filter((path) => path.startsWith(SPEC) && path.endsWith(".yaml"))) {
+  const key = file.slice("docs/".length);
+  const spec = library.spec(key);
+  for (const rule of spec?.rules ?? [])
+    if (rule.machine !== undefined) machines.add(`${key}#${rule.id}`);
+  const text = readFileSync(file, "utf8");
+  for (const problem of spec?.problems ?? []) {
+    if (problem.code === 14) {
+      found.push(
+        `${file}:${text.slice(0, problem.start).split("\n").length}: ${problem.messageText}`,
+      );
+    }
+  }
+}
+// Each citation of a machine in code: its file, the line it is on, and the machine.
+const binds: Array<{ file: string; line: number; key: string }> = [];
 // What code, pages, benches and Lean files cite, as `spec/sync/pages.yaml#Held`.
 const cited = new Set<string>();
 const prose = new Map<string, number>();
@@ -110,16 +140,31 @@ for (const file of tracked) {
     const problem = library.check(citation);
     if (problem !== undefined) found.push(`${file}: ${problem}`);
     else if (!relative && citation.rule !== undefined) {
-      cited.add(`${citation.file}#${citation.rule}`);
+      const key = `${citation.file}#${citation.rule}`;
+      cited.add(key);
+      if (CODE.test(file) && machines.has(key)) {
+        binds.push({ file, line: text.slice(0, citation.start).split("\n").length - 1, key });
+      }
     }
   }
   if (relative) continue;
+  const imported = new Map<string, string>();
   for (const [, names = "", specifier = ""] of text.matchAll(IMPORT)) {
     const target = posix.relative(
       "docs",
       posix.normalize(posix.join(posix.dirname(file), specifier)),
     );
-    for (const name of names.split(",")) cited.add(`${target}#${name.trim().split(/\s/)[0]}`);
+    for (const name of names.split(",")) {
+      const [id = "", ...rest] = name.trim().split(/\s+/);
+      cited.add(`${target}#${id}`);
+      imported.set(rest.at(-1) ?? id, `${target}#${id}`);
+    }
+  }
+  for (const link of text.matchAll(/\{@link ([A-Z][A-Za-z0-9]*)\}/g)) {
+    const key = imported.get(link[1] ?? "");
+    if (key !== undefined && machines.has(key)) {
+      binds.push({ file, line: text.slice(0, link.index).split("\n").length - 1, key });
+    }
   }
   const source = new Source(file, text);
   const area = source.area;
@@ -252,10 +297,143 @@ for (let next = reached.pop(); next !== undefined; next = reached.pop()) {
 }
 const dead = [...premises.keys()].filter((key) => !live.has(key)).sort();
 const counted = Object.fromEntries([...prose].sort(([a], [b]) => a.localeCompare(b)));
+// docs/spec/principles.yaml, Explicit: a machine citation directly above a type binds it (a Rust
+// enum, a TypeScript union alias or class `state` union, a Swift enum, a Kotlin sealed type): its
+// variants are the machine's states, PascalCase in Rust and Kotlin and lowerCamel in TypeScript
+// `kind` tags and Swift cases, and each wait's variant holds the id that ends it. Every machine is
+// bound, or included by one that is; every type an `explicit-state*` rule reports carries a machine
+// and holds no stage beside its state, the types main held when the link began kept in the baseline.
+const lines = new Map<string, string[]>();
+const text = (file: string): string[] => {
+  let read = lines.get(file);
+  if (read === undefined) lines.set(file, (read = readFileSync(file, "utf8").split("\n")));
+  return read;
+};
+const hits: Array<{ file: string; line: number; rule: string }> = [];
+const scanned: unknown = JSON.parse(await explicit);
+for (const hit of Array.isArray(scanned) ? scanned : []) {
+  const line: unknown = hit?.range?.start?.line;
+  if (typeof hit?.file === "string" && typeof line === "number") {
+    hits.push({ file: hit.file, line, rule: String(hit.ruleId) });
+  }
+}
+const declarations = Declarations.open([
+  ...new Set([...binds.map(({ file }) => file), ...hits.map(({ file }) => file)]),
+]);
+const variant = (name: string, declared: Declared): string =>
+  declared.language === "typescript" || declared.language === "swift"
+    ? name.charAt(0).toLowerCase() + name.slice(1)
+    : name;
+const field = (name: string, declared: Declared): string =>
+  declared.language === "rust"
+    ? name.replaceAll(/[A-Z]/g, (upper) => `_${upper.toLowerCase()}`)
+    : name;
+// Each type a machine citation stands over, as `<file>#<type>`, and the machine it names.
+const carried = new Map<string, string>();
+const bound = new Set<string>();
+for (const bind of binds) {
+  const source = text(bind.file);
+  let at = bind.line + 1;
+  while (at < source.length && /^\s*(?:\/\/|\/\*|\*|#\[|@[A-Za-z])/.test(source[at] ?? "")) at++;
+  let declared = declarations.at(bind.file, at);
+  if (declared === undefined) continue;
+  carried.set(`${bind.file}#${declared.name}`, bind.key);
+  if (declared.language === "typescript" && declared.variants === undefined) {
+    declared = declarations.found.find(
+      ({ file, name }) => file === bind.file && name === `${declared?.name}.state`,
+    );
+  }
+  if (declared?.variants === undefined) continue;
+  const [spec = "", id = ""] = bind.key.split("#");
+  const machine = library.machine(spec, id);
+  if (machine === undefined) continue;
+  bound.add(bind.key);
+  const where = `${bind.file}:${declared.line + 1}: ${declared.name} binds docs/${bind.key.replace("#", ", ")}`;
+  const states = machine.states.map(({ name }) => variant(name, declared));
+  const variants = declared.variants.map(({ name }) => name);
+  const missing = states.filter((name) => !variants.includes(name));
+  const extra = variants.filter((name) => !states.includes(name));
+  if (missing.length + extra.length > 0) {
+    found.push(
+      `${where}, whose states are ${states.join(", ")}: ${[
+        missing.length > 0 ? `no variant ${missing.join(", ")}` : "",
+        extra.length > 0 ? `the variant ${extra.join(", ")} is no state` : "",
+      ]
+        .filter((part) => part !== "")
+        .join("; ")}`,
+    );
+  }
+  for (const wait of machine.waits) {
+    const held = declared.variants.find(({ name }) => name === variant(wait.state.name, declared));
+    const id = field(wait.id.name, declared);
+    if (held !== undefined && !held.fields.includes(id)) {
+      found.push(
+        `${where}: the wait ${held.name} holds no \`${id}\`, the id ${wait.input.name} ends it by`,
+      );
+    }
+  }
+}
+const covered = new Set<string>();
+const cover = (key: string): void => {
+  if (covered.has(key)) return;
+  covered.add(key);
+  const [spec = "", id = ""] = key.split("#");
+  const rule = library.spec(spec)?.rules.find((each) => each.id === id);
+  for (const name of rule?.machine?.include ?? []) {
+    const at = library.locate(spec, name.name);
+    cover(`${at.file}#${at.rule}`);
+  }
+};
+for (const key of bound) cover(key);
+for (const key of machines) {
+  const [spec = "", id = ""] = key.split("#");
+  const machine = library.machine(spec, id);
+  if (machine === undefined) {
+    found.push(`docs/${spec}: ${id} includes a machine no rule declares, or itself`);
+    continue;
+  }
+  const own = library.spec(spec)?.rules.find((rule) => rule.id === id)?.machine;
+  const foreign = [
+    ...(own?.include ?? []).map(({ name }) => name),
+    ...[...(own?.states ?? []), ...(own?.inputs ?? [])].flatMap(({ holds }) =>
+      holds.map(({ type }) => type),
+    ),
+  ].some((name) => name.includes("."));
+  if (foreign) {
+    machine.check(
+      (message) => found.push(`docs/${spec}: ${id}: ${message}`),
+      (name) => {
+        const at = library.locate(spec, name);
+        return library.machine(at.file, at.rule) !== undefined;
+      },
+    );
+  }
+  if (!covered.has(key)) {
+    found.push(
+      `docs/${spec}: ${id} declares a machine no type binds: cite it directly above the enum or union that holds it`,
+    );
+  }
+}
+const unstated = new Map<string, string>();
+for (const hit of hits) {
+  const declared = declarations.enclosing(hit.file, hit.line);
+  const key = `${hit.file}#${declared?.name ?? hit.line + 1}`;
+  const machine = carried.get(key);
+  const stage = (text(hit.file)[hit.line] ?? "").trim();
+  unstated.set(
+    key,
+    `${hit.file}:${hit.line + 1}: ${declared?.name ?? "this type"} ${
+      machine === undefined
+        ? "carries no machine citation"
+        : `carries docs/${machine.replace("#", ", ")}`
+    } and holds a stage beside its state (${hit.rule}: \`${stage}\`); make it a state of the machine the spec declares, cited directly above the type`,
+  );
+}
+const stated = [...unstated.keys()].sort();
 if (process.argv.includes("--baseline")) {
   writeFileSync(
     BASELINE,
-    `${JSON.stringify({ prose: counted, dead, unknown: unknown.toSorted() }, null, 2)}\n`,
+    `${JSON.stringify({ prose: counted, dead, unknown: unknown.toSorted(), explicit: stated }, null, 2)}\n`,
   );
 }
 const baseline: unknown = JSON.parse(readFileSync(BASELINE, "utf8"));
@@ -273,6 +451,8 @@ const listed = (list: unknown): Set<string> =>
   new Set(Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);
 const deadBefore = listed(heldDead);
 const unknownBefore = listed(heldUnknown);
+const explicitBefore = listed(held("explicit"));
+for (const [key, message] of unstated) if (!explicitBefore.has(key)) found.push(message);
 const lowered: string[] = [];
 for (const [area, lines] of prose) {
   if (lines > limit(area)) {
@@ -297,6 +477,7 @@ for (const entry of unknown) {
 const stale = [
   ...[...deadBefore].filter((key) => !dead.includes(key)),
   ...[...unknownBefore].filter((entry) => !unknown.includes(entry)),
+  ...[...explicitBefore].filter((key) => !unstated.has(key)),
 ];
 if (lowered.length + stale.length > 0 && !process.argv.includes("--baseline")) {
   process.stdout.write(

@@ -93,3 +93,54 @@ Modified:
     message only while it is an unsent `ModifyQuerySet`, so a mutation queued between two keeps its
     place.
   from: [principles.Convex, principles.Cost]
+
+Reset:
+  rule: >-
+    Where the session's `reset` stands: clear while the identity read's last answer did not say
+    `resetting`, answered once it did, and refused once the deployment refused the `reset` sent,
+    holding whether the read had answered, until the read's next answer or the next connection
+    sends it again.
+  from: [sync/reset.Begin, Ends]
+  machine:
+    states:
+      Clear: {}
+      Answered: {}
+      Refused: { holds: { answered: bool } }
+    inputs: { Asked: {}, Unasked: {}, Accepted: {}, Refusal: {}, Reconnect: {} }
+    transitions:
+      Clear:
+        { Asked: Answered, Unasked: Clear, Accepted: Clear, Refusal: Refused, Reconnect: Clear }
+      Answered:
+        {
+          Asked: Answered,
+          Unasked: Clear,
+          Accepted: Answered,
+          Refusal: Refused,
+          Reconnect: Answered,
+        }
+      Refused:
+        {
+          Asked: Answered,
+          Unasked: Clear,
+          Accepted: [Answered, Clear],
+          Refusal: Refused,
+          Reconnect: [Refused, Answered, Clear],
+        }
+
+Seed:
+  rule: >-
+    Where a held field's `embedded:push open` stands: unopened while no open answers the bound the
+    field holds; on the wire under the number it went with, current while the field holds the bound
+    it was sent for, its answer ending the wait and one for another number stale; opened once an
+    open answered the bound the field holds or none is owed for it.
+  from: [fields/log.Seeded, Ends]
+  machine:
+    states:
+      Unopened: {}
+      Wire: { holds: { open: id, current: bool }, ends: [Answered] }
+      Opened: {}
+    inputs: { Sent: {}, Answered: { holds: { open: id } }, Moved: {}, Settled: {}, Ungranted: {} }
+    transitions:
+      Unopened: { Sent: [Wire, Unopened], Moved: Unopened, Settled: Opened, Ungranted: Opened }
+      Wire: { Answered: [Opened, Unopened], Moved: Wire, Settled: Wire, Ungranted: Opened }
+      Opened: { Sent: [Wire, Unopened], Moved: Unopened, Settled: Opened, Ungranted: Opened }

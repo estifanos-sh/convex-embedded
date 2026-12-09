@@ -1,0 +1,61 @@
+# Lifecycle: the phases a store and the handles over it pass through, from open to closed or ended.
+
+Handle:
+  rule: >-
+    A handle that closes is open, then fenced while its close steps toward the target it captured,
+    holding what a second close awaits, then closed; a failure ends it, keeping what close must
+    still free. A second close is answered as the first, and a failed step stays fenced or ends,
+    never reaching closed.
+  from: [principles.Explicit, principles.Events]
+  machine:
+    states:
+      Open: {}
+      Fenced: { holds: { done: opaque } }
+      Closed: {}
+      Ended: { holds: { error: opaque } }
+    inputs: { Close: {}, Stepped: {}, Failed: {} }
+    transitions:
+      Open: { Close: Fenced, Failed: Ended }
+      Fenced: { Close: Fenced, Stepped: [Fenced, Closed], Failed: [Fenced, Ended] }
+      Ended: { Close: Ended }
+
+Engine:
+  rule: >-
+    The storage engine is open to commits until its close captures the target, the log's end as it
+    begins; fenced at that target, each step folds and merges toward it, and the step that leaves
+    nothing owed closes it. A second close answers the target the first captured, and a discard
+    closes the engine at once from any phase, keeping nothing.
+  from: [Handle, storage/close.Target, storage/close.Steps]
+  machine:
+    states:
+      Open: {}
+      Fenced: { holds: { target: opaque } }
+      Closed: {}
+    inputs: { Close: {}, Stepped: {}, Discard: {} }
+    transitions:
+      Open: { Close: Fenced, Discard: Closed }
+      Fenced: { Close: Fenced, Stepped: [Fenced, Closed], Discard: Closed }
+      Closed: { Close: Closed, Stepped: Closed, Discard: Closed }
+
+Host:
+  rule: >-
+    The Swift host is asked until the core's open answers, then open, holding the core and the
+    lease its activity keeps or the suspension that let it go. A failure ends it, holding the core
+    when the open answered, the refusal every later call reads and the lease still held; a close
+    fences it, holding the task a second close awaits, and closes it once the core closed, holding
+    the failure of its last sync.
+  from: [Handle, storage/close.Settled, storage/close.Drained, storage/owner.Suspended]
+  machine:
+    include: [Handle]
+    states:
+      Asked: {}
+      Open: { holds: { core: opaque, hold: opaque } }
+      Ended: { holds: { core: opaque?, error: opaque, lease: opaque? } }
+      Closed: { holds: { error: opaque? } }
+    inputs: { Opened: {}, Suspend: {}, Resume: {}, Expired: {} }
+    transitions:
+      Asked: { Opened: Open, Failed: Ended, Close: Fenced }
+      Open: { Suspend: Open, Resume: Open, Expired: Open }
+      Fenced: { Stepped: Closed, Failed: Fenced }
+      Ended: { Opened: Ended, Expired: Ended, Close: Fenced }
+      Closed: { Close: Closed }

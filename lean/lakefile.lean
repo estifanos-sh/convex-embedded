@@ -7,5 +7,7 @@ package «embedded» where
 
 lean_lib «Oracle» {}
 
+lean_lib «Spec» {}
+
 @[default_target] lean_exe oracle where
   root := `Main

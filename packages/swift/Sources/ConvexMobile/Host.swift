@@ -48,6 +48,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// `fenced` holds the close under way, which a second `close` awaits. A failure keeps the core,
   /// nil when the open had not answered yet, and the activity holding its lease, for `close` to
   /// free (docs/spec/storage/close.md, Settled, Drained).
+  // docs/spec/storage/lifecycle.yaml, Host
   enum State {
     case asked
     case open(Core, Hold)

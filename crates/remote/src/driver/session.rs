@@ -211,6 +211,7 @@ pub(crate) enum Link {
 /// docs/spec/sync/auth/switch.yaml: what the session authenticates with. Only `Held` has a token
 /// to send, so a refused session sends none, whatever answer comes after its refusal.
 #[derive(Debug)]
+// docs/spec/sync/auth/switch.yaml, Auth
 enum Auth {
     /// No token yet: the next connection asks the provider for one.
     Unset,
@@ -237,6 +238,7 @@ enum Auth {
 
 /// Whether the deployment confirmed the user token the session sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// docs/spec/sync/auth/switch.yaml, Confirmation
 enum Confirmation {
     /// No transition has confirmed it yet: Convex's
     /// `waitingForServerConfirmationOf{Fresh,Cached}Token`, while which an `AuthError` the token

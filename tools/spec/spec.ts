@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 import { isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
+import { Machine } from "./machine.ts";
 
 /** `[virtualStart, virtualLength, start, length, kind]`: kind 0 is verbatim, 1 an atom. */
 export type Segment = [number, number, number, number, 0 | 1];
@@ -49,6 +50,8 @@ export interface Rule {
   /** The Lean declarations a YAML rule names, each qualified by its namespaces. */
   readonly lean: readonly string[];
   readonly source: readonly Credit[];
+  /** The states, inputs and transitions a YAML rule declares (`machine.ts`), as written. */
+  readonly machine: Machine | undefined;
 }
 
 // A citation names a spec file by its path, rooted (`docs/spec/sync/pages.yaml`) or, on a page of
@@ -62,7 +65,7 @@ const CITED = /[A-Z][A-Za-z0-9]*/g;
 const HEADING = /^(#{1,2})[ \t]+(.+?)[ \t]*$/;
 const IDENTIFIER = /^[A-Z][A-Za-z0-9]*$/;
 const SOURCE = /^(?:([a-z]+(?:\/[a-z]+)*)\.)?([A-Z][A-Za-z0-9]*)$/;
-const FIELDS = new Set(["rule", "from", "checked", "lean", "source"]);
+const FIELDS = new Set(["rule", "from", "checked", "lean", "source", "machine"]);
 const CREDIT = new Set(["name", "what", "url"]);
 const FENCE = /^```/;
 const LEAN = /^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)+$/;
@@ -143,6 +146,7 @@ class Markdown extends Spec {
           checked: [],
           lean: [],
           source: [],
+          machine: undefined,
         });
       }
     };
@@ -204,6 +208,7 @@ class Yaml extends Spec {
       checked: [],
       lean: [],
       source: [],
+      machine: undefined,
     };
     const root = document.contents;
     if (!isMap(root)) {
@@ -237,15 +242,20 @@ class Yaml extends Spec {
       const checked: string[] = [];
       const lean: string[] = [];
       const source: Credit[] = [];
+      let machine: Machine | undefined;
       for (const field of value.items) {
         const name = isScalar(field.key) ? field.key.value : undefined;
         const [at, end] = Yaml.range(field.key);
         if (typeof name !== "string" || !FIELDS.has(name)) {
           this.problem(
-            `A rule holds only 'rule', 'from', 'checked', 'lean' and 'source'.`,
+            `A rule holds only 'rule', 'from', 'checked', 'lean', 'source' and 'machine'.`,
             at,
             end - at,
             7,
+          );
+        } else if (name === "machine") {
+          machine = Machine.decode(field.value, (text, start, length) =>
+            this.problem(text, start, length, 14),
           );
         } else if (name === "source") {
           const credits = Yaml.credits(field.value);
@@ -307,7 +317,51 @@ class Yaml extends Spec {
           11,
         );
       }
-      this.rules.push({ id, start, doc: doc ?? "", from: from ?? [], checked, lean, source });
+      this.rules.push({
+        id,
+        start,
+        doc: doc ?? "",
+        from: from ?? [],
+        checked,
+        lean,
+        source,
+        machine,
+      });
+    }
+    this.machines();
+  }
+
+  /**
+   * Check each machine that names only machines of this file; one that names another file's is
+   * checked by `tools/citations.ts`, which reads every file.
+   */
+  private machines(): void {
+    const local = new Map<string, Machine>();
+    for (const rule of this.rules) if (rule.machine !== undefined) local.set(rule.id, rule.machine);
+    for (const [id, machine] of local) {
+      const named = [
+        ...machine.include.map(({ name }) => name),
+        ...[...machine.states, ...machine.inputs].flatMap(({ holds }) =>
+          holds.map(({ type }) => type),
+        ),
+      ];
+      if (named.some((name) => name.includes("."))) continue;
+      const included: Machine[] = [];
+      for (const name of machine.include) {
+        const found = local.get(name.name);
+        if (found === undefined || name.name === id) {
+          this.problem(
+            `'${name.name}' names no other machine of this file.`,
+            name.start,
+            name.name.length,
+            14,
+          );
+        } else included.push(found.merge([]));
+      }
+      machine.merge(included).check(
+        (text, start, length) => this.problem(text, start, length, 14),
+        (name) => local.has(name),
+      );
     }
   }
 
@@ -450,6 +504,34 @@ export class Library {
       return undefined;
     }
     return `cites \`${cited.rule}\`, which docs/${cited.file} does not hold`;
+  }
+
+  /** Where a machine `name` written in `file` points: `Name` there, `<path>.Name` under `docs/spec`. */
+  locate(file: string, name: string): { file: string; rule: string } {
+    const [path, rule] = Sources.split(name);
+    if (path === undefined) return { file, rule };
+    return {
+      file: (Sources.file(this.root, path) ?? `docs/spec/${path}.yaml`).slice("docs/".length),
+      rule,
+    };
+  }
+
+  /**
+   * The machine the rule `rule` of `file` declares, every machine it includes taken in, or
+   * `undefined` when it declares none or an include names none or includes itself.
+   */
+  machine(file: string, rule: string, through: readonly string[] = []): Machine | undefined {
+    const key = `${file}#${rule}`;
+    const machine = this.spec(file)?.rules.find(({ id }) => id === rule)?.machine;
+    if (machine === undefined || through.includes(key)) return undefined;
+    const included: Machine[] = [];
+    for (const name of machine.include) {
+      const at = this.locate(file, name.name);
+      const found = this.machine(at.file, at.rule, [...through, key]);
+      if (found === undefined) return undefined;
+      included.push(found);
+    }
+    return machine.merge(included);
   }
 
   /** The file under `docs/` (`spec/sync/pages.yaml`) read, or `undefined` when there is none. */

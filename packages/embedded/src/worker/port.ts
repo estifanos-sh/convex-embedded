@@ -37,6 +37,7 @@ import type {
   Suspended,
   Tokens,
   Failover,
+  Page,
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
@@ -106,7 +107,7 @@ export interface Watch {
   state: "unopened" | "asked" | "opened" | "stopped";
 }
 
-/** {@link Suspended}; {@link Failover} */
+/** {@link Suspended}; {@link Failover}; {@link Page} */
 export type RunnerState<L> =
   | { kind: "unopened" }
   | { kind: "live"; link: L; forgone: boolean }

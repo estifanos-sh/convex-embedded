@@ -21,6 +21,7 @@ type Place = (String, String, String);
 
 /// docs/spec/fields/log.yaml, Seeded: where the field's `embedded:push open` stands.
 #[derive(Clone, Copy)]
+// docs/spec/sync/driver.yaml, Seed
 enum Seed {
     /// No open answers the bound the field holds.
     Unopened,

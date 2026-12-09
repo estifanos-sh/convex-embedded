@@ -271,7 +271,9 @@ impl End {
 enum Staged {
     #[default]
     Settled,
-    Answered { before: Option<Box<HeldPage>> },
+    Answered {
+        before: Option<Box<HeldPage>>,
+    },
     Queued {
         generation: u64,
         before: Option<Box<HeldPage>>,

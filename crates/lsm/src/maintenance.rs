@@ -4,6 +4,7 @@ use crate::engine::{Engine, STEP, State, Step};
 /// Where the engine stands in its life: open to commits, closing toward the target its close
 /// captured, or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// docs/spec/storage/lifecycle.yaml, Engine
 pub enum Phase {
     Open,
     /// The generation and offset of the log's end when close was called: every commit up to it

@@ -1,7 +1,7 @@
 // Regenerates everything derived from the package's source: the name of Convex's ICU data file
 // (`tools/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
 // application's checked-in `_embedded/` (contract, builders and transports), and the root
-// application's API (Convex codegen again).
+// application's API (Convex codegen again), and the Lean of the spec's machines (`tools/spec/emit.ts`).
 //
 //   node tools/generate.ts                 regenerate; print what was rewritten
 //   node tools/generate.ts --check         fail if any contract output drifted from its sources
@@ -25,6 +25,7 @@ import { Backend } from "./backend.ts";
 import { Contract, Header, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Dataset, FILE } from "./icu.ts";
+import { Emit } from "./spec/emit.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -186,11 +187,14 @@ try {
     process.stdout.write(`${JSON.stringify(ids)}\n`);
   } else if (mode === "--check") {
     icu(true);
+    const drifted = new Emit(root).check();
+    if (drifted.length > 0)
+      throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
     Header.open(root, target).check();
     (await derive()).check(root, target);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
-    const indexed = icu(false);
+    const indexed = [...icu(false), ...new Emit(root).write().map((path) => join(root, path))];
     const staged = await stage(root);
     const header = Header.open(root, target).write();
     const written = (await derive()).write(root, target);

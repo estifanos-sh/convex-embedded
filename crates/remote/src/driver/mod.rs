@@ -401,6 +401,7 @@ enum Identity {
 }
 
 /// docs/spec/sync/reset.md, Begin
+/// docs/spec/sync/driver.yaml, Reset
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reset {
     /// The identity read's last answer did not say `resetting`.

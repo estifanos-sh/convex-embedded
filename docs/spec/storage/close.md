@@ -31,7 +31,7 @@ flight and every write already asked finishing in arrival order, and any later c
 ## Target
 
 A store's close captures its target, the log's end as it begins, refusing later commits
-`EMBEDDED_CLOSED`.
+`EMBEDDED_CLOSED` (storage/lifecycle.yaml, Engine).
 
 ## Steps
 
@@ -46,7 +46,7 @@ open reads, cut by the open that finds them.
 ## Settled
 
 Its `Settle` answers once closed and rejects rather than drops a failure; a later `flush`, fence or
-`reset` answers `EMBEDDED_CLOSED`, a second `close` as the first.
+`reset` answers `EMBEDDED_CLOSED`, a second `close` as the first (storage/lifecycle.yaml, Handle, Host).
 
 ## Drained
 

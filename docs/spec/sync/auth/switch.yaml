@@ -89,3 +89,43 @@ Refused:
       principles.Convex,
       principles.Events,
     ]
+
+Auth:
+  rule: >-
+    What the session authenticates with: unset until its provider answers a token; held with the
+    `AuthError`s since the deployment last confirmed one and whether it confirmed this one; stale
+    after an `AuthError`, holding the token just refused, so that an identical next token or none
+    refuses the provider; refused until the application authenticates again. A new provider
+    unsets it.
+  from: [InPlace, Stale, Refused]
+  machine:
+    states:
+      Unset: {}
+      Held: { holds: { token: opaque, rejections: u32, confirmation: Confirmation } }
+      Stale: { holds: { token: opaque?, rejections: u32 } }
+      Refused: {}
+    inputs: { Token: {}, Rejected: {}, Confirmed: {}, Switched: {} }
+    transitions:
+      Unset: { Token: Held, Rejected: [Stale, Refused], Switched: Unset }
+      Held: { Token: Held, Rejected: [Stale, Refused], Confirmed: Held, Switched: Unset }
+      Stale:
+        {
+          Token: [Held, Stale, Refused],
+          Rejected: [Stale, Refused],
+          Confirmed: Stale,
+          Switched: Unset,
+        }
+      Refused: { Token: Refused, Rejected: Refused, Switched: Unset }
+
+Confirmation:
+  rule: >-
+    Whether the deployment confirmed the user token the session sent: unconfirmed from its sending
+    until the identity version moves past it, an `AuthError` the update did not cause meanwhile
+    not the token's.
+  from: [Auth]
+  machine:
+    states: { Unconfirmed: {}, Confirmed: {} }
+    inputs: { Sent: {}, Advanced: {} }
+    transitions:
+      Unconfirmed: { Sent: Unconfirmed, Advanced: Confirmed }
+      Confirmed: { Sent: [Unconfirmed, Confirmed], Advanced: Confirmed }

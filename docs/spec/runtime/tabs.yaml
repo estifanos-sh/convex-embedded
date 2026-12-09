@@ -208,3 +208,46 @@ Build:
     A frame of another coordination contract fails the scope `EMBEDDED_RUNTIME`; a `seek` still
     reaches another build's leader.
   from: [errors/codes.Runtime, principles.NoCompat]
+
+Page:
+  rule: >-
+    The runner a page holds over its worker is unopened until it spawns one; live, holding the
+    link, while it serves; failed, holding the error a call reads, until it opens again; suspended
+    while its page is; fenced, holding the link its close still ends, until that close ends; then
+    closed. Each state but unopened and closed holds whether the page forwent its calls.
+  from: [Suspended, Failover, principles.Explicit]
+  machine:
+    states:
+      Unopened: {}
+      Live: { holds: { link: opaque, forgone: bool } }
+      Failed: { holds: { error: opaque, forgone: bool } }
+      Suspended: { holds: { forgone: bool } }
+      Fenced: { holds: { link: opaque?, forgone: bool } }
+      Closed: {}
+    inputs:
+      {
+        Open: {},
+        Fail: {},
+        Let: {},
+        Suspend: {},
+        Resume: {},
+        Promote: {},
+        Forgo: {},
+        Close: {},
+        Done: {},
+      }
+    transitions:
+      Unopened: { Open: Live, Close: Fenced, Forgo: Unopened }
+      Live:
+        {
+          Fail: Failed,
+          Let: Unopened,
+          Suspend: Suspended,
+          Promote: Live,
+          Forgo: Live,
+          Close: Fenced,
+        }
+      Failed: { Open: Live, Forgo: Failed, Close: Fenced }
+      Suspended: { Resume: Live, Forgo: Suspended, Close: Fenced }
+      Fenced: { Fail: Fenced, Let: Fenced, Forgo: Fenced, Close: Fenced, Done: Closed }
+      Closed: { Close: Closed }

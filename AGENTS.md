@@ -36,6 +36,7 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 4. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
    platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy: the landing gate runs the checks and generate, and the
    integrator runs the scale gates and audits once on main (`lanes-and-landing`).
+   A lane that changes a spec `machine` runs `node tools/spec/emit.ts` (the Lean it generates).
 5. Report what changed, what ran and its numbers, and what was not measured.
 
 A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
