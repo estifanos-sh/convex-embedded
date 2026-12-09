@@ -4353,9 +4353,12 @@ fn closed(dir: &Path) -> Result<bool, String> {
             Effect::Answer {
                 call: answered,
                 answer,
-            } if *answered == call => {
-                Some(answer.as_ref().map(|_| ()).map_err(remote::RemoteError::code))
-            }
+            } if *answered == call => Some(
+                answer
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(remote::RemoteError::code),
+            ),
             _ => None,
         })
     };
@@ -4371,6 +4374,102 @@ fn closed(dir: &Path) -> Result<bool, String> {
         i64::from(second.is_none()),
         "none, both the one outcome",
         ended && first.is_some() && first == second,
+    ))
+}
+
+/// docs/spec/storage/ids.md, Behind: the inserts a queued record inserting `n` rows, each with a
+/// revision checkpoint, is looked up among as the driver binds it.
+fn places(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("places-{n}"))?;
+    (|| {
+        prepare(&store, &schema())?;
+        let room = RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        };
+        store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: "c0".to_owned(),
+                function: "notes:add".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })?;
+        let mut checkpoints = Vec::with_capacity(n);
+        for at in 0..n {
+            let id = crate::fixture::minted("notes", at);
+            let mut fields = Object::new();
+            fields.insert("body", Value::String("b".to_owned()));
+            fields.insert("plain", Value::String("p".to_owned()));
+            store.run().write(
+                &RunWrite::Insert {
+                    table: "notes".to_owned(),
+                    id: id.clone(),
+                    root: true,
+                },
+                room,
+                &Value::Object(fields).encode(),
+            )?;
+            checkpoints.push(storage::push::Checkpoint {
+                frame: Vec::new(),
+                operation: "create".to_owned(),
+                table: "notes".to_owned(),
+                row_id: id,
+                rev_id: None,
+                revision: None,
+            });
+        }
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects {
+                pushed: Some(Box::new(storage::RunPushed {
+                    checkpoints,
+                    ..storage::RunPushed::default()
+                })),
+                ..RunEffects::default()
+            },
+            changes: false,
+        })?;
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    attached(&mut driver)?;
+    Ok(remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Green where binding a record's revision checkpoints looks at each of its inserts a bounded
+/// number of times, whatever their number.
+fn placed(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (places(dir, n)?, places(dir, 10 * n)?);
+    if small == 0 {
+        return Err("the driver bound no checkpoint".to_owned());
+    }
+    println!(
+        "bind: {n} inserts {small} looked at, {} inserts {large}",
+        10 * n
+    );
+    let per = |looked: u64, inserts: usize| looked / u64::try_from(inserts).unwrap_or(u64::MAX);
+    Ok(super::flat(
+        "L2",
+        "bind: a record's revision checkpoints among its inserts",
+        "inserts looked at per insert",
+        n as u64,
+        per(small, n),
+        per(large, 10 * n),
     ))
 }
 
@@ -4491,8 +4590,11 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 33] = [
+const GROUPS: [Group; 36] = [
     ("closed", closed),
+    ("unaccepted", super::late::unaccepted_gate),
+    ("unconfirmed", super::late::unconfirmed_gate),
+    ("placed", placed),
     ("token", super::late::token_gate),
     ("refollowed", super::reopened::paged::refollowed_gate),
     ("reset", super::late::reset_gate),

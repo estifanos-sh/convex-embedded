@@ -1925,14 +1925,14 @@ impl PushLane {
                 return Ok((None, Vec::new()));
             }
             let front = store.remote().envelope().after(None)?;
-            let front = front.map_or(i64::MAX, |front| front.push.commit_seq);
+            let front = front.map(|front| front.push.commit_seq);
             let id = retired
                 .iter()
-                .find(|(_, through)| front <= *through)
+                .find(|(_, through)| front.is_some_and(|front| front <= *through))
                 .map(|(id, _)| *id);
             let drained = retired
                 .into_iter()
-                .filter(|(_, through)| front > *through)
+                .filter(|(_, through)| front.is_none_or(|front| front > *through))
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>();
             Ok((id, drained))
@@ -2164,6 +2164,19 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
             file.storage_id = hosted;
         }
     }
+    let mut inserted: HashMap<(&str, &str), usize> = HashMap::new();
+    if !envelope.revision_checkpoints.is_empty() {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for insert in &envelope.inserts {
+            #[cfg(feature = "counters")]
+            crate::PLACES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let count = counts.entry(insert.table.as_str()).or_default();
+            inserted
+                .entry((insert.table.as_str(), insert.local_id.as_str()))
+                .or_insert(*count);
+            *count += 1;
+        }
+    }
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
             bind_ids(store, revision)?;
@@ -2171,11 +2184,9 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
         if let Some(hosted) = hosted_id_of(store, &checkpoint.table, &checkpoint.row_id)? {
             checkpoint.row_id = hosted;
         } else if checkpoint.revision.is_none() {
-            checkpoint.insert = envelope
-                .inserts
-                .iter()
-                .filter(|insert| insert.table == checkpoint.table)
-                .position(|insert| insert.local_id == checkpoint.row_id);
+            checkpoint.insert = inserted
+                .get(&(checkpoint.table.as_str(), checkpoint.row_id.as_str()))
+                .copied();
         }
     }
     let mut written = Vec::with_capacity(envelope.written.len());

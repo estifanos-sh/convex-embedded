@@ -415,14 +415,32 @@ enum Reset {
     Refused { answered: bool },
 }
 
+impl Reset {
+    const fn sent(self) -> Self {
+        match self {
+            Self::Clear | Self::Refused { answered: false } => Self::Clear,
+            Self::Answered | Self::Refused { answered: true } => Self::Answered,
+        }
+    }
+
+    const fn refused(self) -> Self {
+        Self::Refused {
+            answered: matches!(self, Self::Answered | Self::Refused { answered: true }),
+        }
+    }
+
+    const fn owed(self) -> bool {
+        matches!(self, Self::Refused { .. })
+    }
+}
+
 /// docs/spec/sync/push.yaml, Serial; docs/spec/sync/pages.yaml, Untaken
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replay {
-    /// The store's page attempts wait to be resolved, nothing replaying until they are; `fenced`
-    /// while a lost page write fenced replay before.
-    Unchecked {
-        fenced: bool,
-    },
+    /// The store's page attempts wait to be resolved, nothing replaying until they are.
+    Unchecked,
+    /// As `Unchecked`, while a lost page write fenced replay before.
+    UncheckedFenced,
     /// A page write lost to a crash fenced replay: until the scope is written and every held
     /// query's page has landed again.
     Fenced,
@@ -431,15 +449,42 @@ enum Replay {
 
 impl Replay {
     const fn fenced(self) -> bool {
-        matches!(self, Self::Unchecked { fenced: true } | Self::Fenced)
+        matches!(self, Self::UncheckedFenced | Self::Fenced)
+    }
+
+    /// The state once a page write's outcome is unknown: its attempts wait to be resolved.
+    const fn unchecked(self) -> Self {
+        match self {
+            Self::Unchecked | Self::Open => Self::Unchecked,
+            Self::UncheckedFenced | Self::Fenced => Self::UncheckedFenced,
+        }
+    }
+
+    /// The state once the fence a lost page write set is lifted.
+    const fn lifted(self) -> Self {
+        match self {
+            Self::Unchecked | Self::UncheckedFenced => Self::Unchecked,
+            Self::Fenced | Self::Open => Self::Open,
+        }
     }
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of one driver: a reconcile asked, a landing, settlements \
-        waiting, a scope written"
-)]
+/// A host's ask of the rows lane: a scope write, or a pull's reconcile behind the writes made
+/// before it.
+enum Scoped {
+    Write(RemoteScope),
+    Reconcile,
+}
+
+/// docs/spec/sync/pages.yaml, Held: whether rows applied settlements wrote may still wait to
+/// leave the device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// Set by every settlement, and from the start, since a store reopened may hold some.
+    Kept,
+    Released,
+}
+
 pub struct RemoteDriver {
     session: Session,
     pushes: PushLane,
@@ -453,10 +498,9 @@ pub struct RemoteDriver {
     directory: Directory,
     keyrings: keyrings::Keyrings,
     carries: carried::Carries,
-    /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
-    /// reconcile behind them.
-    scopes: VecDeque<RemoteScope>,
-    reconcile: bool,
+    /// What the host asked of the rows lane, in the order it asked, waiting for the lane to
+    /// finish its pass.
+    scopes: VecDeque<Scoped>,
     /// The pull calls this input answers once its turn is done.
     pulled: Vec<u64>,
     /// The socket holding the credit the last `Effect::Receive` granted, until a frame takes it.
@@ -466,17 +510,11 @@ pub struct RemoteDriver {
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemoteWork>,
     replay: Replay,
-    /// docs/spec/fields/feeds.yaml, Tail
-    landed: bool,
     identity: Identity,
     /// The host's call the session's identity reads answer.
     reader: u64,
     reset: Reset,
-    /// Whether rows applied settlements wrote may still wait to leave the device: set by every
-    /// settlement, and from the start, since a store reopened may hold some.
-    settled_waiting: bool,
-    /// Whether the host wrote its scope in this driver's life, which a replay fence waits for.
-    scope_written: bool,
+    settled: Settled,
     run: Run,
 }
 
@@ -507,18 +545,15 @@ impl RemoteDriver {
             keyrings: keyrings::Keyrings::default(),
             carries: carried::Carries::default(),
             scopes: VecDeque::new(),
-            reconcile: false,
             pulled: Vec::new(),
             credit: None,
             attach: Retry::Clear,
             last_observed_pending: None,
-            replay: Replay::Unchecked { fenced: false },
-            landed: false,
+            replay: Replay::Unchecked,
             identity: Identity::Paused { held: Vec::new() },
             reader,
             reset: Reset::Clear,
-            settled_waiting: true,
-            scope_written: false,
+            settled: Settled::Kept,
             run: Run::Live,
         };
         driver.authenticate(reader, provider)?;
@@ -729,7 +764,7 @@ impl RemoteDriver {
                 self.scopes.len(),
                 self.replay.fenced(),
                 self.authenticating(),
-                !matches!(self.replay, Replay::Unchecked { .. }),
+                !matches!(self.replay, Replay::Unchecked | Replay::UncheckedFenced),
                 store.read(|store| Ok(store.fields().let_go())).unwrap_or(0),
                 store.read(|store| Ok(store.fields().sown())).unwrap_or(0)
             ),
@@ -1213,15 +1248,9 @@ impl RemoteDriver {
         if offline {
             self.retry();
         }
-        if let Reset::Refused { answered } = self.reset
-            && self.session.ops.reading()
-        {
+        if self.reset.owed() && self.session.ops.reading() {
             self.session.reset()?;
-            self.reset = if answered {
-                Reset::Answered
-            } else {
-                Reset::Clear
-            };
+            self.reset = self.reset.sent();
         }
         Ok(())
     }
@@ -1248,7 +1277,7 @@ impl RemoteDriver {
                     tick.merge(self.uploads.drain(&mut self.session)?);
                 }
                 self.downloads.pulled();
-                self.reconcile = true;
+                self.scopes.push_back(Scoped::Reconcile);
                 self.pulled.push(call);
                 // The core forgets what remains pending when it pulls after an attach or a local
                 // commit: this turn reports it, unchanged or not.
@@ -1256,7 +1285,7 @@ impl RemoteDriver {
             }
             Command::Authenticate { provider } => self.authenticate(call, provider)?,
             Command::Scope(scope) => {
-                self.scopes.push_back(scope);
+                self.scopes.push_back(Scoped::Write(scope));
                 self.answer(call, Ok(Answered::Done));
             }
             Command::Action { path, args } => match path.parse::<UdfPath>() {
@@ -1308,8 +1337,10 @@ impl RemoteDriver {
                 self.run = Run::Fenced { calls: vec![call] };
                 // docs/spec/sync/pages.yaml, Held: a release the host made before the close marks
                 // its pages closing first.
-                while let Some(scope) = self.scopes.pop_front() {
-                    self.scope_write(scope)?;
+                while let Some(asked) = self.scopes.pop_front() {
+                    if let Scoped::Write(scope) = asked {
+                        self.scope_write(scope)?;
+                    }
                 }
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
@@ -1826,7 +1857,7 @@ impl RemoteDriver {
     /// docs/spec/sync/reset.md, Begin: the identity read answered otherwise; a refused `reset`
     /// owed goes now, whatever it said.
     fn unreset(&mut self) -> RemoteResult<()> {
-        if let Reset::Refused { .. } = self.reset {
+        if self.reset.owed() {
             self.session.reset()?;
         }
         self.reset = Reset::Clear;
@@ -1835,22 +1866,11 @@ impl RemoteDriver {
 
     /// docs/spec/sync/reset.md, Begin
     fn reset_answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
-        let answered = match self.reset {
-            Reset::Clear => false,
-            Reset::Answered => true,
-            Reset::Refused { answered } => answered,
-        };
         if matches!(result, FunctionResult::Value(_)) {
-            if let Reset::Refused { .. } = self.reset {
-                self.reset = if answered {
-                    Reset::Answered
-                } else {
-                    Reset::Clear
-                };
-            }
+            self.reset = self.reset.sent();
             return;
         }
-        self.reset = Reset::Refused { answered };
+        self.reset = self.reset.refused();
         tick.notice(session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause());
     }
 
@@ -1895,12 +1915,10 @@ impl RemoteDriver {
         self.require_attempts_resolved()?;
         let fenced = self.replay.fenced();
         let mismatched = self.session.ops.mismatched;
-        if !mismatched {
-            self.lanes(tick)?;
-        }
+        let landed = !mismatched && self.lanes(tick)?;
         // docs/spec/sync/push.yaml, Serial
         let lifted = fenced && !self.replay.fenced();
-        if (std::mem::take(&mut self.landed) || lifted) && !self.authenticating() && !mismatched {
+        if (landed || lifted) && !self.authenticating() && !mismatched {
             self.settle_and_dispatch(tick)?;
         }
         self.unreachable();
@@ -1945,22 +1963,29 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/auth/switch.yaml, Paused
-    fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+    /// docs/spec/sync/auth/switch.yaml, Paused; whether a feed's row landed
+    /// (docs/spec/fields/feeds.yaml, Tail).
+    fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
         let paused = self.authenticating();
         if !paused {
             self.settle_and_dispatch(tick)?;
-            if !self.scopes.is_empty() && self.fields_turn()? {
+            if self
+                .scopes
+                .iter()
+                .any(|asked| matches!(asked, Scoped::Write(_)))
+                && self.fields_turn()?
+            {
                 self.settle_and_dispatch(tick)?;
             }
         }
-        // The reconcile a pull asked for waits behind the scope writes made before it, as the host
-        // made them.
-        while let Some(scope) = self.scopes.pop_front() {
-            self.scope_write(scope)?;
+        let mut reconcile = false;
+        while let Some(asked) = self.scopes.pop_front() {
+            match asked {
+                Scoped::Write(scope) => self.scope_write(scope)?,
+                Scoped::Reconcile => reconcile = true,
+            }
         }
-        if self.reconcile && self.scopes.is_empty() {
-            self.reconcile = false;
+        if reconcile {
             tick.merge(self.rows.sync(&mut self.session, &mut self.pulls, paused)?);
         }
         if paused {
@@ -1971,9 +1996,10 @@ impl RemoteDriver {
             if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
-            return Ok(());
+            return Ok(false);
         }
-        tick.merge(self.queue_changed_results()?);
+        let (changed, landed) = self.queue_changed_results()?;
+        tick.merge(changed);
         tick.merge(
             self.pushes
                 .held_turn(&mut self.session, &mut self.pulls.paged)?,
@@ -1995,13 +2021,14 @@ impl RemoteDriver {
         for key in self.rows.landings(&self.pulls.scope) {
             tick.result(key);
         }
-        Ok(())
+        Ok(landed)
     }
 
     /// Takes up what the watches answered, then lands every page write the lane staged, taking up
-    /// what each landing changed.
-    fn queue_changed_results(&mut self) -> RemoteResult<RemoteTick> {
+    /// what each landing changed, and whether a feed's row landed.
+    fn queue_changed_results(&mut self) -> RemoteResult<(RemoteTick, bool)> {
         let mut tick = RemoteTick::default();
+        let mut landed = false;
         loop {
             tick.merge(
                 self.rows
@@ -2010,24 +2037,23 @@ impl RemoteDriver {
             self.rows_fence_release();
             let echo = self.pushes.echo(self.replay.fenced());
             let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
-                return Ok(tick);
+                return Ok((tick, landed));
             };
-            tick.merge(self.complete_write(written)?);
+            let (written, moved) = self.complete_write(written)?;
+            tick.merge(written);
+            landed |= moved;
         }
     }
 
     /// Lifts the replay fence a lost page write set once the scope is written and every held
     /// query's page has landed again.
     fn rows_fence_release(&mut self) {
-        if self.scope_written
+        if self.rows.scoped()
             && self.replay.fenced()
             && !self.pulls.writes.holds(rows::FENCE)
             && self.rows.pending().0 == 0
         {
-            self.replay = match self.replay {
-                Replay::Unchecked { .. } => Replay::Unchecked { fenced: false },
-                Replay::Fenced | Replay::Open => Replay::Open,
-            };
+            self.replay = self.replay.lifted();
         }
     }
 
@@ -2037,8 +2063,10 @@ impl RemoteDriver {
     }
 
     fn resolve_attempts(&mut self) -> RemoteResult<()> {
-        let Replay::Unchecked { mut fenced } = self.replay else {
-            return Ok(());
+        let mut fenced = match self.replay {
+            Replay::Unchecked => false,
+            Replay::UncheckedFenced => true,
+            Replay::Fenced | Replay::Open => return Ok(()),
         };
         self.rows.restore(&self.session, &mut self.pulls)?;
         let resolutions = self.session.store.read(|store| {
@@ -2105,7 +2133,7 @@ impl RemoteDriver {
     /// read.
     fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         if tick.settled() {
-            self.settled_waiting = true;
+            self.settled = Settled::Kept;
         }
         if !self.authenticating()
             && let Some(through) = self.through()
@@ -2174,7 +2202,7 @@ impl RemoteDriver {
     /// `through`: a device keeps a row only while a query it holds lists it or its own write to it
     /// is pending.
     fn settled_release(&mut self, tick: &mut RemoteTick, through: Timestamp) -> RemoteResult<()> {
-        if !self.settled_waiting {
+        if self.settled == Settled::Released {
             return Ok(());
         }
         let through = i64::from(through);
@@ -2182,7 +2210,11 @@ impl RemoteDriver {
             let (released, remaining, full) = self.session.store.write(move |store| {
                 Ok(store.remote().settled().release(through, SETTLED_BATCH)?)
             })?;
-            self.settled_waiting = remaining;
+            self.settled = if remaining {
+                Settled::Kept
+            } else {
+                Settled::Released
+            };
             tick.rows_applied += released.committed.len();
             tick.revisions(released.reroots);
             for commit in &released.committed {
@@ -2251,7 +2283,7 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/pages.yaml, Untaken
-    fn complete_write(&mut self, written: Written) -> RemoteResult<RemoteTick> {
+    fn complete_write(&mut self, written: Written) -> RemoteResult<(RemoteTick, bool)> {
         let indeterminate = match &written {
             Written::Other(result) => {
                 matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
@@ -2261,19 +2293,17 @@ impl RemoteDriver {
             }
         };
         if indeterminate {
-            self.replay = Replay::Unchecked {
-                fenced: self.replay.fenced(),
-            };
+            self.replay = self.replay.unchecked();
         }
         let units = match written {
             Written::Other(result) => {
                 let written = match result {
                     Ok(written) => written,
-                    Err(error) => return PullLane::refused(error),
+                    Err(error) => return Ok((PullLane::refused(error)?, false)),
                 };
-                let tick = self.written(written, 0)?.0;
+                let (tick, _, moved) = self.written(written, 0)?;
                 self.rows_fence_release();
-                return Ok(tick);
+                return Ok((tick, moved));
             }
             Written::Held { units, result } => {
                 result?;
@@ -2281,15 +2311,18 @@ impl RemoteDriver {
             }
         };
         let mut tick = RemoteTick::default();
+        let mut moved = false;
         for unit in units {
             let Some(written) = unit.held.written else {
                 return Err(RemoteError::protocol(
                     "the store answered no outcome of a held write",
                 ));
             };
-            tick.merge(self.complete_unit(unit.generation, unit.pages, written)?);
+            let (landed, unit_moved) = self.complete_unit(unit.generation, unit.pages, written)?;
+            tick.merge(landed);
+            moved |= unit_moved;
         }
-        Ok(tick)
+        Ok((tick, moved))
     }
 
     /// docs/spec/sync/pages.yaml, Untaken: what one entry's write came to.
@@ -2298,14 +2331,16 @@ impl RemoteDriver {
         generation: u64,
         pages: Vec<subscription::Settle>,
         written: storage::HeldWritten,
-    ) -> RemoteResult<RemoteTick> {
+    ) -> RemoteResult<(RemoteTick, bool)> {
         let mut tick = RemoteTick::default();
+        let mut moved = false;
         match written {
             storage::HeldWritten::Landed(results) => {
                 for (page, result) in pages.into_iter().zip(results) {
                     let rewritten = !result.projection.committed.is_empty();
-                    let (landed, stood) = self.written(result, page.pull_changes)?;
+                    let (landed, stood, fed) = self.written(result, page.pull_changes)?;
                     tick.merge(landed);
+                    moved |= fed;
                     self.rows
                         .landed(&page.page_id, page.read_at, generation, stood);
                     if rewritten {
@@ -2335,19 +2370,21 @@ impl RemoteDriver {
                 )?;
             }
         }
-        Ok(tick)
+        Ok((tick, moved))
     }
 
-    /// The tick a landed write reports, and whether a tail it filed waits.
+    /// The tick a landed write reports, whether a tail it filed waits, and whether a feed's row
+    /// moved.
     fn written(
         &mut self,
         mut written: storage::RemotePageWriteResult,
         pull_changes: usize,
-    ) -> RemoteResult<(RemoteTick, bool)> {
+    ) -> RemoteResult<(RemoteTick, bool, bool)> {
         let downloads = written.downloads;
         self.pushes.place(std::mem::take(&mut written.placed));
         let fed = std::mem::take(&mut written.fed);
         let mut tick = PullLane::written(written, pull_changes);
+        let mut landed = false;
         let stood = fed.iter().any(|(_, fed)| {
             matches!(
                 fed,
@@ -2363,7 +2400,7 @@ impl RemoteDriver {
                         self.rows.tails.stalled(&at);
                     }
                     if moved {
-                        self.landed = true;
+                        landed = true;
                         tick.row(crate::tick::ChangedRow {
                             table: at.0,
                             id: at.1,
@@ -2378,7 +2415,7 @@ impl RemoteDriver {
         if downloads {
             self.downloads.owe();
         }
-        Ok((tick, stood))
+        Ok((tick, stood, landed))
     }
 
     /// Whether the observer must see this tick: one that changed only `pending` too, since its
@@ -2414,7 +2451,6 @@ impl RemoteDriver {
             self.pulls.scope.insert(key.clone(), subscription);
             held.insert(key);
         }
-        self.scope_written = true;
         let (dropped, reheld) =
             self.rows
                 .rescope((&released, &left), &held, &self.session, &mut self.pulls)?;

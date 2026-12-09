@@ -15,7 +15,7 @@ use std::sync::Arc;
 use remote::{Command, Effect, Input, Operations};
 
 use super::driver::{
-    connected, identity_read, linked, open, prepare, signed_out, store, timestamp,
+    connected, identity_read, linked, open, prepare, queue, signed_out, store, timestamp,
 };
 use crate::fixture::device::schema;
 
@@ -221,6 +221,216 @@ pub fn reset_gate(dir: &Path) -> Result<bool, String> {
             (1, 1),
             (refused, answered),
             "0, then 1",
+            holds
+        )
+    );
+    Ok(holds)
+}
+
+/// The push frames among `effects`.
+fn pushes(effects: &[Effect]) -> usize {
+    frames(effects)
+        .iter()
+        .filter(|frame| {
+            frame["type"] == "Mutation" && frame["args"][0]["request"]["kind"] == "batch"
+        })
+        .count()
+}
+
+/// docs/spec/sync/replication.yaml, Waiting: a queued push answered by no one, the session
+/// authenticated in place, its read failing, then authenticated in place again over a dropped
+/// socket: the pushes sent before a read accepts, and after.
+fn unaccepted(dir: &Path) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, "late-unaccepted")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)?;
+        queue(&store, "pushed", None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    if pushes(&flight) == 0 {
+        return Err("the driver sent no push once accepted".to_owned());
+    }
+    let now = value::Time::ZERO;
+    let authenticate = |driver: &mut remote::RemoteDriver, call| {
+        driver.input(
+            now,
+            Input::Call {
+                call,
+                command: Command::Authenticate { provider: None },
+            },
+        );
+        driver.effects()
+    };
+    driver.input(
+        now,
+        Input::Closed {
+            socket,
+            reason: "dropped".to_owned(),
+            code: None,
+        },
+    );
+    driver.input(now, Input::Network(true));
+    let mut before = authenticate(&mut driver, 3);
+    let socket = connected(&before).ok_or("the driver did not connect again")?;
+    driver.input(
+        now,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    before.extend(driver.effects());
+    let (query, set) = identity_read(&before).ok_or("the session read no identity")?;
+    let failure = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryFailed","queryId":{query},"errorMessage":"down","logLines":[]}}]}}"#,
+        timestamp(0),
+        timestamp(1),
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &failure,
+        },
+    );
+    let failed = driver.effects();
+    if !failed.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Answer {
+                call: 3,
+                answer: Ok(remote::Answered::Failed(_))
+            }
+        )
+    }) {
+        return Err("the failing read answered no failure".to_owned());
+    }
+    before.extend(failed);
+    let paused = authenticate(&mut driver, 4);
+    let (query, next) = identity_read(&paused).ok_or("the second pause read no identity")?;
+    before.extend(paused);
+    let accepted = identified(query, (set, next), 1, &signed_out());
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &accepted,
+        },
+    );
+    let after = driver.effects();
+    println!(
+        "unaccepted: {} pushes before an accept, {} after",
+        pushes(&before),
+        pushes(&after)
+    );
+    Ok((pushes(&before), pushes(&after)))
+}
+
+/// Green where no push goes from a failing read through a second pause until a read accepts,
+/// and the queued pushes go once one does.
+///
+/// # Errors
+/// A store or driver failure.
+pub fn unaccepted_gate(dir: &Path) -> Result<bool, String> {
+    let (before, after) = unaccepted(dir)?;
+    let holds = before == 0 && after > 0;
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "identity: a failing read, then a second pause, before an accept",
+            "pushes sent (before, after the accept)",
+            (1, 1),
+            (before, after),
+            "none, then some",
+            holds
+        )
+    );
+    Ok(holds)
+}
+
+/// docs/spec/sync/auth/switch.yaml, Confirmation: a provider's user token sent on the open
+/// socket, then an `AuthError` the update did not cause: the socket closes and forced token asks
+/// that followed it, and the refusals reported.
+fn unconfirmed(dir: &Path) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, "late-unconfirmed")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    let (op, _) = asked(&driver.effects()).ok_or("the authentication asked for no token")?;
+    driver.input(
+        now,
+        Input::Token {
+            op,
+            result: Ok(Some("user".to_owned())),
+        },
+    );
+    let sent = frames(&driver.effects())
+        .iter()
+        .filter(|frame| frame["type"] == "Authenticate" && frame["tokenType"] == "User")
+        .count();
+    if sent != 1 {
+        return Err(format!("the user token went in {sent} Authenticate frames"));
+    }
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: r#"{"type":"AuthError","error":"stale","baseVersion":0,"authUpdateAttempted":false}"#,
+        },
+    );
+    let effects = driver.effects();
+    let restarted = effects
+        .iter()
+        .filter(|effect| {
+            matches!(
+                effect,
+                Effect::Close { .. }
+                    | Effect::Auth {
+                        force_refresh: true,
+                        ..
+                    }
+            )
+        })
+        .count();
+    let refused = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Refused))
+        .count();
+    println!("unconfirmed: {restarted} restarts, {refused} refusals");
+    Ok((restarted, refused))
+}
+
+/// Green where an `AuthError` the update did not cause, while the user token sent awaits
+/// confirmation, neither restarts the socket nor forces a token.
+///
+/// # Errors
+/// A store or driver failure.
+pub fn unconfirmed_gate(dir: &Path) -> Result<bool, String> {
+    let (restarted, refused) = unconfirmed(dir)?;
+    let holds = restarted == 0 && refused == 0;
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "auth: an AuthError the update did not cause, a user token unconfirmed",
+            "restarts and forced tokens, refusals",
+            (1, 1),
+            (restarted, refused),
+            "none, none",
             holds
         )
     );

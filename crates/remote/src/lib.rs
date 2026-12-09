@@ -55,5 +55,10 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// For the bench alone: the inserts a queued push's revision checkpoints were looked up among as
+/// it was bound (docs/spec/storage/ids.md, Behind).
+#[cfg(feature = "counters")]
+pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;
