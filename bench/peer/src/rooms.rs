@@ -140,6 +140,13 @@
 //!   them, but the device's own last header; seated again, its next own frame takes the next turn
 //!   and the co-member's end convicts nothing (docs/spec/sync/auth/partitions.yaml, Clear;
 //!   docs/spec/sync/peers.yaml, Forked; review 4's B4-6).
+//! - `dropped`: a room event fails, its order dropped, then the failure is answered, then a commit
+//!   rolls back after its events lent the order; after each, in the same exchange, a write of a
+//!   table no room holds commits and a write of the room's row commits framed at the next own
+//!   turn (docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Projected;
+//!   review-wrooms34 B1).
+//! - `forgot`: `cleared` while a failed event left the order dropped: the clear keeps the own last
+//!   header from the store's record (Forked; review-wrooms34 B2).
 
 #![expect(
     clippy::arc_with_non_send_sync,
@@ -770,14 +777,16 @@ fn verdict(dir: &Path) -> Result<String, String> {
         let mut marks = sequence::room::Marks::default();
         marks.take(author(1), 1);
         if let Some(end) = world.ends.get_mut(at) {
-            end.land(
+            end.land(&[(
                 "notes",
                 "n1",
-                "",
-                &[("title".to_owned(), None)],
-                marks,
-                None,
-            );
+                &[(
+                    String::new(),
+                    marks,
+                    [("title".to_owned(), None)].to_vec(),
+                    None,
+                )],
+            )]);
             end.answered(applied);
             end.close().map_err(|error| error.to_string())?;
         }
@@ -2467,14 +2476,16 @@ fn lost(_: &Path) -> Result<String, String> {
         end.frame(&[named("n1", "title")], applied, &mut sign(1));
         let mut marks = sequence::room::Marks::default();
         marks.take(author(1), 1);
-        end.land(
+        end.land(&[(
             "notes",
             "n1",
-            "",
-            &[("title".to_owned(), None)],
-            marks,
-            None,
-        );
+            &[(
+                String::new(),
+                marks,
+                [("title".to_owned(), None)].to_vec(),
+                None,
+            )],
+        )]);
         end.answered(applied);
         end.close().map_err(|error| error.to_string())?;
     }
@@ -2719,14 +2730,16 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
         let [_, _, writes] = touched(&mut || {
             if at % 10 == 9 {
                 let before = work();
-                taker.land(
+                taker.land(&[(
                     "notes",
                     "n0",
-                    "",
-                    &[("title".to_owned(), None)],
-                    marks.clone(),
-                    None,
-                );
+                    &[(
+                        String::new(),
+                        marks.clone(),
+                        [("title".to_owned(), None)].to_vec(),
+                        None,
+                    )],
+                )]);
                 landed += work() - before;
             }
             taker.close().map_err(|error| error.to_string())
@@ -2861,8 +2874,16 @@ fn epoch(dir: &Path) -> Result<String, String> {
     carried(&mut writer, &mut taker);
     let title = [("title".to_owned(), None)];
     let unmarked = sequence::room::Marks::default();
-    taker.land("notes", "m", "", &title, unmarked.clone(), None);
-    taker.land("notes", "m", "body", &[], unmarked.clone(), None);
+    taker.land(&[(
+        "notes",
+        "m",
+        &[(String::new(), unmarked.clone(), title.to_vec(), None)],
+    )]);
+    taker.land(&[(
+        "notes",
+        "m",
+        &[("body".to_owned(), unmarked.clone(), [].to_vec(), None)],
+    )]);
     taker.close().map_err(failed)?;
     let body = Named {
         own: true,
@@ -2890,8 +2911,16 @@ fn epoch(dir: &Path) -> Result<String, String> {
     carried(&mut writer, &mut taker);
     let mut marks = sequence::room::Marks::default();
     marks.take(author(1), arrival.header.turn);
-    taker.land("notes", "m", "", &title, marks, Some(opened));
-    taker.land("notes", "m", "body", &[], unmarked, Some(opened));
+    taker.land(&[(
+        "notes",
+        "m",
+        &[(String::new(), marks, title.to_vec(), Some(opened))],
+    )]);
+    taker.land(&[(
+        "notes",
+        "m",
+        &[("body".to_owned(), unmarked, [].to_vec(), Some(opened))],
+    )]);
     taker.close().map_err(failed)?;
     let edit = [named("m", "title"), body];
     writer
@@ -3168,14 +3197,16 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                 for row in at - 9..=at {
                     let mut marks = sequence::room::Marks::default();
                     marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
-                    taker.land(
+                    taker.land(&[(
                         "notes",
                         &format!("r{row}"),
-                        "",
-                        &[("title".to_owned(), None)],
-                        marks,
-                        None,
-                    );
+                        &[(
+                            String::new(),
+                            marks,
+                            [("title".to_owned(), None)].to_vec(),
+                            None,
+                        )],
+                    )]);
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
                 taker.close()
@@ -3336,14 +3367,16 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                     let mut marks = sequence::room::Marks::default();
                     marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
                     let epoch = epochs.get(row).copied();
-                    taker.land(
+                    taker.land(&[(
                         "notes",
                         &id,
-                        "",
-                        &[("title".to_owned(), None)],
-                        marks,
-                        epoch,
-                    );
+                        &[(
+                            String::new(),
+                            marks,
+                            [("title".to_owned(), None)].to_vec(),
+                            epoch,
+                        )],
+                    )]);
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
                 taker.close()
@@ -3776,6 +3809,149 @@ fn reseated(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// The commit of the record `counter`, of the room's row where `room`, else of a table no room
+/// holds: whether it committed, with what it answered, and the own turn of the room frame its
+/// push carries, none where it carries none.
+fn plain_or_room(
+    store: &Arc<EmbeddedStore>,
+    device: &mut kernel::Rooms,
+    counter: u64,
+    room: bool,
+) -> Result<(Result<(), String>, Option<u32>), String> {
+    let (mut push, mut written) = record(counter, "title", "x");
+    if !room {
+        let mut image = value::Object::with_capacity(1);
+        image.insert("title", value::Value::String("plain".to_owned()));
+        push.after_images = vec![storage::push::Image::Value {
+            table: "plain".to_owned(),
+            row_id: format!("p{counter}"),
+            value: value::Value::Object(image),
+            collaborative: Vec::new(),
+            creation_time: 0.0,
+        }];
+        written.images.clone_from(&push.after_images);
+    }
+    let committed = device
+        .committed(store, (&push, &written), [1; 16])
+        .map_err(|error| error.to_string());
+    let frames = store
+        .rooms()
+        .pushed(&push.mutation_id)
+        .map_err(|error| error.to_string())?;
+    let turn = match frames.first() {
+        Some(_) => Some(pushed_turn(store, &push.mutation_id)?.0),
+        None => None,
+    };
+    Ok((committed, turn))
+}
+
+/// See the module's `dropped`: a room event fails (its order dropped) or a commit rolls back after
+/// its events lent the order; in the same exchange, a write of a table no room holds commits, and
+/// a write of the room's row commits framed at the next own turn.
+fn dropped(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "dropped")?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut said = Vec::new();
+    let mut held = true;
+    let mut last = None;
+    let mut counter = 0;
+    for cause in ["failed event", "failure answered", "rolled-back commit"] {
+        match cause {
+            "failed event" => device.fail(),
+            "failure answered" => {
+                let answered = device.turn(&store, kernel::Reach::Open(None)).err();
+                said.push(format!(
+                    "turn answered {}",
+                    answered.map_or_else(|| "nothing".to_owned(), |error| error.to_string())
+                ));
+            }
+            _ => {
+                counter += 1;
+                let (push, written) = record(counter, "title", "rolled");
+                device.rolled(&store, (&push, &written), [1; 16]);
+            }
+        }
+        counter += 1;
+        let (plain, _) = plain_or_room(&store, &mut device, counter, false)?;
+        counter += 1;
+        let (room, turn) = plain_or_room(&store, &mut device, counter, true)?;
+        let next = match (turn, last) {
+            (Some(turn), Some(last)) => turn > last,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        held &= plain.is_ok() && room.is_ok() && next;
+        said.push(format!(
+            "after a {cause}: plain write {}, room write {} framed at turn {turn:?}",
+            plain.err().unwrap_or_else(|| "committed".to_owned()),
+            room.err().unwrap_or_else(|| "committed".to_owned()),
+        ));
+        last = turn.or(last);
+    }
+    let carried = carry(&store, &mut device, &mut peer, &mut naming, &mut sent);
+    said.push(format!(
+        "carried to account 2 {}",
+        carried.as_ref().err().map_or("held", String::as_str)
+    ));
+    held &= carried.is_ok();
+    let convicted = peer
+        .room(|room| room.convicts(author(1)))
+        .unwrap_or_default();
+    said.push(format!("account 2's end convicts the device {convicted}"));
+    let said = said.join("; ");
+    if held && !convicted {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// See the module's `forgot`: [`cleared`] while a failed event left the room's order dropped.
+fn forgot(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "forgot")?;
+    let failed = |error: StorageError| error.to_string();
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let (push, written) = record(1, "title", "a");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    device.fail();
+    device.cleared(&store).map_err(failed)?;
+    let after: Vec<(u64, u32)> = store
+        .rooms()
+        .read(NAME)
+        .map_err(failed)?
+        .frames
+        .iter()
+        .map(|kept| (kept.author >> 32, kept.turn))
+        .collect();
+    device
+        .seated(&store, seat(), (&key(1), &[1; 32]), Vec::new())
+        .map_err(failed)?;
+    let (push, written) = record(2, "title", "b");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    let (turn, _) = pushed_turn(&store, "m2")?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let convicted = peer
+        .room(|room| room.convicts(author(1)))
+        .unwrap_or_default();
+    let said = format!(
+        "room records (account, turn) after a clear while dropped {after:?}; next own frame turn {turn}; account 2's end convicts the device {convicted}"
+    );
+    if after == [(1, 0)] && turn == 1 && !convicted {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
 fn cleared(dir: &Path) -> Result<String, String> {
     let (store, mut device, mut peer) = device(dir, "cleared")?;
     let failed = |error: StorageError| error.to_string();
@@ -3833,7 +4009,7 @@ fn cleared(dir: &Path) -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 38] = [
+const ROWS: [&str; 40] = [
     "exchange",
     "forged",
     "principal",
@@ -3872,6 +4048,8 @@ const ROWS: [&str; 38] = [
     "injected",
     "cleared",
     "reseated",
+    "dropped",
+    "forgot",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -3914,6 +4092,8 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "injected" => vec![("injected", injected(dir))],
         "cleared" => vec![("cleared", cleared(dir))],
         "reseated" => vec![("reseated", reseated(dir))],
+        "dropped" => vec![("dropped", dropped(dir))],
+        "forgot" => vec![("forgot", forgot(dir))],
         _ => Vec::new(),
     }
 }

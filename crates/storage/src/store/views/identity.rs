@@ -117,9 +117,11 @@ impl Identity<'_> {
     /// for its unsent writes, which its outbox keeps for a carry to replay.
     /// docs/spec/storage/outbox.md, Stale. A partition whose queue holds pushes keeps the queue
     /// and its replica instead, which takes a new one once they are answered
-    /// (docs/spec/sync/auth/partitions.yaml, Clear). Each room of `rooms` keeps the device's own
-    /// last header, so its chain resumes past it (docs/spec/sync/peers.yaml, Forked).
-    pub fn clear(&self, rooms: &[(String, crate::room::Keep)]) -> Result<(), StorageError> {
+    /// (docs/spec/sync/auth/partitions.yaml, Clear). Each room of `rooms` keeps the frame records
+    /// of the device's room author there, read from the store in the clear's commit, so its chain
+    /// resumes past its last and a queued push's frame is still held (docs/spec/sync/peers.yaml,
+    /// Forked).
+    pub fn clear(&self, rooms: &[(String, sequence::room::Author)]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             if txn.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
@@ -162,10 +164,15 @@ impl Identity<'_> {
                         .keys(&mut |keys| keys.documents_clear(&table.name, &identity_key))?;
                 }
                 txn.driver.keys(&mut |keys| {
+                    let mut own = Vec::with_capacity(rooms.len());
+                    for (room, me) in rooms {
+                        let author = (u64::from(me.account) << 32) | u64::from(me.device);
+                        own.push((room, author, keys.room_own(&identity_key, room, author)?));
+                    }
                     keys.identity_clear(&identity_key)?;
                     keys.origin_identity_clear(&identity_key)?;
-                    for (room, kept) in rooms {
-                        keys.room_keep(&identity_key, room, kept)?;
+                    for (room, author, kept) in &own {
+                        keys.room_own_write(&identity_key, room, *author, kept)?;
                     }
                     Ok(())
                 })?;

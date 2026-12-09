@@ -25,16 +25,25 @@ type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 /// transaction under way began, which its rollback drops.
 #[derive(Default)]
 pub(crate) struct Orders {
-    held: BTreeMap<u64, Room>,
+    held: BTreeMap<u64, Seat>,
     next: u64,
     lent: Vec<u64>,
+}
+
+/// docs/spec/storage/durability.md, Savepoint: an order the store holds, seated, or dropped by an
+/// event that failed or a transaction that rolled back after an event lent it, down to what no
+/// event moves ([`Room::bare`]), which the room's next event seats again from its records before
+/// it runs ([`Event::reseat`]).
+enum Seat {
+    Seated(Room),
+    Dropped(Room),
 }
 
 impl Orders {
     pub(super) fn seat(&mut self, room: Room) -> u64 {
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
-        self.held.insert(handle, room);
+        self.held.insert(handle, Seat::Seated(room));
         handle
     }
 
@@ -50,7 +59,11 @@ impl Orders {
     /// every order an event lent since is dropped.
     pub(super) fn undo(&mut self, to: usize) {
         for handle in self.lent.drain(to.min(self.lent.len())..) {
-            self.held.remove(&handle);
+            if let Some(seat) = self.held.get_mut(&handle)
+                && let Seat::Seated(room) = seat
+            {
+                *seat = Seat::Dropped(room.bare());
+            }
         }
     }
 
@@ -85,8 +98,8 @@ pub struct Facts<'o, 't> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn dropped() -> StorageError {
-    StorageError::Invariant("a room's order was dropped by a rolled-back event".to_owned())
+fn unseated() -> StorageError {
+    StorageError::Invariant("a room's event lent an order the store does not hold so".to_owned())
 }
 
 #[cold]
@@ -261,17 +274,6 @@ impl Facts<'_, '_> {
         self.held(done);
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked: all the partition kept of the room goes but
-    /// `kept`, the device's own last header, in this transaction.
-    pub fn clear(&self, kept: &Keep) {
-        let identity = self.txn.identity_key.read();
-        let done = self.txn.driver.keys(&mut |keys| {
-            keys.rooms_clear(&identity, self.room)?;
-            keys.room_keep(&identity, self.room, kept)
-        });
-        self.held(done);
-    }
-
     /// What the store holds of each row of `rows`, by table and whichever id names it.
     #[must_use]
     pub fn states(&self, rows: &[(String, String)]) -> Option<Vec<Option<RowState>>> {
@@ -302,6 +304,17 @@ impl<'e, 't> Event<'e, 't> {
         Self { txn }
     }
 
+    /// Whether the order under `handle` stands seated: an event that failed, or a transaction that
+    /// rolled back after an event lent it, dropped it, and a dropped order is seated again
+    /// ([`Self::reseat`]) before an event runs on it.
+    #[must_use]
+    pub fn seated(&self, handle: u64) -> bool {
+        matches!(
+            self.txn.store().rooms.lock().held.get(&handle),
+            Some(Seat::Seated(_))
+        )
+    }
+
     /// `work` on the order seated under `handle`, the room `room`'s, as one savepoint of the
     /// event's transaction: a call of it that failed rolls the savepoint back and drops the order
     /// with what it moved.
@@ -313,9 +326,32 @@ impl<'e, 't> Event<'e, 't> {
         at: (u64, &str),
         work: impl FnOnce(&mut Order<'_, '_>) -> T,
     ) -> Result<T, StorageError> {
+        self.lent(at, false, work)
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint: `work` seating again the order under `handle`
+    /// that an event dropped, given what no event moves of it, as one savepoint of the event's
+    /// transaction: the room's records taken again; seated where it held, dropped still where not.
+    ///
+    /// # Errors
+    /// The failure of the work, or the store's.
+    pub fn reseat<T>(
+        &self,
+        at: (u64, &str),
+        work: impl FnOnce(&mut Order<'_, '_>) -> T,
+    ) -> Result<T, StorageError> {
+        self.lent(at, true, work)
+    }
+
+    fn lent<T>(
+        &self,
+        at: (u64, &str),
+        dropped: bool,
+        work: impl FnOnce(&mut Order<'_, '_>) -> T,
+    ) -> Result<T, StorageError> {
         let mut work = Some(work);
         let mut done = None;
-        self.order_run(at, &mut |order| {
+        self.order_run(at, dropped, &mut |order| {
             done = work.take().map(|work| work(order));
         })?;
         done.ok_or_else(unrun)
@@ -325,17 +361,40 @@ impl<'e, 't> Event<'e, 't> {
     fn order_run(
         &self,
         at: (u64, &str),
+        dropped: bool,
         work: &mut dyn FnMut(&mut Order<'_, '_>),
     ) -> Result<(), StorageError> {
         let mut failed = None;
-        self.txn.unit(|| match self.txn.room_order(at, work) {
-            Ok(()) => Ok(Some(())),
-            Err(error) => {
-                failed = Some(error);
-                Ok(None)
-            }
-        })?;
+        self.txn
+            .unit(|| match self.txn.room_order(at, dropped, work) {
+                Ok(()) => Ok(Some(())),
+                Err(error) => {
+                    failed = Some(error);
+                    Ok(None)
+                }
+            })?;
         failed.map_or(Ok(()), Err)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room: every frame record and fact kept of `room`, which a
+    /// reseat takes again, read in the event's transaction; no landing.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn stored(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
+        let identity = self.txn.identity_key.read();
+        self.txn
+            .driver
+            .keys(&mut |keys| keys.room_read(&identity, room, false))
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded: each queued push whose commit built a room frame,
+    /// with the frames and claims it carries, read in the event's transaction.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn pushes(&self) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
+        self.txn.queued_framed()
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queued push `mutation_id` as its commit wrote it,
@@ -423,21 +482,27 @@ fn unrun() -> StorageError {
 }
 
 impl Txn<'_> {
-    /// Runs `work` on the order seated under `handle`, the room `room`'s, lent out of the store's
-    /// residents for the call and returned to them only where it and every store call it made
-    /// held (docs/spec/storage/durability.md, Savepoint).
+    /// Runs `work` on the order under `handle`, the room `room`'s, seated, or dropped where
+    /// `dropped`, lent out of the store's residents for the call and returned to them seated only
+    /// where it and every store call it made held, dropped where not
+    /// (docs/spec/storage/durability.md, Savepoint).
     fn room_order(
         &self,
         (handle, room): (u64, &str),
+        dropped: bool,
         work: &mut dyn FnMut(&mut Order<'_, '_>),
     ) -> Result<(), StorageError> {
-        let mut lent = self
-            .store()
-            .rooms
-            .lock()
-            .held
-            .remove(&handle)
-            .ok_or_else(dropped)?;
+        let mut lent = {
+            let mut orders = self.store().rooms.lock();
+            match (orders.held.remove(&handle), dropped) {
+                (Some(Seat::Seated(room)), false) | (Some(Seat::Dropped(room)), true) => room,
+                (Some(seat), _) => {
+                    orders.held.insert(handle, seat);
+                    return Err(unseated());
+                }
+                (None, _) => return Err(unseated()),
+            }
+        };
         let facts = Facts {
             txn: self,
             room,
@@ -450,17 +515,22 @@ impl Txn<'_> {
             facts,
         };
         work(&mut order);
-        if let Some(error) = order.facts.failed.take() {
+        let failed = order.facts.failed.take();
+        let mut orders = self.store().rooms.lock();
+        if let Some(error) = failed {
+            orders.held.insert(handle, Seat::Dropped(lent.bare()));
             return Err(error);
         }
-        let mut orders = self.store().rooms.lock();
-        orders.held.insert(handle, lent);
+        orders.held.insert(handle, Seat::Seated(lent));
         orders.lent.push(handle);
         Ok(())
     }
 
     /// Runs `read` on the order seated under `handle`, none where none is.
     pub(super) fn room_view<T>(&self, handle: u64, read: &mut dyn FnMut(&Room) -> T) -> Option<T> {
-        self.store().rooms.lock().held.get(&handle).map(read)
+        match self.store().rooms.lock().held.get(&handle) {
+            Some(Seat::Seated(room)) => Some(read(room)),
+            Some(Seat::Dropped(_)) | None => None,
+        }
     }
 }

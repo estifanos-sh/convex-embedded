@@ -204,11 +204,6 @@ pub(crate) struct Rooms {
 }
 
 impl Rooms {
-    /// Whether a failed event dropped a held room's order, which the next seat opens again.
-    pub(crate) fn dropped(&self) -> bool {
-        self.held.values().any(|room| room.stream.dropped())
-    }
-
     /// Whether a room is held, so a commit has a room to frame its record in.
     pub(crate) fn framing(&self) -> bool {
         self.seed.is_some() && !self.held.is_empty()
@@ -240,11 +235,10 @@ impl Rooms {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand(&seated);
-        let mut queued = None;
         let mut kept = BTreeMap::new();
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
-                Some(mut room) if room.root == seat.root && !room.stream.dropped() => {
+                Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.me != seat.me {
                         room.stream.seat(seat.me, &seat.members);
                         room.devices = Room::devices(&seat.members);
@@ -258,10 +252,7 @@ impl Rooms {
                     // docs/spec/sync/peers.yaml, Forked, Released: the stream on the old root keeps
                     // what it took and sends what it queued, its own turns and verdicts among them,
                     // before its successor opens from the store.
-                    // docs/spec/storage/durability.md, Savepoint: a room whose order a failed
-                    // event dropped opens again from the store, as a reopen opens it; what it
-                    // held unkept its links bring again at their `hello`.
-                    if let Some(mut old) = replaced.filter(|old| !old.stream.dropped()) {
+                    if let Some(mut old) = replaced {
                         old.stream.close()?;
                         Self::release(
                             store,
@@ -272,15 +263,7 @@ impl Rooms {
                         )?;
                     }
                     self.told = None;
-                    if queued.is_none() {
-                        queued = Some(store.rooms().pushes()?);
-                    }
-                    let stream = self.opened(
-                        store,
-                        &mut seat,
-                        (key, secret),
-                        queued.as_deref().unwrap_or_default(),
-                    )?;
+                    let stream = self.opened(store, &mut seat, (key, secret))?;
                     Room {
                         root: seat.root,
                         me: seat.me,
@@ -323,14 +306,13 @@ impl Rooms {
     }
 
     /// The stream of the room `seat` opens at the device `key`, whose seed is `secret`: what the
-    /// store kept of it taken again, then the own frames and claims the queued pushes `queued`
-    /// carry, and the streams its links already carry.
+    /// store kept of it and the claims the queued pushes carry taken again in one event, and the
+    /// streams its links already carry.
     fn opened(
         &self,
         store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
-        queued: &[(String, Vec<storage::room::Pushed>)],
     ) -> Result<Stream, StorageError> {
         let mut stream = Stream::new(
             (Arc::clone(store), &seat.audience.1),
@@ -343,13 +325,6 @@ impl Rooms {
         );
         Self::logged(&mut stream, &seat.before, &seat.log);
         stream.restore()?;
-        for (push, frames) in queued {
-            for frame in frames.iter().filter(|frame| frame.room == seat.audience.1) {
-                for claim in &frame.claims {
-                    stream.reclaim(push, &claim.header, &claim.cells);
-                }
-            }
-        }
         for (handle, carried) in &self.carried {
             if carried.audience == seat.audience
                 && let Some((far, _)) = self.links.get(&carried.link)
@@ -388,9 +363,7 @@ impl Rooms {
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
         self.ranked.extend(rows);
-        store
-            .rooms()
-            .clear(room.stream.name(), &room.stream.anchor())
+        store.rooms().clear(room.stream.name(), room.stream.me())
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
@@ -434,14 +407,15 @@ impl Rooms {
 
     /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/sync/peers.yaml, Forked: the store
     /// is about to let go of the partition, so every room closes without keeping what it holds,
-    /// answering each room's own last header, which the clear keeps so the own chain resumes past
-    /// it as the logs seat the device again. Every link a room stream rode ends, so a room seated
+    /// answering each room and this device's room author there, whose frame records the clear
+    /// reads from the store and keeps, so the own chain resumes past its last as the logs seat the
+    /// device again, whether or not a failed event left the room's order dropped. Every link a room stream rode ends, so a room seated
     /// again opens fresh streams rather than one its far end holds mid-message.
-    pub(crate) fn clear(&mut self) -> Vec<(String, storage::room::Keep)> {
+    pub(crate) fn clear(&mut self) -> Vec<(String, Author)> {
         let anchors = self
             .held
             .values()
-            .map(|room| (room.stream.name().to_owned(), room.stream.anchor()))
+            .map(|room| (room.stream.name().to_owned(), room.stream.me()))
             .collect();
         let links: BTreeSet<u32> = self
             .carried

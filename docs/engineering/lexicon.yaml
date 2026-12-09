@@ -111,7 +111,7 @@ Nouns:
     `Preparation`, `ProjectionRemoteIdMap`, `Projector`, `PushArgs`, `Queue`, `Queued`, `Readback`, `Reload`,
     `Relocation`, `Remnant`, `RemoteIdMap`, `RemoteRevisionMap`, `RemoteScheduleMap`,
     `RemoteWork`, `Render`, `Rerun`, `Residue`, `Restore`, `Restorer`, `Rewrite`, `Rooted`,
-    `Roster`, `Route`, `Scanner`, `Scheme`, `Seal`, `Seated`, `Seeded`, `Sense`, `Settle`,
+    `Roster`, `Route`, `Scanner`, `Scheme`, `Seal`, `Seat`, `Seated`, `Seeded`, `Sense`, `Settle`,
     `SettleArgs`, `Share`, `Signer`, `Sketch`, `Snapshot`, `Snapshots`, `Sown`, `Spot`, `Stage`, `Staged`, `Stall`,
     `Stance`, `Stash`, `Stepper`, `Stood`, `StorePort`, `Streamed`, `Subject`, `Tenure`, `Texts`,
     `Throw`, `Ticket`, `Tip`, `Titles`, `Tracked`, `Traffic`, `Trail`, `Trainer`, `Trigger`,

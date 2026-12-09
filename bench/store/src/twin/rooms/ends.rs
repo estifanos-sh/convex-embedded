@@ -617,12 +617,16 @@ impl End for Product {
         }
         let bytes = self.rooms(answer, &marks);
         if let Ok(rows) = remote::link::room::units(&bytes) {
-            for (table, row, units) in rows {
-                for (unit, marks, cells, epoch) in units {
+            for (_, _, units) in &rows {
+                for (_, marks, ..) in units {
                     self.marked.push(marks.clone());
-                    self.room.land(&table, &row, &unit, &cells, marks, epoch);
                 }
             }
+            let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = rows
+                .iter()
+                .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice()))
+                .collect();
+            self.room.land(&lands);
         }
         self.kept();
     }
@@ -841,12 +845,13 @@ impl End for Product {
 impl Drop for Product {
     fn drop(&mut self) {
         let store = Arc::clone(&self.store);
-        if self.fault.is_none()
-            && store
-                .rooms()
-                .clear(NAME, &storage::room::Keep::default())
-                .is_ok()
-        {
+        // The next history reuses the store as a fresh one: no author's records stay, so the clear
+        // names an author no history writes as.
+        let none = Author {
+            account: u32::MAX,
+            device: u32::MAX,
+        };
+        if self.fault.is_none() && store.rooms().clear(NAME, none).is_ok() {
             let home = std::mem::take(&mut self.home);
             IDLE.with_borrow_mut(|idle| idle.push((home, store)));
         } else {

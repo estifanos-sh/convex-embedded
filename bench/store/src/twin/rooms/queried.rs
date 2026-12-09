@@ -467,7 +467,7 @@ impl Room {
                             .framing(order, named, principal, &mut |digest| signer.roomed(digest))
                             .map(|frame| frame.header.digest)
                     },
-                );
+                )
             });
         }
         self.pump();
@@ -830,14 +830,16 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
     let mut marks = Marks::default();
     marks.take(author, next.saturating_sub(1));
     if let Some(end) = room.ends.first_mut() {
-        end.land(
+        end.land(&[(
             NOTES,
             &hosted,
-            "",
-            &[(TITLE.to_owned(), reference), ("tag".to_owned(), reference)],
-            marks,
-            None,
-        );
+            &[(
+                String::new(),
+                marks,
+                [(TITLE.to_owned(), reference), ("tag".to_owned(), reference)].to_vec(),
+                None,
+            )],
+        )]);
     }
     room.show(&none, &BTreeSet::from([hosted.clone()]))?;
     expect(
@@ -1737,14 +1739,16 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(author, 0);
     if let Some(end) = room.ends.first_mut() {
-        end.land(
+        end.land(&[(
             NOTES,
             &id,
-            "",
-            &[(TITLE.to_owned(), reference)],
-            marks,
-            None,
-        );
+            &[(
+                String::new(),
+                marks,
+                [(TITLE.to_owned(), reference)].to_vec(),
+                None,
+            )],
+        )]);
     }
     let again = BTreeSet::from([(NOTES.to_owned(), id.clone())]);
     room.show(&again, &BTreeSet::new())?;
@@ -1795,7 +1799,16 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(author, 0);
     if let Some(end) = room.ends.first_mut() {
-        end.land(NOTES, &a, "", &[(TITLE.to_owned(), reference)], marks, None);
+        end.land(&[(
+            NOTES,
+            &a,
+            &[(
+                String::new(),
+                marks,
+                [(TITLE.to_owned(), reference)].to_vec(),
+                None,
+            )],
+        )]);
     }
     let again = BTreeSet::from([(NOTES.to_owned(), a.clone())]);
     room.show(&again, &BTreeSet::new())?;
@@ -1939,14 +1952,16 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         u32::try_from(n).unwrap_or(u32::MAX).saturating_sub(1),
     );
     let end = room.ends.first_mut().ok_or("no reading end")?;
-    end.land(
+    end.land(&[(
         NOTES,
         &id,
-        "",
-        &[(TITLE.to_owned(), None), ("tag".to_owned(), None)],
-        marks,
-        None,
-    );
+        &[(
+            String::new(),
+            marks,
+            [(TITLE.to_owned(), None), ("tag".to_owned(), None)].to_vec(),
+            None,
+        )],
+    )]);
     end.close().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
@@ -2428,9 +2443,11 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
             room.reopen()?;
             if let Some(reader) = room.ends.first_mut() {
                 for (push, claims) in &queued {
-                    for claim in claims {
-                        reader.reclaim(push, &claim.header, &claim.cells);
-                    }
+                    let claims: Vec<(&[u8], &[_])> = claims
+                        .iter()
+                        .map(|claim| (claim.header.as_slice(), claim.cells.as_slice()))
+                        .collect();
+                    reader.reclaim(push, &claims);
                 }
             }
         }
@@ -2455,7 +2472,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
                         })
                         .map(|frame| frame.header.digest)
                 },
-            );
+            )
         });
         room.pump();
     }
@@ -2538,7 +2555,7 @@ fn claimed_collaborative(dir: &Path) -> Ran<Vec<String>> {
                             })
                             .map(|frame| frame.header.digest)
                     },
-                );
+                )
             });
             room.pump();
         }
@@ -2601,7 +2618,7 @@ fn claimed_commits() -> Vec<String> {
                                 })
                                 .map(|frame| frame.header.digest)
                         },
-                    );
+                    )
                 });
             }
             room.pump();
@@ -3579,7 +3596,7 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
                     })
                     .map(|frame| frame.header.digest)
             },
-        );
+        )
     });
     room.pump();
     Ok((record.mutation_id, made))

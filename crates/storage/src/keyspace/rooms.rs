@@ -280,6 +280,68 @@ impl Keys<'_> {
         Ok(stored)
     }
 
+    /// docs/spec/sync/peers.yaml, Forked, Released: every frame record of `author` in `room`, by
+    /// turn, as the store keeps it: the author's undecided frames and the headers its chain still
+    /// needs, so a range bounded by what the room holds undecided, never its history.
+    pub(crate) fn room_own(
+        &self,
+        identity: &str,
+        room: &str,
+        author: u64,
+    ) -> Result<Vec<(u64, Vec<u8>)>, StorageError> {
+        let mut own = Vec::new();
+        let Some(frames) = self.room_held(Table::RoomFrames, identity, room)? else {
+            return Ok(own);
+        };
+        self.range(
+            frames.ordinal(author),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                own.push((fields.ordinal()?, bytes.to_vec()));
+                Ok(true)
+            },
+        )?;
+        Ok(own)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Forked: every record kept of `room` in `identity`'s
+    /// partition dropped but `author`'s frame records, read from the store in this transaction:
+    /// the own frames a queued push still carries stay whole, so a refusal of it after the clear
+    /// still has its frame to sign the verdict of, and the own last stays, so the own chain resumes
+    /// past it whether or not the room's order is resident.
+    pub(crate) fn room_clear_but(
+        &mut self,
+        identity: &str,
+        room: &str,
+        author: u64,
+    ) -> Result<(), StorageError> {
+        let own = self.room_own(identity, room, author)?;
+        self.rooms_clear(identity, room)?;
+        self.room_own_write(identity, room, author, &own)
+    }
+
+    /// Writes `own`, records of `author` in `room` as [`Self::room_own`] read them, back in place.
+    pub(crate) fn room_own_write(
+        &mut self,
+        identity: &str,
+        room: &str,
+        author: u64,
+        own: &[(u64, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        if own.is_empty() {
+            return Ok(());
+        }
+        let prefix = self
+            .room_prefix(Table::RoomFrames, identity, room)?
+            .ordinal(author);
+        for (turn, bytes) in own {
+            self.write(prefix.clone().ordinal(*turn), bytes.clone());
+        }
+        Ok(())
+    }
+
     /// Drops every record kept of `room` in `identity`'s partition.
     pub(crate) fn rooms_clear(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
         for table in [Table::RoomFrames, Table::RoomFacts, Table::RoomUnits] {

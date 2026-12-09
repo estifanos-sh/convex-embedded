@@ -1,8 +1,11 @@
 //! What the store keeps of a room: keeping, pruning and restoring, each in the transaction of the
 //! event that moved it, and the landings an event reads.
 
-use storage::room::{CellKey, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
+use std::sync::Arc;
 
+use storage::room::{CellKey, Event, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
+
+use super::Out;
 use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Snapshot, Wired, digest, undecoded};
 use super::{
@@ -137,11 +140,31 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Superseded: a claim the queued push `push` carries, its claimed
-    /// record's signed header `header` over `cells`, as a reopen finds it: each cell claimed by
-    /// that push again, so a later own record over it claims it no second time.
-    pub fn reclaim(&mut self, push: &str, header: &[u8], cells: &[Place]) {
-        self.lend(|stream, order| stream.reclaiming(order, push, header, cells));
+    /// docs/spec/sync/peers.yaml, Superseded: claims the queued push `push` carries, each its
+    /// claimed record's signed header over its cells, as a reopen finds them: each cell claimed by
+    /// that push again, so a later own record over it claims it no second time; in one event.
+    pub fn reclaim(&mut self, push: &str, claims: &[(&[u8], &[Place])]) {
+        self.lend(|stream, order| {
+            for (header, cells) in claims {
+                stream.reclaiming(order, push, header, cells);
+            }
+        });
+    }
+
+    /// [`Self::reclaim`] of every claim the queued pushes `queued` carry in this room.
+    fn reclaimed(
+        &mut self,
+        order: &Order<'_, '_>,
+        queued: &[(String, Vec<storage::room::Pushed>)],
+    ) {
+        let name = Arc::clone(&self.name);
+        for (push, frames) in queued {
+            for frame in frames.iter().filter(|frame| *frame.room == *name) {
+                for claim in &frame.claims {
+                    self.reclaiming(order, push, &claim.header, &claim.cells);
+                }
+            }
+        }
     }
 
     fn reclaiming(&mut self, order: &Order<'_, '_>, push: &str, header: &[u8], cells: &[Place]) {
@@ -266,26 +289,62 @@ impl Stream {
         Keep { frames, facts }
     }
 
-    /// What the store kept of this room, taken again: its membership deletes held, withholding
-    /// their accounts again, and its proofs, convicting again; then its frames in author and turn
-    /// order, each decided again by the verdict kept beside it and placed over the landings the
-    /// store keeps of the units it writes: the room order, its conviction index, its decided
-    /// frames, its verdicts, its deletes and this end's own turns stand as they stood. Answers how
-    /// many records it read.
+    /// What the store kept of this room, taken again ([`Self::seated`]), in one event of its own.
+    /// Answers how many records it read.
     ///
     /// # Errors
-    /// The store's, or a record that does not decode.
+    /// The store's, or a record that does not decode; the order stays dropped, and the room's
+    /// next event seats it again.
     pub fn restore(&mut self) -> Result<u64, StorageError> {
-        let stored = self.store.rooms().frames(&self.name)?;
-        self.lend(|stream, order| {
-            if let Err(error) = stream.restoring(order, &stored) {
+        let store = Arc::clone(&self.store);
+        store.rooms().event(|event| self.seated(event))
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Room: the room's
+    /// order seated from what the store kept of it, in `event`'s transaction, as a reopen seats
+    /// it and as the room's next event seats an order a failed event dropped: its membership
+    /// deletes held, withholding their accounts again, and its proofs, convicting again; then its
+    /// frames in author and turn order, each decided again by the verdict kept beside it and
+    /// placed over the landings the store keeps of the units it writes; then the claims the queued
+    /// pushes carry. The room order, its conviction index, its decided frames, its verdicts, its
+    /// deletes and this end's own turns stand as they stood; what the stream held beside the
+    /// order goes with what the dropped order held. Answers how many records it read.
+    pub(super) fn seated(&mut self, event: &Event<'_, '_>) -> Result<u64, StorageError> {
+        let stored = event.stored(&self.name)?;
+        let queued = event.pushes()?;
+        self.kept = super::Kept::default();
+        self.taken.clear();
+        self.moved = super::moves::Moved::default();
+        self.rejections.clear();
+        self.claimants.clear();
+        self.claimed.clear();
+        self.claiming = 0;
+        let (handle, name) = (self.order, Arc::clone(&self.name));
+        let seated = event.seated(handle);
+        if !seated {
+            // docs/spec/sync/peers.yaml, Forked: a frame is sent only once its commit holds; one
+            // queued by an event the store then refused would fork the turn the next frame takes.
+            self.out.retain(|out| {
+                !matches!(out, Out::Send { message, .. } if matches!(**message, Message::Frame { .. }))
+            });
+        }
+        let work = |order: &mut Order<'_, '_>| {
+            if let Err(error) = self.restoring(order, &stored) {
                 order.facts.fail(error);
+                return;
             }
-        });
-        self.fault.take().map_or_else(
-            || Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX)),
-            Err,
-        )
+            self.reclaimed(order, &queued);
+            self.prune(order);
+            self.unclaim(order);
+            let keep = self.taken_in(order);
+            order.facts.keep(&keep);
+        };
+        if seated {
+            event.order((handle, &name), work)?;
+        } else {
+            event.reseat((handle, &name), work)?;
+        }
+        Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX))
     }
 
     fn restoring(
@@ -367,37 +426,6 @@ impl Stream {
         // its author.
         order.room.proved();
         Ok(())
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked: this end's own last frame as its signed header alone,
-    /// which a store emptied of the room keeps so the own chain resumes past it; nothing before
-    /// this end's first own frame.
-    #[must_use]
-    pub fn anchor(&self) -> Keep {
-        let me = self.me;
-        self.room(|room| {
-            let turn = room.turn().checked_sub(1)?;
-            let (header, signature) = room.header(me, turn)?;
-            Some(Keep {
-                frames: vec![Record {
-                    author: packed(me),
-                    turn,
-                    frame: Some(
-                        Wired::Frame {
-                            header: header.clone(),
-                            signature: *signature,
-                            writes: None,
-                        }
-                        .encode(),
-                    ),
-                    verdict: None,
-                    owed: false,
-                }],
-                ..Keep::default()
-            })
-        })
-        .flatten()
-        .unwrap_or_default()
     }
 
     /// docs/spec/sync/peers.yaml, Released: every row this room holds a cell or a move of, by

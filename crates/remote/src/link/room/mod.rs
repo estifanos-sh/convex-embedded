@@ -198,12 +198,14 @@ pub enum Presence {
 
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
 pub struct Stream {
-    /// The store whose residents hold the room's order, and the handle it is seated under.
+    /// The store whose residents hold the room's order, seated or dropped (`storage::room::Seat`),
+    /// and the handle it is held under.
     store: Arc<EmbeddedStore>,
     order: u64,
-    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose savepoint rolled
-    /// back, dropping the order, held until [`Self::fault`] answers it; no event runs meanwhile.
-    fault: Option<StorageError>,
+    /// docs/spec/storage/durability.md, Savepoint: the first failure of an event since the turn
+    /// last reported one ([`Self::fault`]); the event dropped the order, which the room's next event
+    /// seats again from its records before it runs.
+    unreported: Option<StorageError>,
     /// The room's id, its audience row's, which a successor root keeps.
     name: Arc<str>,
     /// The root of the audience keyring the room is seated from: the one keyring its links tell
@@ -305,7 +307,7 @@ impl Stream {
         let mut stream = Self {
             store,
             order,
-            fault: None,
+            unreported: None,
             name: Arc::from(name),
             ring,
             tips: Vec::new(),
@@ -402,41 +404,41 @@ impl Stream {
     }
 
     /// `read` on the room's order as it stands between events, what the reports and the rows ask
-    /// of it; none once a failed event dropped it.
+    /// of it; none while a failed event left it dropped and no event seated it again.
     pub fn room<T>(&self, read: impl FnOnce(&Room) -> T) -> Option<T> {
         self.store.rooms().view(self.order, read)
     }
 
     /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint: `work` as one
     /// event of the room in a store transaction of its own, which commits what it wrote
-    /// ([`Self::lend_in`]); none once an event failed.
+    /// ([`Self::lend_in`]); none where it failed, its failure held for the turn to report.
     fn lend<T>(&mut self, work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T) -> Option<T> {
-        if self.fault.is_some() {
-            return None;
-        }
         let store = Arc::clone(&self.store);
-        let done = store.rooms().event(|event| Ok(self.lend_in(event, work)));
+        let done = store.rooms().event(|event| self.lend_in(event, work));
         match done {
-            Ok(done) => done,
+            Ok(done) => Some(done),
             Err(error) => {
-                self.fault.get_or_insert(error);
+                self.unreported.get_or_insert(error);
                 None
             }
         }
     }
 
     /// docs/spec/sync/peers.yaml, Room, Forked; docs/spec/storage/durability.md, Marker,
-    /// Savepoint: `work` as one event of the room on its order lent in `event`'s transaction: the
-    /// frames it decided let go of the order, their records kept by the next render's commit, and
-    /// the records of the frames it took or wrote kept in place in that transaction; none once an
-    /// event failed, whose savepoint dropped the order with what it moved.
+    /// Savepoint: `work` as one event of the room on its order lent in `event`'s transaction,
+    /// seated again from the room's records first where an earlier event dropped it: the frames it
+    /// decided let go of the order, their records kept by the next render's commit, and the
+    /// records of the frames it took or wrote kept in place in that transaction.
+    ///
+    /// # Errors
+    /// The event's: its savepoint rolled back and dropped the order with what it moved.
     pub fn lend_in<T>(
         &mut self,
         event: &Event<'_, '_>,
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
-    ) -> Option<T> {
-        if self.fault.is_some() {
-            return None;
+    ) -> Result<T, StorageError> {
+        if !event.seated(self.order) {
+            self.seated(event)?;
         }
         let name = Arc::clone(&self.name);
         let mut read = 0;
@@ -450,33 +452,23 @@ impl Stream {
             done
         });
         self.counts.landings = self.counts.landings.saturating_add(read);
-        match done {
-            Ok(done) => Some(done),
-            Err(error) => {
-                self.taken.clear();
-                self.fault = Some(error);
-                None
-            }
+        if done.is_err() {
+            self.taken.clear();
         }
+        done
     }
 
     /// docs/spec/storage/durability.md, Marker: the stream ends before its successor opens from
     /// the store: the decisions since its last render kept, in one event.
     ///
     /// # Errors
-    /// The store's, or an earlier event's whose savepoint dropped the order.
+    /// The store's, or an earlier event's failure the turn has not reported.
     pub fn close(&mut self) -> Result<(), StorageError> {
         self.lend(|stream, order| {
             let keep = stream.kept_in(order);
             order.facts.keep(&keep);
         });
         self.fault()
-    }
-
-    /// Whether an event failed whose failure [`Self::fault`] has not answered.
-    #[must_use]
-    pub const fn faulted(&self) -> bool {
-        self.fault.is_some()
     }
 
     /// The store whose residents hold the room's order.
@@ -491,32 +483,22 @@ impl Stream {
         self.me
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: the failure of an event whose savepoint rolled
-    /// back, dropping the room's order, answered once; its host opens the room again.
+    /// docs/spec/storage/durability.md, Savepoint: the first failure of an event since the last
+    /// report, answered once; the room's next event seats its order again.
     ///
     /// # Errors
     /// That failure.
     pub fn fault(&mut self) -> Result<(), StorageError> {
-        self.fault.take().map_or(Ok(()), Err)
+        self.unreported.take().map_or(Ok(()), Err)
     }
 
     /// `read` as one event that only reads the room's order and the store beside it; none where it
-    /// failed.
+    /// failed, or an earlier event dropped the order and no event seated it again yet.
     fn peek<T>(&self, read: impl FnOnce(&Self, &Order<'_, '_>) -> T) -> Option<T> {
-        if self.fault.is_some() {
-            return None;
-        }
         self.store
             .rooms()
             .event(|event| event.order((self.order, &self.name), |order| read(self, order)))
             .ok()
-    }
-
-    /// docs/spec/storage/durability.md, Savepoint: whether a failed event dropped the room's
-    /// order, so its host opens the room again from the store.
-    #[must_use]
-    pub fn dropped(&self) -> bool {
-        self.room(|_| ()).is_none()
     }
 
     /// One event that fails, its order dropped as a store's refusal drops it, for the bench.

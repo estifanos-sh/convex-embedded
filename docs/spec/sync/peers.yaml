@@ -1245,10 +1245,10 @@ Room:
     closes in the turn that takes the logs: its stream keeps what it took and sends what it
     queued, its verdicts among them, every row it met renders as a row whose answer landed does,
     the deployment's copy under this device's own writes (Released), and the store lets go of all
-    it kept of the room but this device's own last header (Forked); a stream a successor root
+    it kept of the room but this device's own frame records (Forked); a stream a successor root
     replaces keeps what it took and sends what it queued before its successor opens from the store
     (sync/keys.yaml, Succeeded). The room's records are the partition's, so `clear()` lets go of
-    the partition's rooms alone, each but this device's own last header
+    the partition's rooms alone, each but this device's own frame records
     (sync/auth/partitions.yaml, Clear). A device a
     proof convicts leaves the room at every end holding the proof (Checked, Forked), its own account
     then removing it (sync/keys.yaml, Leave). Every account a trusted audience adds was pinned by
@@ -1670,9 +1670,15 @@ Forked:
     frame is never coalesced, and goes only once the fence of its send burst holds it
     (storage/durability.md, Marker), so a store's cut never takes back a room frame another end
     holds and its author's turns continue across its writers; an end that lets go of a room's
-    records, as its logs unseat it or a clear empties its partition, keeps its own last header,
-    and its own frame's record is written in the commit of the write it projects, beside the
-    frames its push carries, so its next own frame takes the turn past every frame it signed. A
+    records, as its logs unseat it or a clear empties its partition, keeps its own frame records,
+    read from the store in that commit, never from a room order a failed event may have dropped:
+    its own last, and every own frame a queued push still carries, whose verdict it signs if the
+    push is refused (Released). Its own frame's record is written in the commit of the write it
+    projects, beside the frames its push carries, so its next own frame takes the turn past every
+    frame it signed. A room's order a failed event dropped, or a transaction that rolled back
+    after an event lent it, is seated again from the room's records by the room's next event
+    before that event runs, a frame such an event queued is never sent, and the failure refuses
+    no write of the device's (storage/durability.md, Savepoint). A
     fork is two room frames, or signed
     headers, of one room author validly signed at one turn, or a frame and its author's next whose
     stated chain is not the chain through the first: it

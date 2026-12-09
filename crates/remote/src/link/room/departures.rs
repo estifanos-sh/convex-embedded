@@ -206,17 +206,24 @@ impl Stream {
     /// decide that frame's writes at every unit of the minted row too, so the row its insert
     /// brought goes as the hosted one lands, never showing twice. `epoch` is the row's epoch the
     /// answer's plain unit states (Departed), which every unit of the row lands under.
-    pub fn land(
-        &mut self,
-        table: &str,
-        row: &str,
-        unit: &str,
-        cells: &[(String, Option<Reference>)],
-        marks: Marks,
-        epoch: Option<Epoch>,
-    ) {
+    ///
+    /// Every unit of `rows`, each row's table, id and units, lands in one event, so an answer
+    /// costs one store transaction a room however many rows and units it carries.
+    pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) {
+        if rows.is_empty() {
+            return;
+        }
         self.lend(|stream, order| {
-            stream.landing(order, (table, row, unit), cells, marks, epoch);
+            for (table, row, units) in rows {
+                let plain = units
+                    .iter()
+                    .find(|(unit, ..)| unit.is_empty())
+                    .and_then(|(.., epoch)| *epoch);
+                for (unit, marks, cells, epoch) in *units {
+                    let epoch = plain.or(*epoch);
+                    stream.landing(order, (table, row, unit), cells, marks.clone(), epoch);
+                }
+            }
         });
     }
 

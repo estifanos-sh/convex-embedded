@@ -763,6 +763,19 @@ impl Room {
         }
     }
 
+    /// docs/spec/storage/durability.md, Savepoint: what of the order no room event moves, kept
+    /// when a failed event drops the rest: its author, the audience logs as the keys verified
+    /// them, whether the newest is read through, and the accounts an ordered `Remove` removed. The
+    /// room's records seat the rest again.
+    #[must_use]
+    pub fn bare(&self) -> Self {
+        let mut room = Self::new(self.me);
+        room.logs.clone_from(&self.logs);
+        room.read = self.read;
+        room.removed.clone_from(&self.removed);
+        room
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the cells a placement, a landing, a verdict, a removal,
     /// a cut or a floor's move touched since the last render, each once, so a render of the
     /// device's rows costs what moved and never the room.

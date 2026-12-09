@@ -2025,25 +2025,25 @@ pub(super) fn seeded(from: u32, count: u32) -> bool {
 /// record inside its own transaction (docs/spec/sync/peers.yaml, Effects).
 pub(super) fn framed(
     stream: &mut remote::link::room::Stream,
-    work: impl FnOnce(&storage::room::Event<'_, '_>, &mut remote::link::room::Stream),
+    work: impl FnOnce(
+        &storage::room::Event<'_, '_>,
+        &mut remote::link::room::Stream,
+    ) -> Result<(), storage::StorageError>,
 ) {
     let store = stream.store();
-    drop(store.rooms().event(|event| {
-        work(event, stream);
-        Ok(())
-    }));
+    drop(store.rooms().event(|event| work(event, stream)));
 }
 
 /// [`framed`] over `streams`, the rooms of one end's store.
 pub(super) fn framed_all(
     streams: &mut [&mut remote::link::room::Stream],
-    work: impl FnOnce(&storage::room::Event<'_, '_>, &mut [&mut remote::link::room::Stream]),
+    work: impl FnOnce(
+        &storage::room::Event<'_, '_>,
+        &mut [&mut remote::link::room::Stream],
+    ) -> Result<(), storage::StorageError>,
 ) {
     let Some(store) = streams.first().map(|stream| stream.store()) else {
         return;
     };
-    drop(store.rooms().event(|event| {
-        work(event, streams);
-        Ok(())
-    }));
+    drop(store.rooms().event(|event| work(event, streams)));
 }

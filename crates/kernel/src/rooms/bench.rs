@@ -166,6 +166,29 @@ impl Bench {
         })
     }
 
+    /// The commit of `push` rolled back after its rooms' events lent their orders to it, as a
+    /// run's commit that fails past its frames does (docs/spec/storage/durability.md, Savepoint).
+    pub fn rolled(
+        &mut self,
+        store: &EmbeddedStore,
+        (push, written): (&storage::push::Push, &storage::Writes),
+        replica: [u8; 16],
+    ) {
+        let (sealer, rooms) = (&self.outbox.sealer, &mut self.rooms);
+        let rolled = store.rooms().event(|event| {
+            rooms.projected(
+                event,
+                (push, written),
+                replica,
+                &|audience, table, row, value| {
+                    sealer.owns(audience, (table, row, value), &|_, id| Some(id.to_owned()))
+                },
+            )?;
+            Err::<(), _>(rolled())
+        });
+        drop(rolled);
+    }
+
     /// docs/spec/sync/peers.yaml, Released: the deployment decided the record `mutation_id`, whose
     /// room frames project `principal`.
     pub fn settled(
@@ -365,4 +388,11 @@ impl Bench {
 #[inline(never)]
 fn undecoded(refusal: &value::Refusal) -> StorageError {
     StorageError::Invariant(refusal.to_string())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn rolled() -> StorageError {
+    StorageError::Invariant("a commit rolled back as the bench asked".to_owned())
 }

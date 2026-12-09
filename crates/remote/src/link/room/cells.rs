@@ -30,13 +30,18 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// its writes, it answers the frame's digest). A room the record moves a row out of frames first,
 /// its departures and the rest of its projection in its one frame, so the arrival of that row
 /// elsewhere names that frame's digest; a room the record writes nothing of frames nothing.
+///
+/// # Errors
+/// A room's event that failed in the commit's transaction, which fails the commit: a room whose
+/// order an earlier event dropped is seated again from its records first, so only the store's
+/// failure, or a record of it that does not decode, fails a commit.
 pub fn frames(
     event: &Event<'_, '_>,
     streams: &mut [&mut Stream],
     (push, written, held): Record<'_>,
     ours: &Ours<'_>,
     frame: &mut Framer<'_>,
-) {
+) -> Result<(), storage::StorageError> {
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
@@ -60,8 +65,8 @@ pub fn frames(
                 }
                 stream.arriving(order, &departed, &mut named);
                 Some(frame(at, stream, order, &named).map(|digest| (left, digest)))
-            });
-            let Some(Some(moved)) = moved else {
+            })?;
+            let Some(moved) = moved else {
                 continue;
             };
             framed.insert(at);
@@ -72,6 +77,7 @@ pub fn frames(
             }
         }
     }
+    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Projected: a record's writes by their cells' names, each end

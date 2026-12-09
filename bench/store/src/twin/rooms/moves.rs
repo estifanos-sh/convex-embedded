@@ -319,7 +319,7 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
                 framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
                 Some(digest)
             },
-        );
+        )
     });
     Ok(framed)
 }
@@ -680,18 +680,17 @@ fn late() -> Result<String, String> {
     let mut decided = Vec::new();
     for end in [2, 3] {
         let stream = world.stream(end, "sB")?;
-        stream.land(
-            TABLE,
-            ROW,
-            "",
-            &[],
+        let unit = (
+            String::new(),
             marks.clone(),
+            Vec::new(),
             Some(Epoch {
                 author: arrival.header.author,
                 turn: arrival.header.turn,
                 digest: arrival.header.digest,
             }),
         );
+        stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]);
         let pruned = stream
             .room(|room| !room.bodied(author(2), written.header.turn))
             .unwrap_or_default();

@@ -580,7 +580,7 @@ impl Peers {
     /// docs/spec/sync/auth/partitions.yaml, Clear: the store is about to let go of the partition:
     /// the rooms close without keeping what they hold, answering each one's own last header for
     /// the clear to keep, and the logs seat them again from the emptied store at the next turn.
-    pub(crate) fn cleared(&mut self) -> Vec<(String, storage::room::Keep)> {
+    pub(crate) fn cleared(&mut self) -> Vec<(String, remote::link::room::Author)> {
         self.seated = None;
         self.rooms.clear()
     }
@@ -598,15 +598,19 @@ impl Peers {
             .map(|(_, key, _)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
         let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
-        if self.seated == at && !self.rooms.dropped() {
+        if self.seated == at {
             return Ok(());
         }
-        self.seated = at;
+        // docs/spec/sync/peers.yaml, Room: a stand that failed part way is stood again at the
+        // next turn, so no room it took out of the held set is lost until the keys move.
         let Some((key, secret)) = held else {
-            return self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32]);
+            self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32])?;
+            self.seated = at;
+            return Ok(());
         };
         self.rooms
             .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
+        self.seated = at;
         let sealer = &outbox.sealer;
         self.rooms.replace(
             &|table, row| crate::rooms::stored(store, table, row),

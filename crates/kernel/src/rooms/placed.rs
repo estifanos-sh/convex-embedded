@@ -71,7 +71,6 @@ impl Rooms {
             .values_mut()
             .map(|room| &mut room.stream)
             .collect();
-        let faulted: Vec<bool> = streams.iter().map(|stream| stream.faulted()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             audiences
                 .get(at)
@@ -134,12 +133,7 @@ impl Rooms {
                 });
                 Some(frame.header.digest)
             },
-        );
-        for (stream, before) in streams.iter_mut().zip(faulted) {
-            if !before {
-                stream.fault()?;
-            }
-        }
+        )?;
         for (held, room, rank) in &ranked {
             self.ranked.extend(event.ranked(held, room, *rank)?);
         }
@@ -170,6 +164,7 @@ impl Rooms {
                 return Ok(());
             }
         };
+        let mut landed = Vec::with_capacity(rows.len());
         for (table, row, units) in rows {
             let kept = self
                 .unlanded
@@ -178,9 +173,9 @@ impl Rooms {
             for unit in units {
                 kept.insert(unit.0.clone(), unit);
             }
-            self.place(&table, &row, image, ours)?;
+            landed.push((table, row));
         }
-        Ok(())
+        self.placed(&landed, image, ours)
     }
 
     /// The row `(table, row)` landed or moved in the store: the units kept for it land in every
@@ -192,25 +187,46 @@ impl Rooms {
         image: Image<'_>,
         ours: Ours<'_>,
     ) -> Result<(), StorageError> {
+        self.placed(&[(table.to_owned(), row.to_owned())], image, ours)
+    }
+
+    /// The units kept for each row of `rows` land in every room `ours` answers it is, in one event
+    /// a room (docs/spec/sync/peers.yaml, Ranked), and go once one took them.
+    fn placed(
+        &mut self,
+        rows: &[(String, String)],
+        image: Image<'_>,
+        ours: Ours<'_>,
+    ) -> Result<(), StorageError> {
         self.reported = None;
-        let key = (table.to_owned(), row.to_owned());
-        let Some(kept) = self.unlanded.get(&key) else {
-            return Ok(());
-        };
-        let value = image(table, row)?;
-        let mut landed = false;
-        for (audience, room) in &mut self.held {
-            if !ours(audience, table, row, value.as_ref()) {
-                continue;
+        let mut images = Vec::with_capacity(rows.len());
+        for key in rows {
+            if self.unlanded.contains_key(key) {
+                images.push((key, image(&key.0, &key.1)?));
             }
-            let epoch = kept.get("").and_then(|(.., epoch)| *epoch);
-            for (unit, marks, cells, _) in kept.values() {
-                room.stream
-                    .land(table, row, unit, cells, marks.clone(), epoch);
-            }
-            landed = true;
         }
-        if landed {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let mut taken = BTreeSet::new();
+        for (audience, room) in &mut self.held {
+            let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
+            let mut units: Vec<(&(String, String), Vec<remote::link::room::Unit>)> = Vec::new();
+            for (key, value) in &images {
+                if !ours(audience, &key.0, &key.1, value.as_ref()) {
+                    continue;
+                }
+                if let Some(kept) = self.unlanded.get(*key) {
+                    units.push((key, kept.values().cloned().collect()));
+                    taken.insert((*key).clone());
+                }
+            }
+            for ((table, row), kept) in &units {
+                lands.push((table, row, kept));
+            }
+            room.stream.land(&lands);
+        }
+        for key in taken {
             self.unlanded.remove(&key);
         }
         Ok(())
@@ -315,12 +331,8 @@ impl Rooms {
 
     /// Rooms seated anew: every row's kept units are offered again.
     pub(crate) fn replace(&mut self, image: Image<'_>, ours: Ours<'_>) -> Result<(), StorageError> {
-        self.reported = None;
         let rows: Vec<(String, String)> = self.unlanded.keys().cloned().collect();
-        for (table, row) in rows {
-            self.place(&table, &row, image, ours)?;
-        }
-        Ok(())
+        self.placed(&rows, image, ours)
     }
 
     /// At a turn's end: each room's failed event answered, the store synced where a stream fenced

@@ -67,7 +67,7 @@ impl Stream {
     /// records their held fields took and let go.
     ///
     /// # Errors
-    /// The store's, or an earlier event's whose transaction dropped the order.
+    /// The store's, or an earlier event's failure the turn has not reported.
     pub fn render_rows(
         &mut self,
         again: &BTreeSet<(String, String)>,
@@ -114,11 +114,8 @@ impl Stream {
             order.facts.keep(&keep);
             order.facts.render(&renders).unwrap_or_default()
         });
-        match (rendered, self.fault.take()) {
-            (Some(rendered), None) => Ok(rendered),
-            (_, Some(fault)) => Err(fault),
-            (None, None) => Ok(Default::default()),
-        }
+        self.fault()?;
+        Ok(rendered.unwrap_or_default())
     }
 
     /// Every row's render that moved is made: what moves since is the next render's.
