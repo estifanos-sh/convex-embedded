@@ -870,7 +870,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
                 .containers()?
                 .records
                 .iter()
-                .filter(|(_, record)| record.phase != Phase::Sent)
+                .filter(|(_, record)| record.stage.phase() != Phase::Sent)
                 .map(|(counter, _)| *counter)
                 .collect();
             let left = unsent_here.len();

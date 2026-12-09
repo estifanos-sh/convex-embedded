@@ -386,16 +386,17 @@ impl Origins {
     }
 
     /// An origin for `cells` cells of `run` from `off`.
-    fn add(&mut self, run: Run, off: i64, cells: u64) -> u32 {
+    fn add(&mut self, run: Run, off: i64, cells: u64) -> Result<u32, StorageError> {
         let origin = Some(Origin { run, off, cells });
         if let Some(at) = self.free.pop()
             && let Some(slot) = self.slots.get_mut(at as usize)
         {
             *slot = origin;
-            return at;
+            return Ok(at);
         }
+        let at = u32::try_from(self.slots.len()).map_err(|_| StorageError::crowded())?;
         self.slots.push(origin);
-        u32::try_from(self.slots.len() - 1).unwrap_or(u32::MAX)
+        Ok(at)
     }
 
     fn hold(&mut self, origin: u32, cells: u64) {
@@ -615,10 +616,17 @@ impl View {
         }
     }
 
-    fn alloc(&mut self, len: u32) -> Handle {
+    /// For the bench: `room` handles left below [`HANDLES`].
+    #[cfg(feature = "counters")]
+    pub const fn crowd(&mut self, room: u32) {
+        self.next = HANDLES.saturating_sub(room);
+    }
+
+    fn alloc(&mut self, len: u32) -> Result<Handle, StorageError> {
+        self.room(len as usize)?;
         let first = self.next;
         self.next += len;
-        first
+        Ok(first)
     }
 
     /// The position of `handle` among every cell.
@@ -788,9 +796,9 @@ impl View {
                 None => rest.len,
             };
             let len = u32::try_from(n).map_err(|_| lost("length"))?;
-            let first = self.alloc(len);
+            let first = self.alloc(len)?;
             cells.push((first, len));
-            let (origin, past) = self.origin(items, &rest.run, rest.off, u64::from(len));
+            let (origin, past) = self.origin(items, items, &rest.run, rest.off, u64::from(len))?;
             let at = self.at_items(items);
             self.stale();
             self.tree.insert(
@@ -848,19 +856,27 @@ impl View {
     /// record's chars, which `Records` finds by it. Placed right after the local cells placed
     /// before them, they join their piece.
     pub fn place_local(&mut self, items: u64, text: &str) -> Result<Handle, StorageError> {
-        let len = u32::try_from(text.chars().count()).map_err(|_| lost("length"))?;
-        let first = self.alloc(len);
+        let len = u32::try_from(text.chars().count()).map_err(|_| StorageError::crowded())?;
+        let first = self.alloc(len)?;
         let at = self.at_items(items);
         self.stale();
         self.tree.insert(at, Piece::new_local(first, len, text));
         Ok(first)
     }
 
-    /// The origin `cells` cells of `run` from `off`, placed at position `items`, take, and the
-    /// offset of the first past it: the piece before them's or the piece after them's, when it
-    /// names the same run, so one run holds one origin however its segments arrive.
-    fn origin(&mut self, items: u64, run: &Run, off: i64, cells: u64) -> (u32, i32) {
-        let shared = [items.checked_sub(1), Some(items)]
+    /// The origin `cells` cells of `run` from `off`, between positions `items` and `after`, take,
+    /// and the offset of the first past it: the piece before them's or the piece after them's,
+    /// when it names the same run, so one run holds one origin however its segments arrive or
+    /// are keyed.
+    fn origin(
+        &mut self,
+        items: u64,
+        after: u64,
+        run: &Run,
+        off: i64,
+        cells: u64,
+    ) -> Result<(u32, i32), StorageError> {
+        let shared = [items.checked_sub(1), Some(after)]
             .into_iter()
             .flatten()
             .find_map(|near| {
@@ -875,9 +891,9 @@ impl View {
             });
         if let Some((origin, past)) = shared {
             self.origins.hold(origin, cells);
-            return (origin, past);
+            return Ok((origin, past));
         }
-        (self.origins.add(Run::clone(run), off, cells), 0)
+        Ok((self.origins.add(Run::clone(run), off, cells)?, 0))
     }
 
     /// The keyed cells among the `len` from `handle` leave their origins.
@@ -1048,19 +1064,14 @@ impl View {
             return Err(StorageError::chars());
         }
         self.release(handle, len);
-        let origin = self.origins.add(
-            Run::clone(run),
-            off,
-            u64::try_from(len).map_err(|_| lost("length"))?,
-        );
+        let cells = u64::try_from(len).map_err(|_| lost("length"))?;
+        let items = self.locate(handle)?;
+        let (origin, past) = self.origin(items, items + cells, run, off, cells)?;
         self.each(
             handle,
             len,
             &mut Write::Change(&mut |piece: &mut Piece| {
-                piece.key_to(
-                    origin,
-                    i32::try_from(piece.first - handle).unwrap_or_default(),
-                );
+                piece.key_to(origin, past.saturating_add_unsigned(piece.first - handle));
             }),
         )
     }

@@ -1467,7 +1467,7 @@ impl Held {
             let limit = held
                 .recorded()
                 .inspect(|_| walked += 1)
-                .filter(|record| record.phase != Phase::Sent)
+                .filter(|record| record.stage.phase() != Phase::Sent)
                 .take_while(|record| record.counter <= counter)
                 .count();
             self.counts.walked += walked;
@@ -2443,7 +2443,7 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
     for counter in counters {
         if field
             .record(*counter)
-            .is_some_and(|record| record.phase == Phase::Minted)
+            .is_some_and(|record| record.stage.phase() == Phase::Minted)
             && let Some(rows) = field.rows(*counter)
         {
             field.sent(*counter);

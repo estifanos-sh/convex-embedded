@@ -243,7 +243,7 @@ impl Mints {
                     .fields
                     .get(&entry.held)
                     .and_then(|field| field.record(entry.counter))
-                    .is_some_and(|record| record.phase != storage::held::Phase::Local);
+                    .is_some_and(|record| record.stage.phase() != storage::held::Phase::Local);
                 if minted {
                     return Ok(true);
                 }
@@ -969,7 +969,7 @@ impl PushLane {
                 for (name, field) in &holds.fields {
                     let mut local = false;
                     for record in field.recorded() {
-                        if record.phase == storage::held::Phase::Local {
+                        if record.stage.phase() == storage::held::Phase::Local {
                             local = true;
                             continue;
                         }
@@ -977,8 +977,8 @@ impl PushLane {
                             name: name.clone(),
                             counter: record.counter,
                             writer: record.writer,
-                            answered: record.answer.answered(),
-                            retracted: record.answer.retracted(),
+                            answered: record.stage.answered(),
+                            retracted: record.stage.retracted(),
                         });
                     }
                     if local {

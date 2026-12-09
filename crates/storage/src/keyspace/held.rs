@@ -189,7 +189,7 @@ impl Keys<'_> {
                 let writer = if containers {
                     Draft::decode(bytes).map(|record| record.writer)
                 } else {
-                    Kept::decode(bytes).map(|record| record.writer)
+                    Kept::decode(bytes).map(|record| record.minted.and_then(|minted| minted.writer))
                 }
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
                 if let Some(writer) = writer

@@ -42,7 +42,7 @@ use crate::held::fine::{Fine, Numbered};
 use crate::held::flush::Doc;
 use crate::held::paged::Paged;
 use crate::held::readers::{FIRST_DOT, Readers};
-use crate::held::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Place, Version};
+use crate::held::record::{Dot, Emptied, Mutation, Pair, Phase, Place, Stage, Version};
 
 use super::BOUND;
 use super::owners::{Owners, Retired};
@@ -353,7 +353,7 @@ pub struct Draft {
     pub client: u32,
     pub sequence: u64,
     pub edits: Vec<Edited>,
-    pub phase: Phase,
+    pub stage: Stage,
     pub writer: Option<Writer>,
     pub pair: Pair,
     /// The session member whose frame placed it, none for this device's own.
@@ -382,7 +382,6 @@ pub struct Draft {
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
-    pub answer: Answer,
 }
 
 /// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
@@ -1675,7 +1674,7 @@ impl Draft {
             client,
             sequence,
             edits,
-            phase: Phase::Local,
+            stage: Stage::Local,
             writer: None,
             pair: Pair {
                 control: None,
@@ -1691,7 +1690,6 @@ impl Draft {
             hidden: false,
             room: None,
             emptied: Emptied::No,
-            answer: Answer::Unanswered,
         }
     }
 
@@ -1726,7 +1724,7 @@ impl Draft {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.byte(self.emptied.flags(self.answer.retracted()));
+        out.byte(self.emptied.flags(self.stage.retracted()));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
             out.u32(self.slot);
@@ -1752,7 +1750,7 @@ impl Draft {
             &session::Dialect::Stored,
             None,
         )?);
-        if self.phase == Phase::Local {
+        if self.stage.phase() == Phase::Local {
             out.bool(false);
         } else {
             out.bool(true);
@@ -1818,7 +1816,6 @@ impl Draft {
         }
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
-        record.answer = Answer::kept(retracted);
         record.author = author;
         record.stamp = stamp;
         record.frame = frame;
@@ -1830,8 +1827,10 @@ impl Draft {
             record.hidden = hidden;
             record.push = push;
         }
-        if reader.bool()? {
-            record.phase = Phase::Minted;
+        let row = reader.bool()?;
+        record.stage = Stage::kept(retracted, row)
+            .ok_or_else(|| reader.refusal_at(at, "a record's retraction"))?;
+        if row {
             record.writer = reader.option(&mut |reader| reader.array().map(Writer))?;
             let version = |reader: &mut Reader<'_>| {
                 reader.option(&mut |reader| {

@@ -1620,7 +1620,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                     ops: Vec::new(),
                 }],
             );
-            record.phase = crate::held::Phase::Minted;
+            record.stage.mint();
             record.encode()?
         }),
     ));

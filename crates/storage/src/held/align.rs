@@ -212,8 +212,8 @@ impl Chars {
         let minted: Vec<(i64, Phase)> = self
             .records
             .iter()
-            .filter(|(_, record)| record.phase != Phase::Local)
-            .map(|(counter, record)| (counter, record.phase))
+            .filter(|(_, record)| record.stage.phase() != Phase::Local)
+            .map(|(counter, record)| (counter, record.stage.phase()))
             .collect();
         for (counter, phase) in minted {
             if phase == Phase::Sent {
@@ -336,7 +336,7 @@ impl Chars {
     /// all ([`Chars::refuse`]).
     pub fn unlanded(&mut self, counters: &[i64]) -> Result<(), StorageError> {
         self.refuse_where(counters, &|chars, record| {
-            record.phase == Phase::Sent
+            record.stage.phase() == Phase::Sent
                 && record.inserts().iter().any(|insert| {
                     chars
                         .view

@@ -107,7 +107,7 @@ Nouns:
     `Disclosed`, `Display`, `Draft`, `Effects`, `End`, `Entry`, `Escrow`, `Event`, `Exchange`, `Exit`, `Facts`, `Fault`, `Fold`, `Folder`,
     `Glossary`, `Grantee`, `Ground`, `Halt`, `Hand`, `Heads`, `Held`, `Hold`, `Host`, `Hosted`, `IdMap`, `Import`, `Inbound`,
     `Inflight`, `Join`, `JoinState`, `Journal`, `KeyedMap`, `Keyer`, `Keystrokes`, `Lag`, `Lapse`, `Lead`,
-    `Life`, `Live`, `Loaded`, `Locator`, `Locked`, `Locus`, `LogEntry`, `Lookup`, `Map`, `Member`, `Metered`, `Mints`, `Mode`, `Name`, `NativePort`,
+    `Life`, `Live`, `Loaded`, `Locator`, `Locked`, `Locus`, `LogEntry`, `Lookup`, `Map`, `Member`, `Metered`, `Minted`, `Mints`, `Mode`, `Name`, `NativePort`,
     `OpenRequest`, `OpenState`, `Opened`, `Opener`, `Order`, `Orders`, `Outbound`, `PageDialog`, `PageRow`, `Pager`, `Parked`, `Pass`,
     `Payload`, `Pipeline`, `PlacedRead`, `Placement`, `Placer`, `Plain`, `Podium`, `Post`, `Postponed`,
     `Preparation`, `Presence`, `ProjectionRemoteIdMap`, `Projector`, `PushArgs`, `Queue`, `Queued`, `Reach`, `Readback`, `Refold`, `Relay`, `Reload`,

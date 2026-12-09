@@ -90,9 +90,9 @@ impl Chars {
         let chosen: Vec<i64> = self
             .records
             .range(from..)
-            .filter(|(_, record)| record.phase != Phase::Sent)
+            .filter(|(_, record)| record.stage.phase() != Phase::Sent)
             .take(limit)
-            .filter(|(_, record)| record.phase == Phase::Local)
+            .filter(|(_, record)| record.stage.phase() == Phase::Local)
             .map(|(counter, _)| counter)
             .collect();
         let mut groups: Vec<(Option<Writer>, Vec<i64>)> = Vec::new();
@@ -117,7 +117,7 @@ impl Chars {
                 .get_mut(counter)
                 .ok_or_else(|| lost("record"))?;
             record.carried().row = row;
-            record.phase = Phase::Minted;
+            record.stage.mint();
             self.unsaved.record(*counter);
             sweep.minted.push(*counter);
         }
@@ -297,7 +297,7 @@ impl Chars {
         let mut bytes = 0;
         let mut taken = 0;
         for (counter, record) in self.records.range(self.unsent..) {
-            match record.phase {
+            match record.stage.phase() {
                 Phase::Sent => continue,
                 Phase::Local => break,
                 Phase::Minted => {}
@@ -328,9 +328,9 @@ impl Chars {
     /// with its row unchanged, so it leads the next call byte for byte (build5.md §1, C9).
     pub fn keep(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
-            && record.phase == Phase::Sent
+            && record.stage.phase() == Phase::Sent
         {
-            record.phase = Phase::Minted;
+            record.stage.mint();
             self.unsent = self.unsent.min(counter);
         }
     }
@@ -345,7 +345,7 @@ impl Chars {
         let Some(record) = self.records.get(&counter) else {
             return Ok(());
         };
-        if record.phase == Phase::Local {
+        if record.stage.phase() == Phase::Local {
             return Ok(());
         }
         let inserts: Vec<(Handle, u32)> = record
@@ -365,7 +365,7 @@ impl Chars {
             .records
             .get_mut(&counter)
             .ok_or_else(|| lost("record"))?;
-        record.phase = Phase::Local;
+        record.stage.release();
         self.unsent = self.unsent.min(counter);
         if let Some(pushed) = record.carried_mut() {
             pushed.row.clear();
@@ -391,13 +391,13 @@ impl Chars {
         let mut out = Vec::new();
         let from = self.unsent();
         for (counter, record) in self.records.range_mut(from..) {
-            if out.len() == count || record.phase == Phase::Local {
+            if out.len() == count || record.stage.phase() == Phase::Local {
                 break;
             }
-            if record.phase == Phase::Sent {
+            if record.stage.phase() == Phase::Sent {
                 continue;
             }
-            record.phase = Phase::Sent;
+            record.stage.send();
             out.push((counter, record.row().to_vec()));
         }
         out
@@ -413,7 +413,7 @@ impl Chars {
             .records
             .range(self.unsent..)
             .inspect(|_| stepped += 1)
-            .find(|(_, record)| record.phase != Phase::Sent)
+            .find(|(_, record)| record.stage.phase() != Phase::Sent)
             .map_or(self.counter + 1, |(counter, _)| counter);
         self.work.stepped += stepped;
         self.unsent = first;

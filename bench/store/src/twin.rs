@@ -831,16 +831,16 @@ impl Device {
         let mut resumed = Vec::new();
         let mut queue = Vec::new();
         for record in field.recorded() {
-            if record.phase != Phase::Sent {
+            if record.stage.phase() != Phase::Sent {
                 queue.push(record.counter);
             }
-            if record.phase != Phase::Local {
+            if record.stage.phase() != Phase::Local {
                 resumed.push(Resumed {
                     name: NAME.to_owned(),
                     counter: record.counter,
                     writer: record.writer,
-                    answered: record.phase == Phase::Sent,
-                    retracted: record.answer.retracted(),
+                    answered: record.stage.phase() == Phase::Sent,
+                    retracted: record.stage.retracted(),
                 });
             }
         }

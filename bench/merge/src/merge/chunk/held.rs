@@ -634,7 +634,7 @@ fn reopen(records: usize) -> Out<Value> {
         field
             .records
             .iter()
-            .map(|(counter, record)| (counter, record.phase, record.row().to_vec()))
+            .map(|(counter, record)| (counter, record.stage.phase(), record.row().to_vec()))
             .collect()
     };
     let same = opened.render() == field.render()
@@ -654,7 +654,7 @@ fn reopen(records: usize) -> Out<Value> {
         "records": records,
         "pending": field.records.len(),
         "folded": folded_records,
-        "minted": field.records.values().filter(|record| record.phase != storage::held::Phase::Local).count(),
+        "minted": field.records.values().filter(|record| record.stage.phase() != storage::held::Phase::Local).count(),
         "rekeys": deployment.field.rekeys,
         "jumps": jumps,
         "jumpedWrong": jumped_wrong,
@@ -841,7 +841,7 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         let minted = field
             .records
             .values()
-            .filter(|record| record.phase == storage::held::Phase::Minted)
+            .filter(|record| record.stage.phase() == storage::held::Phase::Minted)
             .count();
         let taken = if count {
             minted.min(500)
@@ -926,6 +926,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Ok(())
             } else {
                 Err(format!("chunk held raw: {}", red.join("; ")))
+            };
+        }
+        [command] if command == "crowded" => {
+            let mut red = Vec::new();
+            super::heldruns::crowded(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held crowded: {}", red.join("; ")))
             };
         }
         [command] if command == "runs" => {

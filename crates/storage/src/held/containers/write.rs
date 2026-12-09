@@ -161,7 +161,7 @@ impl Containers {
         let answered = self
             .records
             .values()
-            .filter(|record| record.phase == Phase::Sent || record.answer.answered())
+            .filter(|record| record.stage.landed())
             .map(|record| record.counter)
             .max();
         let own = self.own.take();
@@ -192,7 +192,7 @@ impl Containers {
         if !self
             .records
             .values()
-            .any(|record| record.phase == Phase::Local)
+            .any(|record| record.stage.phase() == Phase::Local)
         {
             return Ok(Vec::new());
         }
@@ -218,7 +218,7 @@ impl Containers {
         if !self
             .records
             .range(through.saturating_add(1)..=last)
-            .any(|(_, record)| record.phase == Phase::Local)
+            .any(|(_, record)| record.stage.phase() == Phase::Local)
         {
             return Ok(Vec::new());
         }
@@ -255,7 +255,7 @@ impl Containers {
         let unsent: Vec<i64> = self
             .records
             .values()
-            .filter(|record| record.phase == Phase::Local)
+            .filter(|record| record.stage.phase() == Phase::Local)
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {

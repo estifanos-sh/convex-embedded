@@ -10,6 +10,8 @@
 //! - `own`: that paste's row landed back one insert a char, as a landing hands an own run back
 //!   cell by cell (item 3), under chunks of 4,096 and 40,960 bytes: a landed cell costs what it
 //!   holds, never the rest of the piece its chunk bounds.
+//! - `crowded`: a view one handle short of its local index bound refuses two more local chars
+//!   `limitExceeded` before it places either (docs/spec/fields/kinds.yaml, Commands).
 
 use sequence::Kind;
 use sequence::chunk::fold::Bound;
@@ -203,6 +205,41 @@ fn steps(records: u32) -> Out<Json> {
         "textWindowLandings": landings,
         "countWindowSteps/write": per(windowed),
     }))
+}
+
+pub(super) fn crowded(red: &mut Vec<String>) -> Out<()> {
+    let mut field = Chars::seed("ab").map_err(held)?;
+    field.view.crowd(1);
+    let handles = field.view.handles();
+    let placed = field.view.place_local(0, "xy").err();
+    let inserted = field.insert(0, "xy").err();
+    let line = json!({
+        "held": "crowded",
+        "placed": placed.as_ref().map(ToString::to_string),
+        "inserted": inserted.as_ref().map(ToString::to_string),
+        "handles": [handles, field.view.handles()],
+        "records": field.records.is_empty(),
+        "text": field.render(),
+    });
+    println!("{line}");
+    let refused = |error: &Option<storage::StorageError>| {
+        matches!(
+            error,
+            Some(storage::StorageError::Inadmissible(
+                storage::Refusal::LimitExceeded,
+                _
+            ))
+        )
+    };
+    if !refused(&placed) || !refused(&inserted) {
+        red.push(
+            "crowded: a local write past the index bound is not refused limitExceeded".to_owned(),
+        );
+    }
+    if field.view.handles() != handles || !field.records.is_empty() || field.render() != "ab" {
+        red.push("crowded: a refused local write placed cells".to_owned());
+    }
+    Ok(())
 }
 
 pub(super) fn run(red: &mut Vec<String>) -> Out<()> {

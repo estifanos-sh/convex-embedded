@@ -98,7 +98,7 @@ pub enum Phase {
 }
 
 /// docs/spec/fields/log.yaml, Removed, Prepared
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Answer {
     #[default]
     Unanswered,
@@ -117,20 +117,76 @@ impl Answer {
     pub const fn retracted(self) -> bool {
         matches!(self, Self::Retracted)
     }
+}
 
-    /// docs/spec/fields/log.yaml, Removed: the deployment ran it.
-    pub const fn answer(&mut self) {
-        if let Self::Unanswered = self {
-            *self = Self::Answered;
+/// docs/spec/fields/log.yaml, Removed, Prepared
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Local,
+    Minted(Answer),
+    Sent(Answer),
+}
+
+impl Stage {
+    #[must_use]
+    pub const fn phase(self) -> Phase {
+        match self {
+            Self::Local => Phase::Local,
+            Self::Minted(_) => Phase::Minted,
+            Self::Sent(_) => Phase::Sent,
         }
     }
 
     #[must_use]
-    pub const fn kept(retracted: bool) -> Self {
-        if retracted {
-            Self::Retracted
-        } else {
-            Self::Unanswered
+    pub const fn answer(self) -> Answer {
+        match self {
+            Self::Local => Answer::Unanswered,
+            Self::Minted(answer) | Self::Sent(answer) => answer,
+        }
+    }
+
+    #[must_use]
+    pub const fn answered(self) -> bool {
+        self.answer().answered()
+    }
+
+    #[must_use]
+    pub const fn retracted(self) -> bool {
+        self.answer().retracted()
+    }
+
+    #[must_use]
+    pub const fn landed(self) -> bool {
+        matches!(self, Self::Sent(_)) || self.answered()
+    }
+
+    pub const fn mint(&mut self) {
+        *self = Self::Minted(self.answer());
+    }
+
+    pub const fn send(&mut self) {
+        *self = Self::Sent(self.answer());
+    }
+
+    pub const fn release(&mut self) {
+        *self = Self::Local;
+    }
+
+    pub fn settle(&mut self, answer: Answer) {
+        if let Self::Minted(held) | Self::Sent(held) = self {
+            *held = answer.max(*held);
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Prepared
+    #[must_use]
+    pub const fn kept(retracted: bool, row: bool) -> Option<Self> {
+        match (row, retracted) {
+            (false, false) => Some(Self::Local),
+            (false, true) => None,
+            (true, false) => Some(Self::Minted(Answer::Unanswered)),
+            (true, true) => Some(Self::Minted(Answer::Retracted)),
         }
     }
 }
@@ -282,11 +338,10 @@ pub struct Record {
     /// Its one insert while it holds one, else of no chars.
     first: Insert,
     more: Option<Box<More>>,
-    pub phase: Phase,
+    pub stage: Stage,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
-    pub answer: Answer,
 }
 
 const _: () = assert!(size_of::<Record>() <= 40);
@@ -314,9 +369,8 @@ impl Record {
                     ..More::default()
                 })
             }),
-            phase: Phase::Local,
+            stage: Stage::Local,
             emptied: Emptied::No,
-            answer: Answer::Unanswered,
         }
     }
 

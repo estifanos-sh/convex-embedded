@@ -11,7 +11,7 @@ use value::{Domain, Hasher, Value};
 use super::containers::Origin;
 use super::containers::{Unkeyed, again};
 use super::flush::{Flush, Stored, Tip};
-use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase};
+use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Stage};
 use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
@@ -25,14 +25,13 @@ pub enum Field {
 pub struct Recorded<'a> {
     pub counter: i64,
     pub mutation: &'a Mutation,
-    pub phase: Phase,
+    pub stage: Stage,
     pub writer: Option<Writer>,
     pub pair: Pair,
     pub stamp: u64,
     /// Whether its call wrote the kind's empty value, a removal among them
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: bool,
-    pub answer: Answer,
 }
 
 impl Field {
@@ -245,7 +244,7 @@ impl Field {
         let through = self
             .recorded()
             .filter(|record| record.counter > floor && record.counter <= last)
-            .filter(|record| record.phase == Phase::Sent || record.answer.answered())
+            .filter(|record| record.stage.landed())
             .map(|record| record.counter)
             .max()
             .unwrap_or(floor);
@@ -267,7 +266,7 @@ impl Field {
     fn unanswered_minted(&self, from: i64, to: i64) -> Vec<i64> {
         self.recorded()
             .filter(|record| record.counter > from && record.counter <= to)
-            .filter(|record| record.phase == Phase::Minted && !record.answer.answered())
+            .filter(|record| record.stage == Stage::Minted(Answer::Unanswered))
             .map(|record| record.counter)
             .collect()
     }
@@ -304,7 +303,7 @@ impl Field {
                 crate::STRANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 under = None;
             }
-            if record.phase == Phase::Sent || record.answer.answered() {
+            if record.stage.landed() {
                 continue;
             }
             let (writer, of) = *under.get_or_insert_with(|| {
@@ -373,11 +372,8 @@ impl Field {
     /// carries.
     #[must_use]
     pub fn unanswered(&self) -> bool {
-        self.recorded().any(|record| {
-            record.phase != Phase::Sent
-                && !record.answer.answered()
-                && self.owners().of(record.counter).is_none()
-        })
+        self.recorded()
+            .any(|record| !record.stage.landed() && self.owners().of(record.counter).is_none())
     }
 
     /// The writer this device writes under from now on, whose tie its keys take: another than
@@ -493,13 +489,13 @@ impl Field {
                 .records
                 .values()
                 .next_back()
-                .filter(|record| !record.answer.answered())
+                .filter(|record| !record.stage.answered())
                 .map(|record| record.emptied != Emptied::Removed),
             Self::Kinds(containers) => containers
                 .records
                 .values()
                 .next_back()
-                .filter(|record| !record.answer.answered())
+                .filter(|record| !record.stage.answered())
                 .map(|record| record.emptied != Emptied::Removed),
         }
     }
@@ -510,12 +506,12 @@ impl Field {
         match self {
             Self::Text(chars) => {
                 if let Some(record) = chars.records.get_mut(&counter) {
-                    record.answer.answer();
+                    record.stage.settle(Answer::Answered);
                 }
             }
             Self::Kinds(containers) => {
                 if let Some(record) = containers.records.get_mut(&counter) {
-                    record.answer.answer();
+                    record.stage.settle(Answer::Answered);
                 }
             }
         }
@@ -527,7 +523,7 @@ impl Field {
         match self {
             Self::Text(chars) => {
                 if let Some(record) = chars.records.get_mut(&counter) {
-                    record.answer = Answer::Retracted;
+                    record.stage.settle(Answer::Retracted);
                     chars.unsaved.record(counter);
                 }
             }
@@ -665,23 +661,21 @@ impl Field {
             Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {
                 counter,
                 mutation: record.mutation(),
-                phase: record.phase,
+                stage: record.stage,
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
                 emptied: record.emptied != Emptied::No,
-                answer: record.answer,
             })),
             Self::Kinds(containers) => {
                 Box::new(containers.records.values().map(|record| Recorded {
                     counter: record.counter,
                     mutation: &record.mutation,
-                    phase: record.phase,
+                    stage: record.stage,
                     writer: record.writer,
                     pair: record.pair,
                     stamp: record.stamp,
                     emptied: record.emptied != Emptied::No,
-                    answer: record.answer,
                 }))
             }
         }
@@ -693,22 +687,20 @@ impl Field {
             Self::Text(chars) => chars.records.get(&counter).map(|record| Recorded {
                 counter,
                 mutation: record.mutation(),
-                phase: record.phase,
+                stage: record.stage,
                 writer: record.writer(),
                 pair: record.pair(),
                 stamp: 0,
                 emptied: record.emptied != Emptied::No,
-                answer: record.answer,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
                 counter,
                 mutation: &record.mutation,
-                phase: record.phase,
+                stage: record.stage,
                 writer: record.writer,
                 pair: record.pair,
                 stamp: record.stamp,
                 emptied: record.emptied != Emptied::No,
-                answer: record.answer,
             }),
         }
     }
@@ -923,7 +915,7 @@ impl Field {
             Self::Text(chars) => chars
                 .records
                 .get(&counter)
-                .filter(|record| record.phase != Phase::Local)
+                .filter(|record| record.stage.phase() != Phase::Local)
                 .map(|record| {
                     vec![Edited {
                         address: Vec::new(),
@@ -933,7 +925,7 @@ impl Field {
             Self::Kinds(containers) => containers
                 .records
                 .get(&counter)
-                .filter(|record| record.phase != Phase::Local)
+                .filter(|record| record.stage.phase() != Phase::Local)
                 .map(|record| record.edits.clone()),
         }
     }
@@ -943,16 +935,16 @@ impl Field {
         match self {
             Self::Text(chars) => {
                 if let Some(record) = chars.records.get_mut(&counter)
-                    && record.phase == Phase::Minted
+                    && record.stage.phase() == Phase::Minted
                 {
-                    record.phase = Phase::Sent;
+                    record.stage.send();
                 }
             }
             Self::Kinds(containers) => {
                 if let Some(record) = containers.records.get_mut(&counter)
-                    && record.phase == Phase::Minted
+                    && record.stage.phase() == Phase::Minted
                 {
-                    record.phase = Phase::Sent;
+                    record.stage.send();
                 }
             }
         }

@@ -16,7 +16,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use super::owners::Owners;
 use super::record::{
-    Anchor, Answer, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Target, Version,
+    Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Stage, Target, Version,
 };
 use super::view::{Cell, Handle, State, inc_of, lost};
 use super::{Arrived, Chars};
@@ -31,16 +31,9 @@ pub struct Kept {
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
-    /// docs/spec/fields/log.yaml, Prepared: whether the deployment answered it retracted.
-    pub retracted: bool,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
-    /// Its minted row, sent again byte for byte after a crash past the call's fence.
-    pub row: Option<Vec<Op>>,
-    /// The writer its row was minted under.
-    pub writer: Option<Writer>,
-    /// The pair its row keyed against.
-    pub pair: Pair,
+    pub minted: Option<Minted>,
     /// The chars of its minted row a folded delete took from the view before the row's own
     /// answer came: its insert was refused (commit order), the answer not yet landed.
     pub gone: Vec<u32>,
@@ -49,6 +42,18 @@ pub struct Kept {
     /// docs/spec/mutations/revisions.yaml, Shown: its image, once a record before it left the
     /// view.
     pub image: Option<String>,
+}
+
+/// A kept record's minted row, sent again byte for byte after a crash past the call's fence.
+#[derive(Clone, Debug)]
+pub struct Minted {
+    pub row: Vec<Op>,
+    /// The writer its row was minted under.
+    pub writer: Option<Writer>,
+    /// The pair its row keyed against.
+    pub pair: Pair,
+    /// docs/spec/fields/log.yaml, Prepared
+    pub retracted: bool,
 }
 
 /// docs/spec/mutations/revisions.yaml, Shown: a landing kept while a record written before it is
@@ -126,7 +131,7 @@ impl Chars {
     /// The pending record `counter`'s row.
     pub fn kept(&self, counter: i64, record: &Record) -> Result<Kept, StorageError> {
         let mut inserts = Vec::with_capacity(record.inserts().len());
-        if record.phase == Phase::Local {
+        if record.stage.phase() == Phase::Local {
             for insert in record.inserts() {
                 inserts.push((
                     self.anchor(insert.after())?,
@@ -135,7 +140,7 @@ impl Chars {
             }
         }
         let mut gone = Vec::new();
-        if record.phase != Phase::Local {
+        if record.stage.phase() != Phase::Local {
             for (index, insert) in record.indexed() {
                 for k in 0..insert.len {
                     let shown = self
@@ -156,12 +161,14 @@ impl Chars {
             counter,
             mutation: record.mutation().clone(),
             emptied: record.emptied,
-            retracted: record.answer.retracted(),
             inserts,
             deletes,
-            row: (record.phase != Phase::Local).then(|| record.row().to_vec()),
-            writer: record.writer().filter(|_| record.phase != Phase::Local),
-            pair: record.pair(),
+            minted: (record.stage.phase() != Phase::Local).then(|| Minted {
+                row: record.row().to_vec(),
+                writer: record.writer(),
+                pair: record.pair(),
+                retracted: record.stage.retracted(),
+            }),
             gone,
             sequence: record.sequence,
             image: self.images.get(&counter).cloned(),
@@ -381,35 +388,38 @@ impl Chars {
         for kept in &saved.records {
             let mut record = Record::new(kept.mutation.clone());
             record.emptied = kept.emptied;
-            record.answer = Answer::kept(kept.retracted);
             record.sequence = kept.sequence;
-            match &kept.row {
-                Some(row) => {
-                    field.place_row(&mut record, row)?;
-                    record.phase = Phase::Minted;
-                    let carried = record.carried();
-                    carried.row.clone_from(row);
-                    carried.writer = kept.writer;
-                    carried.pair = kept.pair;
-                    for index in &kept.gone {
-                        let handle = record.handle(*index).ok_or_else(|| lost("gone char"))?;
-                        field.view.remove(handle, 1)?;
-                    }
+            if let Some(minted) = &kept.minted {
+                field.place_row(&mut record, &minted.row)?;
+                record.stage =
+                    Stage::kept(minted.retracted, true).ok_or_else(|| lost("kept stage"))?;
+                let carried = record.carried();
+                carried.row.clone_from(&minted.row);
+                carried.writer = minted.writer;
+                carried.pair = minted.pair;
+                for index in &kept.gone {
+                    let handle = record.handle(*index).ok_or_else(|| lost("gone char"))?;
+                    field.view.remove(handle, 1)?;
                 }
-                None => {
-                    for (anchor, text) in &kept.inserts {
-                        let after = field.after(anchor)?;
-                        let items = match after {
-                            None => 0,
-                            Some(handle) => field.view.locate(handle)? + 1,
-                        };
-                        let handle = field.view.place_local(items, text)?;
-                        record.push_insert(Insert::new(
-                            after,
-                            u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
-                            handle,
-                        ));
-                    }
+            } else {
+                field.view.room(
+                    kept.inserts
+                        .iter()
+                        .map(|(_, text)| text.chars().count())
+                        .sum(),
+                )?;
+                for (anchor, text) in &kept.inserts {
+                    let after = field.after(anchor)?;
+                    let items = match after {
+                        None => 0,
+                        Some(handle) => field.view.locate(handle)? + 1,
+                    };
+                    let handle = field.view.place_local(items, text)?;
+                    record.push_insert(Insert::new(
+                        after,
+                        u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
+                        handle,
+                    ));
                 }
             }
             for target in &kept.deletes {
@@ -571,7 +581,10 @@ impl Kept {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.byte(self.emptied.flags(self.retracted));
+        out.byte(
+            self.emptied
+                .flags(self.minted.as_ref().is_some_and(|minted| minted.retracted)),
+        );
         out.count(self.inserts.len());
         for (anchor, text) in &self.inserts {
             match anchor {
@@ -603,23 +616,25 @@ impl Kept {
                 }
             }
         }
-        match &self.row {
+        match &self.minted {
             None => out.bool(false),
-            Some(ops) => {
+            Some(minted) => {
                 out.bool(true);
                 out.bytes(
-                    &Row { ops: ops.clone() }
-                        .encode(Row::OWN, None)
-                        .map_err(crate::fields::engine)?,
+                    &Row {
+                        ops: minted.row.clone(),
+                    }
+                    .encode(Row::OWN, None)
+                    .map_err(crate::fields::engine)?,
                 );
-                match &self.writer {
+                match &minted.writer {
                     None => out.bool(false),
                     Some(writer) => {
                         out.bool(true);
                         out.raw(&writer.0);
                     }
                 }
-                for version in [self.pair.control, self.pair.row] {
+                for version in [minted.pair.control, minted.pair.row] {
                     match version {
                         None => out.bool(false),
                         Some(version) => {
@@ -629,7 +644,7 @@ impl Kept {
                         }
                     }
                 }
-                match self.pair.seed {
+                match minted.pair.seed {
                     None => out.bool(false),
                     Some(seed) => {
                         out.bool(true);
@@ -687,7 +702,7 @@ impl Kept {
                 _ => return Err(reader.refusal_at(reader.at(), "a kept delete's target")),
             });
         }
-        let (row, writer, pair) = if reader.bool()? {
+        let minted = if reader.bool()? {
             let row = Row::decode(reader.slice()?, Row::OWN, None)?.ops;
             let writer = if reader.bool()? {
                 Some(Writer(reader.array()?))
@@ -706,9 +721,16 @@ impl Kept {
                 row: keyed,
                 seed,
             };
-            (Some(row), writer, pair)
+            Some(Minted {
+                row,
+                writer,
+                pair,
+                retracted,
+            })
+        } else if retracted {
+            return Err(reader.refusal_at(at, "a kept record's retraction"));
         } else {
-            (None, None, Pair::default())
+            None
         };
         let n = reader.count()?;
         let mut gone = Vec::with_capacity(n.min(reader.rest().len()));
@@ -722,12 +744,9 @@ impl Kept {
             counter,
             mutation,
             emptied,
-            retracted,
             inserts,
             deletes,
-            row,
-            writer,
-            pair,
+            minted,
             gone,
             sequence,
             image,

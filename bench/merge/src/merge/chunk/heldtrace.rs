@@ -617,7 +617,7 @@ impl Session {
                 .containers()?
                 .records
                 .iter()
-                .filter(|(_, record)| record.phase != Phase::Sent)
+                .filter(|(_, record)| record.stage.phase() != Phase::Sent)
                 .map(|(counter, _)| *counter)
                 .collect();
             let mut waiting = 0;

@@ -324,7 +324,7 @@ impl Containers {
     /// retracted, which its store keeps across a reopen.
     pub fn retracted(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter) {
-            record.answer = Answer::Retracted;
+            record.stage.settle(Answer::Retracted);
             self.unsaved_records.push(record.dot());
         }
     }

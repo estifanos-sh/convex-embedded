@@ -109,11 +109,11 @@ impl Containers {
         for (_, record) in self
             .records
             .range_mut(from..)
-            .filter(|(_, record)| record.phase != Phase::Sent)
+            .filter(|(_, record)| record.stage.phase() != Phase::Sent)
             .take(limit)
         {
-            if record.phase == Phase::Local {
-                record.phase = Phase::Minted;
+            if record.stage.phase() == Phase::Local {
+                record.stage.mint();
                 minted.push(record.counter);
             }
         }
@@ -130,7 +130,7 @@ impl Containers {
             .records
             .range(self.unsent..)
             .inspect(|_| stepped += 1)
-            .find(|(_, record)| record.phase != Phase::Sent)
+            .find(|(_, record)| record.stage.phase() != Phase::Sent)
             .map_or(self.counter + 1, |(counter, _)| *counter);
         self.folds.stepped += stepped;
         self.unsent = first;
@@ -155,7 +155,7 @@ impl Containers {
         let mut bytes = 0;
         let mut taken = 0;
         for (_, record) in self.records.range(self.unsent..) {
-            match record.phase {
+            match record.stage.phase() {
                 Phase::Sent => continue,
                 Phase::Local => break,
                 Phase::Minted => {}
@@ -178,13 +178,13 @@ impl Containers {
         let mut out = Vec::new();
         let from = self.unsent();
         for (_, record) in self.records.range_mut(from..) {
-            if out.len() == count || record.phase == Phase::Local {
+            if out.len() == count || record.stage.phase() == Phase::Local {
                 break;
             }
-            if record.phase == Phase::Sent {
+            if record.stage.phase() == Phase::Sent {
                 continue;
             }
-            record.phase = Phase::Sent;
+            record.stage.send();
             out.push((record.counter, record.edits.clone()));
         }
         out
@@ -194,10 +194,10 @@ impl Containers {
     /// next call byte for byte.
     pub fn keep(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
-            && record.phase == Phase::Sent
+            && record.stage.phase() == Phase::Sent
         {
             self.unsent = self.unsent.min(counter);
-            record.phase = Phase::Minted;
+            record.stage.mint();
         }
     }
 
@@ -206,10 +206,10 @@ impl Containers {
     /// its fold holds in the view, so they stay.
     pub fn release(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
-            && record.phase != Phase::Local
+            && record.stage.phase() != Phase::Local
         {
             self.unsent = self.unsent.min(counter);
-            record.phase = Phase::Local;
+            record.stage.release();
             record.writer = None;
             record.pair = Pair::default();
             self.unsaved_records.push(Dot::own(counter));
@@ -340,7 +340,7 @@ impl Containers {
             .records
             .range(past.saturating_add(1)..)
             .map(|(_, record)| record)
-            .filter(|record| record.phase == Phase::Local)
+            .filter(|record| record.stage.phase() == Phase::Local)
         {
             for op in record.edits.iter().flat_map(|edited| &edited.ops) {
                 if let Op::Put { items, .. } | Op::Nest { items, .. } = op {
@@ -361,7 +361,7 @@ impl Containers {
             .records
             .range_mut(past.saturating_add(1)..)
             .map(|(_, record)| record)
-            .filter(|record| record.phase == Phase::Local)
+            .filter(|record| record.stage.phase() == Phase::Local)
         {
             let mut renamed = false;
             for op in record.edits.iter_mut().flat_map(|edited| &mut edited.ops) {

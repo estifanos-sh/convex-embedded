@@ -1336,7 +1336,7 @@ impl Txn<'_> {
         let mut field = Field::open(&self.fields_kind(&place.table, &place.name)?, &stored)?;
         let sent: Vec<(i64, String)> = field
             .recorded()
-            .filter(|record| record.phase != Phase::Local)
+            .filter(|record| record.stage.phase() != Phase::Local)
             .map(|record| (record.counter, record.mutation.id.clone()))
             .collect();
         for (counter, id) in sent {

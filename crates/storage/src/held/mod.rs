@@ -51,12 +51,12 @@ pub use flush::{
 };
 pub use owners::{Owners, Retired};
 pub use record::{
-    Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target,
-    Version,
+    Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Stage,
+    Target, Version,
 };
 pub use records::Records;
 pub use runs::Runs;
-pub use saved::{Kept, Remnant, Saved};
+pub use saved::{Kept, Minted, Remnant, Saved};
 pub use session::{Member, Members, ROOMED, reindexed};
 #[cfg(feature = "counters")]
 pub use view::WALKED;
@@ -477,7 +477,7 @@ impl Chars {
         let sent = self
             .records
             .iter()
-            .filter(|(_, record)| record.phase == Phase::Sent || record.answer.answered())
+            .filter(|(_, record)| record.stage.landed())
             .map(|(counter, _)| counter)
             .max();
         if self.owners.writer != Some(fresh)
@@ -1037,7 +1037,7 @@ impl Chars {
                     self.unsaved.record(counter);
                 }
             }
-            if record.phase != Phase::Minted {
+            if record.stage.phase() != Phase::Minted {
                 continue;
             }
             self.unsaved.record(counter);
@@ -1310,7 +1310,7 @@ impl Chars {
         let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
         for (counter, record) in self.records.range(from.saturating_add(1)..) {
             self.work.walked += 1;
-            if record.phase != Phase::Local {
+            if record.stage.phase() != Phase::Local {
                 continue;
             }
             for (at, insert) in record.inserts().iter().enumerate() {
