@@ -1,5 +1,5 @@
 import { ConvexError, type Value } from "convex/values";
-import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
 
 import { ReplicaWriter } from "../component/replicawriter";
 import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
@@ -1346,13 +1346,20 @@ export class Call {
     return this.#heads.reject(record);
   }
 
-  async #before(place: Place): Promise<Value | undefined> {
+  async #before(
+    place: Place,
+    rows: Map<string, Promise<GenericDocument | null>>,
+  ): Promise<Value | undefined> {
     const { table, rowId } = this.#hosted(place);
-    if (!this.#written.has(Call.#at({ table, rowId }))) return undefined;
-    const id = this.ctx.db.normalizeId(table, rowId);
-    const value: Value | undefined = (id === null ? null : await this.ctx.db.get(table, id))?.[
-      place.name
-    ];
+    const at = Call.#at({ table, rowId });
+    if (!this.#written.has(at)) return undefined;
+    let row = rows.get(at);
+    if (row === undefined) {
+      const id = this.ctx.db.normalizeId(table, rowId);
+      row = id === null ? Promise.resolve(null) : this.ctx.db.get(table, id);
+      rows.set(at, row);
+    }
+    const value: Value | undefined = (await row)?.[place.name];
     return value;
   }
 
@@ -1392,7 +1399,8 @@ export class Call {
   ): Promise<{ record: Entry; preparing?: Preparation; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
-    const before = (place: Place): Promise<Value | undefined> => this.#before(place);
+    const read = new Map<string, Promise<GenericDocument | null>>();
+    const before = (place: Place): Promise<Value | undefined> => this.#before(place, read);
     const held = pushed.held === undefined ? [] : await this.#lineages.bindFields(pushed.held);
     const at = ({ table, rowId }: { table: string; rowId: string }): string =>
       `${table}\u0000${rowId}`;

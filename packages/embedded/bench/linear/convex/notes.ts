@@ -11,7 +11,8 @@ import { replicated, revisions } from "./_embedded/notes";
  * a check types (`bench/checks.ts`, planes 15 and 16) ever holds.
  */
 const SHIFT = 0x10000;
-/** The line `write`, `retitle` and `edit` log: the documents and bytes their patch read, the plain value V. */
+/** The line `write`, `retitle` and `edit` log once a record: the T1 gate counts V, the record's
+ * reads of its row, from the `Calls.ROW` lines of its whole push (`calls.ts`). */
 const READ = "embedded-bench-v";
 /** The `pad` rows a `heavy` keystroke reads on the deployment. */
 const PAD = 4000;
@@ -44,20 +45,13 @@ export const born = replicated.mutation({
 
 /**
  * The note's rich text written whole, as a write-through: the device computes the value and the
- * runtime sends the edit. The patch's own read of the row is the plain value V the T1 gate counts
- * apart from a check's cost, logged as `READ`.
+ * runtime sends the edit, logging `READ` once the record ran.
  */
 export const write = replicated.mutation({
   args: { id: v.id("notes"), body: e.rich() },
   handler: async (ctx, { id, body }) => {
-    const before = await ctx.meta.getTransactionMetrics();
     await ctx.db.patch(id, { body });
-    const after = await ctx.meta.getTransactionMetrics();
-    console.log(
-      READ,
-      after.documentsRead.used - before.documentsRead.used,
-      after.bytesRead.used - before.bytesRead.used,
-    );
+    console.log(READ);
     return null;
   },
 });
@@ -66,14 +60,8 @@ export const write = replicated.mutation({
 export const retitle = replicated.mutation({
   args: { id: v.id("notes"), title: e.text() },
   handler: async (ctx, { id, title }) => {
-    const before = await ctx.meta.getTransactionMetrics();
     await ctx.db.patch(id, { plain: title });
-    const after = await ctx.meta.getTransactionMetrics();
-    console.log(
-      READ,
-      after.documentsRead.used - before.documentsRead.used,
-      after.bytesRead.used - before.bytesRead.used,
-    );
+    console.log(READ);
     return null;
   },
 });
@@ -172,7 +160,6 @@ export const edit = replicated.mutation({
     plain: v.optional(v.boolean()),
   },
   handler: async (ctx, { id, run, pos, remove, text, mode, plain }) => {
-    const before = await ctx.meta.getTransactionMetrics();
     const note =
       run === undefined
         ? await ctx.db.get(id)
@@ -222,12 +209,7 @@ export const edit = replicated.mutation({
       note._id,
       plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
     );
-    const done = await ctx.meta.getTransactionMetrics();
-    console.log(
-      READ,
-      done.documentsRead.used - before.documentsRead.used,
-      done.bytesRead.used - before.bytesRead.used,
-    );
+    console.log(READ);
     if (removed.length > 0 && note.run !== undefined)
       await ctx.db.insert("removals", { run: note.run, removed: removed.join("") });
     return { after, removed: removed.join("") };

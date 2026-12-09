@@ -25,6 +25,7 @@ interface Push {
 }
 
 const V = "embedded-bench-v";
+const ROW = "embedded-bench-row";
 const FOLD = /fields\/fold$/;
 const SETTLE = /_settle:run$/;
 const round = (value: number): number => Math.round(value * 100) / 100;
@@ -178,11 +179,11 @@ export class Gates {
           const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
             text(message).replaceAll("'", ""),
           );
-          const at = messages.indexOf(V);
+          if (messages.includes(V)) records_ += 1;
+          const at = messages.indexOf(ROW);
           if (at < 0) continue;
-          records_ += 1;
-          vDocuments += Number(messages[at + 1] ?? 0);
-          vBytes += Number(messages[at + 2] ?? 0);
+          vDocuments += Number(messages[at + 3] ?? 0);
+          vBytes += Number(messages[at + 4] ?? 0);
         }
         return {
           at: Number(event.timestamp),
@@ -263,15 +264,15 @@ export class Gates {
     if (pushes.length > 0) {
       gates.push({
         item: "T1",
-        gate: `${workload}: V, the plain value a record's handler reads (called ${pushes.length} pushes)`,
-        unit: "documents V read per record",
+        gate: `${workload}: V, the reads of its row a record's push makes (called ${pushes.length} pushes)`,
+        unit: "documents of a record's row read per record, the whole push",
         n: total,
         m: total,
         at: round(per(pushes, (push) => push.vDocuments)),
         atM: round(per(pushes, (push) => push.vBytes)),
         bound: "documents per record == 1 (atM is V's bytes per record)",
         pass: per(pushes, (push) => push.vDocuments) === 1,
-        note: `a call of k records reads V k times on main; per call the mean is ${round(total / pushes.length)} records`,
+        note: `every get of a note the push's transaction counts, its nested calls' included; per call the mean is ${round(total / pushes.length)} records`,
       });
       gates.push(
         this.#grown(

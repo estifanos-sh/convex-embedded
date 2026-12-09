@@ -42,6 +42,9 @@ export class Calls {
   /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document or identity syscall returns, so the runtime's line stamps time a push's segments. */
   static readonly START = "embedded-bench-start";
   static readonly OP = "embedded-bench-op";
+  /** A mutation's `db.get` of an application row, with the documents and bytes it added to its
+   * transaction's reads: the T1 gate's V, a record's whole read of its row over its push. */
+  static readonly ROW = "embedded-bench-row";
   static readonly #OPS = new Set([
     "1.0/get",
     "1.0/insert",
@@ -51,6 +54,8 @@ export class Calls {
     "1.0/getUserIdentity",
   ]);
   static #absorbing: Absorption | undefined;
+  /** The nested calls a mutation has running, whose own reads are its transaction's. */
+  static #nested = 0;
   static #pulling: { depth: number } | undefined;
   static #raw: unknown;
   static #syscalls: unknown;
@@ -99,6 +104,18 @@ export class Calls {
       }
     });
     return query;
+  }
+
+  /** The row of a V-gated table a `1.0/get` names: only the `notes` the write workloads type
+   * into, so a component's reads never crowd a push's first 256 log lines. */
+  static #row(this: void, arg: string): { table: string; id: string } | undefined {
+    const parsed: unknown = JSON.parse(arg);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const table: unknown = Reflect.get(parsed, "table");
+    const id: unknown = Reflect.get(parsed, "id");
+    return table === "notes" && Reflect.get(parsed, "isSystem") !== true && typeof id === "string"
+      ? { table, id }
+      : undefined;
   }
 
   static async #step(this: void, op: string, arg: string): Promise<unknown> {
@@ -389,6 +406,7 @@ export class Calls {
             console.log(Calls.RECORDS, arg.split('"functionName"').length - 1);
           if (arg.includes(Calls.GATE)) Calls.#absorbing ??= { tails: 0 };
           let result: unknown;
+          Calls.#nested += 1;
           try {
             result = await Reflect.apply(raw, syscalls, [op, arg]);
           } catch (error) {
@@ -403,6 +421,8 @@ export class Calls {
               ...(await Calls.#spent(raw, syscalls)),
             );
             throw error;
+          } finally {
+            Calls.#nested -= 1;
           }
           if (Calls.#absorb(target, arg, called, result)) return result;
           console.log(
@@ -429,6 +449,20 @@ export class Calls {
             );
           return result;
         }
+      }
+      const read = op === "1.0/get" && typeof arg === "string" ? Calls.#row(arg) : undefined;
+      if (read !== undefined && (Calls.#nested > 0 || (await mutating()))) {
+        const before = await Calls.#spent(raw, syscalls);
+        const done: unknown = await Reflect.apply(raw, syscalls, [op, arg]);
+        const after = await Calls.#spent(raw, syscalls);
+        console.log(
+          Calls.ROW,
+          read.table,
+          read.id,
+          (after[1] ?? 0) - (before[1] ?? 0),
+          (after[2] ?? 0) - (before[2] ?? 0),
+        );
+        return done;
       }
       if (
         typeof op === "string" &&
