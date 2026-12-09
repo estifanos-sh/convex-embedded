@@ -12,13 +12,7 @@ use crate::types::Writes;
 pub type Record<'a> = (&'a Push, &'a Writes, &'a [Framed]);
 
 impl Named {
-    /// A record's room frame writes: what its run wrote, `written`, of rows `ours` answers are
-    /// this room's, given the row's whole image in `push` where the record holds it, and nothing of
-    /// another table or room (docs/spec/sync/peers.yaml, Effects). Each plain field it set resets
-    /// its cell with its value and each it unset with none, an inserted row its row cell with its
-    /// image, a deleted row its row cell, and a collaborative field's rows its field's cell, each
-    /// carrying its field-log row; a held field's record carries its writer, its counter and its
-    /// rows as `held` spells them, by `push.held`'s order (Ranked).
+    /// docs/spec/sync/peers.yaml, Projected, Effects
     pub fn project(
         (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
@@ -102,10 +96,7 @@ impl Named {
         writes
     }
 
-    /// A record's collaborative writes, each its table, row and field, the sum a count's carries
-    /// and what it writes: a field-log row its row's bytes, a held record its writer, counter and
-    /// rows as `held` spells them (docs/spec/sync/peers.yaml, Ranked), none where its field no
-    /// longer holds it.
+    /// docs/spec/sync/peers.yaml, Ranked
     fn fielded<'a>(
         push: &'a Push,
         held: &'a [Framed],
@@ -144,8 +135,7 @@ impl Named {
         logged.chain(records)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: a count's write crosses as the sum of its differences,
-    /// which adds over whatever reset stands; any other collaborative write resets its cell.
+    /// docs/spec/sync/peers.yaml, Ranked
     fn sum(row: &[u8]) -> Option<i64> {
         let row = sequence::fold::Row::decode(row).ok()?;
         let mut sum: i64 = 0;

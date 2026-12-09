@@ -182,22 +182,16 @@ impl Stream {
                 order.facts.cell((table, row, field), false, None, false)
             })
             .collect();
-        let claimed: Vec<CellKey> = writes
+        let claimed = writes
             .iter()
             .filter(|write| {
                 named
                     .iter()
                     .any(|cell| write.cell.unit == cell.unit && write.cell.field == cell.field)
             })
-            .map(|write| write.cell.clone())
+            .map(|write| (author, turn, write.cell.clone()))
             .collect();
-        order.room.claims_mut().claim(
-            push,
-            claimed
-                .into_iter()
-                .map(|cell| (author, turn, cell))
-                .collect(),
-        );
+        order.room.claims_mut().claim(push, claimed);
     }
 
     /// docs/spec/sync/peers.yaml, Superseded: the foreign cells own records claim, each once.

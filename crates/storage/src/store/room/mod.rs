@@ -11,7 +11,7 @@ pub(crate) mod presence;
 pub use self::claims::Claims;
 pub use self::landing::Unit;
 pub use self::moves::{Motion, Moved, Moves};
-pub use self::named::Named;
+pub use self::named::{Keyed, Named};
 #[cfg(feature = "counters")]
 pub use self::order::WORK;
 pub use self::order::{

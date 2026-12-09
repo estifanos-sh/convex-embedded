@@ -55,7 +55,7 @@ pub fn frames(
                     .iter()
                     .map(|departure| (departure.table.clone(), departure.row.clone()))
                     .collect();
-                named.extend(stream.projected(order, (push, written, held), &ours));
+                named.extend(Stream::projected(order, (push, written, held), &ours));
                 if named.is_empty() {
                     return Some(None);
                 }
@@ -371,11 +371,11 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Departed: the departure of the row `(table, row)` from this room,
     /// its id alone, stating the epoch it leaves; none where the row is not here.
     pub fn departure(&mut self, table: &str, row: &str) -> Option<Named> {
-        self.lend(|stream, order| stream.departing(order, table, row))
+        self.lend(|_, order| Self::departing(order, table, row))
             .flatten()
     }
 
-    fn departing(&self, order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
+    fn departing(order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
         let Presence::Here(epoch) = order.stands(table, row).0 else {
             return None;
         };
@@ -409,7 +409,7 @@ impl Stream {
                     value,
                     ..
                 } if !ours(table, row_id, Some(value)) && self.holding(order, table, row_id) => {
-                    self.departing(order, table, row_id)
+                    Self::departing(order, table, row_id)
                 }
                 Image::Value { .. } | Image::Deleted { .. } => None,
             })
@@ -468,7 +468,7 @@ impl Stream {
 
     /// `named` with each staying write stating the epoch this end holds its row in, an arrival's
     /// writes of its row and every motion as given.
-    pub(super) fn stated(&self, order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
+    pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
             .filter(|write| matches!(write.motion, Motion::Arrive(_)))
@@ -575,19 +575,18 @@ impl Stream {
         record: Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        self.lend(|stream, order| stream.projected(order, record, ours))
+        self.lend(|_, order| Self::projected(order, record, ours))
             .unwrap_or_default()
     }
 
     /// [`Self::project`] in the event under way, on its order.
     pub(super) fn projected(
-        &self,
         order: &Order<'_, '_>,
         (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
         let named = Named::project((push, written, held), ours);
-        self.stated(order, &named)
+        Self::stated(order, &named)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
@@ -615,7 +614,7 @@ impl Stream {
         if order.room.convicts(self.me) {
             return None;
         }
-        let named = self.stated(order, named);
+        let named = Self::stated(order, named);
         let body = body(&self.name, &named);
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
         let name = &self.name;

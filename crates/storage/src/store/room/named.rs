@@ -7,6 +7,9 @@ use value::{Reader, Refusal, Value, Writer};
 
 use crate::room::{Effect, Epoch, Facts, Motion, Write};
 
+/// docs/spec/sync/peers.yaml, Departed
+pub type Keyed = (Vec<Write>, Vec<(u32, Motion)>);
+
 /// docs/spec/sync/peers.yaml, Projected
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
@@ -97,11 +100,7 @@ impl Named {
 impl Facts<'_, '_> {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
-    pub fn keyed(
-        &self,
-        header: &Header,
-        named: &[Named],
-    ) -> Option<(Vec<Write>, Vec<(u32, Motion)>)> {
+    pub fn keyed(&self, header: &Header, named: &[Named]) -> Option<Keyed> {
         let opened = Epoch {
             author: header.author,
             turn: header.turn,

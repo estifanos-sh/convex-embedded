@@ -29,9 +29,7 @@ impl Order<'_, '_> {
         }
     }
 
-    /// The page commit that carried the answer kept its landing on the row (stamped with the
-    /// snapshot it was read at), the newest of the row's answers: where the store keeps a stamped
-    /// one, it is what lands; one kept unstamped is replaced by this answer's.
+    /// docs/spec/sync/peers.yaml, Ranked
     fn landing(
         &mut self,
         (table, row, unit): (&str, &str, &str),
@@ -86,8 +84,6 @@ impl Order<'_, '_> {
         if kept.as_ref() != Some(&landing) {
             self.facts.land((table, row, unit), landing.encode());
         }
-        // Each unit of a minted row the marks decide keeps them too: once its writes go, a frame
-        // writing that row by its minted id reads them under its own name.
         for minted in &landing.minted {
             let Some(at) = self.facts.unit(table, minted, None, false) else {
                 continue;
@@ -124,10 +120,7 @@ impl Order<'_, '_> {
         self.landed((table, row, unit), &landing);
     }
 
-    /// `landing` landed in the room order: its marks decide the frames they name at its unit, in
-    /// every epoch of its row, and at every unit of the rows it minted, and its sources set the
-    /// floors of its cells in the epoch it states, the row's plain unit's for a collaborative
-    /// field (docs/spec/sync/peers.yaml, Departed).
+    /// docs/spec/sync/peers.yaml, Departed
     fn landed(&mut self, (table, row, unit): (&str, &str, &str), landing: &UnitLanded) {
         let UnitLanded {
             marks,
@@ -170,8 +163,7 @@ impl Order<'_, '_> {
         self.room.land(&number, &landed, marks.clone());
     }
 
-    /// The rows of `table` the frame `reference` names inserted, by the id its author minted, where
-    /// this end holds that frame.
+    /// docs/spec/sync/peers.yaml, Released
     fn inserted(&self, reference: &Reference, table: &str) -> Vec<String> {
         let Some((author, turn, cells)) = self.room.cells(reference) else {
             return Vec::new();
