@@ -340,13 +340,15 @@ struct Placed {
 }
 
 /// A frame on the wire: its author's device, place and writer, its record's counter, stamp,
-/// rows and words.
+/// seed, rows and words, and the deployment's version when it went.
 struct Wired {
     author: usize,
     place: u32,
     writer: Writer,
     counter: i64,
     stamp: u64,
+    seed: u64,
+    sent: u32,
     rows: Vec<u8>,
     words: String,
 }
@@ -1314,6 +1316,36 @@ impl<'a> System<'a> {
         })
     }
 
+    /// The floor each name holds in the view landed at `at`: the rank of the last framed reset
+    /// of the same principal applied there (docs/spec/fields/conflicts.yaml, Framed), every
+    /// member being one principal. A framed put or remove stands only past it. A record framed
+    /// only after its commit, by a device a cut left unaware of it, committed unframed: its push
+    /// stated no stamp, so it leaves no floor.
+    fn floors(&self, at: u32) -> BTreeMap<String, (u64, u32, u64, i64)> {
+        let mut floors: BTreeMap<String, (u64, u32, u64, i64)> = BTreeMap::new();
+        for wired in &self.wire {
+            let landed = self
+                .commits
+                .committed
+                .get(&(wired.writer, wired.counter))
+                .is_some_and(|committed| *committed <= at && *committed > wired.sent);
+            let unkeyed = self.devices.get(wired.author).is_some_and(|author| {
+                self.deployment
+                    .unkeyed
+                    .contains(&(author.index_of(wired.writer), wired.counter))
+            });
+            if wired.stamp == 0 || !landed || !self.applied.contains(&wired.seed) || unkeyed {
+                continue;
+            }
+            let floor = (wired.stamp, wired.place, wired.writer.tie(), wired.counter);
+            for name in wired.words.split(" | ").filter_map(named) {
+                let held = floors.entry(name.to_owned()).or_insert(floor);
+                *held = (*held).max(floor);
+            }
+        }
+        floors
+    }
+
     /// The device's view against the model at its last landing with its unsettled writes
     /// applied.
     fn hold(&mut self, d: usize, place: &str) -> Result<(), Failure> {
@@ -1374,8 +1406,22 @@ impl<'a> System<'a> {
             }
             ranked.push((rank(stamp, place, writer.tie(), counter), words));
         }
+        let floors = self.floors(at);
         ranked.sort_by_key(|(rank, _)| *rank);
-        let pending: Vec<String> = ranked.into_iter().map(|(_, words)| words).collect();
+        let pending: Vec<String> = ranked
+            .into_iter()
+            .filter_map(|(rank, words)| {
+                let stands: Vec<&str> = words
+                    .split(" | ")
+                    .filter(|op| {
+                        named(op)
+                            .and_then(|name| floors.get(name))
+                            .is_none_or(|floor| rank > *floor)
+                    })
+                    .collect();
+                (!stands.is_empty()).then(|| stands.join(" | "))
+            })
+            .collect();
         let shown = self.guard(shown)?;
         let checked: Out<Option<String>> = (|| {
             self.model.send(&format!("copy at{d} view"))?;
@@ -1877,7 +1923,7 @@ impl<'a> System<'a> {
             if kept.refuse || kept.handler != Handler::As || kept.place != Some(place) {
                 break;
             }
-            let words = kept.intent.words.clone();
+            let (words, seed) = (kept.intent.words.clone(), kept.seed);
             let Some(rows) = device.field()?.framed(counter, place).map_err(held)? else {
                 break;
             };
@@ -1897,6 +1943,8 @@ impl<'a> System<'a> {
                 writer,
                 counter,
                 stamp,
+                seed,
+                sent: self.deployment.version,
                 rows,
                 words,
             });
@@ -2557,6 +2605,17 @@ fn handled(
         parent: None,
     });
     (next, intent)
+}
+
+/// The name a model op resets, `asg <key>` or `set <token>` under its part, where it is a put,
+/// remove or set; an insert or a delete keeps no floor.
+fn named(op: &str) -> Option<&str> {
+    let (name, _) = op.rsplit_once(' ')?;
+    let verb = name
+        .strip_prefix("part ")
+        .and_then(|rest| rest.split_once(' '))
+        .map_or(name, |(_, rest)| rest);
+    (verb.starts_with("asg ") || verb.starts_with("set ")).then_some(name)
 }
 
 /// Each record's verdict as device `d` takes it once its answer lands, and the model with it at
