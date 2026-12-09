@@ -120,6 +120,7 @@ import type * as server from "../server.js";
 import type * as spent from "../spent.js";
 import type * as staged from "../staged.js";
 import type * as stamp from "../stamp.js";
+import type * as stamped from "../stamped.js";
 import type * as status from "../status.js";
 import type * as steps from "../steps.js";
 import type * as time from "../time.js";
@@ -246,6 +247,7 @@ const fullApi: ApiFromModules<{
   spent: typeof spent;
   staged: typeof staged;
   stamp: typeof stamp;
+  stamped: typeof stamped;
   status: typeof status;
   steps: typeof steps;
   time: typeof time;
