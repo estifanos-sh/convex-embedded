@@ -70,13 +70,13 @@ erases its arguments and calls one `#[inline(never)]` body.
 ```rust
 impl Store {
     #[inline(never)]
-    fn run(&self, write: bool, unfenced: bool, work: &mut dyn FnMut(&EmbeddedStore) -> bool)
+    fn run(&self, unfenced: bool, work: &mut dyn FnMut(&EmbeddedStore))
         -> Result<(), StorageError> { ... }
 
     pub(crate) fn read<T>(&self, work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>)
         -> RemoteResult<T>
     {
-        self.exec(false, false, work)
+        self.exec(false, work)
     }
 }
 ```

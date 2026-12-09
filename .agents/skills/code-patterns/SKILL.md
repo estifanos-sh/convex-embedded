@@ -23,6 +23,7 @@ state in private fields, one-word verbs (`get`, `subscribe`, `write`), a getter 
 ```ts
 export class Signal<T> {
   private readonly listeners = new Set<Listener<T>>();
+  private readonly queued = new Set<Listener<T>>();
   constructor(private value: T, private readonly deferred = false) {}
   get(): T { return this.value; }
   get observed(): boolean { return this.listeners.size > 0; }
@@ -95,9 +96,17 @@ export. It keeps no state and is never a free `buildX`.
 **Canonical: `Replicated`, `packages/embedded/src/server/replicated.ts`:**
 
 ```ts
-export class Replicated<DataModel extends GenericDataModel> {
-  readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
-    this.registrar.query(queryGeneric, this.installation, definition);
+export class Replicated<
+  DataModel extends GenericDataModel,
+  Reached extends GenericDataModel = DataModel,
+> {
+  readonly query: Builder<
+    EmbeddedQueryCtx<DataModel>,
+    GenericQueryCtx<DataModel>,
+    "query",
+    "public"
+  > = (definition) =>
+    this.registrar.query(queryGeneric, this.installation, Replicated.define(definition));
   ...
 }
 ```
@@ -110,16 +119,18 @@ a record or union. There is no `is*`, `normalize*`, `to*` or `from*`. Derivable 
 its owner.
 
 ```ts
-// packages/embedded/src/component/replicas.ts
+// packages/embedded/src/component/replicaid.ts
 export class ReplicaId {
   static decode(this: void, input: string): string | undefined {
-    return /^[0-9a-f]{32}$/.test(input) && input !== "0".repeat(32) ? input : undefined;
+    return /^[0-9a-f]{32}$/.test(input) && input !== "00000000000000000000000000000000"
+      ? input
+      : undefined;
   }
 }
 // packages/embedded/src/schema/shape.ts: a union's decoder
-export function decodeShape(value: unknown): Extract<Shape, { kind: "map" }> | undefined { ... }
+export function decodeShape(value: unknown): Container | undefined { ... }
 // packages/embedded/src/client/change.ts: derived state is a getter
-get empty(): boolean { return this.tables.size === 0 && this.rows.size === 0; }
+get empty(): boolean { return this.tables.size === 0; }
 ```
 
 Instead of `isReplicaId(x): x is string` (**enforced** for exported functions and methods:

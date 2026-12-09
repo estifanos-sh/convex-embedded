@@ -11,16 +11,16 @@ Entities:
 Storage:
   rule: >-
     The binding's receivers use `read`, `write`, `delete`, `clear`, `list`, `pull`, `commit`,
-    `close`, `wake` and `step`, and name a read by the subset it answers: `ahead`, `pending`,
-    `since` (`Read::Ahead`, `id.pending`, `result.since`). Inside the store, a step that takes what
-    a keyspace holds and writes its effect elsewhere `apply`s it (`remote_push_apply`,
-    `fields_kept_apply`), beside the `write` that stores it (`field_kept_write`).
+    `close`, `wake` and `step`, and name a read by the subset it answers (`Read::Doc`,
+    `Read::Uploads`, `Read::Jobs`). Inside the store, a step that takes what a keyspace holds and
+    writes its effect elsewhere `apply`s it (`remote_push_apply`, `fields_kept_apply`), beside the
+    `write` that stores it (`field_kept_write`, `result_kept_write`).
   from: []
 
 Port:
   rule: >-
-    The handler port's verbs are `read`, `write`, `sync` and `effect`
-    (`src/runtime/context/port.ts`).
+    The handler port's verbs are `read`, `write`, `sync` and `effect` (`EnginePort`,
+    `src/runtime/engine.ts`).
   from: [principles.Convex]
 
 Ensure:
@@ -54,9 +54,10 @@ Client:
   rule: >-
     The client is a drop-in for Convex's `ConvexReactClient`, so its members are Convex's
     (`watchQuery`, `prewarmQuery`, `setAuth`, `clearAuth`, `connectionState`,
-    `subscribeToConnectionState`, `url`, `logger`); the device adds only `open`, `flush`, `reset`
-    and `trace`, and what only the package's adapters reach is behind the client's internal
-    `handle`.
+    `subscribeToConnectionState`, `url`, `logger`); the device adds only `open`, `flush`, `clear`,
+    `reset`, `trace`, `protocol` and `subscribeToProtocol`, `failure` and `subscribeToFailure`, and
+    `peers` and `subscribeToPeers`, and what only the package's adapters reach is behind the
+    client's internal `handle`.
   from: [principles.Convex]
 
 Pack:
@@ -83,8 +84,9 @@ Kinds:
     A collaborative kind is named for the Convex validator its value is (`e.object` a `v.object`,
     `e.text` a `v.string`, `e.count` a `v.number`), or for its merge where no validator names it
     (`e.rich`, `e.list`, `e.tree`, `e.set`); `e.` also holds the field annotations that are no kind,
-    `e.sealed` (a value only its audience reads, `Sealed<T>` to a handler) and `e.readers` (a
-    membership table's principal); "document" means a row, as in Convex, never a field's value.
+    `e.audience` (a table's audience, sealing nothing), `e.sealed` (a value only its audience reads,
+    `Sealed<T>` to a handler), `e.readers` (a membership table's principal) and `e.sealers` (a
+    sealers table's principal); "document" means a row, as in Convex, never a field's value.
   from: [principles.Convex]
 
 Nouns:

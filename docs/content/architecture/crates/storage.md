@@ -43,22 +43,22 @@ queue's first sequence id, so a read and a pop each cost a seek however many ent
 
 ## Main types
 
-| Type                 | Role                                                                                                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                                   |
-| `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                              |
-| `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                                     |
-| `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                      |
-| `Key`, `Record`      | the order-preserving tuple key, and the fixed-order column codec                                                                                                         |
-| `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                                     |
-| `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                                   |
-| `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                                  |
-| `room::Room`         | one room at this end: frames checked against the conviction index, placed by rank, decided by landed marks and signed facts, rendered by standing reset                  |
-| `Rooms` (view)       | each room's frame records and signed facts, kept by key in place and read back at open (`docs/spec/storage/durability.md`, Marker)                                       |
-| `Outbox`, `Carried`  | the frozen outbox (format 9): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
-| `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                        |
-| `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                                |
-| `StorageError`       | the crate's error, with its lexicon `code()` and `refusal()`                                                                                                             |
+| Type                 | Role                                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                                    |
+| `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                               |
+| `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                                      |
+| `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                       |
+| `Key`, `Record`      | the order-preserving tuple key, and the fixed-order column codec                                                                                                          |
+| `Plan`, `PlanAnswer` | the query executor's input (index, bounds, order, limits) and output                                                                                                      |
+| `query::Expression`  | Convex's filter expression, evaluated over stored rows                                                                                                                    |
+| `held`, `fields`     | collaborative fields: a field held on the `sequence` chunk core, and the device's field log on its fold                                                                   |
+| `room::Room`         | one room at this end: frames checked against the conviction index, placed by rank, decided by landed marks and signed facts, rendered by standing reset                   |
+| `Rooms` (view)       | each room's frame records and signed facts, kept by key in place and read back at open (`docs/spec/storage/durability.md`, Marker)                                        |
+| `Outbox`, `Carried`  | the frozen outbox (format 10): a commit's records (calls, bases, `settled`, `bound`, framing, the kept index) and its engine batch in one frame, and what a reset carries |
+| `Arenas`             | file bytes in 1 MiB sealed chunks                                                                                                                                         |
+| `Clock`              | the store's creation clock, monotonic and durably floored                                                                                                                 |
+| `StorageError`       | the crate's error, with its lexicon `code()` and `refusal()`                                                                                                              |
 
 ## Views
 
@@ -105,7 +105,8 @@ envelope commit together; a settlement's id bindings, revisions and outbox recor
 `EmbeddedStore::open` checks the store's layout identity (the hashes of its manifests, including
 the digest of `records.txt`). A store it cannot read is emptied and reopened once, while the
 outbox is kept, so the writes it held are replayed into the new store; an outbox it cannot read
-is a refusal, never a deletion. A store the deployment reset under is read before it is emptied:
+is a refusal, never a deletion, save one sealed under a key the store no longer holds, which opens
+empty (`docs/spec/storage/outbox.md`, Key). A store the deployment reset under is read before it is emptied:
 its local rows, `rejected` revisions and files awaiting upload are kept in the outbox and restored
 after the replay.
 

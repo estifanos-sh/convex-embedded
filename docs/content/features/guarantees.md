@@ -437,10 +437,10 @@ deleted.
 
 Two error codes describe the failure:
 
-| Code                            | Raised by                                                                     | Meaning                                                            |
-| ------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed                                                  | The commit may or may not have landed. The reopened store decides. |
-| `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences, checkpoints | The call did nothing. Issue it again once the store has reopened.  |
+| Code                            | Raised by                                                        | Meaning                                                            |
+| ------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed                                     | The commit may or may not have landed. The reopened store decides. |
+| `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences | The call did nothing. Issue it again once the store has reopened.  |
 
 A call answered `EMBEDDED_STORE_ENDED` did nothing and can be issued again once the store has
 reopened. One answered `EMBEDDED_COMMIT_INDETERMINATE` may have committed: read what it wrote from

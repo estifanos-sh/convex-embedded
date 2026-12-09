@@ -89,7 +89,7 @@ the field, writes that old view back and removes what other writers added since.
 onto the view instead (the text the editor started from and the text it shows now, rebased onto
 the field as the device holds it), or apply incoming changes before writing. The demos do the
 rebase on the device (`demos/notes/lib/title.ts`) and call `editTitle`
-(`demos/notes/convex/documents.ts`) with the whole title.
+(`demos/notes/convex/pages.ts`) with the whole title.
 
 ## Limits
 
@@ -107,6 +107,7 @@ into several mutations, or keep a large body in rows of its own.
 | A field's value holds at most 8,192 list items and tree nodes in all, every list and tree in it together                                                                                         | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
 | A value inside a tree node nests within Convex's 16 levels, counting the document, the field's path, the tree's array and the node                                                               | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
 | An op spanning more than one character or item (a range delete, a mark) applies while the field holds at most 2 MiB of live characters and items; an insert or a one-character op always applies | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
+| A field's record on the device holds at most 268,435,455 characters, the most its index reaches                                                                                                  | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
 | One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)                                                                                     | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
 | A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                                                                                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded` |
 | A set member matches the member validator `e.set(member)` declares                                                                                                                               | `EMBEDDED_INVALID_ARGUMENT`                      |

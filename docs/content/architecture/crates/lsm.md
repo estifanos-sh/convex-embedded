@@ -57,7 +57,7 @@ What it changes:
   the tier rule writes each byte about once a level.
 - **Counted, never timed.** No background thread: maintenance is a state machine whose steps the
   host runs between turns, each bounded by `STEP`, and owed by commits (Principle 3).
-- **[AES-256-GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final), its tag the one integrity check.** Every frame, block, table, manifest slot and arena
+- **[AES-256-GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final), its tag the one integrity check.** Every block, table, manifest slot and arena
   record is one message under the store's key, sealed in place, its nonce the open's salt plus a
   count, its additional data the unit's kind, the store's id and where it lies
   (`docs/spec/storage/cipher.md`); no unit carries a checksum beside its tag. XXH64 (not CRC32C, which a browser has no

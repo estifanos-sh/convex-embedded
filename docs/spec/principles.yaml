@@ -49,8 +49,10 @@ Cost:
 
 Typed:
   rule: >-
-    Every visible failure is a typed lexicon code; problems are found by reading the paths and by
-    review, and size is reported, never gated.
+    Every visible failure is a typed lexicon code; problems are found by reading the paths, by
+    cross-model review and by one seeded whole-system oracle, whose growth sweep is the quadratic
+    gate: an operation whose counted work a unit grows more than twofold when one size axis grows
+    tenfold is red. Size is reported, never gated.
   from: []
 
 NoCompat:

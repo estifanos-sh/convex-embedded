@@ -97,6 +97,9 @@ Beside `convex-swift`'s API the client has:
   own, `.replication` for an answer of the deployment's the device cannot take), nil once the
   network comes back up or the client starts again, never on a timer. Queries keep answering from
   the store meanwhile ([connection state](/guide/client#connection-state)).
+- `watchPeers()`, a publisher of `[PeerRoom]` (convex-js's `peers()` and `subscribeToPeers()`): the
+  rooms this device is seated in and how far each member's edits have reached it, published while
+  a subscriber observes them ([peers](/features/peers)).
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 

@@ -89,9 +89,8 @@ TypeScript both reproduce. Everything else is hand-written. See
 - `Reader` refuses a count larger than the bytes left before it reserves anything, so a hostile
   length costs nothing.
 - `Object` inserts shift a vector, bounded by Convex's 1,024 fields.
-- A region lends blocks from 64 KiB spans it maps itself, one size class a span, and hands a span
-  back to the system once nothing in it is lent, so ending a turn or an engine returns its pages
-  on every host (`docs/spec/storage/arenas.md`, Regions).
+- A region lends blocks from 64 KiB spans it maps itself, one size class a span; which events hand
+  its spans back to the system is `docs/spec/storage/arenas.md` (Regions, Returned).
 
 ## Further reading
 
