@@ -105,6 +105,47 @@ pub(crate) enum Withheld {
     },
 }
 
+/// docs/spec/sync/keys.yaml, Unlocked
+#[derive(Default)]
+enum Held {
+    #[default]
+    Unloaded,
+    Failed {
+        code: &'static str,
+        failure: Failure,
+    },
+    Loaded(Box<Keys>),
+}
+
+impl Held {
+    fn keys(&self) -> Option<&Keys> {
+        match self {
+            Self::Loaded(keys) => Some(keys),
+            Self::Unloaded | Self::Failed { .. } => None,
+        }
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keys> {
+        match self {
+            Self::Loaded(keys) => Some(keys),
+            Self::Unloaded | Self::Failed { .. } => None,
+        }
+    }
+
+    const fn failure(&self) -> Option<(&'static str, &Failure)> {
+        match self {
+            Self::Failed { code, failure } => Some((*code, failure)),
+            Self::Unloaded | Self::Loaded(_) => None,
+        }
+    }
+
+    fn unload(&mut self) {
+        if matches!(self, Self::Loaded(_)) {
+            *self = Self::Unloaded;
+        }
+    }
+}
+
 /// What opening an answer's sealed fields made of it.
 enum Opened {
     Same,
@@ -128,7 +169,7 @@ pub(crate) struct Sealer {
     /// per answer opened: a page or settlement may change a number between answers.
     numbers: Option<BTreeMap<u32, String>>,
     store: Option<Arc<EmbeddedStore>>,
-    keys: Option<Keys>,
+    held: Held,
     /// Whether a session runs, so a key not yet answered loads rather than refuses.
     pub(crate) online: bool,
     /// Whether the device key's slot is still to answer, so a store's keys may yet load.
@@ -139,10 +180,6 @@ pub(crate) struct Sealer {
     /// The partition the keys were last stood in, which a move of the store leaves until the turn's
     /// next stand asks its slot.
     stood: Option<String>,
-    /// Why the keys of the partition the store stands in could not load, answered by `keys.state`
-    /// in place of a wait until a load succeeds or the store moves (docs/spec/sync/keys.yaml,
-    /// Unlocked).
-    failed: Option<(&'static str, Failure)>,
     /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
     keyed: bool,
     /// Keys were loaded since the driver was last told what they read, so it hands them the
@@ -329,7 +366,7 @@ impl Sealer {
             return Err(unlabelable());
         }
         label.clone_into(&mut self.label);
-        if let Some(keys) = self.keys.as_mut() {
+        if let Some(keys) = self.held.keys_mut() {
             keys.label(label);
         }
         Ok(())
@@ -352,22 +389,22 @@ impl Sealer {
             .is_some_and(|held| Arc::ptr_eq(held, store))
         {
             self.store = Some(Arc::clone(store));
-            self.keys = None;
+            self.held.unload();
         }
         let partition = store.identity().key();
         if self.stood.as_ref() != Some(&partition) {
-            self.failed = None;
+            self.held = Held::Unloaded;
             self.restated = true;
             self.stood = Some(partition.clone());
         }
         if self
-            .keys
-            .as_ref()
+            .held
+            .keys()
             .is_some_and(|keys| keys.partition() == partition)
         {
             return false;
         }
-        self.keys = None;
+        self.held.unload();
         let Some(seed) = seed else {
             return false;
         };
@@ -382,7 +419,8 @@ impl Sealer {
         let user = match principal(store) {
             Ok(Some(user)) => user,
             Ok(None) => {
-                if self.failed.take().is_some() {
+                if self.held.failure().is_some() {
+                    self.held = Held::Unloaded;
                     self.restated = true;
                 }
                 return false;
@@ -399,14 +437,15 @@ impl Sealer {
                 .or_insert((member.audience, member.user));
         }
         held.deleted.extend(self.deletes.iter().cloned());
-        match Keys::load(partition, user, seed, held) {
-            Ok(keys) => self.keys = Some(keys),
+        let keys = match Keys::load(partition, user, seed, held) {
+            Ok(keys) => keys,
             Err(error) => return self.fail(INVARIANT, unloaded(&error)),
-        }
-        if self.failed.take().is_some() {
+        };
+        if self.held.failure().is_some() {
             self.restated = true;
         }
-        if let Some(keys) = self.keys.as_mut() {
+        self.held = Held::Loaded(Box::new(keys));
+        if let Some(keys) = self.held.keys_mut() {
             keys.restored(
                 store
                     .remote()
@@ -425,19 +464,15 @@ impl Sealer {
             }
         }
         self.queued(store);
-        self.reloaded |= self.keys.is_some();
-        self.keys.is_some()
+        self.reloaded |= self.held.keys().is_some();
+        self.held.keys().is_some()
     }
 
     /// The keys could not load for `failure`, which `keys.state` answers from now on: a failure
     /// that moved is the event that runs its reads again.
     fn fail(&mut self, code: &'static str, failure: Failure) -> bool {
-        if self
-            .failed
-            .as_ref()
-            .is_none_or(|(_, held)| *held != failure)
-        {
-            self.failed = Some((code, failure));
+        if self.held.failure().is_none_or(|(_, held)| *held != failure) {
+            self.held = Held::Failed { code, failure };
             self.restated = true;
         }
         false
@@ -450,7 +485,7 @@ impl Sealer {
         &self,
         store: &EmbeddedStore,
     ) -> Result<Option<u64>, storage::StorageError> {
-        let floor = match (self.keys.as_ref(), self.unsent.as_ref()) {
+        let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
             (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
                 unsent.holds().then_some(0)
@@ -483,7 +518,7 @@ impl Sealer {
     /// deployment has not answered inserted or deleted, owed again at open, so a debt lasts exactly
     /// while its record does (docs/spec/storage/outbox.md).
     fn queued(&mut self, store: &EmbeddedStore) {
-        if let Some(keys) = self.keys.as_mut() {
+        if let Some(keys) = self.held.keys_mut() {
             queued(&self.readers, store, keys);
         }
     }
@@ -566,7 +601,7 @@ impl Sealer {
                 continue;
             }
             let asking = self.online;
-            let Some(keys) = self.keys.as_mut() else {
+            let Some(keys) = self.held.keys_mut() else {
                 return Err(match self.unloaded() {
                     Ok(()) => Unsealed {
                         failure: Box::new(unheld(
@@ -774,7 +809,7 @@ impl Sealer {
                 .envelope()
                 .span()
                 .map_or_default(|(_, newest)| newest.cast_unsigned());
-            match self.keys.as_mut() {
+            match self.held.keys_mut() {
                 Some(keys) => keys.deleted(&readers.table, &row, &user, &held, queued),
                 None => self.deletes.push(KeyringDeleted {
                     table: readers.table.clone(),
@@ -827,7 +862,7 @@ impl Sealer {
             self.members
                 .insert((table.to_owned(), id.to_owned()), named);
         }
-        if let Some(keys) = self.keys.as_mut() {
+        if let Some(keys) = self.held.keys_mut() {
             let row =
                 hosted(store, &readers.table, audience).unwrap_or_else(|| audience.to_owned());
             keys.delivered(&readers.table, &row, user, id);
@@ -921,7 +956,7 @@ impl Sealer {
                 .and_then(Value::as_str)
                 .and_then(|row| hosted(store, &field.table, row));
             let named = row.is_some();
-            let (Some(keys), Some(row)) = (self.keys.as_mut(), row) else {
+            let (Some(keys), Some(row)) = (self.held.keys_mut(), row) else {
                 if self.keying && named {
                     *loading = true;
                     continue;
@@ -1046,7 +1081,7 @@ impl Sealer {
             return Ok(Vec::new());
         }
         let asking = self.online;
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return Err(match self.unloaded() {
                 Ok(()) => Unsealed {
                     failure: Box::new(unheld(
@@ -1099,7 +1134,7 @@ impl Sealer {
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to
     /// a membership table waits (docs/spec/sync/keys.yaml, Added).
     pub(crate) fn keyless(&self) -> bool {
-        self.sealing() && self.keys.is_none()
+        self.sealing() && self.held.keys().is_none()
     }
 
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
@@ -1116,7 +1151,7 @@ impl Sealer {
         removed: &[(String, Value)],
         moved: &[(String, String, Value)],
     ) {
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return;
         };
         let push = pushed
@@ -1189,7 +1224,7 @@ impl Sealer {
             };
             store.keyrings().keep(&store.identity().key(), &kept)?;
         }
-        match self.keys.as_mut() {
+        match self.held.keys_mut() {
             Some(keys) => keys.keep(store),
             None => Ok(()),
         }
@@ -1198,12 +1233,12 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Keyrings: how many keeps moved a keyring this device holds, one
     /// past it once keys load and 0 before, so their load moves it too.
     pub(crate) fn moves(&self) -> u64 {
-        self.keys.as_ref().map_or_default(|keys| keys.moves + 1)
+        self.held.keys().map_or_default(|keys| keys.moves + 1)
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings: what this device holds of each keyring.
     pub(crate) fn tips(&self) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
-        match (self.keys.as_ref(), self.store.as_ref()) {
+        match (self.held.keys(), self.store.as_ref()) {
             (Some(keys), Some(store)) => keys.tips(store),
             _ => Ok(Vec::new()),
         }
@@ -1215,7 +1250,7 @@ impl Sealer {
         &self,
         far: &[remote::link::wire::Tip],
     ) -> Result<(Vec<remote::link::wire::Records>, bool), storage::StorageError> {
-        match (self.keys.as_ref(), self.store.as_ref()) {
+        match (self.held.keys(), self.store.as_ref()) {
             (Some(keys), Some(store)) => keys.lacks(store, far),
             _ => Ok((Vec::new(), false)),
         }
@@ -1228,7 +1263,7 @@ impl Sealer {
         root: &[u8; 32],
         far: &[remote::link::senders::Range],
     ) -> Result<Option<remote::link::wire::Records>, storage::StorageError> {
-        match (self.keys.as_ref(), self.store.as_ref()) {
+        match (self.held.keys(), self.store.as_ref()) {
             (Some(keys), Some(store)) => keys.ranged(store, root, far),
             _ => Ok(None),
         }
@@ -1241,7 +1276,7 @@ impl Sealer {
         entropy: &mut Entropy,
         records: Vec<remote::link::wire::Records>,
     ) -> Result<bool, storage::StorageError> {
-        let (Some(keys), Some(store)) = (self.keys.as_mut(), self.store.as_ref()) else {
+        let (Some(keys), Some(store)) = (self.held.keys_mut(), self.store.as_ref()) else {
             return Ok(false);
         };
         if records.is_empty() {
@@ -1264,7 +1299,7 @@ impl Sealer {
         let Some(store) = self.store.as_ref() else {
             return Ok(false);
         };
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return self.unsent_turn(&answers);
         };
         self.unsent = None;
@@ -1311,7 +1346,7 @@ impl Sealer {
         if !self.sealing() {
             return Err(keyless());
         }
-        match self.keys.as_ref() {
+        match self.held.keys() {
             Some(keys) => Self::read(keys.status(self.answerable())),
             None => self.unloaded().map(|()| None),
         }
@@ -1323,7 +1358,7 @@ impl Sealer {
             return Err(keyless());
         }
         let answerable = self.answerable();
-        match self.keys.as_mut() {
+        match self.held.keys_mut() {
             Some(keys) => Self::read(keys.devices(answerable)),
             None => self.unloaded().map(|()| None),
         }
@@ -1355,7 +1390,7 @@ impl Sealer {
         KeysReport {
             state: state.to_owned(),
             devices,
-            keyrings: self.keys.as_ref().map_or_default(Keys::rings),
+            keyrings: self.held.keys().map_or_default(Keys::rings),
             waiting: u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
             withheld: u32::try_from(self.refused.len()).unwrap_or(u32::MAX),
             forged: count(self.forged),
@@ -1387,7 +1422,7 @@ impl Sealer {
     /// read, so nothing the deployment sends after its identity answer loads them
     /// (docs/spec/sync/keys.yaml, Unlocked).
     fn unloaded(&self) -> Result<(), Failure> {
-        if let Some((_, failure)) = &self.failed {
+        if let Some((_, failure)) = self.held.failure() {
             return Err(failure.clone());
         }
         let moved = self.store.as_deref().is_some_and(|store| {
@@ -1438,10 +1473,7 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Room: the rooms of this device `device`, from the logs its keys
     /// verified.
     pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
-        let mut seated = self
-            .keys
-            .as_ref()
-            .map_or_default(|keys| keys.seated(device));
+        let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
         for seat in &mut seated {
             seat.tables = self.tables(&seat.audience.0);
         }
@@ -1528,10 +1560,10 @@ impl Sealer {
     /// # Errors
     /// A store that could not keep the seed, which presents nothing.
     pub(crate) fn present(&mut self, host: &mut dyn Share) -> Result<(), storage::StorageError> {
-        if self.keys.as_ref().is_some_and(Keys::sharing) {
+        if self.held.keys().is_some_and(Keys::sharing) {
             self.keep()?;
         }
-        if let Some(keys) = self.keys.as_mut() {
+        if let Some(keys) = self.held.keys_mut() {
             keys.present(host);
         }
         Ok(())
@@ -1540,7 +1572,7 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a room's proof convicts,
     /// as the rooms hold them this turn; a set that moved keys a turn, which removes them.
     pub(crate) fn convicted(&mut self, devices: BTreeSet<[u8; 32]>) {
-        if let Some(keys) = self.keys.as_mut()
+        if let Some(keys) = self.held.keys_mut()
             && keys.convict(devices)
         {
             self.keyed = true;
@@ -1560,8 +1592,8 @@ impl Sealer {
         if !self.sealing() {
             return Moved::Refused("EMBEDDED_DEFINITION", keyless().message);
         }
-        let Some(keys) = self.keys.as_mut() else {
-            return match (self.unloaded(), &self.failed) {
+        let Some(keys) = self.held.keys_mut() else {
+            return match (self.unloaded(), self.held.failure()) {
                 (Ok(()), _) => Moved::Waits,
                 (Err(failure), Some((code, _))) => Moved::Refused(code, failure.message),
                 (Err(_), None) => Moved::Refused(
@@ -1578,13 +1610,13 @@ impl Sealer {
 
     /// What the recovery slot is asked this turn (docs/spec/sync/keys.yaml, Recovery).
     pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
-        self.keys.as_mut()?.recovery_wanted()
+        self.held.keys_mut()?.recovery_wanted()
     }
 
     /// The recovery slot holds `code` for the account root `root`, or none; whether the keys took
     /// it as the code their account's root waited on, which the next keyring advance signs.
     pub(crate) fn slotted(&mut self, root: &value::Digest, code: Option<&seal::Code>) -> bool {
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return false;
         };
         let rooting = code.is_some_and(|code| keys.recover(root, code));
@@ -1595,12 +1627,12 @@ impl Sealer {
     /// This device's slots were emptied after its removal: its keys are let go, and the next held
     /// seed is a fresh device's.
     pub(crate) fn left(&mut self, result: Result<(), String>) {
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return;
         };
         keys.left(result);
         if keys.leaving() {
-            self.keys = None;
+            self.held = Held::Unloaded;
             self.left = true;
         }
         self.restated = true;
@@ -1608,7 +1640,7 @@ impl Sealer {
 
     /// Whether what `_embedded/keys` reads moved since this was last asked.
     pub(crate) fn restated(&mut self) -> bool {
-        let keys = self.keys.as_mut().is_some_and(Keys::restated);
+        let keys = self.held.keys_mut().is_some_and(Keys::restated);
         std::mem::take(&mut self.restated) | keys
     }
 
@@ -1632,10 +1664,10 @@ impl Sealer {
         bool,
     ) {
         let reloaded = std::mem::take(&mut self.reloaded);
-        if self.keys.is_none() && self.unsent_open().is_err() {
+        if self.held.keys().is_none() && self.unsent_open().is_err() {
             self.unsent = None;
         }
-        match (self.keys.as_mut(), self.unsent.as_mut()) {
+        match (self.held.keys_mut(), self.unsent.as_mut()) {
             (Some(keys), _) => (keys.reads(), keys.appends(), reloaded),
             (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(), reloaded),
             (None, None) => (BTreeMap::new(), Vec::new(), reloaded),

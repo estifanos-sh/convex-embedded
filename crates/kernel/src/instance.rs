@@ -66,7 +66,7 @@ impl Core {
 
     /// Stops the client for `call` behind the scope write the watches still owe it
     /// (docs/spec/sync/pages.yaml, Held).
-    pub(crate) fn stop_client(&mut self, call: u64) {
+    pub(crate) fn stop_client(&mut self, call: crate::client::Caller) {
         if let ClientState::Active(client) = &mut self.client {
             let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
             self.watches.write(&lens, client);

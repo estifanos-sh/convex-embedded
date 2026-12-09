@@ -1,9 +1,9 @@
 //! What the keyring reads ask, and how each is settled.
 
 use super::{
-    Account, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found, HANDLE,
-    Hex, KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError,
-    Value, WRAP, args, fixed, float, ordinal, read, refused, roots_of, text,
+    Account, Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found,
+    HANDLE, Hex, KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS,
+    StorageError, Value, WRAP, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -382,7 +382,7 @@ impl Keys {
                     .and_then(|log| ordinal(log, key.id()));
                 if let Some(at) = at {
                     audience.opened.insert(at, (key, holder));
-                    audience.wrap = Some(wrap.clone());
+                    audience.wrap = Asked::Answered(Some(wrap.clone()));
                     self.unkept.wraps.push(wrap);
                 }
             } else if let Some(root) = account {
@@ -468,7 +468,9 @@ impl Keys {
                     return removed;
                 };
                 audience.failed = true;
-                audience.wrapped = true;
+                if !audience.wrap.answered() {
+                    audience.wrap = Asked::Answered(None);
+                }
                 true
             }
             "link" | "rescue" => {

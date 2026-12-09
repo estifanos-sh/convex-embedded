@@ -27,10 +27,36 @@ use crate::watches::Watches;
 /// from until the turn that does not take it on its credit keeps it.
 pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
 
-/// The call id of a call no host asked: its answer settles nothing.
-pub(crate) const NOBODY: u64 = u64::MAX;
-/// The call id of the supervisor's identity read, whose answer the run's report keeps.
-const IDENTITY: u64 = u64::MAX - 1;
+/// Who a call to the driver answers: no one, the supervisor's identity read, whose answer the
+/// run's report keeps, or the host's call.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller {
+    Nobody,
+    Identity,
+    Host(u32),
+}
+
+impl Caller {
+    const NOBODY: u64 = 1 << 32;
+    const IDENTITY: u64 = (1 << 32) + 1;
+
+    fn id(self) -> u64 {
+        match self {
+            Self::Host(call) => u64::from(call),
+            Self::Nobody => Self::NOBODY,
+            Self::Identity => Self::IDENTITY,
+        }
+    }
+
+    fn decode(id: u64) -> Option<Self> {
+        match (u32::try_from(id), id) {
+            (Ok(call), _) => Some(Self::Host(call)),
+            (Err(_), Self::NOBODY) => Some(Self::Nobody),
+            (Err(_), Self::IDENTITY) => Some(Self::Identity),
+            (Err(_), _) => None,
+        }
+    }
+}
 
 pub(crate) struct Client {
     driver: RemoteDriver,
@@ -163,7 +189,7 @@ impl Client {
                 entropy,
                 now,
                 std::mem::take(operations),
-                IDENTITY,
+                Caller::Identity.id(),
             )
             .map_err(Failure::from)?,
             arrived: 0,
@@ -321,14 +347,14 @@ impl Client {
         self.driver.wake()
     }
 
-    pub(crate) fn stop(&mut self, call: u64) {
+    pub(crate) fn stop(&mut self, call: Caller) {
         if !self.ended() {
             self.state = State::Halted {
                 closed: self.state.closed(),
             };
         }
         self.wait(Input::Call {
-            call,
+            call: call.id(),
             command: Command::Close,
         });
     }
@@ -340,7 +366,7 @@ impl Client {
             State::Ended { .. } => State::Ended { closed: true },
             State::Stopped { .. } => State::Stopped { closed: true },
         };
-        self.stop(NOBODY);
+        self.stop(Caller::Nobody);
     }
 
     /// Runs the deployment's action `path` for the host's call `call`.
@@ -350,7 +376,7 @@ impl Client {
         };
         self.actions.insert(call, (path.clone(), provider));
         self.wait(Input::Call {
-            call: u64::from(call),
+            call: Caller::Host(call).id(),
             command: Command::Action { path, args },
         });
     }
@@ -370,7 +396,7 @@ impl Client {
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {
-            call: u64::from(call),
+            call: Caller::Host(call).id(),
             command,
         });
     }
@@ -388,7 +414,7 @@ impl Client {
         };
         self.queries.insert(watch, (path.clone(), provider));
         self.wait(Input::Call {
-            call: NOBODY,
+            call: Caller::Nobody.id(),
             command: Command::Subscribe {
                 query: u64::from(watch),
                 path,
@@ -403,7 +429,7 @@ impl Client {
             return;
         }
         self.wait(Input::Call {
-            call: NOBODY,
+            call: Caller::Nobody.id(),
             command: Command::Unsubscribe {
                 query: u64::from(watch),
             },
@@ -500,7 +526,7 @@ impl Client {
     /// up with it.
     pub(crate) fn scope(&mut self, scope: RemoteScope) {
         self.wait(Input::Call {
-            call: NOBODY,
+            call: Caller::Nobody.id(),
             command: Command::Scope(scope),
         });
         self.pull(false);
@@ -510,7 +536,7 @@ impl Client {
     pub(crate) fn authenticate(&mut self, provider: Option<(u32, u32)>) {
         self.authenticates.push_back(provider);
         self.wait(Input::Call {
-            call: IDENTITY,
+            call: Caller::Identity.id(),
             command: Command::Authenticate {
                 provider: provider.map(|(provider, _)| provider),
             },
@@ -520,7 +546,7 @@ impl Client {
     /// Pulls; `local_progress` first drains the uploads local writes queued.
     pub(crate) fn pull(&mut self, local_progress: bool) {
         self.wait(Input::Call {
-            call: NOBODY,
+            call: Caller::Nobody.id(),
             command: Command::Pull { local_progress },
         });
     }
@@ -739,20 +765,21 @@ impl Client {
                 }
                 return;
             }
-            Effect::Answer { call, .. } if call == NOBODY => return,
-            Effect::Answer { call, answer } if call == IDENTITY => {
-                let Some(answer) = Read::decode(answer) else {
-                    return;
-                };
-                self.report.identities.push(Negotiation {
-                    provider: self.provider,
-                    answer,
-                });
-                return;
-            }
             Effect::Answer { call, answer } => {
-                let Ok(call) = u32::try_from(call) else {
-                    return self.unaddressable(outbox, watches);
+                let call = match Caller::decode(call) {
+                    None => return self.unaddressable(outbox, watches),
+                    Some(Caller::Nobody) => return,
+                    Some(Caller::Identity) => {
+                        let Some(answer) = Read::decode(answer) else {
+                            return;
+                        };
+                        self.report.identities.push(Negotiation {
+                            provider: self.provider,
+                            answer,
+                        });
+                        return;
+                    }
+                    Some(Caller::Host(call)) => call,
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
                     return self.mutated(asked, answer, outbox, watches.sequence());

@@ -508,9 +508,11 @@ impl Keys {
             .audiences
             .iter()
             .filter(|(_, audience)| {
-                let (Some(log), Some(named), Some(wrap)) =
-                    (&audience.ring.log, audience.ring.name(), &audience.wrap)
-                else {
+                let (Some(log), Some(named), Some(wrap)) = (
+                    &audience.ring.log,
+                    audience.ring.name(),
+                    audience.wrap.held(),
+                ) else {
                     return false;
                 };
                 audience.ring.settled(log.length())

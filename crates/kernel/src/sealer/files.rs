@@ -252,7 +252,7 @@ impl Sealer {
     ) -> Result<(), Unsealed> {
         let asking = self.online;
         let keying = self.keying;
-        let keys = self.keys.as_mut().ok_or_else(|| Unsealed {
+        let keys = self.held.keys_mut().ok_or_else(|| Unsealed {
             failure: Box::new(unheld(
                 "this device holds no key of the signed-in user's account",
             )),
@@ -483,7 +483,7 @@ impl Sealer {
         at: u32,
         handle: [u8; HANDLE],
     ) -> Result<Audiences, Unread> {
-        let own = self.keys.as_mut().and_then(|keys| keys.own(at, handle));
+        let own = self.held.keys_mut().and_then(|keys| keys.own(at, handle));
         if let Some(audience) = own {
             let places = self
                 .fields
@@ -567,7 +567,7 @@ impl Sealer {
         audiences: &Audiences,
     ) -> Result<Option<Plain>, Unread> {
         let online = self.online;
-        let Some(keys) = self.keys.as_mut() else {
+        let Some(keys) = self.held.keys_mut() else {
             return Err(if self.keying {
                 Unread::Unloaded
             } else {

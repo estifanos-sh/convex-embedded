@@ -947,7 +947,7 @@ impl Keys {
             .get_mut(name)
             .and_then(|audience| audience.nth(depth))
             .and_then(|audience| {
-                let wrap = audience.wrap.as_ref()?;
+                let wrap = audience.wrap.held()?;
                 audience
                     .ring
                     .log
@@ -980,7 +980,7 @@ impl Keys {
         let Some(log) = &audience.ring.log else {
             return;
         };
-        let Some(wrap) = &audience.wrap else {
+        let Some(wrap) = audience.wrap.held() else {
             return;
         };
         let (Some((id, _)), Some(newest)) = (log.key(), log.newest()) else {

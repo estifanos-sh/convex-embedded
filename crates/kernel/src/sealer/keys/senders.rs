@@ -323,7 +323,7 @@ impl Keys {
             });
         }
         if held.opened.is_empty() {
-            return Err(if held.wrapped {
+            return Err(if held.wrap.answered() {
                 Unopened::Unheld("wrap")
             } else {
                 wait("wrap")

@@ -153,7 +153,6 @@ fn answered(code: &str, message: String) -> Moved {
     let code = match code {
         "EMBEDDED_INVALID_ARGUMENT" => "EMBEDDED_INVALID_ARGUMENT",
         "EMBEDDED_UNHELD" => "EMBEDDED_UNHELD",
-        "EMBEDDED_UNAUTHENTICATED" => "EMBEDDED_UNAUTHENTICATED",
         _ => "EMBEDDED_REPLICATION",
     };
     Moved::Refused(code, message)

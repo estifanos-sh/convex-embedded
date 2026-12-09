@@ -34,6 +34,15 @@ enum Endpoint {
     },
 }
 
+/// docs/spec/sync/peers.yaml, Observed
+#[derive(Default)]
+enum Relay {
+    #[default]
+    Unheard,
+    Up,
+    Down(String),
+}
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -75,10 +84,7 @@ pub(crate) struct Peers {
     pub(crate) closed: bool,
     /// Where the session stood when the core last told the host.
     shared: Option<(bool, u32, Option<&'static str>)>,
-    /// The endpoint's relay: its handshake completed since the endpoint opened, and the reason
-    /// the link to it last went down, none since it came up.
-    relayed: bool,
-    down: Option<String>,
+    heard: Relay,
     /// docs/spec/sync/peers.yaml, Room: the device's rooms, and the device key and keyring moves
     /// they were last seated at.
     pub(crate) rooms: Rooms,
@@ -97,8 +103,7 @@ impl Peers {
         if open {
             self.rooms.reach();
         }
-        self.relayed = false;
-        self.down = None;
+        self.heard = Relay::Unheard;
         self.endpoint = if open {
             Endpoint::Open { relay }
         } else {
@@ -109,8 +114,7 @@ impl Peers {
 
     /// The endpoint's relay came up, or went down for `down`.
     pub(crate) fn relay(&mut self, down: Option<String>) {
-        self.relayed = down.is_none();
-        self.down = down;
+        self.heard = down.map_or(Relay::Up, Relay::Down);
     }
 
     /// Whether the book holds addresses for `key`: a session member's or a room member's.
@@ -679,8 +683,11 @@ impl Peers {
                 .filter(|(held, _)| Some(*held) == key)
                 .map(|(_, index)| index),
             relay,
-            relayed: self.relayed,
-            down: self.down.clone(),
+            relayed: matches!(self.heard, Relay::Up),
+            down: match &self.heard {
+                Relay::Down(down) => Some(down.clone()),
+                Relay::Unheard | Relay::Up => None,
+            },
             links: self.session.as_ref().map_or_default(Session::links),
             refused: self
                 .session

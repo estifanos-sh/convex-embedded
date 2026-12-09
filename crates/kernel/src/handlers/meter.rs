@@ -609,13 +609,40 @@ pub(crate) struct Held {
     pub(crate) answered: bool,
 }
 
+/// docs/spec/runtime/limits/transactions.yaml, Query; docs/spec/runtime/limits/transactions.yaml, Replay
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the meter held its replay inline as an Option; a box adds an allocation to every replicated run"
+)]
+enum Mode {
+    Plain,
+    Page,
+    Replay(Replay),
+}
+
+impl Mode {
+    const fn replay(&self) -> Option<&Replay> {
+        match self {
+            Self::Replay(replay) => Some(replay),
+            Self::Plain | Self::Page => None,
+        }
+    }
+
+    const fn replay_mut(&mut self) -> Option<&mut Replay> {
+        match self {
+            Self::Replay(replay) => Some(replay),
+            Self::Plain | Self::Page => None,
+        }
+    }
+}
+
 pub(crate) struct Meter {
     used: [u64; COUNT],
     limits: [u64; COUNT],
     limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
     spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
-    replay: Option<Replay>,
+    mode: Mode,
     /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
     /// a nested call narrowed `limits` to.
     predicted: [u64; COUNT],
@@ -623,8 +650,6 @@ pub(crate) struct Meter {
     /// limits each was handed, which Convex sets before the call's context runs
     /// (docs/spec/runtime/limits/transactions.yaml, Guarded): held to `limits` beside `used`.
     started: u64,
-    /// The run is a page's, held to its limits ([`Self::pages`]).
-    page: bool,
     /// The documents and bytes a page's paginated read yielded, which count toward Convex's limits
     /// alone.
     paged: [u64; 2],
@@ -654,10 +679,9 @@ impl Meter {
             limited,
             points: FxHashMap::default(),
             spans: FxHashMap::default(),
-            replay: None,
+            mode: Mode::Plain,
             predicted: [0; COUNT],
             started: 0,
-            page: false,
             paged: [0; 2],
             loaded: FxHashSet::default(),
             fields: 0,
@@ -681,7 +705,7 @@ impl Meter {
             let held = &mut self.limits[metric.at()];
             *held = (*held).min(metric.limit().saturating_sub(overhead as u64));
         }
-        self.page = true;
+        self.mode = Mode::Page;
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push spends and
@@ -712,7 +736,7 @@ impl Meter {
         held: Held,
         [context, fields, push, chunks, settle]: [usize; 5],
     ) -> Result<(), StorageError> {
-        self.replay = Some(Replay {
+        self.mode = Mode::Replay(Replay {
             rerun: context,
             ..Replay::default()
         });
@@ -772,7 +796,7 @@ impl Meter {
     /// creates or retains a revision, or calls an application function on the transaction's
     /// snapshot, and never where the record does none of these.
     fn render(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         if replay.rendering {
@@ -794,7 +818,7 @@ impl Meter {
     /// `reach` adds them: its load once, and each `mints` page the ids reach, in one index range
     /// for each run of consecutive pages of a prefix (docs/spec/fields/lineage.yaml, Shared).
     fn bound(&mut self, reach: &mut Reach<'_>) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let mut added = [0; 3];
@@ -957,7 +981,7 @@ impl Meter {
         size: usize,
         named: bool,
     ) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         if table.starts_with('_') {
@@ -1035,13 +1059,13 @@ impl Meter {
         deferred: bool,
         fenced: bool,
     ) -> Result<(), StorageError> {
-        if self.replay.is_none() || table.starts_with('_') {
+        if self.mode.replay().is_none() || table.starts_with('_') {
             return Ok(());
         }
         if fenced && !deferred {
             self.fence(table, id)?;
         }
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let frame = Self::frame(replay)?;
@@ -1056,7 +1080,7 @@ impl Meter {
     /// collaborative fields, which the record's log fences once, unless its run inserted the row,
     /// with a pass's marker and schedule for its first fence and each `FENCED` after.
     fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let row = (table.to_owned(), id.to_owned());
@@ -1103,7 +1127,7 @@ impl Meter {
             keyed,
         } in merged
         {
-            let Some(replay) = &mut self.replay else {
+            let Some(replay) = self.mode.replay_mut() else {
                 return Ok(());
             };
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
@@ -1177,7 +1201,7 @@ impl Meter {
     /// renders a record from its first collaborative write ([`Self::render`]), so it holds them
     /// whenever they could be spent.
     fn judge(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let tried = replay.tried > 0;
@@ -1210,7 +1234,7 @@ impl Meter {
     /// field of since its last seat, but where a patch of its collaborative fields alone already
     /// charged the write the seat executes.
     fn seat(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let seats = std::mem::take(&mut replay.seats);
@@ -1238,7 +1262,7 @@ impl Meter {
             return Ok(());
         }
         self.fence(table, id)?;
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let frame = Self::frame(replay)?;
@@ -1276,7 +1300,7 @@ impl Meter {
 
     /// A row `id` of `table` the run read, which its run's frame holds from then on.
     pub(crate) fn held(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         slot(&mut Self::frame(replay)?.held, table)?.insert(id.to_owned());
@@ -1301,7 +1325,7 @@ impl Meter {
         if checkpointed {
             self.render()?;
         }
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
         let frame = Self::frame(replay)?;
@@ -1376,11 +1400,11 @@ impl Meter {
         context: usize,
         budget: Option<&[(Metric, u64)]>,
     ) -> Result<Option<[u64; COUNT]>, StorageError> {
-        if self.replay.is_none() && !self.page {
+        if matches!(self.mode, Mode::Plain) {
             return Ok(budget.map(|budget| self.within(budget)));
         }
         let component = name.starts_with(COMPONENT);
-        let replaying = self.replay.is_some();
+        let replaying = self.mode.replay().is_some();
         if replaying && mutation && !component && arguments > Limits::FUNCTION_ARGUMENT_BYTES {
             return Err(too_large(name, arguments));
         }
@@ -1395,7 +1419,7 @@ impl Meter {
         self.start(replaying, load)?;
         let held = budget.map(|budget| self.within(budget));
         let started = self.start(replaying, context).and_then(|()| {
-            if let Some(replay) = &mut self.replay {
+            if let Some(replay) = self.mode.replay_mut() {
                 replay.rerun += context;
             }
             self.judge()?;
@@ -1416,7 +1440,7 @@ impl Meter {
             }
             return Err(error);
         }
-        if !component && let Some(replay) = &mut self.replay {
+        if !component && let Some(replay) = self.mode.replay_mut() {
             if let Err(error) = Self::frame(replay) {
                 if let Some(held) = held {
                     self.restore(held);
@@ -1432,8 +1456,8 @@ impl Meter {
     /// other lineage go, as the deployment clears them once every attempt returns or throws.
     pub(crate) fn attempted(&mut self) {
         if let Some(frame) = self
-            .replay
-            .as_mut()
+            .mode
+            .replay_mut()
             .and_then(|replay| replay.frames.last_mut())
         {
             frame.unnamed.clear();
@@ -1446,7 +1470,7 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return;
         }
-        if let Some(replay) = &mut self.replay
+        if let Some(replay) = self.mode.replay_mut()
             && replay.frames.len() > 1
         {
             replay.frames.pop();
@@ -1458,7 +1482,7 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(());
         }
-        if let Some(replay) = &mut self.replay
+        if let Some(replay) = self.mode.replay_mut()
             && let Some(answered) = replay.answering.take()
         {
             let caller = Self::frame(replay)?;
@@ -1479,7 +1503,7 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return;
         }
-        if let Some(replay) = &mut self.replay {
+        if let Some(replay) = self.mode.replay_mut() {
             replay.answering = if replay.frames.len() > 1 {
                 replay.frames.pop()
             } else {
@@ -1491,7 +1515,7 @@ impl Meter {
     /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal of a nested call of `name`
     /// that returned carrying `bytes`, for a run held to its record's replay.
     pub(crate) fn carries(&self, name: &str, bytes: usize) -> Option<String> {
-        (self.replay.is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
+        (self.mode.replay().is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
             .then(|| arguments_text(name, bytes))
     }
 
@@ -1668,7 +1692,7 @@ impl Meter {
 
     /// Whether the run is held to its record's replay besides.
     pub(crate) const fn replaying(&self) -> bool {
-        self.replay.is_some()
+        self.mode.replay().is_some()
     }
 
     /// Whether the transaction is held to Convex's limits: a replicated function's.
@@ -1687,12 +1711,12 @@ impl Meter {
                 self.used[Metric::FileWriteBytes.at()],
             ],
             unseated: self
-                .replay
-                .as_ref()
+                .mode
+                .replay()
                 .is_none_or(|replay| replay.seats.is_empty()),
             holds: self
-                .replay
-                .as_ref()
+                .mode
+                .replay()
                 .map_or_default(|replay| replay.holds.len()),
         }
     }
@@ -1713,7 +1737,7 @@ impl Meter {
         {
             self.used[metric.at()] = used;
         }
-        if let Some(replay) = &mut self.replay {
+        if let Some(replay) = self.mode.replay_mut() {
             replay.answering = None;
             if mark.unseated {
                 replay.seats.clear();
@@ -1772,7 +1796,7 @@ impl Meter {
         if self.inside(metric) > limit {
             return Err(refuse(metric, limit));
         }
-        if self.replay.is_some()
+        if self.mode.replay().is_some()
             && used.saturating_add(self.predicted[metric.at()]) > metric.limit()
         {
             return Err(refuse(metric, metric.limit()));
@@ -1785,7 +1809,7 @@ impl Meter {
     fn left(&self, metric: Metric) -> u64 {
         let used = self.used[metric.at()];
         let left = self.limits[metric.at()].saturating_sub(self.inside(metric));
-        if self.replay.is_none() {
+        if self.mode.replay().is_none() {
             return left;
         }
         left.min(
@@ -1888,7 +1912,7 @@ impl Meter {
         rows: usize,
         size: usize,
     ) -> Result<(), StorageError> {
-        if !self.page {
+        if !matches!(self.mode, Mode::Page) {
             return self.rows(table, rows, size);
         }
         if table.starts_with('_') {
@@ -1909,7 +1933,7 @@ impl Meter {
     /// The documents and bytes a paginated read may still yield: within Convex's limits beside
     /// what the run read for a page's, within the limits in force for any other run.
     pub(crate) fn paged_residual(&self) -> (usize, usize) {
-        if !self.page {
+        if !matches!(self.mode, Mode::Page) {
             return self.residual();
         }
         let left = |metric: Metric, paged: u64| {
@@ -2012,7 +2036,7 @@ impl Meter {
                 i64::try_from(size).unwrap_or(i64::MAX),
             ),
         ])?;
-        if self.replay.is_none() {
+        if self.mode.replay().is_none() {
             return Ok(());
         }
         self.predict(&[

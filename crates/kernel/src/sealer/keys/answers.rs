@@ -1,7 +1,7 @@
 //! The deployment's answers to appends, entries, recipients, wraps and senders.
 
 use super::{
-    Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, Hex, KEY_ID, KeyringEntry,
+    Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, Hex, KEY_ID, KeyringEntry,
     KeyringRecipient, KeyringSender, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed,
     StorageError, Value, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused,
     sender_of, unordered, unrootable, walk,
@@ -370,11 +370,12 @@ impl Keys {
                 bytes: value.get("bytes").and_then(bytes_of)?.to_vec(),
             })
         })();
-        audience.wrapped = true;
-        let moved = wrap.is_some() && audience.wrap != wrap;
+        let moved = wrap.is_some() && audience.wrap.held() != wrap.as_ref();
         if moved {
-            audience.wrap.clone_from(&wrap);
+            audience.wrap = Asked::Answered(wrap.clone());
             self.unkept.wraps.extend(wrap);
+        } else if !audience.wrap.answered() {
+            audience.wrap = Asked::Answered(None);
         }
         moved
     }

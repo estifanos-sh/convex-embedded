@@ -51,11 +51,23 @@ pub(crate) struct Listed {
     pub(crate) current: bool,
 }
 
-/// The wrap of the newest generation a code's member holds, as the deployment answered it: asked,
-/// none, or held.
-pub(super) enum Asked {
+/// docs/spec/sync/keys.yaml, Held
+pub(super) enum Asked<T> {
     Unanswered,
-    Answered(Option<Wrap>),
+    Answered(Option<T>),
+}
+
+impl<T> Asked<T> {
+    pub(super) const fn held(&self) -> Option<&T> {
+        match self {
+            Self::Answered(Some(held)) => Some(held),
+            Self::Unanswered | Self::Answered(None) => None,
+        }
+    }
+
+    pub(super) const fn answered(&self) -> bool {
+        matches!(self, Self::Answered(_))
+    }
 }
 
 /// The one act a call of `unlock` or `remove` started, which every later run of that call reads
@@ -66,7 +78,7 @@ pub(super) enum Act {
     Join {
         root: Digest,
         link: Device,
-        wrap: Asked,
+        wrap: Asked<Wrap>,
         appended: Option<u64>,
     },
     /// docs/spec/sync/keys.yaml, Recovery: this locked device starts the account `root` over through
@@ -74,7 +86,7 @@ pub(super) enum Act {
     Reset {
         root: Digest,
         rescue: Device,
-        wrap: Asked,
+        wrap: Asked<Wrap>,
         fresh: Option<Code>,
         appended: Option<u64>,
     },

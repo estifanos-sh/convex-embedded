@@ -36,6 +36,7 @@ use storage::{
 };
 use value::{Digest, Hex, Limits, Object, Reader, RowId, Value, Writer};
 
+use acts::Asked;
 pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
@@ -467,9 +468,7 @@ struct Audience {
     ring: Ring,
     /// The deployment's answer of its root: `None` until answered.
     found: Found,
-    /// This account's wrap of its newest generation, and whether the deployment answered one.
-    wrap: Option<KeyringWrap>,
-    wrapped: bool,
+    wrap: Asked<KeyringWrap>,
     /// Each generation opened, by ordinal.
     opened: BTreeMap<u32, (Key, Holder)>,
     /// Each generation's sender records, by sender id, as they arrived.
@@ -526,8 +525,7 @@ impl Audience {
         Self {
             ring: Ring::default(),
             found: Found::Asked,
-            wrap: None,
-            wrapped: false,
+            wrap: Asked::Unanswered,
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
             senders: BTreeMap::new(),
@@ -598,14 +596,17 @@ impl Audience {
     /// under, whichever order the wraps were kept in.
     fn newest(&mut self, wraps: &BTreeMap<Digest, Vec<KeyringWrap>>) {
         let newest = self.ring.log.as_ref().and_then(Log::key).map(|(id, _)| *id);
-        self.wrap = self.ring.root().and_then(|root| {
-            wraps
-                .get(&root)?
-                .iter()
-                .find(|wrap| Some(wrap.key) == newest)
-                .cloned()
-        });
-        self.wrapped = self.wrap.is_some();
+        self.wrap = self
+            .ring
+            .root()
+            .and_then(|root| {
+                wraps
+                    .get(&root)?
+                    .iter()
+                    .find(|wrap| Some(wrap.key) == newest)
+                    .cloned()
+            })
+            .map_or(Asked::Unanswered, |wrap| Asked::Answered(Some(wrap)));
     }
 
     fn root(&self) -> Option<Digest> {

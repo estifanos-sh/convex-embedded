@@ -84,7 +84,7 @@ impl Keys {
         let Some(held) = self.audiences.get(&name) else {
             return Err(Unopened::Unheld("verified keyring"));
         };
-        let unwrapped = if held.wrapped || !asking {
+        let unwrapped = if held.wrap.answered() || !asking {
             Unopened::Unheld("wrap of the newest generation")
         } else {
             Unopened::Unloaded

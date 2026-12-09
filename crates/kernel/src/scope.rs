@@ -21,13 +21,21 @@ struct Worker {
     provider: u32,
 }
 
+/// docs/spec/runtime/tabs.yaml, Superseded
+#[derive(Default, Clone, Copy)]
+enum Presence {
+    #[default]
+    Plain,
+    Carries,
+    Ended,
+}
+
 #[derive(Default)]
 struct Client {
-    carries: bool,
+    presence: Presence,
     provider: Option<u32>,
     replays: BTreeSet<String>,
     running: BTreeMap<String, u32>,
-    ended: bool,
     /// The host was asked to tell its end.
     attended: bool,
 }
@@ -74,7 +82,9 @@ impl Scope {
             let entry = self.clients.entry(owner.clone()).or_default();
             if !entry.attended {
                 entry.attended = true;
-                entry.carries = true;
+                if !matches!(entry.presence, Presence::Ended) {
+                    entry.presence = Presence::Carries;
+                }
                 attended.push(owner);
             }
         }
@@ -104,8 +114,11 @@ impl Scope {
         let entry = self.clients.entry(attaching.client.to_owned()).or_default();
         let attend = attaching.carries && !entry.attended;
         entry.attended |= attend;
-        entry.ended &= !attaching.carries;
-        entry.carries = attaching.carries;
+        entry.presence = match (attaching.carries, entry.presence) {
+            (true, _) => Presence::Carries,
+            (false, Presence::Ended) => Presence::Ended,
+            (false, Presence::Plain | Presence::Carries) => Presence::Plain,
+        };
         entry.provider = Some(attaching.provider);
         let fates = attaching
             .carried
@@ -129,7 +142,7 @@ impl Scope {
         let Some(client) = self.clients.get_mut(&replay.owner) else {
             return Claim::Bare;
         };
-        if client.ended || !client.carries {
+        if !matches!(client.presence, Presence::Carries) {
             return Claim::Bare;
         }
         replay.carried |= client.replays.remove(&replay.mutation_id);
@@ -151,7 +164,7 @@ impl Scope {
         let (owner, mutation) = self.running.remove(&call)?;
         let client = self.clients.get_mut(&owner)?;
         client.running.remove(&mutation);
-        (client.ended && client.running.is_empty()).then_some(owner)
+        (matches!(client.presence, Presence::Ended) && client.running.is_empty()).then_some(owner)
     }
 
     pub(crate) fn provider(&self, client: &str) -> Option<u32> {
@@ -172,7 +185,7 @@ impl Scope {
     /// and only a carrying attach enters it again (docs/spec/runtime/tabs.yaml, Superseded).
     pub(crate) fn ended(&mut self, client: &str) -> bool {
         let entry = self.clients.entry(client.to_owned()).or_default();
-        entry.ended = true;
+        entry.presence = Presence::Ended;
         entry.replays.clear();
         entry.running.is_empty()
     }

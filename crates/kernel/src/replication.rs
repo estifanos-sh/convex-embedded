@@ -19,7 +19,7 @@ use remote::{
 use storage::{EmbeddedStore, Queued};
 use value::{Entropy, Time};
 
-use crate::client::{Client, NOBODY, Negotiation, Owner, Read, Report, exited};
+use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
 use crate::watches::Link;
 use crate::{ClientState, Core, done, failed};
 
@@ -30,21 +30,13 @@ pub(crate) struct Replication {
     /// The provider the session takes its tokens from, and which of its sources.
     holder: Option<(u32, u32)>,
     attach: Attach,
-    /// The store's partition moves as the session attached; a later move restarts it.
-    moves: Option<u32>,
     /// A pull owed to the client, and whether local writes wait for it.
     owed: bool,
     progress: bool,
     pending: Option<RemoteWork>,
     /// The uploads the last turn left queued: a turn that drained some pulls again for the rest.
     uploads: Option<usize>,
-    /// A pull diagnostic the latest turn holds the session in.
-    diagnostic: Option<Failure>,
-    /// Why the last attempt failed, until a session attaches; `failures` counts them in a row.
-    fault: Option<Failure>,
-    failures: u32,
-    /// docs/spec/sync/replication.yaml, Failing
-    failing: Option<Failure>,
+    fault: Option<Fault>,
     terminal: Option<Failure>,
     /// docs/spec/sync/replication.yaml, Mismatch
     mismatched: Option<Failure>,
@@ -56,20 +48,56 @@ pub(crate) struct Replication {
     sessions: u64,
 }
 
-/// Where the client's session stands with the deployment: none running, reading the identity
-/// the deployment accepts, or attached to it.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+/// docs/spec/sync/status.yaml, States
+#[derive(Default)]
 enum Attach {
     #[default]
     Detached,
-    Asked,
-    Attached,
+    Asked(Hold),
+    Attached {
+        hold: Hold,
+        moves: Option<u32>,
+    },
+}
+
+/// docs/spec/sync/replication.yaml, Failing
+#[derive(Default)]
+struct Hold {
+    failing: Option<Failure>,
+    diagnostic: Option<Failure>,
+}
+
+/// docs/spec/sync/status.yaml, States
+struct Fault {
+    failure: Failure,
+    count: u32,
+}
+
+impl Hold {
+    fn diagnose(&mut self, pulled: bool, latest: Option<Failure>) -> bool {
+        if pulled {
+            self.diagnostic = Some(latest.unwrap_or_else(diagnosed));
+            return false;
+        }
+        let cleared = latest.is_some();
+        self.diagnostic = latest;
+        cleared
+    }
+}
+
+impl Attach {
+    const fn hold(&mut self) -> Option<&mut Hold> {
+        match self {
+            Self::Detached => None,
+            Self::Asked(hold) | Self::Attached { hold, .. } => Some(hold),
+        }
+    }
 }
 
 impl Replication {
     /// Whether the session's identity read answered the partition the store stands in.
-    pub(crate) fn attached(&self) -> bool {
-        self.attach == Attach::Attached
+    pub(crate) const fn attached(&self) -> bool {
+        matches!(self.attach, Attach::Attached { .. })
     }
 
     /// The wire contract and schema the started replication speaks, which a session's links speak
@@ -127,12 +155,28 @@ impl Replication {
     }
 
     fn held(&self) -> Option<&Failure> {
-        self.diagnostic.as_ref().or(self.failing.as_ref())
+        match &self.attach {
+            Attach::Detached => None,
+            Attach::Asked(hold) | Attach::Attached { hold, .. } => {
+                hold.diagnostic.as_ref().or(hold.failing.as_ref())
+            }
+        }
+    }
+
+    fn fault(&self) -> Option<&Failure> {
+        self.fault.as_ref().map(|fault| &fault.failure)
+    }
+
+    fn repeated(&self) -> bool {
+        self.fault.as_ref().is_some_and(|fault| fault.count > 1)
     }
 
     fn fail(&mut self, failure: Failure) {
-        self.fault = Some(failure);
-        self.failures = self.failures.saturating_add(1);
+        let count = self
+            .fault
+            .as_ref()
+            .map_or(1, |fault| fault.count.saturating_add(1));
+        self.fault = Some(Fault { failure, count });
     }
 }
 
@@ -203,7 +247,7 @@ impl Core {
         self.replication.options = None;
         self.hosted.stir();
         match &self.client {
-            ClientState::Active(_) => self.stop_client(u64::from(call)),
+            ClientState::Active(_) => self.stop_client(Caller::Host(call)),
             ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),
         }
     }
@@ -247,7 +291,7 @@ impl Core {
     /// Ends the running client, which the next turn lets go of and starts again.
     pub(crate) fn restart(&mut self) {
         if matches!(&self.client, ClientState::Active(client) if client.running()) {
-            self.stop_client(NOBODY);
+            self.stop_client(Caller::Nobody);
         }
     }
 
@@ -263,7 +307,7 @@ impl Core {
     /// Whether the running session is owed a pull, which the next run hands it.
     pub(crate) fn pulling(&self) -> bool {
         self.replication.owed
-            && self.replication.attach != Attach::Detached
+            && !matches!(self.replication.attach, Attach::Detached)
             && matches!(&self.client, ClientState::Active(client) if client.running())
     }
 
@@ -303,11 +347,12 @@ impl Core {
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
-        if !client.running() || replication.attach == Attach::Detached {
+        if !client.running() || matches!(replication.attach, Attach::Detached) {
             return;
         }
-        if replication.moves.is_some_and(|attached| attached != moves) {
-            client.stop(NOBODY);
+        if matches!(replication.attach, Attach::Attached { moves: Some(attached), .. } if attached != moves)
+        {
+            client.stop(Caller::Nobody);
             return;
         }
         if !replication.owed {
@@ -346,7 +391,7 @@ impl Core {
                     client.give(input);
                 }
                 self.client = ClientState::Active(client);
-                self.replication.attach = Attach::Asked;
+                self.replication.attach = Attach::Asked(Hold::default());
                 #[cfg(feature = "counters")]
                 {
                     self.replication.sessions += 1;
@@ -371,11 +416,7 @@ impl Core {
         if let ClientState::Active(client) = std::mem::take(&mut self.client) {
             self.client = ClientState::Idle(client.retire());
         }
-        let replication = &mut self.replication;
-        replication.attach = Attach::Detached;
-        replication.moves = None;
-        replication.diagnostic = None;
-        replication.failing = None;
+        self.replication.attach = Attach::Detached;
     }
 
     /// Releases the console output of the answers to the clients that print it, each to its own
@@ -515,15 +556,13 @@ impl Core {
                 )),
                 _ => None,
             });
-            if tick.pull_diagnostics > 0 {
-                replication.diagnostic = Some(latest.unwrap_or_else(diagnosed));
-            } else {
-                replication.diagnostic = None;
-                // A diagnostic a later turn of the same run already cleared is still reported once.
-                if let Some(cleared) = latest {
-                    replication.diagnostic = Some(cleared);
-                    self.report(false);
-                    self.replication.diagnostic = None;
+            let pulled = tick.pull_diagnostics > 0;
+            let hold = replication.attach.hold();
+            // A diagnostic a later turn of the same run already cleared is still reported once.
+            if hold.is_some_and(|hold| hold.diagnose(pulled, latest)) {
+                self.report(false);
+                if let Some(hold) = self.replication.attach.hold() {
+                    hold.diagnostic = None;
                 }
             }
             self.outbox.effect(&CoreEffect::Tick { tick: tick.into() });
@@ -560,7 +599,9 @@ impl Core {
         let Negotiation { provider, answer } = negotiation;
         let error = match answer {
             Read::Failed(failure) => {
-                self.replication.failing = Some(failure);
+                if let Some(hold) = self.replication.attach.hold() {
+                    hold.failing = Some(failure);
+                }
                 return;
             }
             Read::Accepted(accepted) => {
@@ -569,15 +610,23 @@ impl Core {
                     self.hosted.stir();
                 }
                 let replication = &mut self.replication;
-                replication.failing = None;
-                if replication.attach == Attach::Asked {
-                    replication.attach = Attach::Attached;
-                    replication.fault = None;
-                    replication.failures = 0;
-                    replication.owe();
-                }
+                let hold = match std::mem::take(&mut replication.attach) {
+                    Attach::Detached => return,
+                    Attach::Asked(hold) => {
+                        replication.fault = None;
+                        replication.owe();
+                        hold
+                    }
+                    Attach::Attached { hold, .. } => hold,
+                };
                 // A session ends itself on an identity that moves the store.
-                replication.moves = None;
+                replication.attach = Attach::Attached {
+                    hold: Hold {
+                        failing: None,
+                        ..hold
+                    },
+                    moves: None,
+                };
                 return;
             }
             Read::Ended(error) => error,
@@ -595,7 +644,7 @@ impl Core {
                 self.end(failure);
             }
         } else {
-            if self.replication.attach == Attach::Asked {
+            if matches!(self.replication.attach, Attach::Asked(_)) {
                 self.replication.fail(failure);
             }
             self.restart();
@@ -623,8 +672,13 @@ impl Core {
     /// After the turn: records the partition an attached session stands in, lets an ended client
     /// go, and reports the status and the watches' reachability where they moved.
     pub(crate) fn settled_turn(&mut self) {
-        if self.replication.attach == Attach::Attached && self.replication.moves.is_none() {
-            self.replication.moves = Some(self.calls.moves());
+        let now = self.calls.moves();
+        if let Attach::Attached {
+            moves: moves @ None,
+            ..
+        } = &mut self.replication.attach
+        {
+            *moves = Some(now);
         }
         self.retire();
         self.report(true);
@@ -693,7 +747,7 @@ impl Core {
         };
         let online = self.operations().online();
         let retries = self.operations().retries();
-        let attached = replication.attach == Attach::Attached;
+        let attached = replication.attached();
         let reopen = replication.options.is_some() && !self.is_open() && self.reopening();
         let closed = (replication.options.is_none() || !self.is_open()) && !reopen;
         let unreached = self.unreached(attached);
@@ -712,10 +766,10 @@ impl Core {
             (ReplicationPhase::Online, None)
         } else if attached {
             (ReplicationPhase::Offline, None)
-        } else if replication.failures > 1 || unreached.is_some() {
+        } else if replication.repeated() || unreached.is_some() {
             (
                 ReplicationPhase::Error,
-                replication.fault.as_ref().or(unreached.as_ref()),
+                replication.fault().or(unreached.as_ref()),
             )
         } else {
             (ReplicationPhase::Unopened, None)
